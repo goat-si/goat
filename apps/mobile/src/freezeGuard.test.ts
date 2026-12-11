@@ -79,6 +79,7 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-watch-bridge/ios async-own-queue getSessionState": "reads WCSession companion state on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue updateApplicationContext": "enforces <=4096 byte cap and updates WCSession applicationContext on dedicated serial watchQueue",
+  "goat-watch-bridge/ios async-own-queue acknowledgeApprovalReply": "settles pending WCSession sendMessage replyHandler on dedicated serial watchQueue",
   "goat-review-diff/android view-async-main scrollToFile": VIEW_MAIN,
   "goat-review-diff/android view-async-main scrollToTop": VIEW_MAIN,
   "goat-review-diff/android view-async-main setRowsJson": "decodes on payloadDecodeExecutor, applies on main",

@@ -124,6 +124,11 @@ describe("watchApprovalHook (idempotent transferUserInfo approval replies)", () 
     const r3 = await hook.handleReply(makeReply());
     expect(r3.status).toBe("duplicate");
     expect(handler).toHaveBeenCalledTimes(1);
+
+    // Same actionToken with a different nonce is STILL deduplicated (at-most-once per actionToken).
+    const r4 = await hook.handleReply(makeReply({ nonce: "nonce-different" }));
+    expect(r4.status).toBe("duplicate");
+    expect(handler).toHaveBeenCalledTimes(1);
   });
 
   it("rejects expired or malformed replies and allows retry after transient handler failure", async () => {
@@ -161,9 +166,41 @@ describe("watchCompanionBridge", () => {
     };
     const pushed: Array<string> = [];
     const decisions: Array<WatchApprovalReply> = [];
+    const acks: Array<{ readonly replyId: string; readonly accepted: boolean; readonly status: string }> = [];
+    const timers = new Map<number, { readonly atMs: number; readonly fn: () => void }>();
+    let nextTimerId = 1;
+    const advance = (ms: number) => {
+      const target = nowMs + ms;
+      while (true) {
+        let earliestId: number | null = null;
+        let earliestAt = Infinity;
+        for (const [id, entry] of timers) {
+          if (entry.atMs <= target && entry.atMs < earliestAt) {
+            earliestAt = entry.atMs;
+            earliestId = id;
+          }
+        }
+        if (earliestId === null) break;
+        const entry = timers.get(earliestId)!;
+        timers.delete(earliestId);
+        nowMs = entry.atMs;
+        entry.fn();
+      }
+      nowMs = target;
+    };
 
     const bridge = createWatchCompanionBridge({
       now: () => nowMs,
+      timers: {
+        setTimeout: (fn, ms) => {
+          const id = nextTimerId++;
+          timers.set(id, { atMs: nowMs + ms, fn });
+          return id;
+        },
+        clearTimeout: (handle) => {
+          timers.delete(handle as number);
+        },
+      },
       nativeBridge: {
         isSupported: () => true,
         getSessionState: async () => ({
@@ -176,6 +213,10 @@ describe("watchCompanionBridge", () => {
           pushed.push(json);
           return true;
         },
+        acknowledgeApprovalReply: async (replyId, accepted, status) => {
+          acks.push({ replyId, accepted, status });
+          return true;
+        },
         addApprovalReplyListener: (listener) => {
           listenerHolder.replyListener = listener;
           return () => {
@@ -184,6 +225,9 @@ describe("watchCompanionBridge", () => {
         },
       },
       onApprovalDecision: async (reply) => {
+        if (reply.actionToken === "tok-fail") {
+          throw new Error("host offline");
+        }
         decisions.push(reply);
       },
     });
@@ -210,13 +254,39 @@ describe("watchCompanionBridge", () => {
     expect(pushed).toHaveLength(1);
     expect(utf8ByteLength(pushed[0]!)).toBeLessThanOrEqual(WATCH_CONTEXT_MAX_BYTES);
 
-    // Incoming transferUserInfo reply routed through idempotent hook.
+    // Routine update inside throttle window is queued (not dropped) and flushes after interval.
+    nowMs += 1_000;
+    const queued = await bridge.syncSnapshot({
+      updatedAtMs: nowMs,
+      activeCount: 1,
+      pendingApprovalCount: 0,
+      items: [makeItem({ phase: "running", status: "Step 2" })],
+    });
+    expect(queued).toBe(false);
+    expect(pushed).toHaveLength(1);
+    advance(4_000);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pushed).toHaveLength(2);
+    expect(pushed[1]).toContain("Step 2");
+
+    // Incoming replies settle native ACK with actual JS outcome (accepted true on applied/duplicate, false on failed).
     const unsubscribe = bridge.startListening();
-    listenerHolder.replyListener?.(makeReply());
-    listenerHolder.replyListener?.(makeReply());
+    listenerHolder.replyListener?.({ ...makeReply(), replyId: "r-1" });
+    listenerHolder.replyListener?.({ ...makeReply({ nonce: "nonce-2" }), replyId: "r-2" });
+    listenerHolder.replyListener?.({ ...makeReply({ actionToken: "tok-fail" }), replyId: "r-3" });
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     expect(decisions).toHaveLength(1);
+    expect(acks).toHaveLength(3);
+    expect(acks).toEqual(
+      expect.arrayContaining([
+        { replyId: "r-1", accepted: true, status: "applied" },
+        { replyId: "r-2", accepted: true, status: "duplicate" },
+        { replyId: "r-3", accepted: false, status: "failed" },
+      ]),
+    );
 
     unsubscribe();
     bridge.dispose();

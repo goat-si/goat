@@ -53,6 +53,7 @@ import {
   selectPrimaryPresenceEnvironmentId,
   supportsClientActivityReport,
 } from "./background-activity";
+import { mobileSocketGovernor } from "./governor-instance";
 import {
   onRetainedMobileBackgroundScopesChange,
   observeMobileBackgroundActivitySubscription,
@@ -282,5 +283,64 @@ describe("mobile background activity", () => {
         expect(calledEnvs).toEqual([]);
         expect(reports).toEqual([]);
       }),
+  );
+
+  it.effect("wires native GoatBackgroundQuiesce events into mobileSocketGovernor.onBackgroundQuiesce", () =>
+    Effect.gen(function* () {
+      setup();
+      const listeners = new Map<string, (event: unknown) => void>();
+      const removed: Array<string> = [];
+      vi.stubGlobal("expo", {
+        modules: {
+          GoatBackgroundQuiesce: {
+            isLowPowerModeEnabled: () => false,
+            addListener: (name: string, listener: (event: unknown) => void) => {
+              listeners.set(name, listener);
+              return {
+                remove: () => {
+                  removed.push(name);
+                  listeners.delete(name);
+                },
+              };
+            },
+          },
+        },
+      });
+      const spy = vi.spyOn(mobileSocketGovernor, "onBackgroundQuiesce").mockImplementation(() => {});
+
+      try {
+        const entries = yield* SubscriptionRef.make(new Map());
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run: (_envId: EnvironmentId, effect: Effect.Effect<void>) => effect,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
+          getItem: () => Effect.succeed("device"),
+          setItem: () => Effect.void,
+          removeItem: () => Effect.void,
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Layer.build(
+              layerReporter.pipe(
+                Layer.provide(MobileStorage.layer),
+                Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, secureStorage)),
+                Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+              ),
+            );
+            listeners.get("onBackgroundQuiesce")?.({ markMs: 10_000, lowPowerMode: false });
+            listeners.get("onBackgroundQuiesce")?.({ markMs: 30_000, lowPowerMode: true });
+            expect(spy).toHaveBeenCalledTimes(2);
+          }),
+        );
+
+        expect(removed).toContain("onBackgroundQuiesce");
+        expect(removed).toContain("onLowPowerModeChanged");
+      } finally {
+        spy.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    }),
   );
 });

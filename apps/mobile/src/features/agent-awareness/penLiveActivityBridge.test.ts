@@ -14,7 +14,7 @@ function makeRow(overrides: Partial<AgentActivityRowProps> = {}): AgentActivityR
     threadId: "thread-1",
     projectTitle: "GOAT",
     threadTitle: "Refactor bridge",
-    modelTitle: "Codex",
+    modelTitle: "Assistant",
     phase: "running",
     status: "Working",
     updatedAt: "2026-12-11T10:00:00.000Z",
@@ -133,7 +133,7 @@ describe("penLiveActivityBridge", () => {
 
     // Crossing the >=2000ms boundary flushes the latest coalesced snapshot once.
     clock.advance(1);
-    await Promise.resolve();
+    await bridge.flush();
     expect(active.updates).toHaveLength(1);
     expect(active.updates[0]?.props.activities[0]?.status).toBe("Step 4");
 
@@ -228,6 +228,80 @@ describe("penLiveActivityBridge", () => {
     );
     expect(active.updates).toHaveLength(2);
     expect(active.updates[1]?.props.activities[0]?.phase).toBe("waiting_for_approval");
+
+    bridge.dispose();
+  });
+
+  it("serializes delayed updates so a slow running update never overwrites an urgent approval or clear", async () => {
+    const clock = createFakeClock();
+    const appliedOrder: Array<string> = [];
+    const resolvers: Array<() => void> = [];
+    let started = false;
+    const ended: Array<unknown> = [];
+
+    const active = {
+      getId: () => "la-serial",
+      update: vi.fn((props: AgentActivityProps) => {
+        const label = `${props.activities[0]?.phase}:${props.activities[0]?.status}`;
+        return new Promise<void>((resolve) => {
+          resolvers.push(() => {
+            appliedOrder.push(label);
+            resolve();
+          });
+        });
+      }),
+      end: vi.fn(async (policy?: unknown) => {
+        ended.push(policy);
+        appliedOrder.push("cleared");
+      }),
+      getPushToken: vi.fn(async () => null),
+      addPushTokenListener: vi.fn(() => ({ remove: () => {} })),
+    } as unknown as LiveActivity<AgentActivityProps>;
+
+    const bridge = createPenLiveActivityBridge({
+      now: clock.now,
+      timers: clock,
+      isSupported: () => true,
+      getActivities: () => (started ? [active] : []),
+      startActivity: () => {
+        started = true;
+        return active;
+      },
+      updateActivity: (activity, props, staleDate) => activity.update(props, staleDate),
+      endActivity: (activity, policy) => activity.end(policy),
+    });
+
+    await bridge.publish(makeSnapshot([makeRow({ status: "Start" })]));
+    clock.advance(LIVE_ACTIVITY_PROGRESS_COALESCE_MS + 100);
+
+    // Kick off a slow running update and let it enter updateActivity natively (in-flight).
+    const slowRunning = bridge.publish(makeSnapshot([makeRow({ phase: "running", status: "Slow" })]));
+    await Promise.resolve();
+    expect(resolvers).toHaveLength(1);
+
+    // Urgent approval arrives while slowRunning is still in-flight.
+    const urgentApproval = bridge.publish(
+      makeSnapshot([makeRow({ phase: "waiting_for_approval", status: "Approve now" })]),
+    );
+    // Clear arrives right after approval while slowRunning is still in-flight.
+    const clearOp = bridge.clear("immediate");
+
+    // Still only the first in-flight update should have started natively until it settles.
+    expect(resolvers).toHaveLength(1);
+    resolvers[0]!();
+    await slowRunning;
+
+    // Because clearOp superseded urgentApproval before urgentApproval ran, urgentApproval is dropped
+    // and clearOp runs strictly AFTER slowRunning finishes.
+    await urgentApproval;
+    await clearOp;
+    expect(appliedOrder).toEqual(["running:Slow", "cleared"]);
+    expect(ended).toHaveLength(1);
+
+    // After clear, a new snapshot with the same content is NOT blocked by stale signature.
+    started = false;
+    await bridge.publish(makeSnapshot([makeRow({ phase: "running", status: "Slow" })]));
+    expect(started).toBe(true);
 
     bridge.dispose();
   });

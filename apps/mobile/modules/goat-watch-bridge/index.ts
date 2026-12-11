@@ -10,6 +10,7 @@ export interface GoatWatchSessionState {
 interface GoatWatchBridgeNativeModule {
   getSessionState(): Promise<GoatWatchSessionState>;
   updateApplicationContext(contextJson: string): Promise<boolean>;
+  acknowledgeApprovalReply?(replyId: string, accepted: boolean, status: string): Promise<boolean>;
   addListener?(
     eventName: "onWatchApprovalReply" | "onWatchReachabilityChanged",
     listener: (payload: unknown) => void,
@@ -20,6 +21,11 @@ export interface GoatWatchBridgeAdapter {
   readonly isSupported: () => boolean;
   readonly getSessionState: () => Promise<GoatWatchSessionState>;
   readonly updateApplicationContext: (contextJson: string) => Promise<boolean>;
+  readonly acknowledgeApprovalReply?: (
+    replyId: string,
+    accepted: boolean,
+    status: string,
+  ) => Promise<boolean>;
   readonly addApprovalReplyListener: (listener: (payload: unknown) => void) => () => void;
 }
 
@@ -59,6 +65,11 @@ export function createNativeWatchBridgeAdapter(): GoatWatchBridgeAdapter {
       const mod = getNativeModule();
       if (!mod) return false;
       return mod.updateApplicationContext(contextJson);
+    },
+    acknowledgeApprovalReply: async (replyId: string, accepted: boolean, status: string) => {
+      const mod = getNativeModule();
+      if (!mod || typeof mod.acknowledgeApprovalReply !== "function") return false;
+      return mod.acknowledgeApprovalReply(replyId, accepted, status);
     },
     addApprovalReplyListener: (listener) => {
       const mod = getNativeModule();

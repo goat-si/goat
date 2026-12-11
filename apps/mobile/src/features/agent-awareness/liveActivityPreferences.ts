@@ -3,6 +3,7 @@ import type { EnvironmentId } from "@goat2/contracts";
 
 import type { SavedRemoteConnection } from "../../lib/connection";
 import { linkEnvironmentToCloudWithPreference } from "../cloud/linkEnvironment";
+import { clearPenLiveActivity } from "./penLiveActivityBridge";
 import { updateAgentAwarenessRegistrationPreferences } from "./remoteRegistration";
 
 export type LiveActivityOperatingMode = "disabled" | "standard" | "low_power";
@@ -87,5 +88,12 @@ export const setLiveActivityUpdatesEnabled = Effect.fn("setLiveActivityUpdatesEn
     yield* updateRelayPreference(input.enabled).pipe(
       Effect.onError(() => restoreRelayPreference()),
     );
+
+    if (!input.enabled) {
+      yield* Effect.tryPromise({
+        try: () => clearPenLiveActivity("immediate"),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
+    }
   },
 );

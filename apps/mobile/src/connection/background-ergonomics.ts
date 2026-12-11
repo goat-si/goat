@@ -206,3 +206,5 @@ export function createWidgetPresenceGate(
 
   return { shouldPublish, invalidate };
 }
+
+export const sharedWidgetPresenceGate: WidgetPresenceGateController = createWidgetPresenceGate();

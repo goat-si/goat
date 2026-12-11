@@ -102,8 +102,7 @@ export function createWatchApprovalReplyHook(
     }
   };
 
-  const tokenKey = (reply: WatchApprovalReply): string =>
-    `${reply.actionToken}::${reply.approvalId}::${reply.nonce}`;
+  const tokenKey = (reply: WatchApprovalReply): string => reply.actionToken;
 
   const handleReply = async (raw: unknown): Promise<WatchApprovalReplyOutcome> => {
     const reply = decodeWatchApprovalReply(raw);
@@ -134,12 +133,7 @@ export function createWatchApprovalReplyHook(
     }
   };
 
-  const hasApplied = (actionToken: string): boolean => {
-    for (const key of appliedTokens.keys()) {
-      if (key.startsWith(`${actionToken}::`)) return true;
-    }
-    return false;
-  };
+  const hasApplied = (actionToken: string): boolean => appliedTokens.has(actionToken);
 
   return { handleReply, hasApplied };
 }

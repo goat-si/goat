@@ -263,3 +263,16 @@ export function createNotificationFatiguePolicy(
     reset,
   };
 }
+
+export const sharedNotificationFatiguePolicy: NotificationFatiguePolicy =
+  createNotificationFatiguePolicy();
+
+export function evaluateMobileNotificationFatigue(input: FatigueAlertInput): FatigueDecision {
+  return sharedNotificationFatiguePolicy.evaluate(input);
+}
+
+export function updateMobileNotificationFatigueHostSettings(
+  settings: HostNotificationSettings | null,
+): void {
+  sharedNotificationFatiguePolicy.updateHostSettings(settings);
+}

@@ -95,6 +95,8 @@ function snapshotSignature(snapshot: AgentActivityProps): string {
  * Bridges local/Pen agent activity snapshots into iOS Live Activity & Dynamic Island with:
  * - >= 2s coalescing for routine `starting`/`running` progress updates (widened in Low Power Mode)
  * - 0ms immediate flush for `waiting_for_approval`, `waiting_for_input`, `failed`, and `completed`
+ * - Single serialized operation queue + monotonic generation checks so slow updates can never
+ *   complete out-of-order and overwrite a newer approval/failure state or a `clear()`
  * - Deduplication of identical snapshots and cleanup of any duplicate Live Activity cards.
  */
 export function createPenLiveActivityBridge(
@@ -124,10 +126,18 @@ export function createPenLiveActivityBridge(
   const endActivity = deps.endActivity ?? endAgentLiveActivity;
 
   let disposed = false;
+  let generation = 0;
   let lastFlushedAtMs: number | null = null;
   let lastFlushedSignature: string | null = null;
   let pendingSnapshot: AgentActivityProps | null = null;
   let pendingTimer: unknown = null;
+  let opQueue: Promise<void> = Promise.resolve();
+
+  const enqueueOp = (work: () => Promise<void>): Promise<void> => {
+    const next = opQueue.then(work, work);
+    opQueue = next.catch(() => undefined);
+    return next;
+  };
 
   const cancelPendingTimer = () => {
     if (pendingTimer !== null) {
@@ -138,50 +148,57 @@ export function createPenLiveActivityBridge(
 
   const currentCoalesceMs = () => (isLowPowerMode() ? lowPowerCoalesceMs : baseCoalesceMs);
 
-  const commitSnapshot = async (snapshot: AgentActivityProps): Promise<void> => {
-    if (disposed || !isSupported() || !isEnabled()) return;
-    const signature = snapshotSignature(snapshot);
-    if (signature === lastFlushedSignature) return;
+  const commitSnapshot = (snapshot: AgentActivityProps, targetGeneration: number): Promise<void> =>
+    enqueueOp(async () => {
+      if (disposed || targetGeneration !== generation || !isSupported() || !isEnabled()) return;
+      const signature = snapshotSignature(snapshot);
+      if (signature === lastFlushedSignature) return;
 
-    dismissEnded();
-    const existing = getActivities();
-    const primary = existing[0] ?? null;
+      dismissEnded();
+      const existing = getActivities();
+      const primary = existing[0] ?? null;
 
-    if (existing.length > 1) {
-      for (const duplicate of existing.slice(1)) {
-        await endActivity(duplicate, "immediate").catch(() => undefined);
+      if (existing.length > 1) {
+        for (const duplicate of existing.slice(1)) {
+          await endActivity(duplicate, "immediate").catch(() => undefined);
+        }
       }
-    }
 
-    const staleDate = new Date(now() + staleAfterMs);
-    if (primary === null) {
-      if (snapshot.activeCount <= 0 && snapshot.activities.length === 0) return;
-      const started = startActivity(snapshot, staleDate);
-      if (started !== null) {
+      if (disposed || targetGeneration !== generation) return;
+
+      const staleDate = new Date(now() + staleAfterMs);
+      if (primary === null) {
+        if (snapshot.activeCount <= 0 && snapshot.activities.length === 0) return;
+        const started = startActivity(snapshot, staleDate);
+        if (started !== null && !disposed) {
+          lastFlushedAtMs = now();
+          lastFlushedSignature = signature;
+        }
+        return;
+      }
+
+      await updateActivity(primary, snapshot, staleDate);
+      if (!disposed) {
         lastFlushedAtMs = now();
         lastFlushedSignature = signature;
       }
-      return;
-    }
+    });
 
-    await updateActivity(primary, snapshot, staleDate);
-    lastFlushedAtMs = now();
-    lastFlushedSignature = signature;
-  };
-
-  const flush = async (): Promise<void> => {
+  const flush = (): Promise<void> => {
     cancelPendingTimer();
     const next = pendingSnapshot;
     pendingSnapshot = null;
-    if (next !== null) {
-      await commitSnapshot(next);
-    }
+    if (next === null) return opQueue;
+    const targetGeneration = ++generation;
+    return commitSnapshot(next, targetGeneration);
   };
 
-  const publish = async (snapshot: AgentActivityProps): Promise<void> => {
-    if (disposed || !isSupported() || !isEnabled()) return;
+  const publish = (snapshot: AgentActivityProps): Promise<void> => {
+    if (disposed || !isSupported() || !isEnabled()) return Promise.resolve();
     const signature = snapshotSignature(snapshot);
-    if (signature === lastFlushedSignature && pendingSnapshot === null) return;
+    if (signature === lastFlushedSignature && pendingSnapshot === null) {
+      return Promise.resolve();
+    }
 
     const existing = getActivities();
     if (
@@ -191,8 +208,8 @@ export function createPenLiveActivityBridge(
     ) {
       cancelPendingTimer();
       pendingSnapshot = null;
-      await commitSnapshot(snapshot);
-      return;
+      const targetGeneration = ++generation;
+      return commitSnapshot(snapshot, targetGeneration);
     }
 
     const elapsedMs = Math.max(0, now() - lastFlushedAtMs);
@@ -200,8 +217,8 @@ export function createPenLiveActivityBridge(
     if (elapsedMs >= coalesceWindowMs) {
       cancelPendingTimer();
       pendingSnapshot = null;
-      await commitSnapshot(snapshot);
-      return;
+      const targetGeneration = ++generation;
+      return commitSnapshot(snapshot, targetGeneration);
     }
 
     pendingSnapshot = snapshot;
@@ -212,28 +229,74 @@ export function createPenLiveActivityBridge(
         const queued = pendingSnapshot;
         pendingSnapshot = null;
         if (queued !== null && !disposed) {
-          void commitSnapshot(queued).catch(() => undefined);
+          const targetGeneration = ++generation;
+          void commitSnapshot(queued, targetGeneration);
         }
       }, remainingMs);
     }
+    return Promise.resolve();
   };
 
-  const clear = async (dismissalPolicy: LiveActivityDismissalPolicy = "immediate"): Promise<void> => {
+  const clear = (dismissalPolicy: LiveActivityDismissalPolicy = "immediate"): Promise<void> => {
     cancelPendingTimer();
     pendingSnapshot = null;
-    lastFlushedSignature = null;
-    if (!isSupported()) return;
-    const existing = getActivities();
-    for (const activity of existing) {
-      await endActivity(activity, dismissalPolicy).catch(() => undefined);
-    }
+    const targetGeneration = ++generation;
+    return enqueueOp(async () => {
+      if (targetGeneration !== generation) return;
+      lastFlushedSignature = null;
+      lastFlushedAtMs = null;
+      if (!isSupported()) return;
+      const existing = getActivities();
+      for (const activity of existing) {
+        await endActivity(activity, dismissalPolicy).catch(() => undefined);
+      }
+      if (targetGeneration === generation) {
+        lastFlushedSignature = null;
+        lastFlushedAtMs = null;
+      }
+    });
   };
 
   const dispose = (): void => {
     disposed = true;
+    generation += 1;
     cancelPendingTimer();
     pendingSnapshot = null;
   };
 
   return { publish, clear, flush, dispose };
+}
+
+let sharedBridge: PenLiveActivityBridge | null = null;
+
+function readNativeLowPowerMode(): boolean {
+  const host = globalThis as unknown as {
+    readonly expo?: {
+      readonly modules?: {
+        readonly GoatBackgroundQuiesce?: { readonly isLowPowerModeEnabled?: () => boolean };
+      };
+    };
+  };
+  try {
+    return host.expo?.modules?.GoatBackgroundQuiesce?.isLowPowerModeEnabled?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+export function getSharedPenLiveActivityBridge(): PenLiveActivityBridge {
+  sharedBridge ??= createPenLiveActivityBridge({
+    isLowPowerMode: readNativeLowPowerMode,
+  });
+  return sharedBridge;
+}
+
+export function publishPenLiveActivitySnapshot(snapshot: AgentActivityProps): Promise<void> {
+  return getSharedPenLiveActivityBridge().publish(snapshot);
+}
+
+export function clearPenLiveActivity(
+  dismissalPolicy: LiveActivityDismissalPolicy = "immediate",
+): Promise<void> {
+  return getSharedPenLiveActivityBridge().clear(dismissalPolicy);
 }

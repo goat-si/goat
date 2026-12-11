@@ -15,8 +15,14 @@ import {
 export const WATCH_SYNC_MIN_INTERVAL_MS = 5_000;
 export const WATCH_SYNC_LOW_POWER_INTERVAL_MS = 15_000;
 
+export interface WatchTimerDriver {
+  readonly setTimeout: (fn: () => void, ms: number) => unknown;
+  readonly clearTimeout: (handle: unknown) => void;
+}
+
 export interface WatchCompanionBridgeDeps {
   readonly now?: () => number;
+  readonly timers?: WatchTimerDriver;
   readonly isLowPowerMode?: () => boolean;
   readonly isSupported?: () => boolean;
   readonly nativeBridge?: GoatWatchBridgeAdapter;
@@ -30,10 +36,20 @@ export interface WatchCompanionBridge {
   readonly dispose: () => void;
 }
 
+function extractReplyId(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const replyId = (payload as Record<string, unknown>).replyId;
+  return typeof replyId === "string" && replyId.length > 0 ? replyId : null;
+}
+
 export function createWatchCompanionBridge(
   deps: WatchCompanionBridgeDeps,
 ): WatchCompanionBridge {
   const now = deps.now ?? Date.now;
+  const timers: WatchTimerDriver = deps.timers ?? {
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
   const isLowPowerMode = deps.isLowPowerMode ?? (() => false);
   const nativeBridge = deps.nativeBridge ?? createNativeWatchBridgeAdapter();
   const isSupported = deps.isSupported ?? (() => nativeBridge.isSupported());
@@ -46,16 +62,42 @@ export function createWatchCompanionBridge(
   let disposed = false;
   let lastPushedAtMs: number | null = null;
   let lastPushedJson: string | null = null;
+  let pendingSnapshot: WatchSnapshotInput | null = null;
+  let pendingTimer: unknown = null;
   let stopListener: (() => void) | null = null;
 
-  const syncSnapshot = async (snapshot: WatchSnapshotInput): Promise<boolean> => {
+  const cancelPendingTimer = () => {
+    if (pendingTimer !== null) {
+      timers.clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+
+  const pushNow = async (snapshot: WatchSnapshotInput): Promise<boolean> => {
     if (disposed || !isSupported()) return false;
     const session = await nativeBridge.getSessionState();
     if (!session.supported || !session.paired || !session.watchAppInstalled) {
       return false;
     }
-
     const encoded = encodeWatchApplicationContext(snapshot);
+    if (encoded.json === lastPushedJson) {
+      return false;
+    }
+    const sent = await nativeBridge.updateApplicationContext(encoded.json);
+    if (sent) {
+      lastPushedAtMs = now();
+      lastPushedJson = encoded.json;
+    }
+    return sent;
+  };
+
+  const syncSnapshot = async (snapshot: WatchSnapshotInput): Promise<boolean> => {
+    if (disposed || !isSupported()) return false;
+    const encoded = encodeWatchApplicationContext(snapshot);
+    if (encoded.json === lastPushedJson && pendingSnapshot === null) {
+      return false;
+    }
+
     const hasUrgent =
       snapshot.pendingApprovalCount > 0 ||
       snapshot.items.some(
@@ -65,23 +107,30 @@ export function createWatchCompanionBridge(
           item.phase === "failed",
       );
 
-    if (encoded.json === lastPushedJson) {
-      return false;
-    }
-
     const minIntervalMs = isLowPowerMode()
       ? WATCH_SYNC_LOW_POWER_INTERVAL_MS
       : WATCH_SYNC_MIN_INTERVAL_MS;
-    if (!hasUrgent && lastPushedAtMs !== null && now() - lastPushedAtMs < minIntervalMs) {
-      return false;
+
+    if (hasUrgent || lastPushedAtMs === null || now() - lastPushedAtMs >= minIntervalMs) {
+      cancelPendingTimer();
+      pendingSnapshot = null;
+      return pushNow(snapshot);
     }
 
-    const sent = await nativeBridge.updateApplicationContext(encoded.json);
-    if (sent) {
-      lastPushedAtMs = now();
-      lastPushedJson = encoded.json;
+    // Queue trailing update instead of dropping routine changes inside the throttle window.
+    pendingSnapshot = snapshot;
+    if (pendingTimer === null) {
+      const remainingMs = Math.max(1, minIntervalMs - (now() - lastPushedAtMs));
+      pendingTimer = timers.setTimeout(() => {
+        pendingTimer = null;
+        const queued = pendingSnapshot;
+        pendingSnapshot = null;
+        if (queued !== null && !disposed) {
+          void pushNow(queued).catch(() => undefined);
+        }
+      }, remainingMs);
     }
-    return sent;
+    return false;
   };
 
   const startListening = (): (() => void) => {
@@ -89,7 +138,14 @@ export function createWatchCompanionBridge(
     if (disposed || !isSupported()) return () => {};
     stopListener = nativeBridge.addApprovalReplyListener((payload) => {
       if (disposed) return;
+      const replyId = extractReplyId(payload);
       void approvalHook.handleReply(payload).then((outcome) => {
+        if (replyId !== null && typeof nativeBridge.acknowledgeApprovalReply === "function") {
+          const accepted = outcome.status === "applied" || outcome.status === "duplicate";
+          void nativeBridge
+            .acknowledgeApprovalReply(replyId, accepted, outcome.status)
+            .catch(() => undefined);
+        }
         deps.onApprovalOutcome?.(outcome);
       });
     });
@@ -101,6 +157,8 @@ export function createWatchCompanionBridge(
 
   const dispose = (): void => {
     disposed = true;
+    cancelPendingTimer();
+    pendingSnapshot = null;
     stopListener?.();
     stopListener = null;
   };
