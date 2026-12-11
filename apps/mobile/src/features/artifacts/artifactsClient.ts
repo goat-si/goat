@@ -10,7 +10,9 @@ import {
   ArtifactsLocalError,
   readAllArtifactPages,
   type ArtifactDetail,
+  type ArtifactDeleted,
   type ArtifactText,
+  type ArtifactWrite,
 } from "./artifactsModel";
 
 export {
@@ -25,7 +27,7 @@ export {
 
 // Durable artifacts on the paired machine (host `artifact_list`, `artifact_get`, `artifact_read_text`,
 // `artifact_set_pinned`), reached through the goat2.artifact* methods of @goat/client-runtime (goat2/session.ts).
-// The host lets a phone read artifacts and pin versions; creating or changing text stays on the desktop.
+// Mutations are authorized by the paired host's phone policy.
 
 type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined>;
 
@@ -112,6 +114,51 @@ export const setArtifactPinnedCommand = createEnvironmentCommand(connectionAtomR
     if (value === null || !Array.isArray(value.versions)) {
       return yield* Effect.fail(new ArtifactsLocalError("bad_answer"));
     }
+    return value;
+  }),
+});
+
+export const deleteArtifactCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "delete artifact",
+  execute: Effect.fn("MobileArtifacts.delete")(function* (input: { readonly artifactId: string; readonly expectedVersion: number }) {
+    const value = (yield* call("goat2.artifactDelete", input)) as ArtifactDeleted | null;
+    if (value == null || value.artifact == null || typeof value.replayed !== "boolean") return yield* Effect.fail(new ArtifactsLocalError("bad_answer"));
+    return value;
+  }),
+});
+
+export const renameArtifactCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "rename artifact",
+  execute: Effect.fn("MobileArtifacts.rename")(function* (input: { readonly artifactId: string; readonly title: string }) {
+    const value = (yield* call("goat2.artifactRename", input)) as ArtifactDetail | null;
+    if (value == null || value.artifact == null || !Array.isArray(value.versions)) return yield* Effect.fail(new ArtifactsLocalError("bad_answer"));
+    return value;
+  }),
+});
+
+export const restoreArtifactCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "restore artifact version",
+  execute: Effect.fn("MobileArtifacts.restore")(function* (input: { readonly artifactId: string; readonly version: number; readonly expectedVersion: number }) {
+    const value = (yield* call("goat2.artifactRestore", input)) as ArtifactWrite | null;
+    if (value == null || value.artifact == null || value.version == null || typeof value.replayed !== "boolean") return yield* Effect.fail(new ArtifactsLocalError("bad_answer"));
+    return value;
+  }),
+});
+
+export const updateArtifactCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "update artifact",
+  execute: Effect.fn("MobileArtifacts.update")(function* (input: { readonly artifactId: string; readonly expectedVersion: number; readonly text: string }) {
+    const value = (yield* call("goat2.artifactUpdate", input)) as ArtifactWrite | null;
+    if (value == null || value.artifact == null || value.version == null || typeof value.replayed !== "boolean") return yield* Effect.fail(new ArtifactsLocalError("bad_answer"));
+    return value;
+  }),
+});
+
+export const setArtifactStarredCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "star artifact",
+  execute: Effect.fn("MobileArtifacts.setStarred")(function* (input: { readonly artifactId: string; readonly starred: boolean }) {
+    const value = (yield* call("goat2.artifactSetStarred", input)) as ArtifactDetail | null;
+    if (value == null || value.artifact == null || !Array.isArray(value.versions)) return yield* Effect.fail(new ArtifactsLocalError("bad_answer"));
     return value;
   }),
 });

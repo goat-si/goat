@@ -40,6 +40,17 @@ export interface ArtifactText {
   readonly text: string;
 }
 
+export interface ArtifactWrite {
+  readonly artifact: ArtifactRecord;
+  readonly version: ArtifactVersionRecord;
+  readonly replayed: boolean;
+}
+
+export interface ArtifactDeleted {
+  readonly artifact: ArtifactRecord;
+  readonly replayed: boolean;
+}
+
 // The pin rule (the host's cap and which control a version offers) is @goat2/client's, shared with the web viewer.
 export { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle as pinToggle, type ArtifactPinToggle as PinToggle } from "@goat2/client";
 
