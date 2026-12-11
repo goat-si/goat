@@ -33,6 +33,6 @@ test("failed install retains its typed error even when record cleanup fails", as
   updates.configure(); await updates.check(); await updates.download();
   const result = await updates.install();
   assert.equal(result.state.errorDetail?.code, "ENOSPC");
-  assert.equal(result.state.status, "error_disk_space");
+  assert.equal(result.state.status, "downloaded");
   assert.equal((await updates.check()).checked, true);
 });

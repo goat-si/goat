@@ -483,6 +483,7 @@ export class DesktopUpdates {
     this.set({
       ...initialState(this.options.currentVersion, channel, this.epoch),
       installPolicy: this.state.installPolicy,
+      ...(this.state.installationNotice !== undefined ? { installationNotice: this.state.installationNotice } : {}),
       ...this.options.runtimeInfo,
       ...(notAppliedVersion !== undefined ? { notAppliedVersion } : {}),
       ...(lastInstallFailure !== undefined ? { lastInstallFailure } : {}),
@@ -943,9 +944,7 @@ export class DesktopUpdates {
       try {
         await this.options.storage.removeInstallRecord();
       } catch (cleanupError) {
-        const msg = this.failureMessage(cleanupError, () => describeUpdateErrorCause(cleanupError));
-        this.set({ ...this.state, status: this.readyStatusName(), restart: null, message: msg, errorContext: "install", canRetry: true });
-        return this.result(true);
+        this.options.log?.(`updates: removing install record failed: ${describeUpdateErrorCause(cleanupError)}`);
       }
       const msg = this.failureMessage(error, () => installFailureMessage(error, describeUpdateErrorCause(error)));
       const typed = classifyTypedUpdateError(error, "restart", msg, {
