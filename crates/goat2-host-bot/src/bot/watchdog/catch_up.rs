@@ -22,7 +22,11 @@ pub struct RunEnd {
 /// cannot be read.
 fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<RunEnd>, String> {
     #[cfg(any(test, feature = "test-support"))]
-    if FAIL_LOG_READS.lock().expect("fail reads").contains(thread) {
+    if FAIL_LOG_READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(thread)
+    {
         return Err("injected read failure".to_owned());
     }
     let Some(last) = host.store().last_seq(thread) else {

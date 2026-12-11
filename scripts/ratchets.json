@@ -130,7 +130,7 @@
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
-      "max": 142406,
+      "max": 119437,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "forge-helper-v1-files": {
