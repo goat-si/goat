@@ -320,10 +320,7 @@ impl Goat2PhoneAdapter {
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
-            self.last_observed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(device_id, guard);
+            self.record_observed_snapshot(&device_id, guard);
         }
         receipt
     }

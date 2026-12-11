@@ -1,15 +1,14 @@
 //! Swipe and live-input handling.
 
-use std::time::Duration;
-
 use super::*;
-
-/// Minimum interval between legacy mid-swipe background foreground probes when the sidecar
-/// does not advertise `capabilities.foregroundBinding: true`.
-const LEGACY_TOUCH_MOVE_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// RAII guard ensuring an in-flight multi-step `live_input` gesture never leaves a virtual
 /// contact held down if the future returns early or is cancelled mid-swipe.
+///
+/// On drop while armed, captures the live observation generation and snapshot ID at drop time,
+/// spawns a `TouchCancel` cleanup RPC tracked via [`PendingContactRelease`], and taints the
+/// session synchronously so recovery (`clear_taint`) serializes behind confirmed release and a
+/// strictly post-release observation.
 struct TouchCancelGuard {
     armed: bool,
     device_id: String,
@@ -19,8 +18,9 @@ struct TouchCancelGuard {
     use_sidecar: bool,
     sidecar: Arc<SidecarTransport>,
     engine: Arc<CommandEngine>,
-    adapter_tainted: Arc<StdMutex<BTreeMap<String, Option<SnapshotId>>>>,
-    taint_snapshot_id: Option<SnapshotId>,
+    adapter_tainted: Arc<StdMutex<BTreeMap<String, AdapterTaint>>>,
+    last_observed: Arc<StdMutex<BTreeMap<String, CachedObservationGuard>>>,
+    obs_seq: Arc<AtomicU64>,
 }
 
 impl TouchCancelGuard {
@@ -34,10 +34,14 @@ impl Drop for TouchCancelGuard {
         if !self.armed {
             return;
         }
-        self.adapter_tainted
+        let tainted_at_gen = self.obs_seq.load(Ordering::SeqCst);
+        let snapshot_id = self
+            .last_observed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(self.device_id.clone(), self.taint_snapshot_id.clone());
+            .get(&self.device_id)
+            .and_then(|o| o.snapshot_id.clone());
+        let (tx, rx) = tokio::sync::watch::channel::<Option<Result<u64, ()>>>(None);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let device_id = self.device_id.clone();
             let control_epoch = self.control_epoch;
@@ -46,24 +50,49 @@ impl Drop for TouchCancelGuard {
             let use_sidecar = self.use_sidecar;
             let sidecar = Arc::clone(&self.sidecar);
             let engine = Arc::clone(&self.engine);
+            let obs_seq = Arc::clone(&self.obs_seq);
             handle.spawn(async move {
                 let cancel = LiveInputEvent::TouchCancel { contact_id };
-                if use_sidecar {
-                    let _ = sidecar
+                let res = if use_sidecar {
+                    sidecar
                         .live_input_with_foreground(
                             &device_id,
                             control_epoch,
                             &cancel,
                             expected_fg.as_deref(),
                         )
-                        .await;
+                        .await
                 } else {
-                    let _ = engine
+                    engine
                         .dispatch_live_input(&device_id, control_epoch, cancel)
-                        .await;
+                        .await
+                };
+                if res == Ok(ActionEffect::Done) {
+                    let _ = tx.send(Some(Ok(obs_seq.load(Ordering::SeqCst))));
+                } else {
+                    let _ = tx.send(Some(Err(())));
                 }
             });
+        } else {
+            let _ = tx.send(Some(Err(())));
         }
+        self.adapter_tainted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                self.device_id.clone(),
+                AdapterTaint {
+                    tainted_at_gen,
+                    snapshot_id,
+                    pending_release: Some(PendingContactRelease {
+                        status: rx,
+                        control_epoch: self.control_epoch,
+                        contact_id: self.contact_id,
+                        expected_fg: self.expected_fg.clone(),
+                        use_sidecar: self.use_sidecar,
+                    }),
+                },
+            );
     }
 }
 
@@ -92,25 +121,63 @@ impl Goat2PhoneAdapter {
                 }),
             });
         }
-        for (px, py) in [
-            (request.start_x, request.start_y),
-            (request.end_x, request.end_y),
-        ] {
-            if cached.secure_boxes.iter().any(|b| point_in_box(px, py, b)) {
-                return Some(CommandReceipt {
-                    verdict: CommandVerdict::Refused,
-                    effect: ActionEffect::NotSent,
-                    snapshot_id: cached.snapshot_id,
-                    error_code: Some("policy_denied".to_owned()),
-                    nothing_sent: true,
-                    detail: json!({
-                        "method": "phone.swipe",
-                        "reason": "swipe endpoint intersects a secure element; blocked",
-                    }),
-                });
-            }
+        if cached.secure_boxes.iter().any(|b| {
+            segment_intersects_box(
+                request.start_x,
+                request.start_y,
+                request.end_x,
+                request.end_y,
+                b,
+            )
+        }) {
+            return Some(CommandReceipt {
+                verdict: CommandVerdict::Refused,
+                effect: ActionEffect::NotSent,
+                snapshot_id: cached.snapshot_id,
+                error_code: Some("policy_denied".to_owned()),
+                nothing_sent: true,
+                detail: json!({
+                    "method": "phone.swipe",
+                    "reason": "swipe trajectory intersects a secure element; blocked",
+                }),
+            });
         }
         None
+    }
+
+    async fn confirm_touch_cancel_and_taint(
+        &self,
+        device_id: &str,
+        control_epoch: u64,
+        contact_id: u8,
+        expected_fg: Option<&str>,
+        use_sidecar: bool,
+    ) {
+        let cancel = LiveInputEvent::TouchCancel { contact_id };
+        let res = if use_sidecar {
+            self.sidecar
+                .live_input_with_foreground(device_id, control_epoch, &cancel, expected_fg)
+                .await
+        } else {
+            self.engine
+                .dispatch_live_input(device_id, control_epoch, cancel)
+                .await
+        };
+        if res == Ok(ActionEffect::Done) {
+            self.mark_adapter_tainted(device_id);
+        } else {
+            let (_tx, rx) = tokio::sync::watch::channel(Some(Err(())));
+            self.mark_adapter_tainted_with_release(
+                device_id,
+                Some(PendingContactRelease {
+                    status: rx,
+                    control_epoch,
+                    contact_id,
+                    expected_fg: expected_fg.map(str::to_owned),
+                    use_sidecar,
+                }),
+            );
+        }
     }
 
     /// Executes a swipe with explicit 60Hz `sleep_until` kinematics (`SwipeMotion::Flick`
@@ -161,9 +228,19 @@ impl Goat2PhoneAdapter {
         }
 
         let duration_ms = request.duration_ms.clamp(60, 5_000);
+        let use_sidecar = self.use_sidecar_for(&target.device_id).await;
+        if use_sidecar && self.privacy_curtain.is_active(&target.device_id) {
+            return CommandReceipt {
+                verdict: CommandVerdict::Refused,
+                effect: ActionEffect::NotSent,
+                snapshot_id: None,
+                error_code: Some("privacy_curtain_active".to_owned()),
+                nothing_sent: true,
+                detail: json!({ "method": "phone.swipe" }),
+            };
+        }
 
         if request.edge != DigitizerEdge::None || request.motion != SwipeMotion::Flick {
-            let use_sidecar = self.use_sidecar_for(&target.device_id).await;
             let sidecar_caps = if use_sidecar {
                 self.sidecar_capabilities().await
             } else {
@@ -171,16 +248,6 @@ impl Goat2PhoneAdapter {
             };
 
             if use_sidecar && sidecar_caps.atomic_swipe_motion_edge {
-                if self.privacy_curtain.is_active(&target.device_id) {
-                    return CommandReceipt {
-                        verdict: CommandVerdict::Refused,
-                        effect: ActionEffect::NotSent,
-                        snapshot_id: None,
-                        error_code: Some("privacy_curtain_active".to_owned()),
-                        nothing_sent: true,
-                        detail: json!({ "method": "phone.swipe" }),
-                    };
-                }
                 if let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request)
                 {
                     return refusal;
@@ -289,7 +356,8 @@ impl Goat2PhoneAdapter {
                 sidecar: Arc::clone(&self.sidecar),
                 engine: Arc::clone(&self.engine),
                 adapter_tainted: Arc::clone(&self.adapter_tainted),
-                taint_snapshot_id: self.cached_snapshot_id(&target.device_id),
+                last_observed: Arc::clone(&self.last_observed),
+                obs_seq: Arc::clone(&self.obs_seq),
             };
 
             match self
@@ -320,7 +388,14 @@ impl Goat2PhoneAdapter {
                     };
                 }
                 Ok(ActionEffect::Unknown) => {
-                    self.mark_adapter_tainted(&target.device_id);
+                    self.confirm_touch_cancel_and_taint(
+                        &target.device_id,
+                        active_epoch,
+                        1,
+                        verified_fg.as_deref(),
+                        use_sidecar,
+                    )
+                    .await;
                     cancel_guard.disarm();
                     return CommandReceipt {
                         verdict: CommandVerdict::Unverifiable,
@@ -331,8 +406,21 @@ impl Goat2PhoneAdapter {
                         detail: json!({ "method": "phone.swipe" }),
                     };
                 }
-                Err(PhoneError::Unimplemented(_)) => {
+                Err(PhoneError::Unimplemented(reason)) => {
                     cancel_guard.disarm();
+                    if use_sidecar && !sidecar_caps.atomic_swipe_motion_edge {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("unimplemented".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": "phone.swipe",
+                                "reason": format!("sidecar supports neither live_input nor atomicSwipeMotionEdge: {reason}"),
+                            }),
+                        };
+                    }
                     return self
                         .act(
                             target,
@@ -349,7 +437,14 @@ impl Goat2PhoneAdapter {
                         .await;
                 }
                 Err(PhoneError::Transport(reason)) => {
-                    self.mark_adapter_tainted(&target.device_id);
+                    self.confirm_touch_cancel_and_taint(
+                        &target.device_id,
+                        active_epoch,
+                        1,
+                        verified_fg.as_deref(),
+                        use_sidecar,
+                    )
+                    .await;
                     cancel_guard.disarm();
                     return CommandReceipt {
                         verdict: CommandVerdict::Unverifiable,
@@ -380,51 +475,29 @@ impl Goat2PhoneAdapter {
             }
 
             let move_events = build_paced_swipe_events(&request, duration_ms);
-            let mut last_legacy_move_probe: Option<tokio::time::Instant> = None;
 
             for (due, event) in move_events {
                 tokio::time::sleep_until(start_instant + due).await;
-                let is_touch_move = matches!(event, LiveInputEvent::TouchMove { .. });
-                let skip_probe = if is_touch_move && use_sidecar {
-                    if sidecar_caps.foreground_binding {
-                        true
-                    } else {
-                        last_legacy_move_probe
-                            .is_some_and(|last| last.elapsed() < LEGACY_TOUCH_MOVE_PROBE_INTERVAL)
-                    }
-                } else {
-                    false
-                };
                 match self
                     .send_live_input_bound(
                         &target.device_id,
                         active_epoch,
                         event,
                         verified_fg.as_deref(),
-                        skip_probe,
+                        false,
                     )
                     .await
                 {
-                    Ok(ActionEffect::Done) => {
-                        if is_touch_move
-                            && use_sidecar
-                            && !sidecar_caps.foreground_binding
-                            && !skip_probe
-                        {
-                            last_legacy_move_probe = Some(tokio::time::Instant::now());
-                        }
-                    }
+                    Ok(ActionEffect::Done) => {}
                     other => {
-                        let _ = self
-                            .send_live_input_bound(
-                                &target.device_id,
-                                active_epoch,
-                                LiveInputEvent::TouchCancel { contact_id: 1 },
-                                verified_fg.as_deref(),
-                                true,
-                            )
-                            .await;
-                        self.mark_adapter_tainted(&target.device_id);
+                        self.confirm_touch_cancel_and_taint(
+                            &target.device_id,
+                            active_epoch,
+                            1,
+                            verified_fg.as_deref(),
+                            use_sidecar,
+                        )
+                        .await;
                         cancel_guard.disarm();
                         let reason = match other {
                             Ok(ActionEffect::Unknown) => {
@@ -466,6 +539,10 @@ impl Goat2PhoneAdapter {
                     "durationMs": duration_ms,
                 }),
             };
+        }
+
+        if let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request) {
+            return refusal;
         }
 
         self.act(

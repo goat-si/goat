@@ -21,8 +21,15 @@ use crate::protocol::{
 pub struct SidecarCapabilities {
     /// Sidecar enforces `expectedForegroundBundle` atomically on-device before HID dispatch.
     pub foreground_binding: bool,
+    /// Sidecar enforces foreground, lock state, secure-screen, and privacy curtain checks
+    /// atomically on-device right before HID dispatch, allowing the host to skip a separate
+    /// pre-mutation `observe` roundtrip when a valid unlocked non-secure observation is cached.
+    pub dispatch_security_guard: bool,
     /// Sidecar accepts `motion` and `edge` directly on atomic `PhoneCommand::Swipe` RPCs.
     pub atomic_swipe_motion_edge: bool,
+    /// Sidecar supports `observe { background: true }` without advancing or evicting its
+    /// interactive snapshot ring.
+    pub background_observe: bool,
 }
 
 /// Result of `prepare_fill_secret` confirming the device is ready to accept a host-resolved secret.
@@ -202,7 +209,8 @@ impl SidecarTransport {
     }
 
     /// Probes the sidecar's `status` endpoint for advertised capability flags
-    /// (`capabilities.foregroundBinding`, `capabilities.atomicSwipeMotionEdge`).
+    /// (`capabilities.foregroundBinding`, `capabilities.dispatchSecurityGuard`,
+    /// `capabilities.atomicSwipeMotionEdge`, `capabilities.backgroundObserve`).
     pub async fn probe_capabilities(&self) -> Result<SidecarCapabilities, PhoneError> {
         let val = self.status().await?;
         let caps = val.get("capabilities");
@@ -212,13 +220,26 @@ impl SidecarTransport {
         let fg_top = val
             .get("foregroundBindingSupported")
             .and_then(Value::as_bool);
+        let dispatch_security_guard = caps
+            .and_then(|c| {
+                c.get("dispatchSecurityGuard")
+                    .or_else(|| c.get("atomicDispatchGuard"))
+            })
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let atomic_swipe = caps
             .and_then(|c| c.get("atomicSwipeMotionEdge"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let background_observe = caps
+            .and_then(|c| c.get("backgroundObserve"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok(SidecarCapabilities {
             foreground_binding: fg_cap.or(fg_top).unwrap_or(false),
+            dispatch_security_guard,
             atomic_swipe_motion_edge: atomic_swipe,
+            background_observe,
         })
     }
 

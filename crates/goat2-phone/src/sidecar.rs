@@ -9,8 +9,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use goat2_engine_api::process::scrub_host_runtime_env;
@@ -188,11 +188,26 @@ struct SpawnedSidecar {
     owned_socket_dir: Option<PathBuf>,
 }
 
+/// Identity of the live sidecar daemon instance bound to cached capabilities.
+/// Any change in generation, socket path, socket inode, or peer PID invalidates cached capabilities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SidecarInstanceKey {
+    pub daemon_generation: u64,
+    pub socket_path: PathBuf,
+    #[cfg(unix)]
+    pub socket_dev: u64,
+    #[cfg(unix)]
+    pub socket_ino: u64,
+    pub peer_pid: Option<i32>,
+}
+
 /// Supervised UDS NDJSON RPC transport to the standalone `agent-iphone` sidecar binary.
 pub struct SidecarTransport {
     config: SidecarConfig,
     spawned: Mutex<Option<SpawnedSidecar>>,
     next_id: AtomicU64,
+    daemon_generation: AtomicU64,
+    last_peer_pid: StdMutex<Option<i32>>,
 }
 
 impl std::fmt::Debug for SidecarTransport {
@@ -209,6 +224,7 @@ impl std::fmt::Debug for SidecarTransport {
 
 impl Drop for SidecarTransport {
     fn drop(&mut self) {
+        self.daemon_generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = self.spawned.try_lock()
             && let Some(mut s) = guard.take()
         {
@@ -244,7 +260,37 @@ impl SidecarTransport {
             config,
             spawned: Mutex::new(None),
             next_id: AtomicU64::new(1),
+            daemon_generation: AtomicU64::new(1),
+            last_peer_pid: StdMutex::new(None),
         }
+    }
+
+    fn bump_daemon_generation(&self) {
+        self.daemon_generation.fetch_add(1, Ordering::SeqCst);
+        *self.last_peer_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Returns the current live sidecar instance key (generation + socket path/inode + peer PID).
+    pub(crate) async fn instance_key(&self) -> Result<SidecarInstanceKey, PhoneError> {
+        let socket_path = self.ensure_socket().await?;
+        #[cfg(unix)]
+        let (socket_dev, socket_ino) = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(&socket_path)
+                .map_err(|e| PhoneError::Transport(format!("stat UDS socket: {e}")))?;
+            (meta.dev(), meta.ino())
+        };
+        let peer_pid = *self.last_peer_pid.lock().unwrap_or_else(|e| e.into_inner());
+        let daemon_generation = self.daemon_generation.load(Ordering::SeqCst);
+        Ok(SidecarInstanceKey {
+            daemon_generation,
+            socket_path,
+            #[cfg(unix)]
+            socket_dev,
+            #[cfg(unix)]
+            socket_ino,
+            peer_pid,
+        })
     }
 
     pub fn with_socket(socket_path: impl Into<PathBuf>) -> Self {
@@ -270,6 +316,7 @@ impl SidecarTransport {
 
     /// Gracefully stops any lazily spawned `agent-iphone` sidecar child and reaps it cleanly.
     pub async fn shutdown(&self) {
+        self.bump_daemon_generation();
         if let Some(provider) = &self.config.daemon_provider {
             provider.shutdown().await;
             return;
@@ -307,6 +354,7 @@ impl SidecarTransport {
             match existing.child.try_wait() {
                 Ok(None) => return Ok(existing.socket_path.clone()),
                 Ok(Some(_)) | Err(_) => {
+                    self.bump_daemon_generation();
                     if let Some(dead) = guard.take() {
                         cleanup_owned_socket(&dead.socket_path, dead.owned_socket_dir.as_deref());
                     }
@@ -384,6 +432,7 @@ impl SidecarTransport {
             return Err(err);
         }
 
+        self.bump_daemon_generation();
         *guard = Some(SpawnedSidecar {
             child,
             socket_path: socket_path.clone(),
@@ -396,7 +445,26 @@ impl SidecarTransport {
     pub async fn call_raw(&self, method: &str, params: Value) -> Result<UdsResponse, PhoneError> {
         let socket_path = self.ensure_socket().await?;
         let req = UdsRequest::new(self.alloc_id(), method, params);
-        uds_roundtrip(&socket_path, &req, self.config.request_timeout).await
+        match uds_roundtrip(&socket_path, &req, self.config.request_timeout).await {
+            Ok((resp, peer_pid)) => {
+                let mut pid_slot = self.last_peer_pid.lock().unwrap_or_else(|e| e.into_inner());
+                if let (Some(prev), Some(curr)) = (*pid_slot, peer_pid)
+                    && prev != curr
+                {
+                    self.daemon_generation.fetch_add(1, Ordering::SeqCst);
+                }
+                if peer_pid.is_some() {
+                    *pid_slot = peer_pid;
+                }
+                Ok(resp)
+            }
+            Err(err) => {
+                if matches!(err, PhoneError::Transport(_)) {
+                    self.bump_daemon_generation();
+                }
+                Err(err)
+            }
+        }
     }
 
     async fn call_result(&self, method: &str, params: Value) -> Result<Value, PhoneError> {

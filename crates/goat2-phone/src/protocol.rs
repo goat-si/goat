@@ -593,6 +593,10 @@ pub enum DriverCommand {
         end_x: i32,
         end_y: i32,
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "is_default_swipe_motion")]
+        motion: SwipeMotion,
+        #[serde(default, skip_serializing_if = "is_default_digitizer_edge")]
+        edge: DigitizerEdge,
     },
     FillText {
         target: ElementRef,

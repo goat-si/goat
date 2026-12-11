@@ -107,7 +107,7 @@ pub(super) async fn uds_roundtrip(
     socket_path: &Path,
     request: &UdsRequest,
     timeout: Duration,
-) -> Result<UdsResponse, PhoneError> {
+) -> Result<(UdsResponse, Option<i32>), PhoneError> {
     use std::os::unix::fs::FileTypeExt;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixStream;
@@ -153,6 +153,7 @@ pub(super) async fn uds_roundtrip(
                 "UDS sidecar peer UID does not match current user".to_owned(),
             ));
         }
+        let peer_pid = cred.pid();
 
         let (read_half, mut write_half) = stream.into_split();
         write_half
@@ -180,8 +181,9 @@ pub(super) async fn uds_roundtrip(
                 "UDS sidecar response exceeded 8 MiB line limit".to_owned(),
             ));
         }
-        serde_json::from_slice::<UdsResponse>(&line)
-            .map_err(|e| PhoneError::Transport(format!("malformed UDS JSON response: {e}")))
+        let resp = serde_json::from_slice::<UdsResponse>(&line)
+            .map_err(|e| PhoneError::Transport(format!("malformed UDS JSON response: {e}")))?;
+        Ok((resp, peer_pid))
     })
     .await
     .map_err(|_| PhoneError::Transport("UDS sidecar request timed out".to_owned()))?
@@ -192,7 +194,7 @@ pub(super) async fn uds_roundtrip(
     _socket_path: &Path,
     _request: &UdsRequest,
     _timeout: Duration,
-) -> Result<UdsResponse, PhoneError> {
+) -> Result<(UdsResponse, Option<i32>), PhoneError> {
     Err(PhoneError::Unimplemented(
         "UDS sidecar transport requires a Unix host".to_owned(),
     ))
