@@ -69,7 +69,8 @@ import {
   TimelineWorkspaceContext,
   TurnMemoryHiddenContext,
 } from "./threadContext.ts";
-import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { timelineDecodeCache } from "./decodeCacheRegistry.ts";
 import { steerOrderSources, useSteerOrderedEntries } from "./steerOrder.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
@@ -377,8 +378,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       });
   };
 
-  // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
-  const [decodeCache] = useState(createDecodeCache);
+  // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the
+  // streaming items. The cache outlives this mount (decodeCacheRegistry.ts): back on a recently viewed thread, nothing decodes again.
+  const decodeCache = useMemo(() => timelineDecodeCache(client, threadId), [client, threadId]);
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
   // Caches keyed on their arguments: React Compiler may cache these calls on the same arguments.
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
