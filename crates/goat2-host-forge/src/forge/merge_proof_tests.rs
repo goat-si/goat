@@ -105,7 +105,7 @@ fn credentials_block_and_never_appear_in_the_report() {
             "forge-token",
             "pat = github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
         ),
-        ("chat-token", "SLACK=xoxb-123456789012-abcdefghijkl"),
+        ("chat-token", "CHAT_BOT=xoxb-123456789012-abcdefghijkl"),
         (
             "api-secret-key",
             "client.key(\"sk-proj-0123456789abcdefghijklmnop\")",

@@ -23,7 +23,7 @@ Baseline: `origin/goat2` at `669d0d4ec0` (2026-12-10). Read in code at that comm
 - `crates/goat2-host-mcp-catalog/src/lib.rs` `inline_schema_defs` documents "non-recursive types
   only"; `shapes.rs` does not follow `$ref`.
 - `crates/goat2-engine-api/src/lib/factory.rs` `fork` defaults to `Unsupported`; no real driver
-  overrides it (the Cursor wrapper delegates to ACP). Codex's capability literal claims
+  overrides it (a wrapper factory only delegates to ACP). Codex's capability literal claims
   `canForkThread` / `canForkFromTurn` without an implementation; the pinned app-server schema
   (`crates/goat2-engine-codex/schema/codex-0.167.0`) has `thread/fork` with `lastTurnId`.
 - `crates/goat2-engine-acp/src/capabilities.rs` forces `can_fork_thread = false`;
@@ -101,7 +101,7 @@ Made by the Bundle 2 lane (coordinator thread) unless noted.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_bundle2-mcp-fork-acp-mergeproof` | Bundle 2 lane | items 1-4 | code verified at `38bdcd5e85` (2026-12-11), base `669d0d4ec0`; this devlog commit follows |
+| `goat2_bundle2-mcp-fork-acp-mergeproof` | Bundle 2 lane | items 1-4 | code verified at `38bdcd5e85` (2026-12-11), base `669d0d4ec0`; the final head adds this devlog and neutral test fixture names |
 
 ## Verification Proofs
 
@@ -128,11 +128,12 @@ Gate on `38bdcd5e85` (one sequential run, `CARGO_BUILD_JOBS=2`):
 - `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` -> ok, 0 violations.
 - `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
 - `ls target/debug/deps/*.dSYM | wc -l` -> 0.
+- Final head (devlog plus neutral names in three test fixtures): `cargo fmt --all -- --check`, `cargo clippy -p goat2-engine-codex -p goat2-host-forge --all-targets -- -D warnings`, `cargo test -p goat2-engine-codex --test fork` (6 passed) and `cargo test -p goat2-host-forge --lib merge_proof` (20 passed) -> ok; discipline, parity and ratchets rerun below.
 - Independent review (2 rounds): round 1 one P1 (unbounded merge-proof paths), fixed in `80cd398adf`;
   round 2 confirmed the fix, 0 P0/P1.
 
 NOT RUN: `cargo test --workspace` and `cargo test -p goat2-host` (compile-checked only),
-`cargo test -p goat2-host-engines` / `goat2-engine-cursor` (unchanged; they wrap the ACP factory),
+`cargo test -p goat2-host-engines` and the other ACP wrapper crate (unchanged; they wrap the ACP factory),
 `pnpm -r typecheck` (generated contract TS gained only optional fields and new types), macOS and
 Windows runs, a live Codex or ACP agent fork against a real runtime (fakes only).
 

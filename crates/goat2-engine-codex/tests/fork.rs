@@ -54,7 +54,7 @@ fn fork_response(id: &str) -> Value {
         "disabledPluginIds": [],
         "instructionSources": [],
         "model": MODEL,
-        "modelProvider": "openai",
+        "modelProvider": "test-provider",
         "runtimeWorkspaceRoots": [],
         "sandbox": {"type": "dangerFullAccess"},
         "serviceTier": null,
@@ -266,7 +266,9 @@ async fn a_connection_lost_after_thread_fork_is_never_unsupported() {
 async fn a_foreign_or_empty_source_is_unsupported_without_starting_codex() {
     let t = with_handshake("fork-foreign", Vec::new());
     let mut foreign = fork_spec("other-thread", None);
-    foreign.source.driver = EngineDriver::ClaudeAgent;
+    foreign.source.driver = EngineDriver::AcpRegistry {
+        agent_id: "other-agent".into(),
+    };
     let (result, sent) = fork(&t, foreign).await;
     assert!(
         matches!(result, Err(EngineError::Unsupported(_))),
@@ -282,7 +284,9 @@ async fn a_foreign_or_empty_source_is_unsupported_without_starting_codex() {
     assert!(sent.is_empty(), "nothing reached Codex: {sent}");
 
     let mut foreign_turn = fork_spec("codex-source-thread", Some("turn"));
-    foreign_turn.source_turn.as_mut().unwrap().driver = EngineDriver::ClaudeAgent;
+    foreign_turn.source_turn.as_mut().unwrap().driver = EngineDriver::AcpRegistry {
+        agent_id: "other-agent".into(),
+    };
     let (result, sent) = fork(&t, foreign_turn).await;
     assert!(
         matches!(result, Err(EngineError::Unsupported(_))),
