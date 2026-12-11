@@ -130,6 +130,8 @@ describe("B3 (BD-216): checkBlockedEvaluateExpression", () => {
       "const d = document; d.title",
       "window[0]",
       "const items = document.querySelectorAll('li'); items[i].textContent",
+      // The screen.tab() locator chain seeds [document] and never indexes into it.
+      "let nodes = [document]; nodes = nodes.slice(i, i + 1); const [only] = nodes; only.querySelectorAll('a').length",
     ];
 
     for (const expr of allowed) {
