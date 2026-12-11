@@ -569,7 +569,19 @@ mod tests {
         let schema = tree_schema();
         let shapes = argument_shapes(&json!({"inputSchema": schema})).unwrap();
         let tree = shapes["tree"].as_str().unwrap();
-        assert_eq!(tree, "{level?: 1|2|3, name, next?: Node{..}}");
+        // Field order follows serde_json's map order, which depends on its features.
+        let mut fields: Vec<&str> = tree
+            .strip_prefix('{')
+            .and_then(|t| t.strip_suffix('}'))
+            .unwrap()
+            .split(", ")
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            ["level?: 1|2|3", "name", "next?: Node{..}"],
+            "{tree}"
+        );
         assert_eq!(
             misfit(
                 &schema,

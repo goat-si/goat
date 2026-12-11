@@ -131,8 +131,7 @@ fn credentials_block_and_never_appear_in_the_report() {
         let json = serialized(&report);
         let secret = line
             .split(['=', ' ', '"', '('])
-            .filter(|part| part.len() >= 16)
-            .next_back()
+            .rfind(|part| part.len() >= 16)
             .unwrap_or(line);
         if rule != "private-key" {
             assert!(!json.contains(secret), "{rule} leaked {secret} in {json}");
@@ -188,12 +187,12 @@ fn debug_leftovers_warn_in_code_only() {
         ("web/app.ts", "  debugger;", "debugger-statement"),
         (
             "web/app.test.ts",
-            "it.only(\"works\", () => {",
+            "it.only(\"works\", () => {", // discipline-allow: test-unreasoned-skip scanner input for the focused-test rule
             "focused-test",
         ),
         (
             "web/app.test.ts",
-            "describe.only(\"suite\", () => {",
+            "describe.only(\"suite\", () => {", // discipline-allow: test-unreasoned-skip scanner input for the focused-test rule
             "focused-test",
         ),
         ("web/app.spec.js", "fit(\"works\", () => {", "focused-test"),
