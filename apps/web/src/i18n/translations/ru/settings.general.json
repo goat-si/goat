@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "Настройте правила автоматического хранения рабочих деревьев, снимки и очистку диска.",
   "settings.general.related.storageTitle": "Очистка рабочих деревьев и хранилище",
   "settings.general.related.title": "Связанные настройки",
-  "settings.general.related.updatesDescription": "Версия приложения, сведения о сборке и уведомления об открытом ПО. Автоматические обновления появятся позже.",
+  "settings.general.related.updatesDescription": "Версия приложения, сведения о сборке, автоматические обновления и уведомления об открытом ПО.",
   "settings.general.related.updatesTitle": "Обновления и версия",
   "settings.general.residencyDescription": "При закрытии окна GOAT скрывается в строку меню, чтобы локальный хост и активные запуски продолжали работать.",
   "settings.general.residencySectionTitle": "Строка меню и фон",

@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "Configure regras de retenção automática de worktrees, capturas de tela e limpeza de disco.",
   "settings.general.related.storageTitle": "Limpeza de worktrees e armazenamento",
   "settings.general.related.title": "Configurações relacionadas",
-  "settings.general.related.updatesDescription": "Veja a versão do aplicativo, os detalhes da build e os avisos de código aberto. As atualizações automáticas chegam em breve.",
+  "settings.general.related.updatesDescription": "Veja a versão do aplicativo, os detalhes da build, as atualizações automáticas e os avisos de código aberto.",
   "settings.general.related.updatesTitle": "Atualizações e versão",
   "settings.general.residencyDescription": "Oculta o GOAT na barra de menus ao fechar a janela, mantendo o host local e as execuções ativas em funcionamento.",
   "settings.general.residencySectionTitle": "Barra de menus e segundo plano",
