@@ -342,6 +342,33 @@ async fn saved_value(h: &Harness) -> CommandValue {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_reconfigure_keeps_running_bridge() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let lease = runtime(&h.host)
+        .unwrap()
+        .running_lease(DEFAULT_CONNECTION_ID);
+    assert!(lease.is_some());
+    let mut invalid = configure(true);
+    if let SlackChannelOp::Configure {
+        credentials: Some(ref mut credentials),
+        ..
+    } = invalid
+    {
+        credentials.user_token = Some("invalid".into());
+    }
+    assert!(handle_command(&h.host, invalid).await.is_err());
+    assert_eq!(h.calls("slack/stop").len(), 0);
+    assert_eq!(
+        runtime(&h.host)
+            .unwrap()
+            .running_lease(DEFAULT_CONNECTION_ID),
+        lease
+    );
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_unlinked_input_is_framed_and_headers_neutralized() {
     let h = harness().await;
     let mut config = configure(true);
