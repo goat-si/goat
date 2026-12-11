@@ -72,16 +72,65 @@ async function parkPointer(): Promise<void> {
 }
 
 /**
- * Milliseconds from the trigger's pointerenter to the popover's first appearance: the strip's own open latency.
+ * Mounts the strip in a 280px card. remount() renders the same props under a new key, so the strip gets a fresh
+ * TooltipProvider: its delay group is cold and the next open pays the trigger's own delay, never the instant phase
+ * (Base UI opens a tooltip with no delay for 300 ms after another tooltip of the same provider closes).
+ */
+function mountStrip(now: number) {
+  const card = document.createElement("div");
+  card.style.cssText = "width:280px;margin:24px auto;border:1px solid #ddd;border-radius:12px;";
+  document.body.append(card);
+  const root = createRoot(card);
+  let generation = 0;
+  let props: { showMachineLoad: boolean; quota: readonly QuotaWindowMetric[] } = { showMachineLoad: true, quota: [] };
+  const draw = () =>
+    act(async () =>
+      root.render(
+        <V1Boundary key={generation}>
+          <ThreadDetailsTelemetryStrip
+            quotaWindows={props.quota}
+            machineNodeId={null}
+            showMachineLoad={props.showMachineLoad}
+            now={now}
+          />
+        </V1Boundary>,
+      ),
+    );
+  cleanup.push(() => {
+    root.unmount();
+    card.remove();
+  });
+  return {
+    card,
+    render: (showMachineLoad: boolean, quota: readonly QuotaWindowMetric[]) => {
+      props = { showMachineLoad, quota };
+      return draw();
+    },
+    remount: () => {
+      generation += 1;
+      return draw();
+    },
+  };
+}
+
+/**
+ * Milliseconds from the trigger's pointerenter to the popover's first appearance: the strip's own cold open latency.
  * Base UI's hover delay starts at pointerenter, which happens inside userEvent.hover(); that call's own round trip
  * to the browser took 400-490 ms on a loaded runner, so a clock started before or after it would either fail on
  * runner load or hide part of a real delay. The popover itself opens about 8 ms after the pointer enters.
- * The pointer is parked and the popover closed first: a popover already open when the observer starts adds no
- * node, and a pointer already inside the trigger fires no pointerenter (ci-full 48717857800 failed that way).
+ * The pointer is parked before the strip remounts: a strip rendered under a resting pointer opens its popover
+ * before the observer starts, which adds no node later and fires no pointerenter on hover (ci-full 48717857800
+ * failed that way). The remount also drops any open popover and gives the strip a cold delay group.
  */
-async function hoverOpenLatency(trigger: HTMLElement, popoverSelector: string): Promise<number> {
+async function hoverOpenLatency(
+  strip: { readonly card: HTMLElement; readonly remount: () => Promise<void> },
+  triggerSelector: string,
+  popoverSelector: string,
+): Promise<number> {
   await parkPointer();
+  await strip.remount();
   await expect.poll(() => document.querySelector(popoverSelector)).toBeNull();
+  const trigger = strip.card.querySelector<HTMLElement>(triggerSelector)!;
   let enteredAt: number | null = null;
   let openedAt: number | null = null;
   const onEnter = () => {
@@ -112,32 +161,17 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
     { id: "5h", label: "Gemini Models · 5-hour", shortLabel: "5h", remaining: 43, resetsAt: "2026-12-06T14:18:00Z" },
   ];
 
-  const card = document.createElement("div");
-  card.style.cssText = "width:280px;margin:24px auto;border:1px solid #ddd;border-radius:12px;";
-  document.body.append(card);
-  const root = createRoot(card);
-  const render = (showMachineLoad: boolean, quota: readonly QuotaWindowMetric[]) =>
-    act(async () =>
-      root.render(
-        <V1Boundary>
-          <ThreadDetailsTelemetryStrip quotaWindows={quota} machineNodeId={null} showMachineLoad={showMachineLoad} now={now} />
-        </V1Boundary>,
-      ),
-    );
-  cleanup.push(() => {
-    root.unmount();
-    card.remove();
-  });
+  const strip = mountStrip(now);
+  const { card, render } = strip;
 
   await render(true, windows);
-  const strip = () => card.querySelector<HTMLElement>("[data-thread-details-telemetry]")!;
-  expect(strip()).not.toBeNull();
-  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
-  expect(strip().scrollWidth).toBeLessThanOrEqual(strip().clientWidth);
+  const row = () => card.querySelector<HTMLElement>("[data-thread-details-telemetry]")!;
+  expect(row()).not.toBeNull();
+  expect(row().getBoundingClientRect().height).toBeLessThan(48);
+  expect(row().scrollWidth).toBeLessThanOrEqual(row().clientWidth);
 
   // Hover Quota capsule -> opens immediately (never Base UI's 600ms fallback) and shows localized reset duration.
-  const quotaTrigger = card.querySelector<HTMLElement>("[data-telemetry-quota]")!;
-  const quotaOpenMs = await hoverOpenLatency(quotaTrigger, "[data-telemetry-quota-popover]");
+  const quotaOpenMs = await hoverOpenLatency(strip, "[data-telemetry-quota]", "[data-telemetry-quota-popover]");
   await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "").toContain("Gemini Models · Weekly");
   expect(quotaOpenMs).toBeLessThan(400);
   const quotaPopover = document.querySelector<HTMLElement>("[data-telemetry-quota-popover]")!;
@@ -146,8 +180,7 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
   expect(quotaPopover.getBoundingClientRect().width).toBeGreaterThan(220);
 
   // Hover Host 3-ring capsule -> opens immediately (never Base UI's 600ms fallback) and lists CPU, Memory, Disk.
-  const hostTrigger = card.querySelector<HTMLElement>("[data-machine-load='local']")!;
-  const hostOpenMs = await hoverOpenLatency(hostTrigger, "[data-machine-load-popover]");
+  const hostOpenMs = await hoverOpenLatency(strip, "[data-machine-load='local']", "[data-machine-load-popover]");
   await expect.poll(() => document.querySelector("[data-machine-load-popover]")?.textContent ?? "").toContain("13%");
   expect(hostOpenMs).toBeLessThan(400);
   const hostPopover = document.querySelector<HTMLElement>("[data-machine-load-popover]")!;
@@ -160,8 +193,8 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
   await render(true, [
     { id: "5h", label: "Gemini Models · 5-hour", shortLabel: "5h", remaining: 6, resetsAt: "2026-12-06T12:19:00Z" },
   ]);
-  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
-  expect(strip().scrollWidth).toBeLessThanOrEqual(strip().clientWidth);
+  expect(row().getBoundingClientRect().height).toBeLessThan(48);
+  expect(row().scrollWidth).toBeLessThanOrEqual(row().clientWidth);
   expect(card.querySelector("[data-machine-load='local']")?.textContent).toContain("96%");
 
   // Under long composite labels ("Claude and GPT models · Weekly" vs "· 5-hour"), both window suffixes stay unclipped.
@@ -169,7 +202,7 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
     { id: "wk-long", label: "Claude and GPT models · Weekly", shortLabel: "7d", remaining: 100, resetsAt: "2026-12-09T16:00:00Z" },
     { id: "5h-long", label: "Claude and GPT models · 5-hour", shortLabel: "5h", remaining: 100, resetsAt: "2026-12-06T14:18:00Z" },
   ]);
-  await hoverOpenLatency(card.querySelector<HTMLElement>("[data-telemetry-quota]")!, "[data-telemetry-quota-popover]");
+  await hoverOpenLatency(strip, "[data-telemetry-quota]", "[data-telemetry-quota-popover]");
   const suffixes = [...document.querySelectorAll<HTMLElement>("[data-telemetry-quota-window-suffix]")];
   expect(suffixes.map((el) => el.textContent)).toEqual(["Weekly", "5-hour"]);
   for (const suffix of suffixes) {
@@ -180,10 +213,27 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
   await render(false, windows);
   expect(card.querySelector("[data-telemetry-quota]")).not.toBeNull();
   expect(card.querySelector("[data-machine-load]")).toBeNull();
-  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
+  expect(row().getBoundingClientRect().height).toBeLessThan(48);
 
   await render(true, []);
   expect(card.querySelector("[data-telemetry-quota]")).toBeNull();
   expect(card.querySelector("[data-machine-load='local']")).not.toBeNull();
-  expect(strip().getBoundingClientRect().height).toBeLessThan(48);
+  expect(row().getBoundingClientRect().height).toBeLessThan(48);
+});
+
+it("times a cold open when the strip renders under a resting pointer", async () => {
+  // The pointer outlives a test file, so a strip can mount under it; Chromium then opens the popover after layout.
+  await page.viewport(640, 480);
+  feed.snapshot = buildSnapshot(false);
+  const strip = mountStrip(Date.parse("2026-12-06T12:00:00Z"));
+  await strip.render(false, [
+    { id: "wk", label: "Gemini Models · Weekly", shortLabel: "7d", remaining: 86, resetsAt: "2026-12-09T16:00:00Z" },
+  ]);
+  await userEvent.hover(strip.card.querySelector<HTMLElement>("[data-telemetry-quota]")!);
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")).not.toBeNull();
+  await strip.remount();
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")).not.toBeNull();
+
+  const openMs = await hoverOpenLatency(strip, "[data-telemetry-quota]", "[data-telemetry-quota-popover]");
+  expect(openMs).toBeLessThan(400);
 });
