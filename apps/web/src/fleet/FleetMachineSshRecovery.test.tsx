@@ -1,0 +1,57 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { FleetSnapshot } from "@goat2/contracts-rs";
+import type { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { V1I18n } from "../i18n.tsx";
+import { createGoat2FleetAdapter } from "./fleetAdapter.ts";
+import { FleetMachinesTable } from "./FleetMachinesTable.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+let root: Root;
+let container: HTMLDivElement;
+const snapshot = { machines: [
+  { status: { machine: { nodeId: "peer-a", name: "Peer A" }, state: "offline", lastSeenAt: "2026-12-01T12:00:00Z" } },
+  { status: { machine: { nodeId: "peer-b", name: "Peer B" }, state: "online" } },
+] } as unknown as FleetSnapshot;
+
+beforeEach(() => {
+  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  const view = createGoat2FleetAdapter(() => Date.parse("2026-12-02T00:00:00Z"))(snapshot, true, false);
+  const client = { getSnapshot: () => ({ connection: "open" }), command: vi.fn(), setDocumentHidden: vi.fn() } as unknown as HostClient;
+  act(() => root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><FleetMachinesTable view={view} live selected={null} hostControls={{}} statusNotice={null} onSelect={vi.fn()} onOpenSettings={vi.fn()} dotOf={() => "currentColor"} machineLine={() => "Offline"} /></HostProvider></V1I18n>));
+});
+afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); });
+function click(selector: string) {
+  const el = document.querySelector<HTMLButtonElement>(selector);
+  expect(el, selector).not.toBeNull();
+  act(() => el!.click());
+}
+function openRecovery() {
+  click('[data-fleet-host-menu-trigger="peer-a"]');
+  click('[data-fleet-action="ssh-recovery"]');
+}
+it("offers recovery only for the offline row and opens guidance from its menu", () => {
+  click('[data-fleet-host-menu-trigger="peer-b"]');
+  expect(document.querySelector('[data-fleet-action="ssh-recovery"]')).toBeNull();
+  click('[data-fleet-host-menu-trigger="peer-b"]');
+  openRecovery();
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).toContain("Peer A");
+  expect(dialog?.textContent).toContain("2026-12-01");
+  expect(dialog?.textContent).toContain("goat2 service status");
+  expect(dialog?.textContent).toMatch(/restart/i);
+  act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it.each([true, false])("reports clipboard outcome: success=%s", async (success) => {
+  const writeText = success ? vi.fn().mockResolvedValue(undefined) : vi.fn().mockRejectedValue(new Error("denied"));
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  openRecovery();
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-fleet-copy-recovery]')!.click(); });
+  expect(writeText).toHaveBeenCalledOnce();
+  expect(document.querySelector('[role="status"]')?.textContent).toMatch(success ? /copied/i : /could not copy/i);
+  vi.unstubAllGlobals();
+});
