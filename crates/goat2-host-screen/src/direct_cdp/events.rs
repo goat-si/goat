@@ -319,14 +319,17 @@ fn handle_with_target(browser: &Arc<Browser>, event: CdpEvent, raw_target: Optio
         | "Page.loadEventFired" => on_lifecycle(browser, session, &event.method, params),
         "Page.javascriptDialogOpening" => {
             if let Some(tab) = tab_of_session(browser, session) {
-                let dialog = PendingDialog {
-                    kind: str_at(params, "/type").unwrap_or("alert").to_owned(),
-                    // The dialog blocks the page's scripts, so the field values it might quote cannot
-                    // be read to redact them: the message is withheld (its kind still shows).
-                    message: crate::secrets::redact::replacement().to_owned(),
-                };
+                let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
+                let message = crate::secrets::redact::replacement().to_owned();
                 browser.with_tab(&tab, |t| {
-                    t.dialog = Some(dialog);
+                    t.dialog_seq = t.dialog_seq.saturating_add(1);
+                    t.dialog = Some(PendingDialog {
+                        seq: t.dialog_seq,
+                        kind,
+                        // The dialog blocks the page's scripts, so the field values it might quote cannot
+                        // be read to redact them: the message is withheld (its kind still shows).
+                        message,
+                    });
                     t.changed.notify_waiters();
                 });
             }

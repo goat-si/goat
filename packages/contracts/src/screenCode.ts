@@ -70,6 +70,7 @@ export const ScreenMethod = Schema.Literals([
   "select_tab",
   "open_tab",
   "claim_tab",
+  "claim_external_tab",
   "keep_tab",
   "navigate_tab",
   "reload_tab",
@@ -92,6 +93,18 @@ export const ScreenMethod = Schema.Literals([
   "tab_fill_login",
   "tab_fill_card",
   "tab_fill_one_time_code",
+  "read_site_note",
+  "write_site_note",
+  "tab_emulate",
+  "tab_network",
+  "tab_ws_frames",
+  "tab_analyze",
+  "tab_wait_for_function",
+  "tab_pdf",
+  "tab_export_har",
+  "tab_route",
+  "tab_unroute",
+  "tab_clear_storage",
   "list_menu_bar_extras",
 ]);
 export type ScreenMethod = typeof ScreenMethod.Type;
@@ -315,6 +328,7 @@ export const ScreenObservation = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         kind: Schema.Literals(["frames", "virtualized", "pixels", "budget"]),
+        count: Schema.optionalKey(natural),
         detail: Schema.optionalKey(text(200)),
       }),
     ).check(Schema.isMaxLength(16)),

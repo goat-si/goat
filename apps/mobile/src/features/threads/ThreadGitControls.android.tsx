@@ -5,6 +5,11 @@ import type {
 } from "./ThreadGitControls";
 
 export type { ThreadGitMenuProps } from "./ThreadGitControls";
+export {
+  type TerminalButton,
+  terminalButtonActive,
+  terminalButtonLabel,
+} from "./ThreadGitControls.logic";
 
 type ThreadGitControlsProps = Parameters<typeof IosThreadGitControls>[0];
 const EMPTY_HEADER_ITEMS: ReturnType<typeof useIosThreadGitRightHeaderItems> = [];

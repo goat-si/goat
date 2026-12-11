@@ -14,6 +14,35 @@ export function normalizeBotBubbleText(text: string): string {
   return text.trim().replace(/\r\n?/g, "\n").replace(/\s+/g, " ");
 }
 
+const SILENT_EXACT = new Set(["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply"]);
+const NO_REPLY_PHRASES = new Set([
+  "no response",
+  "no reply",
+  "no final message",
+  "no further response",
+  "no response needed",
+  "no reply needed",
+  "응답 없음",
+  "답변 없음",
+]);
+// Brackets, emphasis, quotes and closing punctuation; never backticks (a marker quoted as code is ordinary text).
+const NO_REPLY_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+|[\s()[\]<>*_"'.!…\-—–。]+$/gu;
+
+/**
+ * Whether a bot's whole message says nothing for the person: a silent marker (`NO_REPLY`, `[SILENT]`,
+ * `nothing_to_do`) or a placeholder such as "No response." or "(no reply)" that a model told to end its turn silently
+ * writes instead of nothing. On a bot thread such a message is never a bubble. Only the whole reply matches ("No
+ * response from the server yet." is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`.
+ */
+export function isBotNoReplyPlaceholder(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  if (SILENT_EXACT.has(trimmed.toLowerCase())) return true;
+  if (trimmed === "[SILENT]" || /^\[SILENT\]\s/u.test(trimmed)) return true;
+  const core = trimmed.replace(NO_REPLY_WRAPPING, "").replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
+  return NO_REPLY_PHRASES.has(core);
+}
+
 /**
  * Bot threads: the host owes a run one result per person's message it carries (its start inputs and accepted steers;
  * guards.rs `bind` / `sent`), and once every one has a session result (`goat_send_to_user` kind "result", source

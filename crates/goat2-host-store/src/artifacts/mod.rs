@@ -52,6 +52,8 @@ mod disk;
 mod gc_tests;
 pub mod kv;
 #[cfg(test)]
+mod list_bench_tests;
+#[cfg(test)]
 mod list_delete_tests;
 mod recovery;
 mod sqlite;

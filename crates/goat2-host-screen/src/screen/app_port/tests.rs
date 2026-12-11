@@ -51,6 +51,7 @@ fn methods_match_the_prelude_export_list() {
         "select_tab",
         "open_tab",
         "claim_tab",
+        "claim_external_tab",
         "keep_tab",
         "navigate_tab",
         "reload_tab",

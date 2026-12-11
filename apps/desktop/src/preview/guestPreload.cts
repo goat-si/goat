@@ -58,6 +58,7 @@ const installSyncPromptBridge = (): void => {
 installSyncPromptBridge();
 
 const COMPOSITION_KEEPALIVE_MS = 250;
+const WHEEL_KEEPALIVE_MS = 150;
 
 // Paint Timing is buffered per document, including when preload attaches after a paint.
 // Isolated preload IPC lets the main process identify the sending frame.
@@ -82,12 +83,26 @@ let isComposing = false;
 let justEndedComposition = false;
 let clearJustEndedTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCompositionSignalAt = 0;
+let lastWheelSignalAt = 0;
 
 const reportHumanCompositionInput = (force: boolean): void => {
   const now = Date.now();
   if (!force && now - lastCompositionSignalAt < COMPOSITION_KEEPALIVE_MS) return;
   lastCompositionSignalAt = now;
-  ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "composition" });
+  ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "composition", sentAt: now });
+};
+
+const reportHumanWheelInput = (event: WheelEvent): void => {
+  if (!event.isTrusted) return;
+  const now = Date.now();
+  if (now - lastWheelSignalAt < WHEEL_KEEPALIVE_MS) return;
+  lastWheelSignalAt = now;
+  ipcRenderer.send(HUMAN_INPUT_CHANNEL, {
+    kind: "wheel",
+    x: event.clientX,
+    y: event.clientY,
+    sentAt: now,
+  });
 };
 
 const clearJustEndedComposition = (): void => {
@@ -188,6 +203,7 @@ window.addEventListener("blur", () => {
 
 window.addEventListener("pointerdown", reportHumanPointerInput, true);
 window.addEventListener("keydown", reportHumanKeyInput, true);
+window.addEventListener("wheel", reportHumanWheelInput, { capture: true, passive: true });
 
 // Page-first shortcuts (find, zoom) reach the host app only when the page leaves them unhandled.
 window.addEventListener(
@@ -228,7 +244,7 @@ ipcRenderer.on(
     const inFrame = document.querySelector("iframe:hover, frame:hover, object:hover, embed:hover");
     if (inFrame) return;
     ipcRenderer.sendToHost(POINTER_DOWN_HOST_CHANNEL);
-    ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "pointer", x, y, button });
+    ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "pointer", x, y, button, sentAt: Date.now() });
   },
 );
 

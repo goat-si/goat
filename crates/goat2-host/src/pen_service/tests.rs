@@ -1080,6 +1080,7 @@ async fn a_managed_pen_turning_healthy_wakes_the_service_at_once() {
         WsOptions::default(),
         mesh,
         Some(wake.clone()),
+        None,
     );
     let _run = AbortOnDrop(run);
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1698,6 +1699,7 @@ async fn nightly_release_and_dev_without_pen_node_run_side_by_side_without_confl
         &pen_node(&dev_data),
         WsOptions::default(),
         &dev_mesh,
+        None,
     )
     .await
     .expect_err("Dev host without a Dev Pen node must fail closed immediately");
@@ -1817,7 +1819,7 @@ async fn replaced_registration_reports_displaced_id() {
     let node = pen_node(&data);
     let reason = tokio::time::timeout(
         Duration::from_secs(5),
-        session(&host, &node, WsOptions::default(), &mesh),
+        session(&host, &node, WsOptions::default(), &mesh, None),
     )
     .await
     .expect("session must end promptly on replacement")

@@ -1,7 +1,9 @@
 import { View } from "react-native";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 
 export const SCROLL_UP_LOAD_TRIGGER_OFFSET = 80;
 export const SCROLL_UP_LOAD_RESET_OFFSET = 160;
@@ -55,42 +57,57 @@ export interface ThreadFeedHistoryControls {
   readonly onLoadThrough: (entryId: string) => Promise<boolean>;
 }
 
+/**
+ * The top of a feed with earlier history. Scrolling up loads it by itself (useThreadFeedHistoryAndEndPin, and
+ * useGoatBotEarlierHistory in a Bot chat), so this stays quiet: a spinner while a page loads, the error with one
+ * Retry after a failure, and Load earlier as the fallback for a feed too short to scroll and for screen readers.
+ * The slot keeps one minimum height across idle and loading, so the rows below do not move when a page starts.
+ */
 export function ThreadFeedLoadEarlierControl(props: ThreadFeedHistoryControls) {
+  const gt = useSafeGT();
   if (!props.hasMoreHistory && props.error === null) {
     return null;
   }
-  const buttonLabel = props.loading
-    ? "Loading earlier activity…"
-    : props.error !== null
-      ? "Retry loading earlier activity"
-      : "Load earlier activity";
+  const loadingLabel = gt("Loading earlier activity…");
   return (
-    <View className="mb-3 items-center px-2">
-      {props.hasMoreHistory ? (
+    <View className="mb-3 min-h-9 items-center justify-center px-2">
+      {props.loading ? (
+        <View
+          className="flex-row items-center gap-2"
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={loadingLabel}
+        >
+          <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+          <Text className="text-xs text-icon-subtle">{loadingLabel}</Text>
+        </View>
+      ) : props.error === null ? (
         <View className="self-center">
           <Button
-            label={buttonLabel}
-            tone="secondary"
-            accessibilityLabel={
-              props.error !== null ? "Retry loading earlier activity" : "Load earlier activity"
-            }
-            disabled={props.loading}
+            label={gt("Load earlier activity")}
+            tone="text"
+            accessibilityLabel={gt("Load earlier activity")}
             onPress={props.onLoadEarlier}
             icon="chevron.up"
-            loading={props.loading}
           />
         </View>
       ) : null}
       {/* Mounted with the control so TalkBack announces an error line when it appears. */}
       <View collapsable={false} accessibilityLiveRegion="polite">
         {props.error !== null ? (
-          <Text
-            className={`text-center text-xs text-icon-subtle ${props.hasMoreHistory ? "mt-1.5" : ""}`}
-          >
-            {props.error}
-          </Text>
+          <Text className="text-center text-xs text-icon-subtle">{props.error}</Text>
         ) : null}
       </View>
+      {props.error !== null && props.hasMoreHistory && !props.loading ? (
+        <View className="mt-1.5 self-center">
+          <Button
+            label={gt("Retry")}
+            tone="secondary"
+            accessibilityLabel={gt("Retry loading earlier activity")}
+            onPress={props.onLoadEarlier}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

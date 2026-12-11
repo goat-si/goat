@@ -186,11 +186,8 @@ pub(super) async fn thread(
                         streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                         streams.past_replay = true;
                         last = line.seq;
-                        send_whole_if_large(&tx, &full, HostFrame::ThreadEvent { machine: None,
-                            sub_id: sub.clone(),
-                            thread_id: id.clone(),
-                            line: Box::new((*line).clone()),
-                        });
+                        // Serialized once for every subscription of this thread (Perf-R8).
+                        send_line(&FANOUT, &tx, &full, &sub, &id, &line);
                         // Queued unless this subscription is dropping: the first drop makes every
                         // later frame drop too, so the client has every line up to this one.
                         if !tx.behind() {
@@ -217,7 +214,7 @@ pub(super) async fn thread(
                         if host.item_is_running(&id, &item) {
                             streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                             // A large start (e.g. a Write carrying a whole file) goes whole, as log lines do.
-                            send_whole_if_large(&tx, &full, started_frame(&sub, &id, &item));
+                            send_item(&FANOUT, &tx, &full, &sub, &id, &item);
                         }
                     }
                     Ok(ThreadLive::Usage { usage, updated_at }) => {

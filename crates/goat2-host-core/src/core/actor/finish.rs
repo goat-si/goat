@@ -234,7 +234,9 @@ impl Actor {
         // report reads last_answer below): the last cut assistant message, as a completed one
         // would have set it.
         if let Some(text) = cut.iter().rev().find_map(|c| match &c.item.body {
-            TurnItemBody::AssistantMessage { text, .. } => Some(text.clone()),
+            TurnItemBody::AssistantMessage { text, .. } if !text.trim().is_empty() => {
+                Some(text.clone())
+            }
             _ => None,
         }) {
             self.host

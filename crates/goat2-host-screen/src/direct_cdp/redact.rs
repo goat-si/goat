@@ -764,7 +764,11 @@ pub(crate) fn finalize_observation(
         result["contentType"] = json!("application/pdf");
     }
     if let Some(dialog) = raw.get("dialog").filter(|v| v.is_object()) {
-        result["dialog"] = json!({"type":dialog["type"].as_str().filter(|s| ["alert","confirm","prompt","beforeunload"].contains(s)).unwrap_or("alert"),"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),secrets,false),limits.max_run_chars,&mut budget,&mut truncated)});
+        let mut dlg = json!({"type":dialog["type"].as_str().filter(|s| ["alert","confirm","prompt","beforeunload"].contains(s)).unwrap_or("alert"),"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),secrets,false),limits.max_run_chars,&mut budget,&mut truncated)});
+        if let Some(seq) = dialog.get("seq").and_then(Value::as_u64) {
+            dlg["seq"] = json!(seq);
+        }
+        result["dialog"] = dlg;
         result["truncated"] = json!(truncated);
     }
     (result, truncated)
@@ -794,14 +798,20 @@ fn field_kind(v: &Value) -> &str {
         })
         .unwrap_or("other")
 }
-pub(crate) fn build_read_page(obs: &Value, max_chars: Option<u32>) -> Value {
+pub(crate) fn build_read_page_with_options(
+    obs: &Value,
+    format: &str,
+    offset: usize,
+    max_chars: Option<u32>,
+) -> Value {
+    let markdown = format == "markdown";
     let text = obs["elements"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|e| e.get("omitted").is_none())
         .filter_map(|e| {
-            e["text"]
+            let body = e["text"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| {
@@ -810,15 +820,48 @@ pub(crate) fn build_read_page(obs: &Value, max_chars: Option<u32>) -> Value {
                     } else {
                         None
                     }
-                })
+                })?
+                .trim();
+            if body.is_empty() {
+                return None;
+            }
+            if markdown && e["role"] == "heading" {
+                let lvl = e["level"].as_u64().unwrap_or(2).clamp(1, 6) as usize;
+                return Some(format!("{} {body}", "#".repeat(lvl)));
+            }
+            if markdown
+                && e["role"] == "link"
+                && let Some(href) = e["href"].as_str().filter(|h| !h.is_empty())
+            {
+                return Some(format!("[{body}]({href})"));
+            }
+            Some(body.to_owned())
         })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
+    let total_chars = text.chars().count();
     let max = max_chars.map_or(usize::MAX, |n| n as usize);
-    let cut = text.chars().count() > max;
-    json!({"url":obs["url"],"title":obs["title"],"text":text.chars().take(max).collect::<String>(),"truncated":obs["truncated"].as_bool().unwrap_or(false)||cut,"omitted":obs["omitted"]})
+    let sliced: String = text.chars().skip(offset).take(max).collect();
+    let sliced_len = sliced.chars().count();
+    let next_offset = offset.saturating_add(sliced_len);
+    let has_more = next_offset < total_chars;
+    let obs_truncated = obs["truncated"].as_bool().unwrap_or(false);
+    let mut out = json!({
+        "url": obs["url"],
+        "title": obs["title"],
+        "format": format,
+        "text": sliced,
+        "truncated": obs_truncated || has_more,
+        "omitted": obs["omitted"],
+    });
+    if offset > 0 || has_more {
+        out["offset"] = json!(offset);
+        out["hasMore"] = json!(has_more);
+        if has_more {
+            out["nextOffset"] = json!(next_offset);
+        }
+    }
+    out
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CollectedField {

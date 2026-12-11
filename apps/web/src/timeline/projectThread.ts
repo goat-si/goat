@@ -25,7 +25,7 @@ import { askAnswer } from "../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
-import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import { createBotNotifyDeduper, createBotResultWatermarks, isBotNoReplyPlaceholder, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -681,6 +681,8 @@ export function projectGoat2Lines(
         if (isKnownTurnItem(item) && item.type === "assistant_message" && botThread) {
           // After the run's delivered result: the model closing its turn, never a bubble (botNotifyDedup.ts).
           if (resultWatermarks.hides(line.runId)) break;
+          // A whole-reply placeholder ("NO_REPLY", "No response.") says nothing for the person: no bubble.
+          if (!item.streaming && isBotNoReplyPlaceholder(item.text)) break;
           if (!item.streaming && !notifyDeduper.acceptAssistantMessage(line.runId, item.text)) break;
         }
         place(keyed(fromTurnItem(item), owners, line.runId, owners.claim(item.id, line.runId)));
@@ -693,7 +695,8 @@ export function projectGoat2Lines(
           place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "info" } as Encoded);
           break;
         }
-        if (!botThread || !notifyDeduper.acceptUserNotified(line.runId, line.kind, line.text)) break;
+        if (!botThread || (line.kind === "result" && isBotNoReplyPlaceholder(line.text))) break;
+        if (!notifyDeduper.acceptUserNotified(line.runId, line.kind, line.text)) break;
         const id = `notify:${line.seq}`;
         place({
           ...base(threadId, id, line.runId, line.at, "completed", ordinal++),

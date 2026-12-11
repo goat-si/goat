@@ -51,11 +51,20 @@ function createUsageClock() {
   };
 }
 
-export function useProviderUsage(selection: Selection | null) {
+/**
+ * The selection's usage reading. Its own hook: a hook's result is frozen, so the reading computed from it after the clock
+ * below is cached on its inputs (inline, React Compiler could not cache it across the clock's hooks and every render of a
+ * thread column built a new reading, which re-rendered its status banners on each streamed delta).
+ */
+function useUsageSource(selection: Selection | null) {
   const entries = useProviderEntries();
-  const feed = useProviderFeed();
   const entry = entries?.find((item) => item.instanceId === selection?.instanceId);
-  const source = entry && entry.usage?.providerInstanceId === selection?.instanceId ? entry.usage : undefined;
+  return entry && entry.usage?.providerInstanceId === selection?.instanceId ? entry.usage : undefined;
+}
+
+export function useProviderUsage(selection: Selection | null) {
+  const source = useUsageSource(selection);
+  const feed = useProviderFeed();
   const model = selection?.model ?? "";
   // The reset time does not depend on the clock; only whether it has passed does.
   const resetsAt = selectUsage(source, model, 0).resetsAt;

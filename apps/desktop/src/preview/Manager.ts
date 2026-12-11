@@ -373,7 +373,7 @@ export const createPreviewManager = (
         const stored = store.get().get(tabId);
         if (stored) return stored;
         const popup = tabs.getPopup(tabId);
-        return popup ? syntheticPopupTabState(popup) : null;
+        return popup ? syntheticPopupTabState(popup, input.isHumanControlling(tabId) ? "human" : "agent") : null;
       },
       listPopups: tabs.listPopups,
       ...(options?.browserPartitions ? {
@@ -404,7 +404,18 @@ export const createPreviewManager = (
       } : {}),
       getPopup: tabs.getPopup,
       adoptPopup: tabs.adoptPopup,
-      subscribe: (listener) => store.subscribe(listener),
+      subscribe: (listener) => {
+        const unsubStore = store.subscribe(listener);
+        const unsubPopup = input.subscribePopupController((popupTabId, controller) => {
+          const popup = tabs.getPopup(popupTabId);
+          const state = popup ? syntheticPopupTabState(popup, controller === "human" ? "human" : "none") : null;
+          if (state) listener(popupTabId, state);
+        });
+        return () => {
+          unsubPopup();
+          unsubStore();
+        };
+      },
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
       withAgentInputInjection: async (tabId, run, opts) => {
         const releaseHold = acquireAgentThrottlingHold("agent-input");
@@ -431,6 +442,7 @@ export const createPreviewManager = (
       hasOpenDialog: (tabId) => tabs.hasOpenDialog(tabId),
       waitForDialogOpen: (tabId) => tabs.waitForDialogOpen(tabId),
       observedDialog: (tabId) => tabs.observedDialog(tabId),
+      recentAlerts: (tabId) => tabs.recentAlerts(tabId),
       readCookies: async (tabId) => {
         const webContentsId = store.get().get(tabId)?.webContentsId;
         const wc = webContentsId != null ? port.fromId(webContentsId) : tabs.getPopup(tabId)?.webContents;
@@ -838,7 +850,7 @@ export const createPreviewManager = (
       if (popup) {
         if (popup.hidden) return true;
         const opener = popup.openerTabId;
-        if (input.isExplicitHumanTakeover(opener) || store.get().get(opener)?.controller === "human") return false;
+        if (input.isHumanControlling(popup.tabId) || input.isExplicitHumanTakeover(opener) || store.get().get(opener)?.controller === "human") return false;
         if (automation.isAgentTab(popup.tabId) || automation.isAgentTab(opener) || store.get().get(opener)?.controller === "agent") return true;
       }
       return false;

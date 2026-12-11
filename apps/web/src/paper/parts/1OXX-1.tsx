@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 101
+// @paper-parts-segment 96
 /** 1OXX-1 0.0.1.0.1.0.0.0 */
 export function QueueBanner({ count, rows, header }: { count: ReactNode; rows: ReactNode; header: El }) {
   return (
@@ -43,7 +43,7 @@ export function QueueBanner({ count, rows, header }: { count: ReactNode; rows: R
   );
 }
 
-// @paper-parts-segment 102
+// @paper-parts-segment 97
 /** 1OXX-1 0.0.1.0.1.0.0.0.0.2 */
 export function QueueRow({ text, grip, edit, steer, remove, steerLabel }: { text: ReactNode; grip: El; edit: El; steer: El; remove: El; steerLabel: ReactNode }) {
   return (

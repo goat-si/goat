@@ -385,6 +385,13 @@ pub(super) fn build_observation(
     if let Some(dialog) = value.get("dialog").filter(|d| d.is_object()) {
         shown["dialog"] = dialog.clone();
     }
+    if let Some(alerts) = value
+        .get("recentAlerts")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        shown["recentAlerts"] = Value::Array(alerts.clone());
+    }
     let snapshot = StoredTabObservation {
         observation_id,
         surface_generation: current_surface_gen,

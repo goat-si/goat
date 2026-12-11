@@ -78,6 +78,8 @@ export const useProvidersRefused = () => useContext(Ctx).refused;
 
 /** The host's provider entries (null until the first providers frame). */
 export const useProviderEntries = () => useContext(Ctx).entries;
+/** The port to this machine's provider list (null when not connected); one per page, so it can key a subscription. */
+export const useProviderPort = () => useContext(Ctx).port;
 
 /** True when the host advertises cross-provider context handoff (`providers.providerHandoff === true`). */
 export const useProviderHandoff = () => useContext(Ctx).feed?.providerHandoff === true;

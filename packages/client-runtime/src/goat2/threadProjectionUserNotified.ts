@@ -1,4 +1,5 @@
 import type { Fold, LogLine } from "@goat2/contracts-rs";
+import { isBotNoReplyPlaceholder } from "@goat2/client";
 import type * as DateTime from "effect/DateTime";
 
 export interface Goat2UserNotifiedDraft {
@@ -367,6 +368,8 @@ export function selectProjectedUserNotified(input: {
   for (const entry of input.lines) {
     const trimmed = entry.text.trim();
     if (trimmed.length === 0) continue;
+    // A placeholder result ("NO_REPLY", "No response.") an older host sent as the bot's reply says nothing: no bubble.
+    if (entry.kind === "result" && isBotNoReplyPlaceholder(trimmed)) continue;
     if (entry.runId !== null && entry.source === "session") {
       const completed = remainingByRun.get(entry.runId);
       if (completed !== undefined && completed.length > 0) {

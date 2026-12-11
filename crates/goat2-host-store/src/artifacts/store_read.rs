@@ -36,6 +36,7 @@ impl ArtifactStore {
         sqlite::configure_auto_vacuum(&writer)?;
         sqlite::configure(&writer)?;
         sqlite::migrate(&mut writer)?;
+        sqlite::ensure_list_indexes(&writer)?;
         sqlite::harden_files(&db_path)?;
         // Every directory entry on the store's path is durable before anything commits, also
         // when an earlier open created a directory and died before syncing it.
@@ -122,11 +123,14 @@ impl ArtifactStore {
                 return Err(KvRefusal::NotGranted);
             }
             let kept: bool = conn
-                .query_row(
+                .prepare_cached(
                     "SELECT EXISTS (SELECT 1 FROM artifact_versions WHERE artifact_id = ?1 AND version_id = ?2)",
-                    params![artifact_id.as_str(), version_id.as_str()],
-                    |r| r.get(0),
                 )
+                .and_then(|mut stmt| {
+                    stmt.query_row(params![artifact_id.as_str(), version_id.as_str()], |r| {
+                        r.get(0)
+                    })
+                })
                 .map_err(|_| KvRefusal::Internal)?;
             if !kept {
                 return Err(KvRefusal::Stale);
@@ -286,25 +290,11 @@ impl ArtifactStore {
         {
             return Err(err(Code::InvalidRequest, "invalid artifact list query"));
         }
-        let after = query.cursor.as_deref().map(decode_cursor).transpose()?;
+        let (text, args) = list_sql(query, limit)?;
         let conn = self.reader()?;
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE (?1 IS NULL OR thread_id = ?1) AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR kind = ?3) AND (?4 IS NULL OR created_at_ms < ?4 OR (created_at_ms = ?4 AND artifact_id < ?5)) ORDER BY created_at_ms DESC, artifact_id DESC LIMIT ?6"
-            ))
-            .map_err(sql)?;
+        let mut stmt = conn.prepare_cached(&text).map_err(sql)?;
         let rows: Vec<(ArtifactRecord, String)> = stmt
-            .query_map(
-                params![
-                    query.thread_id.as_ref().map(ThreadId::as_str),
-                    query.project_id,
-                    query.kind.as_ref().map(ArtifactKind::as_str),
-                    after.as_ref().map(|(ms, _)| to_i64(*ms)),
-                    after.as_ref().map(|(_, id)| id.as_str()),
-                    i64::from(limit) + 1,
-                ],
-                row_to_artifact,
-            )
+            .query_map(rusqlite::params_from_iter(args), row_to_artifact)
             .map_err(sql)?
             .collect::<Result<_, _>>()
             .map_err(sql)?;
