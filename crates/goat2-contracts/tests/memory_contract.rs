@@ -343,6 +343,7 @@ fn hlc_and_version_vector_semantics_and_safe_wire_integers() {
 #[test]
 fn all_memory_and_sync_root_types_roundtrip_and_validate() {
     let entry = MemoryFileEntry {
+        entity_kind: None,
         path: "l1/profile.md".into(),
         kind: MemoryFileKind::L1,
         bytes: 256,
@@ -363,6 +364,7 @@ fn all_memory_and_sync_root_types_roundtrip_and_validate() {
     assert!(entry_json.get("subtitle").is_none());
     assert!(entry_json.get("summary").is_none());
     let labeled = MemoryFileEntry {
+        entity_kind: None,
         path: "projects/0b6f4c1e-1111-4a2b-9c3d-123456789abc.md".into(),
         kind: MemoryFileKind::Project,
         title: Some("GOAT 2 데스크톱".into()),
@@ -399,6 +401,7 @@ fn all_memory_and_sync_root_types_roundtrip_and_validate() {
     let search = MemorySearchResult {
         query: "GOAT".into(),
         hits: vec![MemorySearchHit {
+            external_source: None,
             path: "projects/goat2.md".into(),
             kind: MemoryFileKind::Project,
             line: 1,
@@ -425,6 +428,7 @@ fn all_memory_and_sync_root_types_roundtrip_and_validate() {
     assert_roundtrip_and_schema(&edit);
 
     let remember = MemoryRememberResult {
+        category: None,
         memory_id: "mem-1".into(),
         path: "l1/preferences.md".into(),
         revision: "rev-4".into(),
@@ -634,6 +638,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
             "r1",
             CommandValue {
                 memory_files: Some(vec![MemoryFileEntry {
+                    entity_kind: None,
                     path: "l1/profile.md".into(),
                     kind: MemoryFileKind::L1,
                     bytes: 10,

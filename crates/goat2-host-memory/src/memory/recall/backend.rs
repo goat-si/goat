@@ -228,6 +228,7 @@ async fn hybrid_multi_term_v2(
         for v2_hit in res.hits {
             let cos_bps = cosine_to_bps(v2_hit.cosine);
             let wire_hit = MemorySearchHit {
+                external_source: None,
                 path: v2_hit.path.clone(),
                 kind: v2_hit.kind,
                 line: v2_hit.line,

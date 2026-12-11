@@ -108,6 +108,7 @@ async fn invariant_8_slow_backend_degrades_to_fts_within_120ms_deadline() {
     let backend = SlowSemanticBackend {
         sleep_ms: 800,
         fallback_hits: vec![MemorySearchHit {
+            external_source: None,
             path: "projects/goat2.md".to_owned(),
             kind: MemoryFileKind::Project,
             line: 12,
@@ -501,6 +502,7 @@ async fn pure_semantic_bekko_hits_survive_recall_while_low_cosine_noise_is_dropp
             // "How do we ship software updates?").
             RecallSearchHit {
                 hit: MemorySearchHit {
+                    external_source: None,
                     path: "concepts/rollout.md".to_owned(),
                     kind: MemoryFileKind::Concept,
                     line: 7,
@@ -517,6 +519,7 @@ async fn pure_semantic_bekko_hits_survive_recall_while_low_cosine_noise_is_dropp
             // Low-cosine semantic noise below ABSOLUTE_COSINE_GATE (0.42) -> must be dropped!
             RecallSearchHit {
                 hit: MemorySearchHit {
+                    external_source: None,
                     path: "concepts/noise.md".to_owned(),
                     kind: MemoryFileKind::Concept,
                     line: 6,
@@ -560,6 +563,7 @@ async fn pure_semantic_bekko_hits_survive_recall_while_low_cosine_noise_is_dropp
         root,
         hits: vec![RecallSearchHit {
             hit: MemorySearchHit {
+                external_source: None,
                 path: "concepts/rollout.md".to_owned(),
                 kind: MemoryFileKind::Concept,
                 line: 12,
@@ -810,6 +814,7 @@ async fn positive_recall_guardrails_preserve_crosslingual_042_050_and_gate_weak_
             // Topic page cross-lingual semantic hit in [0.42, 0.50) -> MUST PASS!
             RecallSearchHit {
                 hit: MemorySearchHit {
+                    external_source: None,
                     path: "concepts/deploy.md".to_owned(),
                     kind: MemoryFileKind::Concept,
                     line: 7,
@@ -826,6 +831,7 @@ async fn positive_recall_guardrails_preserve_crosslingual_042_050_and_gate_weak_
             // Episodic pure-semantic hit below 0.50 (at 0.45) -> MUST BE DROPPED!
             RecallSearchHit {
                 hit: MemorySearchHit {
+                    external_source: None,
                     path: "episodic/2026-12-08/dev.md".to_owned(),
                     kind: MemoryFileKind::Episodic,
                     line: 5,
@@ -879,6 +885,7 @@ async fn same_fact_on_two_pages_is_recalled_once_and_not_reinjected_later() {
     .unwrap();
     let hit = |path: &str, score: i64, cos: f32| RecallSearchHit {
         hit: MemorySearchHit {
+            external_source: None,
             path: path.to_owned(),
             kind: MemoryFileKind::Concept,
             line: 7,

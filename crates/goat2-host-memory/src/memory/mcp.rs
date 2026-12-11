@@ -404,6 +404,7 @@ pub async fn handle_remember_with_scope(
     };
     let text_for_receipt = args.text.clone();
     let req = RememberRequest {
+        taxonomy: None,
         scope: args.scope,
         text: args.text,
         memory_id: args.memory_id,

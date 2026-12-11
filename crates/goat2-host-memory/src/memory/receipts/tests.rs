@@ -6,6 +6,7 @@ use serde_json::json;
 
 fn sample_hit(path: &str, excerpt: &str, revision: &str) -> MemorySearchHit {
     MemorySearchHit {
+        external_source: None,
         path: path.to_owned(),
         kind: MemoryFileKind::Project,
         line: 10,

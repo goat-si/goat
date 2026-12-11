@@ -219,6 +219,7 @@ fn expired_dream_fact_is_archived_before_stale_decay() {
 async fn supersede_preserves_independent_clause_in_current() {
     let (_dir, svc, _) = open_test_service(true);
     svc.remember(RememberRequest {
+        taxonomy: None,
         scope: MemoryScope::User,
         text: "database is postgres; prefer dark mode".into(),
         memory_id: Some("old".into()),
@@ -1149,6 +1150,7 @@ async fn respects_forget_tombstones_gracefully() {
 
     // Remember and then forget a specific preference so a tombstone exists.
     svc.remember(RememberRequest {
+        taxonomy: None,
         scope: MemoryScope::User,
         text: "Always use yarn for workspace builds.".to_owned(),
         memory_id: Some("m-yarn".to_owned()),

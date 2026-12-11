@@ -30,6 +30,7 @@ pub mod search_meta;
 pub mod secrets;
 pub mod semantic;
 pub mod sync_db;
+pub mod taxonomy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -277,6 +278,25 @@ pub struct RememberRequest {
     pub source_id: Option<String>,
     pub actor: String,
     pub provenance: Option<String>,
+    /// Memory v3 taxonomy routing for user scope. `None` keeps the pre-v3 target (`MEMORY.md`), so
+    /// internal callers (dream L1 promotion) are unchanged; the `memory.remember` tool always sets it.
+    pub taxonomy: Option<RememberTaxonomy>,
+}
+
+/// How a user-scope `memory.remember` is filed (docs/design/memory-v3-personal-assistant.md §4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RememberTaxonomy {
+    pub category: goat2_contracts::MemoryCategory,
+    /// Page name for an explicit category (a person, service, project or task list).
+    pub subject: Option<String>,
+    /// Frontmatter `kind` of a new entity page.
+    pub entity_kind: Option<String>,
+    /// Task due date `YYYY-MM-DD`.
+    pub due: Option<String>,
+    /// Task state; `None` is open.
+    pub status: Option<goat2_contracts::MemoryTaskStatus>,
+    /// Isolated bot owner: the fact goes to `bots/<botId>/<folder>/<slug>.md`, never to shared files.
+    pub bot_id: Option<String>,
 }
 
 /// Request to forget and purge memory matching one or more selectors.
@@ -454,18 +474,10 @@ fn has_any_memory_files(root: &Path) -> Result<bool, MemoryError> {
             return Ok(true);
         }
     }
-    for dir_name in [
-        "projects",
-        "machines",
-        "companies",
-        "concepts",
-        "agent",
-        "people",
-        "sites",
-        "bots",
-        "threads",
-        "episodic",
-    ] {
+    for dir_name in crate::paths::SCOPED_PAGE_DIRS
+        .iter()
+        .chain(&["bots", "threads", "episodic"])
+    {
         let dir = root.join(dir_name);
         if dir.is_dir() && fs::read_dir(&dir)?.next().is_some() {
             return Ok(true);
@@ -685,6 +697,11 @@ fn kind_to_str(kind: MemoryFileKind) -> &'static str {
         MemoryFileKind::Episodic => "episodic",
         MemoryFileKind::Conflict => "conflict",
         MemoryFileKind::Tombstone => "tombstone",
+        MemoryFileKind::Entity => "entity",
+        MemoryFileKind::Work => "work",
+        MemoryFileKind::Playbook => "playbook",
+        MemoryFileKind::Task => "task",
+        MemoryFileKind::External => "external",
     }
 }
 

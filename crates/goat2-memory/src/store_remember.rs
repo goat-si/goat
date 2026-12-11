@@ -1,50 +1,30 @@
 //! `MemoryStore` remember, episodic appends and pruning, and forget.
 
 use super::*;
+use crate::paths::validate_slug;
+use crate::taxonomy;
+use goat2_contracts::{MemoryCategory, MemoryTaskStatus};
 
 impl MemoryStore {
-    /// Remembers a structured fact into the scoped target file (and today's episodic shard for User scope).
+    /// Remembers a structured fact into the scoped target file (and today's episodic shard for
+    /// synced shared targets). User scope with [RememberTaxonomy] files the fact into
+    /// `entities/`, `work/`, `playbooks/` or `tasks/` (or the bot-private copy) when it classifies,
+    /// else `MEMORY.md`.
     pub fn remember(&mut self, req: RememberRequest) -> Result<MemoryRememberResult, MemoryError> {
-        let text = req.text.trim().to_owned();
-        if text.is_empty() {
+        let raw_text = req.text.trim().to_owned();
+        if raw_text.is_empty() {
             return Err(MemoryError::InvalidRequest(
                 "remember text cannot be empty".to_owned(),
             ));
         }
 
-        if let Err(rules) = scan_for_secrets(&text) {
+        if let Err(rules) = scan_for_secrets(&raw_text) {
             return Err(MemoryError::SecretRefused { rules });
         }
 
-        let target_path = match req.scope {
-            MemoryScope::User => "MEMORY.md".to_owned(),
-            MemoryScope::Project => {
-                let pk = req
-                    .project_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        MemoryError::InvalidRequest(
-                            "project_key is required for project-scoped remember".to_owned(),
-                        )
-                    })?;
-                format!("projects/{}.md", sanitize_slug(pk))
-            }
-            MemoryScope::Thread => {
-                let tid = req
-                    .thread_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        MemoryError::InvalidRequest(
-                            "thread_id is required for thread-scoped remember".to_owned(),
-                        )
-                    })?;
-                format!("threads/{}.md", sanitize_slug(tid))
-            }
-        };
+        let target = self.plan_remember_target(&req, &raw_text)?;
+        let target_path = target.path.clone();
+        let text = target.text.clone();
 
         let existing =
             safe_read_to_string(&self.root, Path::new(&target_path))?.unwrap_or_default();
@@ -58,28 +38,41 @@ impl MemoryStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(sanitize_slug);
-        let reused_id = if explicit_id.is_none() {
+        let mut reused_id = if explicit_id.is_none() {
             find_memory_id_for_text(&existing, &text)
         } else {
             None
         };
-        let is_repeat = reused_id.is_some();
+        let mut is_repeat = reused_id.is_some();
+        // Taxonomy pages also dedup on the normalized fact (case, spacing, punctuation, task
+        // markup): a repeat is left alone, a task whose state changed is rewritten in place.
+        if explicit_id.is_none()
+            && reused_id.is_none()
+            && let Some(route) = target.route.as_ref()
+            && let Some((id, current)) =
+                taxonomy::find_block_by_key(&existing, &taxonomy::fact_key(&text))
+        {
+            is_repeat = !(route.category == taxonomy::TaxonomyCategory::Task && current != text);
+            reused_id = Some(id);
+        }
         let memory_id = explicit_id
             .or(reused_id)
             .unwrap_or_else(|| format!("m-{}", Uuid::new_v4().simple()));
 
-        // Anti-resurrection check against `forgotten.jsonl`
+        // Anti-resurrection check against `forgotten.jsonl` (both the stored and the given wording).
         let tombstones = read_tombstones(&self.root)?;
-        if let Some(ts) = check_anti_resurrection(
-            &tombstones,
-            Some(&target_path),
-            Some(&memory_id),
-            req.source_id.as_deref(),
-            &text,
-        ) {
-            return Err(MemoryError::Forgotten {
-                tombstone_id: ts.tombstone_id.clone(),
-            });
+        for candidate in [text.as_str(), raw_text.as_str()] {
+            if let Some(ts) = check_anti_resurrection(
+                &tombstones,
+                Some(&target_path),
+                Some(&memory_id),
+                req.source_id.as_deref(),
+                candidate,
+            ) {
+                return Err(MemoryError::Forgotten {
+                    tombstone_id: ts.tombstone_id.clone(),
+                });
+            }
         }
         if is_repeat {
             let doc = self.read_file(&target_path, false)?;
@@ -89,6 +82,7 @@ impl MemoryStore {
                 revision: doc.revision,
                 scope: req.scope,
                 replaced: true,
+                category: target.category,
             });
         }
 
@@ -112,7 +106,34 @@ impl MemoryStore {
         meta.push_str(" -->");
         let block = format!("{meta}\n- {text}");
 
-        let (new_content, replaced) = upsert_memory_block(&existing, &memory_id, &block);
+        let base = match target.route.as_ref() {
+            Some(route) if existing.trim().is_empty() => taxonomy::page_skeleton(route),
+            _ => existing,
+        };
+        let (mut new_content, replaced) = upsert_memory_block(&base, &memory_id, &block);
+        if target
+            .route
+            .as_ref()
+            .is_some_and(|r| r.category == taxonomy::TaxonomyCategory::Task)
+        {
+            new_content = taxonomy::archive_resolved_tasks(&new_content).0;
+        }
+
+        // The first fact filed into a shared taxonomy folder seeds the filing guide.
+        if target.route.is_some()
+            && !target.bot_private
+            && safe_read_to_string(&self.root, Path::new("TAXONOMY.md"))?.is_none()
+        {
+            self.write_file(EditRequest {
+                path: "TAXONOMY.md".to_owned(),
+                content: taxonomy::DEFAULT_TAXONOMY_MD.to_owned(),
+                base_revision: None,
+                require_base_if_exists: true,
+                allow_shrink: false,
+                actor: req.actor.clone(),
+                source: None,
+            })?;
+        }
 
         let edit_res = self.write_file(EditRequest {
             path: target_path.clone(),
@@ -125,9 +146,10 @@ impl MemoryStore {
         })?;
 
         // Append to today's per-device synced episodic shard ONLY when the target path itself is
-        // synced (never leak `threads/*` or `projects/local-*` into synced episodic shards).
+        // synced and shared (never leak `threads/*`, `projects/local-*` or a bot-private page into
+        // the shared episodic shards).
         let target_is_synced = classify_path(&target_path).is_ok_and(|info| info.synced);
-        if target_is_synced {
+        if target_is_synced && !target.bot_private {
             let date = today_utc_date();
             let rec = EpisodicRecord {
                 id: memory_id.clone(),
@@ -148,6 +170,152 @@ impl MemoryStore {
             revision: edit_res.revision,
             scope: req.scope,
             replaced,
+            category: target.category,
+        })
+    }
+
+    /// Target page, stored wording and taxonomy route of a remember request.
+    fn plan_remember_target(
+        &self,
+        req: &RememberRequest,
+        text: &str,
+    ) -> Result<RememberTarget, MemoryError> {
+        let plain = |path: String, category: Option<MemoryCategory>| RememberTarget {
+            path,
+            category,
+            route: None,
+            text: text.to_owned(),
+            bot_private: false,
+        };
+        match req.scope {
+            MemoryScope::Project => {
+                let pk = req
+                    .project_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        MemoryError::InvalidRequest(
+                            "project_key is required for project-scoped remember".to_owned(),
+                        )
+                    })?;
+                Ok(plain(format!("projects/{}.md", sanitize_slug(pk)), None))
+            }
+            MemoryScope::Thread => {
+                let tid = req
+                    .thread_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        MemoryError::InvalidRequest(
+                            "thread_id is required for thread-scoped remember".to_owned(),
+                        )
+                    })?;
+                Ok(plain(format!("threads/{}.md", sanitize_slug(tid)), None))
+            }
+            MemoryScope::User => match req.taxonomy.as_ref() {
+                None => Ok(plain("MEMORY.md".to_owned(), None)),
+                Some(tax) => self.plan_taxonomy_target(tax, text),
+            },
+        }
+    }
+
+    fn plan_taxonomy_target(
+        &self,
+        tax: &RememberTaxonomy,
+        text: &str,
+    ) -> Result<RememberTarget, MemoryError> {
+        let bot = tax
+            .bot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(b) = bot {
+            validate_slug(b, &format!("bots/{b}"))?;
+        }
+        let due = match tax.due.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(d) if NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok() => Some(d.to_owned()),
+            Some(_) => {
+                return Err(MemoryError::InvalidRequest(
+                    "due must be a date in YYYY-MM-DD form".to_owned(),
+                ));
+            }
+            None => None,
+        };
+        let rules = || RememberTarget {
+            path: "MEMORY.md".to_owned(),
+            category: Some(MemoryCategory::Rules),
+            route: None,
+            text: text.to_owned(),
+            bot_private: false,
+        };
+        const BOT_UNFILED: &str = "an isolated bot files memory only under its own entities/, work/, playbooks/ or tasks/; pass category and subject, edit bots/<botId>/MEMORY.md, or use scope:\"thread\"";
+        let index = taxonomy::TaxonomyIndex::load(&self.root, bot)?;
+        let mut route = match tax.category {
+            MemoryCategory::Rules => {
+                if bot.is_some() {
+                    return Err(MemoryError::InvalidRequest(BOT_UNFILED.to_owned()));
+                }
+                return Ok(rules());
+            }
+            MemoryCategory::Auto => match taxonomy::classify(text, &index) {
+                Some(route) => route,
+                None if bot.is_some() => {
+                    return Err(MemoryError::InvalidRequest(BOT_UNFILED.to_owned()));
+                }
+                None => return Ok(rules()),
+            },
+            MemoryCategory::Entity
+            | MemoryCategory::Work
+            | MemoryCategory::Playbook
+            | MemoryCategory::Task => {
+                let category = match tax.category {
+                    MemoryCategory::Entity => taxonomy::TaxonomyCategory::Entity,
+                    MemoryCategory::Work => taxonomy::TaxonomyCategory::Work,
+                    MemoryCategory::Playbook => taxonomy::TaxonomyCategory::Playbook,
+                    _ => taxonomy::TaxonomyCategory::Task,
+                };
+                taxonomy::route_for_category(category, tax.subject.as_deref(), text, &index)
+                    .map_err(MemoryError::InvalidRequest)?
+            }
+        };
+        if route.category == taxonomy::TaxonomyCategory::Entity
+            && let Some(kind) = tax.entity_kind.as_deref().map(clean_entity_kind)
+            && !kind.is_empty()
+        {
+            route.entity_kind = Some(kind);
+        }
+        if due.is_some() {
+            route.due = due;
+        }
+        let path = match bot {
+            Some(b) => format!("bots/{b}/{}", route.path),
+            None => route.path.clone(),
+        };
+        classify_path(&path)?;
+        let category = Some(match route.category {
+            taxonomy::TaxonomyCategory::Entity => MemoryCategory::Entity,
+            taxonomy::TaxonomyCategory::Work => MemoryCategory::Work,
+            taxonomy::TaxonomyCategory::Playbook => MemoryCategory::Playbook,
+            taxonomy::TaxonomyCategory::Task => MemoryCategory::Task,
+        });
+        let stored = if route.category == taxonomy::TaxonomyCategory::Task {
+            let state = match tax.status {
+                Some(MemoryTaskStatus::Done) => taxonomy::TaskState::Done,
+                Some(MemoryTaskStatus::Cancelled) => taxonomy::TaskState::Cancelled,
+                Some(MemoryTaskStatus::Open) | None => taxonomy::TaskState::Open,
+            };
+            taxonomy::format_task_text(text, route.due.as_deref(), state, &today_utc_date())
+        } else {
+            text.to_owned()
+        };
+        Ok(RememberTarget {
+            path,
+            category,
+            route: Some(route),
+            text: stored,
+            bot_private: bot.is_some(),
         })
     }
 
@@ -756,4 +924,23 @@ impl MemoryStore {
             noop,
         })
     }
+}
+
+/// Target of one remember: page, stored wording and taxonomy route.
+struct RememberTarget {
+    path: String,
+    category: Option<MemoryCategory>,
+    route: Option<taxonomy::TaxonomyRoute>,
+    text: String,
+    bot_private: bool,
+}
+
+/// Entity kind as written into frontmatter: lower-case letters, digits and dashes, at most 24.
+fn clean_entity_kind(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-')
+        .take(24)
+        .collect()
 }

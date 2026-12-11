@@ -31,6 +31,47 @@ pub enum MemoryFileKind {
     Episodic,
     Conflict,
     Tombstone,
+    /// `entities/<slug>.md` (Memory v3): a person, organization, school, course, service or place.
+    Entity,
+    /// `work/<slug>.md` (Memory v3): a non-coding project, class, contract or life project.
+    Work,
+    /// `playbooks/<slug>.md` (Memory v3): a recurring procedure or service usage rule.
+    Playbook,
+    /// `tasks/<slug>.md` (Memory v3): a ledger of commitments and action items.
+    Task,
+    /// A file from an external read-only markdown folder (`external/<sourceId>/<relPath>`); never
+    /// a file of the memory store itself.
+    External,
+}
+
+/// Where `memory.remember` files a user-scope fact (Memory v3 taxonomy).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryCategory {
+    /// The host classifies the fact against `TAXONOMY.md`; unclassified facts go to `MEMORY.md`.
+    #[default]
+    Auto,
+    /// `MEMORY.md` (operating rules and lasting preferences), the pre-v3 target.
+    Rules,
+    /// `entities/<subject>.md`.
+    Entity,
+    /// `work/<subject>.md`.
+    Work,
+    /// `playbooks/<subject>.md`.
+    Playbook,
+    /// `tasks/<list>.md` (`tasks/open.md` by default).
+    Task,
+}
+
+/// State of a task item in `tasks/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryTaskStatus {
+    Open,
+    Done,
+    Cancelled,
 }
 
 /// Effective access ceiling for memory tools (`None < Read < ReadWrite`).
@@ -108,6 +149,11 @@ pub struct MemoryFileEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub summary: Option<String>,
+    /// Frontmatter `kind` of an `entities/` page (`person`, `org`, `school`, `course`, `service`,
+    /// `place`, ...), so clients can filter people and organizations without reading each file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entity_kind: Option<String>,
 }
 
 /// One historical revision of a memory file.
@@ -164,6 +210,18 @@ pub struct MemorySearchHit {
     pub score: i64,
     pub revision: String,
     pub updated_at: String,
+    /// Set on hits from an external read-only markdown folder (`kind: external`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_source: Option<MemoryExternalSourceRef>,
+}
+
+/// Provenance of a search hit from an external read-only markdown folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSourceRef {
+    pub source_id: String,
+    pub label: String,
 }
 
 /// Result of searching the memory store.
@@ -204,6 +262,10 @@ pub struct MemoryRememberResult {
     pub revision: String,
     pub scope: MemoryScope,
     pub replaced: bool,
+    /// Taxonomy folder the fact was filed under (absent for project and thread scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<MemoryCategory>,
 }
 
 /// Result of forgetting a memory target and emitting a tombstone.
