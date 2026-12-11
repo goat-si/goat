@@ -1,4 +1,8 @@
+import { utf8ByteLength } from "@goat2/client";
+
 import type { AgentActivityPhase } from "../../widgets/AgentActivity";
+
+export { utf8ByteLength };
 
 /** Maximum UTF-8 byte length allowed for WCSession `updateApplicationContext`. */
 export const WATCH_CONTEXT_MAX_BYTES = 4096;
@@ -36,12 +40,6 @@ export interface EncodedWatchApplicationContext {
   readonly json: string;
   readonly byteLength: number;
   readonly truncated: boolean;
-}
-
-const textEncoder = new TextEncoder();
-
-export function utf8ByteLength(text: string): number {
-  return textEncoder.encode(text).byteLength;
 }
 
 export function assertWatchContextByteLimit(json: string): number {
