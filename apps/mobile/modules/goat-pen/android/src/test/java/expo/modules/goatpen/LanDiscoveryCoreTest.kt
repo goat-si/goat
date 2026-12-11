@@ -16,6 +16,7 @@ class LanDiscoveryCoreTest {
     var used = false
     var browses = mutableListOf<Long>()
     var stops = 0
+    var cancellable = true
     val resolves = mutableListOf<Pair<Service, Long>>()
     val cancelledResolves = mutableListOf<Long>()
     override fun schedule(delayMs: Long, work: () -> Unit): () -> Unit {
@@ -32,6 +33,7 @@ class LanDiscoveryCoreTest {
       return { cancelledResolves.add(token) }
     }
     override fun serviceName(service: Service) = service.name
+    override val canCancelResolve get() = cancellable
 
     fun advance(ms: Long) {
       val until = nowMs + ms
@@ -209,5 +211,51 @@ class LanDiscoveryCoreTest {
     assertEquals("unknown", discovery.status("n").getValue("permission"))
     discovery.start()
     assertEquals(2, platform.browses.size)
+  }
+  @Test fun theBackgroundWinsOverAStartupThatLandsAfterIt() {
+    val platform = FakePlatform()
+    platform.used = true
+    val discovery = core(platform)
+    // Host pause reaches the discovery thread before slow module startup asks to browse.
+    discovery.pause()
+    discovery.startIfUsedBefore()
+    assertEquals(0, platform.browses.size)
+    discovery.networkChanged("wifi a")
+    discovery.networkChanged("wifi b")
+    assertEquals(0, platform.browses.size)
+    discovery.resume()
+    assertEquals(1, platform.browses.size)
+  }
+
+  @Test fun aResolveAndroidCannotCancelKeepsTheResolverBusyUntilItAnswers() {
+    val platform = FakePlatform()
+    platform.cancellable = false
+    val discovery = core(platform)
+    discovery.start()
+    val browse = platform.browses.last()
+    discovery.serviceFound(browse, Service("node-a"))
+    discovery.serviceFound(browse, Service("node-b"))
+    platform.advance(LanDiscoveryCore.RESOLVE_TIMEOUT_MS)
+    assertEquals("timeout", discovery.status("node-a").getValue("lastResult"))
+    // The platform still runs the first resolve: a second would fail while it is outstanding.
+    assertEquals(1, platform.resolves.size)
+    discovery.resolved(platform.resolves[0].second, LanDiscoveryCore.Resolution("node-a", "192.168.1.20:7000"))
+    assertEquals(listOf("node-a", "node-b"), platform.resolves.map { it.first.name })
+    assertEquals("", discovery.candidates("node-a"))
+  }
+
+  @Test fun aResolveThatNeverAnswersReleasesTheResolverAfterTheHardCap() {
+    val platform = FakePlatform()
+    platform.cancellable = false
+    val discovery = core(platform)
+    discovery.start()
+    discovery.serviceFound(platform.browses.last(), Service("node-a"))
+    platform.advance(LanDiscoveryCore.STALLED_RESOLVE_MS - 1)
+    // A later window still waits for the stuck resolve.
+    discovery.start()
+    discovery.serviceFound(platform.browses.last(), Service("node-b"))
+    assertEquals(1, platform.resolves.size)
+    platform.advance(1)
+    assertEquals(listOf("node-a", "node-b"), platform.resolves.map { it.first.name })
   }
 }

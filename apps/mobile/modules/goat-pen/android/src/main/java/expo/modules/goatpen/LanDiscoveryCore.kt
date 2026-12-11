@@ -18,6 +18,11 @@ internal class LanDiscoveryCore<S>(
   companion object {
     const val BROWSE_WINDOW_MS = 15_000L
     const val RESOLVE_TIMEOUT_MS = 5_000L
+    /**
+     * Before API 34 a timed-out resolve cannot be cancelled and Android runs one at a time: the next waits for its
+     * answer, at most this long after it started, so a resolve that never answers cannot block the queue for good.
+     */
+    const val STALLED_RESOLVE_MS = 30_000L
     const val CANDIDATE_DEBOUNCE_MS = 500L
     private const val MAX_NODES = 32
     private const val MAX_QUEUED = 32
@@ -34,6 +39,8 @@ internal class LanDiscoveryCore<S>(
     /** Starts resolving the service; its answer comes back as resolved/resolveFailed with token. Returns a cancel. */
     fun resolve(service: S, token: Long): () -> Unit
     fun serviceName(service: S): String
+    /** Whether resolve()'s cancel stops the platform's resolution (API 34); before that it keeps running. */
+    val canCancelResolve: Boolean
   }
 
   /** What a resolution found: the node a direct listener advertises (null: not one) and its usable `ip:port`. */
@@ -41,12 +48,16 @@ internal class LanDiscoveryCore<S>(
 
   private class Resolving(val name: String, val token: Long, val cancel: () -> Unit, val timeout: () -> Unit)
 
+  /** A resolution given up on that the platform still runs (it could not be cancelled). */
+  private class Outstanding(val token: Long, val release: () -> Unit)
+
   private val addressByNode = HashMap<String, String>()
   private val advertised = HashSet<String>()
   private val lastResult = HashMap<String, String>()
   private val pendingEvents = HashSet<String>()
   private val queue = LinkedHashMap<String, S>()
   private var resolving: Resolving? = null
+  private var outstanding: Outstanding? = null
   private var nextToken = 0L
   private var browseId = 0L
   private var browsing = false
@@ -54,10 +65,13 @@ internal class LanDiscoveryCore<S>(
   private var windowEnd: (() -> Unit)? = null
   private var pathSummary: String? = null
   private var paused = false
+  /** Set by pause() and cleared by resume() only: the host lifecycle, which no automatic start overrides. */
+  private var background = false
   private var stopped = false
 
+  /** Opens a browse window if an earlier launch browsed, unless the app is in the background. */
   fun startIfUsedBefore() {
-    if (platform.usedBefore()) start()
+    if (!background && platform.usedBefore()) start()
   }
 
   /** Opens a browse window, or extends the one that runs. */
@@ -68,8 +82,15 @@ internal class LanDiscoveryCore<S>(
 
   /** The app went to the background: ends the browse window and the resolution in flight. Addresses stay. */
   fun pause() {
+    background = true
     paused = true
     endBrowse()
+  }
+
+  /** The app returned to the foreground: browse again if the phone browsed before. */
+  fun resume() {
+    background = false
+    startIfUsedBefore()
   }
 
   /**
@@ -88,12 +109,14 @@ internal class LanDiscoveryCore<S>(
     advertised.clear()
     lastResult.clear()
     pendingEvents.clear()
-    if (!paused && (wasBrowsing || platform.usedBefore())) openWindow()
+    if (!paused && !background && (wasBrowsing || platform.usedBefore())) openWindow()
   }
 
   fun stop() {
     stopped = true
     endBrowse()
+    outstanding?.release?.invoke()
+    outstanding = null
     addressByNode.clear()
     advertised.clear()
     lastResult.clear()
@@ -104,15 +127,35 @@ internal class LanDiscoveryCore<S>(
   /** The node's discovered direct address, or "" when none is known. */
   fun candidates(nodeId: String): String = addressByNode[nodeId] ?: ""
 
-  /** What discovery knows of one node, for the Direct connection view (the shape of iOS's status). */
-  fun status(nodeId: String): Map<String, Any> = mapOf(
-    // NsdManager needs no runtime permission: a browse that started had access.
-    "permission" to if (browseStarted) "granted" else "unknown",
-    "browsing" to browsing,
-    "advertised" to advertised.contains(nodeId),
-    "resolved" to addressByNode.containsKey(nodeId),
-    "lastResult" to (lastResult[nodeId] ?: ""),
-  )
+  /** What discovery knows of one node (Snapshot.status). */
+  fun status(nodeId: String): Map<String, Any> = snapshot().status(nodeId)
+
+  /** A copy other threads may read without waiting for the discovery thread. */
+  fun snapshot() = Snapshot(HashMap(addressByNode), HashSet(advertised), HashMap(lastResult), browsing, browseStarted)
+
+  class Snapshot(
+    private val addresses: Map<String, String>,
+    private val advertised: Set<String>,
+    private val results: Map<String, String>,
+    private val browsing: Boolean,
+    private val browseStarted: Boolean,
+  ) {
+    companion object {
+      val EMPTY = Snapshot(emptyMap(), emptySet(), emptyMap(), browsing = false, browseStarted = false)
+    }
+
+    fun candidates(nodeId: String): String = addresses[nodeId] ?: ""
+
+    /** What discovery knows of one node, for the Direct connection view (the shape of iOS's status). */
+    fun status(nodeId: String): Map<String, Any> = mapOf(
+      // NsdManager needs no runtime permission: a browse that started had access.
+      "permission" to if (browseStarted) "granted" else "unknown",
+      "browsing" to browsing,
+      "advertised" to advertised.contains(nodeId),
+      "resolved" to addresses.containsKey(nodeId),
+      "lastResult" to (results[nodeId] ?: ""),
+    )
+  }
 
   fun browseStarted(id: Long) {
     if (id == browseId && browsing) browseStarted = true
@@ -131,7 +174,7 @@ internal class LanDiscoveryCore<S>(
     val name = platform.serviceName(service)
     if (name.isEmpty() || resolving?.name == name) return
     if (!addressByNode.containsKey(name) && addressByNode.size >= MAX_NODES) return
-    if (resolving == null) {
+    if (resolving == null && outstanding == null) {
       resolve(name, service)
     } else if (queue.containsKey(name) || queue.size < MAX_QUEUED) {
       // The latest sighting of a service replaces the one already waiting, keeping its turn.
@@ -146,13 +189,13 @@ internal class LanDiscoveryCore<S>(
     queue.remove(name)
     val current = resolving
     if (current != null && current.name == name) {
-      finish(current)
-      current.cancel()
+      abandon(current)
       resolveNext()
     }
   }
 
   fun resolved(token: Long, resolution: Resolution) {
+    if (releaseOutstanding(token)) return
     val current = resolving
     if (current == null || current.token != token) return
     finish(current)
@@ -170,6 +213,7 @@ internal class LanDiscoveryCore<S>(
   }
 
   fun resolveFailed(token: Long) {
+    if (releaseOutstanding(token)) return
     val current = resolving
     if (current == null || current.token != token) return
     finish(current)
@@ -196,10 +240,7 @@ internal class LanDiscoveryCore<S>(
     windowEnd?.invoke()
     windowEnd = null
     queue.clear()
-    resolving?.let {
-      finish(it)
-      it.cancel()
-    }
+    resolving?.let { abandon(it) }
     if (browsing) {
       browsing = false
       // Late callbacks of the old browse carry its id and are ignored.
@@ -214,8 +255,7 @@ internal class LanDiscoveryCore<S>(
     val timeout = platform.schedule(RESOLVE_TIMEOUT_MS) {
       val current = resolving
       if (current != null && current.token == token) {
-        finish(current)
-        current.cancel()
+        abandon(current)
         setResult(name, "timeout")
         resolveNext()
       }
@@ -229,8 +269,36 @@ internal class LanDiscoveryCore<S>(
     current.timeout()
   }
 
+  // Ends a resolution before its answer: cancelled where the platform can, else kept as outstanding until it answers.
+  private fun abandon(current: Resolving) {
+    finish(current)
+    if (platform.canCancelResolve) {
+      current.cancel()
+      return
+    }
+    outstanding?.release?.invoke()
+    val token = current.token
+    val release = platform.schedule(STALLED_RESOLVE_MS - RESOLVE_TIMEOUT_MS) {
+      if (outstanding?.token == token) {
+        outstanding = null
+        resolveNext()
+      }
+    }
+    outstanding = Outstanding(token, release)
+  }
+
+  // The outstanding resolution answered: its result belongs to a resolution already given up on.
+  private fun releaseOutstanding(token: Long): Boolean {
+    val current = outstanding
+    if (current == null || current.token != token) return false
+    outstanding = null
+    current.release()
+    resolveNext()
+    return true
+  }
+
   private fun resolveNext() {
-    if (stopped || resolving != null || !browsing) return
+    if (stopped || resolving != null || outstanding != null || !browsing) return
     val iterator = queue.entries.iterator()
     if (!iterator.hasNext()) return
     val (name, service) = iterator.next()

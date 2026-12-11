@@ -7,7 +7,6 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.ArrayDeque
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -52,10 +51,6 @@ private class SerialExecutor(private val delegate: Executor) : Executor {
 }
 
 class GoatPenModule : Module() {
-  private companion object {
-    /** A dial waits at most this long for module startup (it takes milliseconds unless the device is starved). */
-    const val STARTUP_WAIT_MS = 10_000L
-  }
   private val lock = Any()
   private val sockets = mutableMapOf<String, Socket>()
   private val sendExecutors = mutableMapOf<String, SerialExecutor>()
@@ -93,12 +88,10 @@ class GoatPenModule : Module() {
       PenLanDiscovery(context) { nodeId -> emitAccountRoomEvent("onLanCandidateResolved", mapOf("nodeId" to nodeId)) }
     }
   }
-  // Module startup (Go runtime load, the direct-address cache path, LAN discovery, the network monitor) runs on
-  // ioExecutor, off the thread that creates the module during app start. Dials and OnDestroy wait for it.
-  private val startup = CountDownLatch(1)
-  private fun awaitStartup() {
-    startup.await(STARTUP_WAIT_MS, TimeUnit.MILLISECONDS)
-  }
+  // Module startup (Go runtime load, the direct-address cache path, LAN discovery, the network monitor) runs here,
+  // off the thread that creates the module during app start; OnDestroy's stop runs here too, so it always follows
+  // startup and nothing starts behind it. A dial needs no wait: target() sets the cache path and starts discovery.
+  private val lifecycleExecutor = Executors.newSingleThreadExecutor()
   // Network and VPN changes for the direct-versus-relay re-race (PenNetworkPath); null without an Android context.
   private val networkPath: PenNetworkPath? by lazy { appContext.reactContext?.let { PenNetworkPath(it) } }
   private var destroyed = false
@@ -192,7 +185,6 @@ class GoatPenModule : Module() {
     appContext.reactContext?.let { Penbridge.setDirectAddrCacheFile(java.io.File(it.noBackupFilesDir, "goat-pen-direct-addrs.json").path) }
   }
   private fun target(options: Map<String, Any>): Target {
-    awaitStartup()
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val nodeId = options["nodeId"] as String
     useDirectAddrCacheFile()
@@ -218,23 +210,19 @@ class GoatPenModule : Module() {
     }
     OnActivityEntersForeground {
       backgroundQuiesce.foreground()
-      lanDiscovery?.startIfUsedBefore()
+      lanDiscovery?.resume()
     }
     OnCreate {
-      ioExecutor.execute {
-        try {
-          if (!isDestroyed()) {
-            useDirectAddrCacheFile()
-            lanDiscovery?.startIfUsedBefore()
-            // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
-            // LAN discovery drops the old network's addresses and browses the new one.
-            networkPath?.start { summary, satisfied ->
-              lanDiscovery?.networkChanged(summary)
-              emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
-            }
+      lifecycleExecutor.execute {
+        if (!isDestroyed()) {
+          useDirectAddrCacheFile()
+          lanDiscovery?.startIfUsedBefore()
+          // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
+          // LAN discovery drops the old network's addresses and browses the new one.
+          networkPath?.start { summary, satisfied ->
+            lanDiscovery?.networkChanged(summary)
+            emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
           }
-        } finally {
-          startup.countDown()
         }
       }
     }
@@ -810,12 +798,12 @@ class GoatPenModule : Module() {
 
     OnDestroy {
       backgroundQuiesce.destroy()
-      // After startup, so a startup still running cannot start discovery or the monitor again behind the stop.
-      ioExecutor.execute {
-        awaitStartup()
+      // Queued behind startup on the same thread (a shut-down executor still runs what it queued).
+      lifecycleExecutor.execute {
         lanDiscovery?.stop()
         networkPath?.stop()
       }
+      lifecycleExecutor.shutdown()
       val all = synchronized(lock) {
         destroyed = true
         val pending = opens.values.toList()

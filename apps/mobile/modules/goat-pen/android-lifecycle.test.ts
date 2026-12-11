@@ -51,20 +51,21 @@ describe("GoatPen Android lifecycle", () => {
     expect(background).toContain("lanDiscovery?.pause()");
     const foreground = block(module, "OnActivityEntersForeground {");
     expect(foreground).toContain("backgroundQuiesce.foreground()");
-    expect(foreground).toContain("lanDiscovery?.startIfUsedBefore()");
+    expect(foreground).toContain("lanDiscovery?.resume()");
     expect(block(module, "OnDestroy {")).toContain("backgroundQuiesce.destroy()");
   });
 
-  it("runs module startup on ioExecutor and makes dials and teardown wait for it", () => {
+  it("runs module startup off the creating thread and stops discovery only after it", () => {
     const create = block(module, "OnCreate {");
-    // Everything OnCreate does sits inside the one ioExecutor task.
-    expect(create.trim().startsWith("ioExecutor.execute {")).toBe(true);
+    // Everything OnCreate does sits inside the one lifecycle task.
+    expect(create.trim().startsWith("lifecycleExecutor.execute {")).toBe(true);
     expect(create.trim().endsWith("}")).toBe(true);
-    expect(block(create, "ioExecutor.execute {")).toContain("startup.countDown()");
-    expect(block(module, "private fun target(").trim().startsWith("awaitStartup()")).toBe(true);
-    const teardown = block(block(module, "OnDestroy {"), "ioExecutor.execute {");
-    expect(teardown.indexOf("awaitStartup()")).toBeLessThan(teardown.indexOf("lanDiscovery?.stop()"));
+    expect(module).toContain("private val lifecycleExecutor = Executors.newSingleThreadExecutor()");
+    const destroy = block(module, "OnDestroy {");
+    const teardown = block(destroy, "lifecycleExecutor.execute {");
+    expect(teardown).toContain("lanDiscovery?.stop()");
     expect(teardown).toContain("networkPath?.stop()");
+    expect(destroy.indexOf("lifecycleExecutor.execute {")).toBeLessThan(destroy.indexOf("lifecycleExecutor.shutdown()"));
   });
 
   it("feeds network changes to LAN discovery and reports its status off Expo's queue", () => {
@@ -77,5 +78,8 @@ describe("GoatPen Android lifecycle", () => {
     expect(discovery).toMatch(/private val prefs by lazy \{ app\.getSharedPreferences/);
     expect(discovery).toMatch(/private val nsd by lazy \{/);
     expect(discovery.match(/getSharedPreferences/g)).toHaveLength(1);
+    // Dials read a published snapshot: nothing waits for the discovery thread.
+    expect(discovery).toMatch(/fun candidates\(nodeId: String\): String = published\.candidates\(nodeId\)/);
+    expect(discovery).not.toMatch(/\.get\(|submit\(/);
   });
 });

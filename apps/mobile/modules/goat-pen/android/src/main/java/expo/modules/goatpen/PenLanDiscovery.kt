@@ -7,8 +7,6 @@ import android.os.Build
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -30,7 +28,6 @@ internal class PenLanDiscovery(context: Context, onCandidate: (String) -> Unit) 
     private const val PREFS = "si.goat.mobile.pen"
     /** Set once the phone has browsed, so later launches start browsing at module creation. */
     private const val USED_KEY = "lanDiscovery"
-    private const val READ_TIMEOUT_MS = 2_000L
 
     /** The node id a result advertises a direct listener for: its service name, when TXT names it and lists direct. */
     fun directNode(serviceName: String, txt: Map<String, String>): String? =
@@ -54,10 +51,13 @@ internal class PenLanDiscovery(context: Context, onCandidate: (String) -> Unit) 
   private val nsd by lazy { app.getSystemService(Context.NSD_SERVICE) as? NsdManager }
   private val prefs by lazy { app.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
   private var discoveryListener: NsdManager.DiscoveryListener? = null
+  // What dials and the status call read, published by the discovery thread after each change: no caller ever waits
+  // for that thread.
+  @Volatile private var published = LanDiscoveryCore.Snapshot.EMPTY
 
   private val core: LanDiscoveryCore<NsdServiceInfo> = LanDiscoveryCore(object : LanDiscoveryCore.Platform<NsdServiceInfo> {
     override fun schedule(delayMs: Long, work: () -> Unit): () -> Unit {
-      val future = thread.schedule({ work() }, delayMs, TimeUnit.MILLISECONDS)
+      val future = thread.schedule({ run(work) }, delayMs, TimeUnit.MILLISECONDS)
       return { future.cancel(false) }
     }
     override fun usedBefore() = prefs.getBoolean(USED_KEY, false)
@@ -79,9 +79,11 @@ internal class PenLanDiscovery(context: Context, onCandidate: (String) -> Unit) 
     }
     override fun resolve(service: NsdServiceInfo, token: Long): () -> Unit = resolveService(service, token)
     override fun serviceName(service: NsdServiceInfo): String = service.serviceName ?: ""
+    // stopServiceResolution needs API 34; before it a timed-out resolve runs on and holds Android's one resolver.
+    override val canCancelResolve = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
   }, onCandidate)
 
-  /** Opens a browse window if an earlier launch browsed. */
+  /** Opens a browse window if an earlier launch browsed, unless the app is in the background (module startup). */
   fun startIfUsedBefore() = post { core.startIfUsedBefore() }
 
   /** Opens a browse window (each dial), or extends the one that runs. */
@@ -90,14 +92,17 @@ internal class PenLanDiscovery(context: Context, onCandidate: (String) -> Unit) 
   /** The app went to the background: no multicast browsing there. Resolved addresses stay. */
   fun pause() = post { core.pause() }
 
+  /** The app returned to the foreground: browses again if the phone browsed before. */
+  fun resume() = post { core.resume() }
+
   /** The network changed: the old network's addresses go and, in the foreground, the new network is browsed. */
   fun networkChanged(summary: String) = post { core.networkChanged(summary) }
 
-  /** The node's discovered direct address, or "" when none is known. Called off the discovery thread. */
-  fun candidates(nodeId: String): String = read("") { core.candidates(nodeId) }
+  /** The node's discovered direct address, or "" when none is known. */
+  fun candidates(nodeId: String): String = published.candidates(nodeId)
 
-  /** What discovery knows of one node (LanDiscoveryCore.status). Called off the discovery thread. */
-  fun status(nodeId: String): Map<String, Any> = read(emptyMap()) { core.status(nodeId) }
+  /** What discovery knows of one node (LanDiscoveryCore.Snapshot.status). */
+  fun status(nodeId: String): Map<String, Any> = published.status(nodeId)
 
   fun stop() {
     post { core.stop() }
@@ -105,11 +110,14 @@ internal class PenLanDiscovery(context: Context, onCandidate: (String) -> Unit) 
   }
 
   private fun post(work: () -> Unit) {
-    runCatching { thread.execute { work() } }
+    runCatching { thread.execute { run(work) } }
   }
 
-  private fun <T> read(fallback: T, work: () -> T): T =
-    runCatching { thread.submit(Callable { work() }).get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrDefault(fallback)
+  // On the discovery thread.
+  private fun run(work: () -> Unit) {
+    work()
+    published = core.snapshot()
+  }
 
   private fun discoveryListener(browseId: Long) = object : NsdManager.DiscoveryListener {
     override fun onDiscoveryStarted(serviceType: String) {
