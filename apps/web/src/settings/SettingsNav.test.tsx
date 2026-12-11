@@ -367,4 +367,59 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     expect(interfaceResult?.textContent).toContain(koCatalog["settings.section.appearance"]);
     expect(interfaceResult?.textContent).toContain(koCatalog["settings.search.typography.section"]);
   });
+
+  it("respects open Base UI popups and ModelChip popovers in capture Escape, Cmd+K, and / guards (PR-033)", () => {
+    const onReturn = vi.fn();
+    const host = render(
+      createElement(SettingsNav, {
+        path: SETTINGS_GENERAL_PATH,
+        onOpen: () => {},
+        returnControl: { label: "Back", onReturn },
+      }),
+    );
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
+    expect(searchInput).not.toBeNull();
+
+    for (const popupHtml of [
+      '<div data-slot="select-popup"><button id="opt">Option</button></div>',
+      '<div data-slot="popover-popup"><button id="opt">Action</button></div>',
+      '<div data-slot="combobox-popup"><button id="opt">Item</button></div>',
+      '<div data-model-chip-popup=""><button id="opt">Model</button></div>',
+    ]) {
+      const wrap = document.createElement("div");
+      wrap.innerHTML = popupHtml;
+      document.body.appendChild(wrap);
+      const opt = wrap.querySelector<HTMLButtonElement>("#opt")!;
+      opt.focus();
+
+      const escEvt = keyDown("Escape");
+      const cmdKEvt = new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true });
+      const slashEvt = keyDown("/");
+      act(() => {
+        opt.dispatchEvent(escEvt);
+        opt.dispatchEvent(cmdKEvt);
+        opt.dispatchEvent(slashEvt);
+      });
+
+      expect(onReturn).not.toHaveBeenCalled();
+      expect(escEvt.defaultPrevented).toBe(false);
+      expect(cmdKEvt.defaultPrevented).toBe(false);
+      expect(slashEvt.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(opt);
+      wrap.remove();
+    }
+
+    // Once popups close (even if a non-blocking toast dialog is present), Escape returns cleanly.
+    const toast = document.createElement("div");
+    toast.setAttribute("data-slot", "toast-popup");
+    toast.setAttribute("role", "dialog");
+    document.body.appendChild(toast);
+    const escReturn = keyDown("Escape");
+    act(() => {
+      document.body.dispatchEvent(escReturn);
+    });
+    expect(onReturn).toHaveBeenCalledTimes(1);
+    expect(escReturn.defaultPrevented).toBe(true);
+    toast.remove();
+  });
 });

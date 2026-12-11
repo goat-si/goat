@@ -2,10 +2,16 @@ import type { ReactNode } from "react";
 import { Activity, StrictMode, act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import { WindowHingeContext } from "../../native/window-hinge-context";
 
 type Measured = (x: number, y: number, width: number, height: number) => void;
 // Measurements the anchor asked for and the test has not answered yet; the overlay answers at once.
-const h = vi.hoisted(() => ({ held: [] as Measured[] }));
+const h = vi.hoisted(() => ({
+  held: [] as Measured[],
+  // The window the overlay fills, and the overlays' layout handlers, to replay a resize.
+  window: { width: 400, height: 800 },
+  overlayLayouts: new Set<() => void>(),
+}));
 vi.mock("react-native", async () => {
   const { useEffect } = await import("react");
   type Props = {
@@ -18,7 +24,12 @@ vi.mock("react-native", async () => {
   };
   // Like a native view, it lays out once when it mounts.
   const View = ({ ref, children, className, onLayout }: Props) => {
-    useEffect(() => onLayout?.(), []);
+    useEffect(() => {
+      onLayout?.();
+      if (!onLayout || !className?.includes("inset-0")) return;
+      h.overlayLayouts.add(onLayout);
+      return () => void h.overlayLayouts.delete(onLayout);
+    }, []);
     return (
       <div ref={ref} data-overlay={className?.includes("inset-0") ? "" : undefined}>
         {children}
@@ -72,11 +83,12 @@ const click = (container: HTMLElement, label: string) =>
 /** The real menu under an owner that counts it open from the request until the menu settles it. */
 async function mountMenu(options: { inTab?: boolean } = {}) {
   h.held.length = 0;
+  h.window = { width: 400, height: 800 };
   const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "measureInWindow");
   Object.defineProperty(HTMLElement.prototype, "measureInWindow", {
     configurable: true,
     value(this: HTMLElement, done: Measured) {
-      if (this.hasAttribute("data-overlay")) done(0, 0, 400, 800);
+      if (this.hasAttribute("data-overlay")) done(0, 0, h.window.width, h.window.height);
       else h.held.push(done);
     },
   });
@@ -86,15 +98,17 @@ async function mountMenu(options: { inTab?: boolean } = {}) {
   const root = createRoot(container);
   function Owner() {
     const [rowShown, setRowShown] = useState(true);
+    const [bookPosture, setBookPosture] = useState(false);
     return (
-      <>
+      <WindowHingeContext value={bookPosture ? { x: 345, width: 0 } : null}>
         {rowShown ? (
           <AndroidAnchoredMenu actions={[{ id: "hide", title: "Hide" }]} onClose={closed}>
             {(open) => <button onClick={open}>Long press Research</button>}
           </AndroidAnchoredMenu>
         ) : null}
         <button onClick={() => setRowShown(false)}>Remove the row</button>
-      </>
+        <button onClick={() => setBookPosture((value) => !value)}>Bend the hinge</button>
+      </WindowHingeContext>
     );
   }
   // A workspace tab: hiding it runs every effect cleanup and keeps state, as Android's tab panes do.
@@ -127,6 +141,12 @@ async function mountMenu(options: { inTab?: boolean } = {}) {
     answer: (index: number, width: number, height: number) =>
       act(async () => h.held[index]?.(10, 20, width, height)),
     press: (label: string) => act(async () => click(container, label)),
+    /** The window changes size (fold/unfold, DeX resize) and the full-window overlay lays out again. */
+    resizeWindow: (width: number, height: number) =>
+      act(async () => {
+        h.window = { width, height };
+        for (const layout of [...h.overlayLayouts]) layout();
+      }),
     container,
     [Symbol.asyncDispose]: async () => {
       await act(async () => root.unmount());
@@ -233,3 +253,41 @@ it("closes a shown menu, and tells its owner once, when a newer request cannot b
   await menu.removeRow();
   expect(menu.closed).toHaveBeenCalledTimes(1);
 });
+
+it("closes, and tells its owner once, when the window changes size under it (Z Fold, DeX)", async () => {
+  await using menu = await mountMenu();
+  await menu.request();
+  await menu.measure(300, 48);
+  expect(menu.items()).toEqual(["Hide"]);
+  // A relayout at the same size keeps it open.
+  await menu.resizeWindow(400, 800);
+  expect(menu.items()).toEqual(["Hide"]);
+  // Unfolding (or resizing a DeX window) moves the anchor; the frozen menu would float elsewhere.
+  await menu.resizeWindow(690, 829);
+  expect(menu.items()).toEqual([]);
+  expect(menu.closed).toHaveBeenCalledTimes(1);
+  // The next open anchors to the new window and stays.
+  await menu.request();
+  await menu.measure(300, 48);
+  expect(menu.items()).toEqual(["Hide"]);
+  await menu.press("Outside the menu");
+  expect(menu.closed).toHaveBeenCalledTimes(2);
+});
+
+it("closes, and tells its owner once, when the fold posture changes while it is open", async () => {
+  await using menu = await mountMenu();
+  await menu.request();
+  await menu.measure(300, 48);
+  expect(menu.items()).toEqual(["Hide"]);
+  await menu.press("Bend the hinge");
+  expect(menu.items()).toEqual([]);
+  expect(menu.closed).toHaveBeenCalledTimes(1);
+  // Opened in book posture, it stays until the posture changes again.
+  await menu.request();
+  await menu.measure(300, 48);
+  expect(menu.items()).toEqual(["Hide"]);
+  await menu.press("Bend the hinge");
+  expect(menu.items()).toEqual([]);
+  expect(menu.closed).toHaveBeenCalledTimes(2);
+});
+

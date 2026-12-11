@@ -44,6 +44,8 @@ import {
   type CoalescedNotificationState,
   type EncodedTurnItem,
 } from "./childSubagentRows.ts";
+// The timeline draws and finds in the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
+export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
 
 export interface Goat2ThreadInput {
   readonly threadId: string;
@@ -61,6 +63,12 @@ export interface Goat2ThreadInput {
   readonly botResultSeed?: BotResultWatermarkSeed | undefined;
   /** When live rows and this client's steers first showed (host/firstSeen.ts): where each steer sits (steerOrder.ts). */
   readonly firstSeen?: FirstSeen | undefined;
+  /** Settled turns the host's replay sent without their work (thread view foldedTurns, Perf-R6a). */
+  readonly foldedTurns?: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined;
+  /** The pages loading those turns (thread view foldPages). */
+  readonly foldPages?: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined;
+  /** Loads one folded turn's work (HostClient.expandFoldedTurn); its fold row calls it when opened. */
+  readonly onExpandFoldedTurn?: ((runId: string) => void) | undefined;
 }
 
 export interface Goat2RunSummary {

@@ -249,8 +249,10 @@ export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { 
   const parts = threadKeyParts(next.threadId);
   const machine = parts ? cards[next.threadId]?.machine : undefined;
   if (parts && !machine) return { view: { ...next, subscriptionError: REMOTE_MACHINE_UNAVAILABLE }, resumed, frame: null };
-  // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line.
-  const frame: SubscribeThreadFrame = { type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, ...(machine ? { machine } : {}) };
+  // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line. A fresh replay
+  // leaves out the work of settled turns before the latest (foldSettledTurns, Perf-R6a); thread_caught_up names each
+  // folded range and expandFoldedTurn loads one when the reader opens that turn.
+  const frame: SubscribeThreadFrame = { type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, foldSettledTurns: true, ...(machine ? { machine } : {}) };
   return { view: next, resumed, frame };
 }
 

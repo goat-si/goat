@@ -24,6 +24,10 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             let request =
                 SlackConfigureRequest::from_op(op, DEFAULT_CONNECTION_ID).expect("a configure op");
             let (connection_id, enabled) = (request.connection_id.clone(), request.enabled);
+            // A request refused by these checks leaves the running bridge alone.
+            rt.manager
+                .validate_configure_request(&request)
+                .map_err(|err| manager_error(&rt, &connection_id, err))?;
             {
                 // No bridge start (a scheduled restart) between stopping and saving.
                 let _ops = rt.bridge_ops.lock().await;

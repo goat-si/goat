@@ -7584,6 +7584,24 @@ export const host_frame__page = {
   "type": "page"
 } satisfies HostFrame;
 
+export const host_frame__phone_alert = {
+  "botId": "main",
+  "eventId": "evt_00000000000000000000000000000001",
+  "kind": "needs_you",
+  "requestId": "req_00000000000000000000000000000001",
+  "threadId": "thr_00000000000000000000000000000001",
+  "type": "phone_alert",
+  "viaPush": false
+} satisfies HostFrame;
+
+export const host_frame__phone_alert_turn = {
+  "eventId": "evt_00000000000000000000000000000002",
+  "kind": "turn_completed",
+  "threadId": "thr_00000000000000000000000000000001",
+  "type": "phone_alert",
+  "viaPush": true
+} satisfies HostFrame;
+
 export const host_frame__phone_hello = {
   "environmentId": "machine-a",
   "hello": {

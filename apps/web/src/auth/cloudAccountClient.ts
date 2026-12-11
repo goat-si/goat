@@ -123,6 +123,14 @@ let removeStoreFocusListeners: (() => void) | null = null;
 let stopDesktopEndpointWatch: (() => void) | null = null;
 let lastBackgroundRefreshAt = 0;
 let loginGeneration = 0;
+/**
+ * Bumped whenever the account state is replaced by an authoritative answer or an explicit user action (sign-out,
+ * cancel, completed sign-in, unbind/delete, reset). A status read or sign-in start that began under an older epoch
+ * drops its result, so a poll answered after sign-out cannot bring the old account back.
+ */
+let accountEpoch = 0;
+/** Set when sign-in starts while another account is signed in, so polls naming that account keep the switch pending. */
+let accountSwitch: { readonly deviceCode: string; readonly fromAccountId: string } | null = null;
 let loginAbort: AbortController | null = null;
 let completeInFlight = false;
 let statusRefreshInFlight = false;
@@ -212,6 +220,7 @@ function activeFetch(): FetchLike {
 }
 
 export function skipCloudAuthGateLocally(): void {
+  accountEpoch += 1;
   stopLoginTimers();
   if (state.fakeMode === null) {
     writeSkippedLocalFlag(true);
@@ -237,6 +246,7 @@ export function clearCloudAuthGateSkip(): void {
 }
 
 export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null): void {
+  accountEpoch += 1;
   stopLoginTimers();
   if (scene === null) {
     if (state.fakeMode !== null) {
@@ -261,6 +271,7 @@ export async function refreshCloudAccountStatus(opts?: {
   hydratedForKey = key;
   statusRefreshInFlight = true;
   clearPenRetryTimer();
+  const epoch = accountEpoch;
   const prevAuth = state.data?.authenticated ?? null;
   const prevAcctId = state.data?.account?.accountId ?? null;
   if (!opts?.silent) {
@@ -273,9 +284,31 @@ export async function refreshCloudAccountStatus(opts?: {
   }
   try {
     const data = await fetchCloudAccountStatus(config, activeFetch());
+    if (epoch !== accountEpoch) return state.data;
     penRetryAttempts = 0;
     const authChanged = prevAuth !== data.authenticated || prevAcctId !== (data.account?.accountId ?? null);
-    if (data.authenticated) {
+    const switchStillOnPreviousAccount =
+      data.authenticated &&
+      state.pendingLogin !== null &&
+      accountSwitch !== null &&
+      accountSwitch.deviceCode === state.pendingLogin.deviceCode &&
+      (data.account?.accountId ?? null) === accountSwitch.fromAccountId;
+    // Any change of identity (signed in, signed out, other account, mesh join) or a finished sign-in supersedes reads
+    // and sign-in starts begun before it; a routine poll repeating the same account must not cancel a starting sign-in.
+    if (!switchStillOnPreviousAccount && (authChanged || (data.authenticated && state.pendingLogin !== null))) {
+      accountEpoch += 1;
+    }
+    if (switchStillOnPreviousAccount) {
+      // The host still reports the account being switched away from: keep the new sign-in and its timers running.
+      emit({
+        ...state,
+        phase: "ready",
+        data,
+        error: null,
+        busyAction: opts?.silent ? state.busyAction : null,
+        nowMs: Date.now(),
+      });
+    } else if (data.authenticated) {
       stopLoginTimers();
       clearMeshJoinPollTimer();
       writeSkippedLocalFlag(false);
@@ -323,6 +356,7 @@ export async function refreshCloudAccountStatus(opts?: {
     }
     return data;
   } catch (err) {
+    if (epoch !== accountEpoch) return state.data;
     if (err instanceof AccountHttpError && err.status === 404) {
       // Host does not expose /api/account/status: keep local-only flow unblocked.
       if (!opts?.silent && state.data === null) {
@@ -375,7 +409,8 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
     expiringCheckInFlight = true;
     void refreshCloudAccountStatus({ silent: true }).finally(() => {
       expiringCheckInFlight = false;
-      if (gen !== loginGeneration || state.data?.authenticated || !state.pendingLogin) return;
+      // A finished sign-in clears pendingLogin; a switch still showing the previous account expires like any other.
+      if (gen !== loginGeneration || !state.pendingLogin) return;
       stopLoginTimers();
       emit({ ...state, loginExpired: true, nowMs: Date.now() });
     });
@@ -419,6 +454,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
       .then((updated) => {
         if (gen !== loginGeneration || controller.signal.aborted) return;
         if (updated.authenticated) {
+          accountEpoch += 1;
           stopLoginTimers();
           clearMeshJoinPollTimer();
           writeSkippedLocalFlag(false);
@@ -436,6 +472,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
           });
           refreshActiveMachineIdentity();
         } else if (updated.meshJoin) {
+          accountEpoch += 1;
           stopLoginTimers();
           writeSkippedLocalFlag(false);
           emit({
@@ -460,7 +497,8 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
         if (!isExplicitRefusal) {
           // Double-check live /api/account/status for transient races (never on explicit denial/conflict).
           const latest = await refreshCloudAccountStatus({ silent: true });
-          if (gen !== loginGeneration || latest?.authenticated || !state.pendingLogin) return;
+          if (gen !== loginGeneration || !state.pendingLogin) return;
+          if (latest?.authenticated && accountSwitch?.deviceCode !== state.pendingLogin.deviceCode) return;
         }
         // Pending / slow_down / pre-expiry long-poll timeouts are expected while user completes browser sign-in.
         if (
@@ -560,9 +598,14 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
   const config = activeConfig();
   // Saying nothing here left "Continue with Google" looking dead; the caller shows why instead.
   if (!config) throw new CloudSignInUnavailableError();
+  const epoch = accountEpoch;
+  const fromAccountId = state.data?.authenticated ? (state.data.account?.accountId ?? null) : null;
   emit({ ...state, busyAction: provider, loginError: null, loginExpired: false });
   try {
     const login = await startCloudAccountLogin(config, provider, state.data?.loginUrl, activeFetch());
+    // Cancelled or signed out while the host was starting it: the user no longer wants this sign-in.
+    if (epoch !== accountEpoch) return;
+    accountSwitch = fromAccountId !== null ? { deviceCode: login.deviceCode, fromAccountId } : null;
     emit({
       ...state,
       busyAction: null,
@@ -579,6 +622,7 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
       expiresAt: new Date(login.expiresAtMs).toISOString(),
     };
   } catch (err) {
+    if (epoch !== accountEpoch) return;
     const msg = err instanceof Error ? err.message : "Could not start sign-in";
     emit({ ...state, busyAction: null, loginError: msg });
     throw err;
@@ -608,6 +652,7 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
     activeFetch(),
   );
   if (parsed?.authenticated) {
+    accountEpoch += 1;
     stopLoginTimers();
     clearMeshJoinPollTimer();
     writeSkippedLocalFlag(false);
@@ -627,6 +672,7 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
     return parsed;
   }
   if (parsed?.meshJoin) {
+    accountEpoch += 1;
     stopLoginTimers();
     writeSkippedLocalFlag(false);
     emit({
@@ -649,6 +695,7 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
 }
 
 export function cancelCloudSignIn(): void {
+  accountEpoch += 1;
   stopLoginTimers();
   emit({ ...state, pendingLogin: null, loginExpired: false, loginError: null, busyAction: null });
 }
@@ -749,6 +796,7 @@ export async function submitCloudInviteRedeem(code: string): Promise<EarlyAccess
 }
 
 export async function signOutCloudAccount(): Promise<void> {
+  accountEpoch += 1;
   stopLoginTimers();
   clearMeshJoinPollTimer();
   if (state.fakeMode !== null) {
@@ -760,6 +808,8 @@ export async function signOutCloudAccount(): Promise<void> {
   emit({ ...state, busyAction: "logout" });
   try {
     const data = await logoutCloudAccount(config, activeFetch());
+    // Reads issued while logout was in flight may still describe the old account.
+    accountEpoch += 1;
     writeSkippedLocalFlag(false);
     emit({
       ...state,
@@ -871,6 +921,7 @@ export function getCloudAccountHttpBridge(): {
 
 /** Apply an authoritative `AccountStatusPayload` returned by unbind/delete back into the reactive store. */
 export function applyCloudAccountStatusUpdate(data: CloudAccountStatusPayload): void {
+  accountEpoch += 1;
   stopLoginTimers();
   clearMeshJoinPollTimer();
   if (!data.authenticated) {
@@ -897,6 +948,8 @@ export function __resetCloudAccountStoreForTests(opts?: {
   readonly config?: FleetHostHttpConfig | null;
   readonly fetchImpl?: FetchLike;
 }): void {
+  accountEpoch += 1;
+  accountSwitch = null;
   stopLoginTimers();
   detachStoreWatchers();
   hydratedForKey = null;

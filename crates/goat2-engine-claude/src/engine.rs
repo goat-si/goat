@@ -198,6 +198,8 @@ struct Turn {
     /// `EngineEvent::TurnStarted` before any other event of the turn.
     run_id: Option<goat2_contracts::RunId>,
     started_reported: bool,
+    /// Repeated identical tool calls of this turn (a stuck loop): one warning notice per streak.
+    call_guard: goat2_engine_api::IdenticalCallTracker,
 }
 
 /// Whether this CLI reports `command_lifecycle` for prompts (2.1.332 does, right after reading
@@ -260,6 +262,7 @@ impl Turn {
             prompt_uuid,
             run_id,
             started_reported: false,
+            call_guard: goat2_engine_api::IdenticalCallTracker::default(),
         }
     }
 }

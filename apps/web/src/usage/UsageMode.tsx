@@ -14,6 +14,7 @@ import {
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import type { BotRowData } from "../host/store.ts";
@@ -171,7 +172,8 @@ export function UsageMode(props: {
         : effectiveMachineId === null && hasOtherMachines
           ? { fleet: true }
           : null;
-  const scopedLedger = useScopedUsageLedger(client, remoteUsageLedger, ledgerTarget);
+  const connectionEpoch = useHostConnectionEpoch(client);
+  const scopedLedger = useScopedUsageLedger(client, remoteUsageLedger, ledgerTarget, connectionEpoch);
 
   const handleTabChange = (nextTab: UsageScopeTab) => {
     if (nextTab === "remaining") setQuotaClockNow(Date.now());

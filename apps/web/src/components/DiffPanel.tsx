@@ -44,6 +44,7 @@ import { type DraftId } from "../composerDraftStore";
 import { diffRepositoryRoot, openDiffFilePrimaryAction } from "../diffFileActions";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import { cn } from "~/lib/utils";
+import { useWebT } from "~/timeline/webI18n";
 import {
   type DiffPanelSelection,
   selectThreadDiffPanelSelection,
@@ -167,6 +168,7 @@ export default function DiffPanel({
   onResetFileFilter = null,
   linkedPullRequestNumbers = [],
 }: DiffPanelProps) {
+  const t = useWebT();
   const resolvedTheme = useRenderedAppearance();
   const settings = useClientSettings((settings) => ({
     diffFilesCollapsed: settings.diffFilesCollapsed,
@@ -1039,7 +1041,7 @@ export default function DiffPanel({
           <TooltipTrigger
             render={
               <Toggle
-                aria-label={wordWrap ? "Disable diff line wrapping" : "Enable diff line wrapping"}
+                aria-label={wordWrap ? t("changes.panel.wrapOffAria") : t("changes.panel.wrapOnAria")}
                 variant="ghost"
                 size="sm"
                 pressed={wordWrap}
@@ -1052,7 +1054,7 @@ export default function DiffPanel({
             <TextWrapIcon className="size-3.5" />
           </TooltipTrigger>
           <TooltipPopup side="top">
-            {wordWrap ? "Disable line wrapping" : "Enable line wrapping"}
+            {wordWrap ? t("changes.panel.wrapOff") : t("changes.panel.wrapOn")}
           </TooltipPopup>
         </Tooltip>
         <Tooltip>
@@ -1060,7 +1062,7 @@ export default function DiffPanel({
             render={
               <Toggle
                 aria-label={
-                  diffIgnoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"
+                  diffIgnoreWhitespace ? t("changes.panel.whitespaceShow") : t("changes.panel.whitespaceHide")
                 }
                 variant="ghost"
                 size="sm"
@@ -1074,7 +1076,7 @@ export default function DiffPanel({
             <PilcrowIcon className="size-3.5" />
           </TooltipTrigger>
           <TooltipPopup side="top">
-            {diffIgnoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"}
+            {diffIgnoreWhitespace ? t("changes.panel.whitespaceShow") : t("changes.panel.whitespaceHide")}
           </TooltipPopup>
         </Tooltip>
         {testFileCount > 0 && (
@@ -1082,7 +1084,7 @@ export default function DiffPanel({
             <TooltipTrigger
               render={
                 <Toggle
-                  aria-label="Hide test files"
+                  aria-label={t("changes.panel.testHide")}
                   variant="ghost"
                   size="sm"
                   pressed={hideTestFiles}
@@ -1094,8 +1096,8 @@ export default function DiffPanel({
             </TooltipTrigger>
             <TooltipPopup side="top">
               {hideTestFiles
-                ? `Show ${testFileCount} hidden test ${testFileCount === 1 ? "file" : "files"}`
-                : "Hide test files"}
+                ? t(testFileCount === 1 ? "changes.panel.testShowOne" : "changes.panel.testShowOther", { count: testFileCount })
+                : t("changes.panel.testHide")}
             </TooltipPopup>
           </Tooltip>
         )}
@@ -1104,7 +1106,7 @@ export default function DiffPanel({
             <TooltipTrigger
               render={
                 <Toggle
-                  aria-label={fileTreeOpen ? "Hide file tree" : "Show file tree"}
+                  aria-label={fileTreeOpen ? t("changes.panel.treeHide") : t("changes.panel.treeShow")}
                   variant="ghost"
                   size="sm"
                   pressed={fileTreeOpen}
@@ -1115,7 +1117,7 @@ export default function DiffPanel({
               <FolderTreeIcon className="size-3.5" />
             </TooltipTrigger>
             <TooltipPopup side="top">
-              {fileTreeOpen ? "Hide file tree" : "Show file tree"}
+              {fileTreeOpen ? t("changes.panel.treeHide") : t("changes.panel.treeShow")}
             </TooltipPopup>
           </Tooltip>
         )}
@@ -1127,7 +1129,7 @@ export default function DiffPanel({
     <DiffPanelShell mode={mode} header={headerRow}>
       {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
-          Select a thread to inspect turn diffs.
+          {t("changes.panel.selectThread")}
         </div>
       ) : !isGitRepo && diffSelection.kind !== "tool-call" ? (
         <div
@@ -1135,11 +1137,8 @@ export default function DiffPanel({
           data-diff-panel-not-git=""
           className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center"
         >
-          <p className="text-xs font-medium text-foreground">Not a Git repository</p>
-          <p className="max-w-xs text-xs text-muted-foreground/80">
-            Branch and turn diffs require a Git repository. Open a Git project or initialize Git in
-            this folder to inspect changes.
-          </p>
+          <p className="text-xs font-medium text-foreground">{t("changes.panel.notGitTitle")}</p>
+          <p className="max-w-xs text-xs text-muted-foreground/80">{t("changes.panel.notGitBody")}</p>
         </div>
       ) : awaitingCheckpoint ? (
         <DiffPanelAwaitingCheckpoint runActive={selectedRunActive} />
@@ -1149,7 +1148,7 @@ export default function DiffPanel({
           <DiffPanelAwaitingCheckpoint runActive={false} />
         ) : (
           <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
-            No completed turns yet.
+            {t("changes.panel.noTurns")}
           </div>
         )
       ) : (hostScope === "branch" || hostScope === "pr") &&
@@ -1164,21 +1163,21 @@ export default function DiffPanel({
           className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
         >
           <p className="text-xs font-medium text-foreground">
-            {hostScope === "pr" ? "Pull request comparison unavailable" : "Branch comparison unavailable"}
+            {hostScope === "pr" ? t("changes.panel.prUnavailable") : t("changes.panel.branchUnavailable")}
           </p>
           <p className="max-w-xs text-xs text-muted-foreground/80">
             {hostList.message ??
               (hostScope === "pr"
-                ? "This thread's pull request cannot be compared in this repository yet."
-                : "No base branch is available to compare in this repository yet.")}
+                ? t("changes.panel.prUnavailableBody")
+                : t("changes.panel.branchUnavailableBody"))}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <InlineButton onClick={() => selectScopeValue("uncommitted")}>
-              View uncommitted changes
+              {t("changes.panel.viewUncommitted")}
             </InlineButton>
             {orderedTurnDiffSummaries.length > 0 ? (
               <InlineButton onClick={() => selectScopeValue("latest")}>
-                View this turn
+                {t("changes.panel.viewTurn")}
               </InlineButton>
             ) : null}
           </div>
@@ -1192,14 +1191,14 @@ export default function DiffPanel({
             {isGitSelection && preview?.incomplete && (
               <p className="shrink-0 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground">
                 {selectedPatchError
-                  ? "Could not load untracked changes."
-                  : "Loading untracked changes…"}
+                  ? t("changes.panel.untrackedFailed")
+                  : t("changes.panel.untrackedLoading")}
               </p>
             )}
             {isSelectedPatchTruncated && !lazySource && (
               <p className="shrink-0 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground">
-                This preview exceeds the size limit. Changes shown are incomplete.
-                {selectedGitSource?.files ? " Totals include all changes." : ""}
+                {t("changes.panel.truncated")}
+                {selectedGitSource?.files ? " " + t("changes.panel.truncatedTotals") : ""}
               </p>
             )}
             {selectedPatchError && !renderablePatch && (
@@ -1212,38 +1211,36 @@ export default function DiffPanel({
                 <DiffPanelLoadingState
                   label={
                     selectedTurn
-                      ? "Loading checkpoint diff..."
+                      ? t("changes.panel.loadingCheckpoint")
                       : selectedGitScope === "unstaged"
-                        ? "Loading uncommitted changes..."
-                        : "Loading changes..."
+                        ? t("changes.panel.loadingUncommitted")
+                        : t("changes.panel.loadingChanges")
                   }
                 />
               ) : (
                 <div className="flex h-full items-center justify-center px-3 py-2 text-xs text-muted-foreground/70">
                   <p>
                     {hasNoNetChanges
-                      ? "No net changes in this selection."
-                      : "No patch available for this selection."}
+                      ? t("changes.panel.noNetChanges")
+                      : t("changes.panel.noPatch")}
                   </p>
                 </div>
               )
             ) : visibleFiles.length === 0 && testFileCount > 0 ? (
               <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70">
                 <p>
-                  {testFileCount === 1
-                    ? `${testFileCount} test file hidden`
-                    : `${testFileCount} test files hidden`}
+                  {t(testFileCount === 1 ? "changes.panel.testHiddenOne" : "changes.panel.testHiddenOther", { count: testFileCount })}
                 </p>
-                <InlineButton onClick={() => setHideTestFiles(false)}>Show test files</InlineButton>
+                <InlineButton onClick={() => setHideTestFiles(false)}>{t("changes.panel.showTests")}</InlineButton>
               </div>
             ) : shownFileEntries.length === 0 && fileFilter && visibleFiles.length > 0 ? (
               <div
                 data-diff-panel-filter-empty=""
                 className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70"
               >
-                <p>No files match the current filter.</p>
+                <p>{t("changes.panel.filterEmpty")}</p>
                 {onResetFileFilter ? (
-                  <InlineButton onClick={onResetFileFilter}>Reset filter</InlineButton>
+                  <InlineButton onClick={onResetFileFilter}>{t("changes.panel.resetFilter")}</InlineButton>
                 ) : null}
               </div>
             ) : lazySource || renderablePatch?.kind === "files" ? (

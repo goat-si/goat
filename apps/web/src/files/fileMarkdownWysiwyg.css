@@ -277,8 +277,8 @@
 
 .goat2-md-wysiwyg-canvas blockquote {
   margin: 0.75em 0;
-  padding: 2px 0 2px 14px;
-  border-left: 2.5px solid var(--border-strong, #C4C4C8);
+  padding: 0.5em 1em;
+  border: 1px solid var(--border-strong);
   color: var(--fg-secondary, #383B42);
 }
 

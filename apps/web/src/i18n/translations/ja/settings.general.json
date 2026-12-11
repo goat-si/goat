@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "ワークツリーの自動保持ルール、スナップショット、ディスクのクリーンアップを設定します。",
   "settings.general.related.storageTitle": "ワークツリーのクリーンアップとストレージ",
   "settings.general.related.title": "関連する設定",
-  "settings.general.related.updatesDescription": "アプリのバージョン、ビルドの詳細、オープンソースのライセンス表記を確認できます。自動アップデートは近日対応予定です。",
+  "settings.general.related.updatesDescription": "アプリのバージョン、ビルドの詳細、自動アップデート、オープンソースのライセンス表記を確認できます。",
   "settings.general.related.updatesTitle": "アップデートとバージョン",
   "settings.general.residencyDescription": "ウィンドウを閉じたときに GOAT をメニューバーに隠し、ローカルホストとアクティブな実行を継続します。",
   "settings.general.residencySectionTitle": "メニューバーとバックグラウンド",

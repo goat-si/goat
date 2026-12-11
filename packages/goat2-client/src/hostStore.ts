@@ -1,7 +1,7 @@
 // Pure folds over host frames (docs/structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
-  BotProfile, CardCursor, ClientFrame, Fold, HostFrame, LogLine, ThreadCard,
+  BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "@goat2/contracts-rs";
 import { trimLiveLines } from "./liveLineWindow.ts";
@@ -10,13 +10,16 @@ import {
   appendStream as sharedAppendStream,
   applyTextAppendUpdate,
   finishToolOutputMap,
+  foldedTurnReadPage,
   hasCompletedItem,
   isToolOutputKind,
   keepTail as sharedKeepTail,
   mergeLines,
   newestRunId,
+  nextFoldedTurnBefore,
   outputPersisted,
   reopenedNative,
+  type FoldPage,
   type ToolOutputKind,
 } from "./threadSync.ts";
 import { cardsSettled, isEndedCardStatus, isStaleCardUpdate, removeRemoteFromCardCursor } from "./cardSync.ts";
@@ -103,6 +106,14 @@ export interface ThreadView {
   /** The host's replay rule from the last thread_caught_up (absent = 0, or lines restored from a cache saved before it
    * was kept). HostClient drops lines kept under another rule (G28). */
   replayRule?: number | undefined;
+  /**
+   * Settled turns the host's fresh replay sent without their work (thread_caught_up.foldedTurns, subscribe_thread
+   * foldSettledTurns; Perf-R6a), oldest first. A turn leaves the list once expandFoldedTurn loaded its range. A cursor
+   * resume sends none and keeps these; a reset or fresh replay starts without. Absent = nothing folded.
+   */
+  foldedTurns?: readonly FoldedTurnDigest[] | undefined;
+  /** Folded turns being expanded, by runId (read_page pages kept apart from scroll-back's pageReqId). */
+  foldPages?: Readonly<Record<string, FoldPage>> | undefined;
 }
 
 export type { InheritedHistoryCursor, InheritedHistorySegment };
@@ -226,6 +237,66 @@ function withThread(state: HostState, threadId: string, f: (t: ThreadView) => Th
 function hasKeys(record: Record<string, unknown>): boolean {
   for (const _ in record) return true;
   return false;
+}
+
+/** The run whose folded-turn page `reqId` is, or null for any other page. */
+function foldPageRun(view: ThreadView, reqId: string): string | null {
+  for (const runId in view.foldPages) if (view.foldPages[runId]?.reqId === reqId) return runId;
+  return null;
+}
+
+/** The view without one folded turn's page and, when `loaded`, without its digest. */
+function withoutFoldPage(view: ThreadView, runId: string, loaded: boolean): ThreadView {
+  const { [runId]: _done, ...pages } = view.foldPages ?? {};
+  const foldedTurns = loaded ? view.foldedTurns?.filter((digest) => digest.runId !== runId) : view.foldedTurns;
+  const next: ThreadView = { ...view, foldPages: hasKeys(pages) ? pages : undefined, foldedTurns: foldedTurns && foldedTurns.length > 0 ? foldedTurns : undefined };
+  if (next.foldPages === undefined) delete next.foldPages;
+  if (next.foldedTurns === undefined) delete next.foldedTurns;
+  return next;
+}
+
+/**
+ * The folded turns thread find starts loading (Perf-R6a), newest first: every one without a page in flight, failed ones
+ * included (find asks again only when it retries).
+ */
+export function foldedTurnsToLoad(view: Pick<ThreadView, "foldedTurns" | "foldPages">): string[] {
+  return (view.foldedTurns ?? []).filter((turn) => view.foldPages?.[turn.runId]?.reqId == null).map((turn) => turn.runId).reverse();
+}
+
+/**
+ * Starts (or retries) loading one folded turn's omitted lines (Perf-R6a): the read_page for its newest part and the view
+ * that waits for it, or null when the turn is not folded, a page for it is already out, or a remote thread's machine is
+ * not known yet. `reqId` is a fresh client id; later pages are named `reqId:before`. The answers merge by seq (page
+ * frame) without touching scroll-back.
+ */
+export function expandFoldedTurn(state: HostState, threadKey: string, runId: string, reqId: string): { readonly state: HostState; readonly frame: Extract<ClientFrame, { type: "read_page" }> } | null {
+  const view = state.threads[threadKey];
+  const digest = view?.foldedTurns?.find((turn) => turn.runId === runId);
+  if (!view || !digest) return null;
+  const held = view.foldPages?.[runId];
+  if (held?.reqId != null) return null;
+  const machine = state.cards[threadKey]?.machine;
+  if (threadKeyParts(threadKey) && !machine) return null;
+  const frame = foldedTurnReadPage({ threadKey, machine, digest, before: held?.before ?? digest.toSeq + 1, reqId });
+  if (!frame) return null;
+  const next = withThread(state, threadKey, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId, base: reqId, before: frame.before } } }));
+  return { state: next, frame };
+}
+
+/** A folded turn's page arrived: its lines merge in (scroll-back and live trimming leave them be), and either the next
+ * page goes out or the turn is loaded and its digest is dropped. */
+function foldedTurnPage(state: HostState, frame: Extract<HostFrame, { type: "page" }>, runId: string): ApplyResult {
+  const view = state.threads[frame.threadId];
+  const digest = view?.foldedTurns?.find((turn) => turn.runId === runId);
+  if (!view || !digest) return { state: withThread(state, frame.threadId, (v) => withoutFoldPage(v, runId, false)), outgoing: [] };
+  const before = nextFoldedTurnBefore(digest, frame.lines, frame.hasMore);
+  const merged = withThread(state, frame.threadId, (v) => ({ ...withoutFoldPage(v, runId, before === null), lines: mergeLines(v.lines, frame.lines), loadedOlder: true }));
+  if (before === null) return { state: merged, outgoing: [] };
+  const machine = state.cards[frame.threadId]?.machine;
+  const base = view.foldPages?.[runId]?.base ?? frame.reqId;
+  const next = foldedTurnReadPage({ threadKey: frame.threadId, machine, digest, before, reqId: `${base}:${before}` });
+  if (!next) return { state: withThread(merged, frame.threadId, (v) => withoutFoldPage(v, runId, true)), outgoing: [] };
+  return { state: withThread(merged, frame.threadId, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId: next.reqId, base, before } } })), outgoing: [next] };
 }
 
 /** The newest run.started's runId in these lines, or the given runId when none started (its own start never arrived). */
@@ -487,11 +558,16 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
         nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
         replayRule: frame.replayRule ?? 0,
+        // Only a fresh or reset replay folds; a cursor resume sends no digests and the held ones still stand.
+        ...(frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? { foldedTurns: frame.foldedTurns } : {}),
       })));
     }
     case "page": {
       const t = state.threads[frame.threadId];
-      if (!t || t.pageReqId !== frame.reqId) return none(state);
+      if (!t) return none(state);
+      const foldRun = foldPageRun(t, frame.reqId);
+      if (foldRun !== null) return foldedTurnPage(state, frame, foldRun);
+      if (t.pageReqId !== frame.reqId) return none(state);
       const inherited = frame.inheritedHistory;
       const prior = t.pageCursor;
       const next = inherited?.nextCursor;
@@ -575,6 +651,12 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.reqId) {
         for (const id in state.threads) {
           const thread = state.threads[id];
+          const foldRun = thread ? foldPageRun(thread, frame.reqId) : null;
+          if (thread && foldRun !== null) {
+            const before = thread.foldPages?.[foldRun]?.before ?? 0;
+            const base = thread.foldPages?.[foldRun]?.base ?? frame.reqId;
+            return none(withThread(state, id, (v) => ({ ...v, foldPages: { ...v.foldPages, [foldRun]: { reqId: null, base, before, error: frame.message || frame.code } } })));
+          }
           if (thread && thread.pageReqId === frame.reqId) {
             return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageCursor: undefined, pageError: frame.message || frame.code, ...(v.inherited ? { inheritedStatus: "error" as const } : {}) })));
           }

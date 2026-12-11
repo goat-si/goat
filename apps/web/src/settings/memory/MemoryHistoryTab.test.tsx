@@ -345,7 +345,7 @@ describe("MemoryHistoryTab", () => {
     );
 
     expect(container.querySelector("[data-memory-history-unavailable]")?.textContent).toContain(
-      "Run history is not available on this host yet.",
+      "Run history couldn't be loaded from this host. If it runs an older GOAT, update it to see run history.",
     );
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
     expect((container.textContent ?? "").includes("\u2014")).toBe(false);

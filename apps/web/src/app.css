@@ -86,13 +86,13 @@
   --goat2-banner-info-bg: #F4F7FE;
   --goat2-danger: #D83A3A;
   --goat2-danger-border: #F2C9C9;
-  --goat2-status-ready: #1F9D55;
-  --goat2-status-info: #2F6FED;
-  --goat2-status-warn: #C27A0E;
-  --goat2-status-idle: #B4B4B4;
+  --goat2-status-ready: color-mix(in srgb, var(--goat2-fleet-ok) 65%, var(--goat2-ink));
+  --goat2-status-info: color-mix(in srgb, var(--goat2-accent-blue) 80%, var(--goat2-ink));
+  --goat2-status-warn: color-mix(in srgb, var(--goat2-fleet-warm) 65%, var(--goat2-ink));
+  --goat2-status-idle: var(--goat2-muted);
   --goat2-focus-ring: #0169CC;
   --goat2-danger-text: #b42318;
-  --goat2-status-live: #00bc7d;
+  --goat2-status-live: var(--goat2-status-ready);
   --goat2-ring-track: #DCDCE0;
   --goat2-shadow-popover: rgb(0 0 0 / 10%) 0px 12px 32px;
   --goat2-shadow-dialog: rgb(0 0 0 / 16%) 0px 24px 64px, rgb(0 0 0 / 6%) 0px 0px 0px 1px;
@@ -199,6 +199,13 @@ html.dark {
   --goat2-banner-info-bg: rgb(51 156 255 / 12%);
   --goat2-danger: #F87171;
   --goat2-danger-border: rgb(248 113 113 / 48%);
+  --goat2-danger-text: var(--goat2-danger);
+  --goat2-status-ready: color-mix(in srgb, var(--goat2-fleet-online) 70%, var(--goat2-ink));
+  --goat2-status-info: var(--goat2-accent-blue);
+  --goat2-status-warn: color-mix(in srgb, var(--goat2-fleet-warm) 65%, var(--goat2-ink));
+  --goat2-status-idle: var(--goat2-muted);
+  --goat2-status-live: var(--goat2-status-ready);
+  --goat2-focus-ring: var(--goat2-accent-blue);
   --goat2-ring-track: rgb(255 255 255 / 18%);
   --goat2-shadow-popover: rgb(0 0 0 / 56%) 0px 12px 32px;
   --goat2-shadow-dialog: rgb(0 0 0 / 68%) 0px 24px 64px, rgb(255 255 255 / 10%) 0px 0px 0px 1px;
@@ -218,6 +225,13 @@ html[data-high-contrast="true"] {
   --goat2-line: #CCCCCC;
   --goat2-card-border: #A8A8A8;
   --goat2-bot-bubble-bot-border: var(--goat2-border-strong);
+  --goat2-danger-text: color-mix(in srgb, var(--goat2-danger-strong) 70%, var(--goat2-ink));
+  --goat2-status-ready: color-mix(in srgb, var(--goat2-fleet-ok) 55%, var(--goat2-ink));
+  --goat2-status-info: color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink));
+  --goat2-status-warn: color-mix(in srgb, var(--goat2-fleet-warm) 55%, var(--goat2-ink));
+  --goat2-status-idle: var(--goat2-muted);
+  --goat2-status-live: var(--goat2-status-ready);
+  --goat2-focus-ring: color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink));
 }
 
 html.dark[data-high-contrast="true"] {
@@ -236,6 +250,13 @@ html.dark[data-high-contrast="true"] {
   --goat2-card-border: rgb(255 255 255 / 28%);
   --goat2-danger: #FCA5A5;
   --goat2-danger-border: rgb(252 165 165 / 64%);
+  --goat2-danger-text: var(--goat2-danger);
+  --goat2-status-ready: color-mix(in srgb, var(--goat2-fleet-online) 55%, var(--goat2-ink));
+  --goat2-status-info: color-mix(in srgb, var(--goat2-accent-blue) 55%, var(--goat2-ink));
+  --goat2-status-warn: color-mix(in srgb, var(--goat2-fleet-warm) 55%, var(--goat2-ink));
+  --goat2-status-idle: var(--goat2-muted);
+  --goat2-status-live: var(--goat2-status-ready);
+  --goat2-focus-ring: color-mix(in srgb, var(--goat2-accent-blue) 55%, var(--goat2-ink));
 }
 
 html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); color: var(--goat2-ink); }

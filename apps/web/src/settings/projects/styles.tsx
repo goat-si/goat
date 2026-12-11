@@ -16,7 +16,7 @@ export const PAGE_COLUMN: CSSProperties = {
   boxSizing: "border-box",
   width: "100%",
   maxWidth: 720,
-  padding: "28px 28px 48px",
+  padding: "28px min(28px, 5vw) 48px",
   display: "flex",
   flexDirection: "column",
   gap: 18,

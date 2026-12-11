@@ -63,3 +63,11 @@ describe("ComposerPendingUserInputPanel restart notice", () => {
     expect(html).not.toContain("—");
   });
 });
+
+// Wave 6 PR-050: the question banner's toggle and dismiss controls speak the app's language.
+it("names the question toggle and dismiss controls in Korean", () => {
+  setWebLocaleForTest("ko");
+  renderNotice();
+  expect(document.querySelector("[data-pending-user-input-dismiss]")?.getAttribute("aria-label")).toBe("답하지 않고 질문 닫기");
+  expect(document.querySelector("[data-pending-user-input-toggle]")?.getAttribute("title")).toBe("질문과 선택지 숨기기");
+});

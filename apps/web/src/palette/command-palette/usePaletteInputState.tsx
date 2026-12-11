@@ -15,6 +15,7 @@ import {
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
+import { useWebT } from "~/i18n/index";
 
 /** Input placeholder, submit labels and submit availability. */
 type PaletteInputStateInput = Pick<
@@ -44,6 +45,7 @@ type PaletteInputStateInput = Pick<
 >;
 
 export function usePaletteInputState(ctx: PaletteInputStateInput) {
+  const t = useWebT();
   const {
     addProjectCloneFlow,
     browseAccessError,
@@ -70,7 +72,7 @@ export function usePaletteInputState(ctx: PaletteInputStateInput) {
   } = ctx;
   const inputPlaceholder =
     newProjectFlow !== null
-      ? "Project name"
+      ? t("search.palette.projectName")
       : (remoteProjectInputPlaceholder(addProjectCloneFlow) ??
         m(getCommandPaletteInputPlaceholder(paletteMode)));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
@@ -102,11 +104,11 @@ export function usePaletteInputState(ctx: PaletteInputStateInput) {
   const submitModifierLabel = useMetaForMod ? "\u2318" : "Ctrl";
   const submitActionLabel = isCloneDestinationStep
     ? willCreateProjectPath
-      ? "Create & Clone"
-      : "Clone"
+      ? t("search.palette.createAndClone")
+      : t("search.palette.clone")
     : willCreateProjectPath
-      ? "Create & Add"
-      : "Add";
+      ? t("search.palette.createAndAdd")
+      : t("search.palette.add");
   const addShortcutLabel = hasHighlightedBrowseItem ? `${submitModifierLabel} Enter` : "Enter";
   const hasHighlightedNewProjectItem = newProjectFlow !== null && highlightedItemValue !== null;
   const createShortcutLabel = hasHighlightedNewProjectItem
@@ -114,8 +116,8 @@ export function usePaletteInputState(ctx: PaletteInputStateInput) {
     : "Enter";
   const remoteProjectButtonLabel = addProjectCloneFlow
     ? addProjectCloneFlow.source === "url"
-      ? "Continue"
-      : "Lookup"
+      ? t("search.palette.continue")
+      : t("search.palette.lookup")
     : null;
   const isRemoteProjectPending = isRemoteProjectLookingUp || isRemoteProjectCloning;
   const canSubmitRemoteProjectFlow =

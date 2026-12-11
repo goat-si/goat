@@ -39,7 +39,12 @@ const fakeInternals = () => fake as unknown as { emit(frame: unknown): void; app
 const routineFrame = (id: string, n: number) => { const internals = fakeInternals(); internals.touch(internals.world.threads[id], { latestAnswerExcerpt: 'Finished step ' + n + ' of the investigation.' }) }
 const ROW_COMPONENTS = ['SidebarRowItem', 'SortableThreadRow', 'SidebarThreadRow', 'SidebarThreadHoverPreview']
 const rowRenders = (c: { counts: { byName: ReadonlyMap<string, number> } }) => ROW_COMPONENTS.reduce((n, name) => n + (c.counts.byName.get(name) ?? 0), 0)
-const timelineItems = () => client.getSnapshot().state.threads[OWNER_LONG_THREAD]?.lines.filter((l) => l.type === 'item.completed').length ?? 0
+/** Items loaded into the long thread's view. */
+const loadedItems = () => client.getSnapshot().state.threads[OWNER_LONG_THREAD]?.lines.filter((l) => l.type === 'item.completed').length ?? 0
+/** Items the fresh replay left on the host inside settled turns (foldSettledTurns, Perf-R6a); a fold row loads them. */
+const foldedItems = () => client.getSnapshot().state.threads[OWNER_LONG_THREAD]?.foldedTurns?.reduce((n, turn) => n + turn.omittedItems, 0) ?? 0
+/** The thread's items the view holds: loaded, or folded and a click away. Paging back reaches all of them. */
+const timelineItems = () => loadedItems() + foldedItems()
 const runningLocal = () => Object.values(client.getSnapshot().state.cards).filter((c) => c.status === 'running' && !c.machine && c.id.startsWith('owner-thread-'))
 
 beforeAll(async () => {
@@ -183,7 +188,7 @@ it('pages the long thread back to 3,000 items', async () => {
     const after = await rendererMetrics()
     pages.push({ items: timelineItems(), ms: Math.round(performance.now() - start), taskMs: Math.round(after.taskMs - before.taskMs), renders: readRenderCounts().total })
   }
-  console.log('Q5 PAGE BACK ' + JSON.stringify({ pages: pages.length, items: timelineItems(), lines: client.getSnapshot().state.threads[OWNER_LONG_THREAD]!.lines.length, nodes: (await rendererMetrics()).nodes, first: pages.slice(0, 2), last: pages.slice(-2), totalTaskMs: pages.reduce((s, p) => s + p.taskMs, 0) }))
+  console.log('Q5 PAGE BACK ' + JSON.stringify({ pages: pages.length, items: timelineItems(), loaded: loadedItems(), folded: foldedItems(), lines: client.getSnapshot().state.threads[OWNER_LONG_THREAD]!.lines.length, nodes: (await rendererMetrics()).nodes, first: pages.slice(0, 2), last: pages.slice(-2), totalTaskMs: pages.reduce((s, p) => s + p.taskMs, 0) }))
   expect(timelineItems()).toBeGreaterThanOrEqual(2000)
 })
 

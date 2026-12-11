@@ -34,6 +34,7 @@ import { t } from "gt-react";
 import { DEFAULT_LOCALE } from "../../i18n/locales";
 import { getI18nSnapshot, subscribeI18n } from "../../i18n/runtime";
 import { withTerminalInputOrder } from "../../state/terminalInputOrder";
+import { TerminalPredictiveEcho } from "@goat2/client";
 
 const CONTENT_PADDING = 4;
 const MIN_SCROLLBAR_THUMB_HEIGHT = 18;
@@ -129,6 +130,17 @@ export function applyTerminalCopyEvent(
 // X11/Wayland expects middle-click paste; macOS and Windows use it for autoscroll.
 function isMiddleClickPastePlatform(): boolean {
   return /linux|bsd/i.test(navigator.platform);
+}
+
+/** The predicted-echo layer over the cursor cell (Perf-R6c), styled like the IME preedit but without its underline. */
+function createPredictionOverlay(mount: HTMLElement): HTMLDivElement {
+  const prediction = document.createElement("div");
+  prediction.className = "goat-ghostty-prediction";
+  prediction.setAttribute("aria-hidden", "true");
+  prediction.hidden = true;
+  prediction.style.cssText = "position:absolute;z-index:1;pointer-events:none;white-space:pre;";
+  mount.append(prediction);
+  return prediction;
 }
 
 function isTerminalCompositionCommitInput(event: Pick<InputEvent, "inputType">): boolean {
@@ -300,6 +312,12 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onLinkHover?: (text: string | null, fallbackText?: string) => void;
   /** The host must prevent the default menu; native Paste cannot reach a canvas terminal. */
   readonly onContextMenu?: (event: MouseEvent) => void;
+  /**
+   * Draw typed characters at the cursor before their echo returns while the echo is slow (a terminal on another
+   * machine; Perf-R6c, @goat2/client TerminalPredictiveEcho). Nothing is drawn while an IME composes, on the alternate
+   * screen, or for keys the host has not yet echoed in the current line (a password prompt).
+   */
+  readonly predictiveEcho?: boolean;
 }
 
 // GOAT 2 adaptation (P3-T TUI hand-off grid, docs/PROVENANCE.md): each live surface by its mount, so the seam can size
@@ -322,6 +340,8 @@ export class GhosttyTerminalSurface {
   readonly scrollbar: HTMLDivElement;
   /** The in-progress IME composition, shown over the cursor cell; hidden when nothing is composing. */
   readonly preedit: HTMLDivElement;
+  /** Typed characters drawn ahead of a slow echo (options.predictiveEcho); null when the option is off. */
+  readonly prediction: HTMLDivElement | null;
   /** The drawn grid: the shared PTY grid, clamped per axis to the measured one. */
   cols = 1;
   rows = 1;
@@ -432,6 +452,8 @@ export class GhosttyTerminalSurface {
   private readonly reducedMotionMedia = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   private inputLeft = -1;
   private inputTop = -1;
+  private readonly predictor: TerminalPredictiveEcho | null;
+  private predictionTimer: number | null = null;
 
   private constructor(
     mount: HTMLElement,
@@ -464,6 +486,8 @@ export class GhosttyTerminalSurface {
     this.fontFamily = fontFamily;
     this.requestedFontFamily = options.font?.family;
     this.fontSize = terminalFontSize(options.font?.size);
+    this.predictor = options.predictiveEcho === true ? new TerminalPredictiveEcho() : null;
+    this.prediction = this.predictor ? createPredictionOverlay(mount) : null;
     this.installEvents();
     // The input is mounted before the core loads, so focus can land before the listeners.
     this.focused = document.activeElement === input;
@@ -593,6 +617,12 @@ export class GhosttyTerminalSurface {
         ? undefined
         : () => this.cancelSynchronizedRenderTimer(),
     );
+    if (this.predictor) {
+      this.predictor.noteOutput(data, Date.now());
+      // Full-screen programs draw their own echo anywhere on the screen: never predict there.
+      if (this.core.isAlternateScreen()) this.predictor.reset();
+      this.renderPrediction();
+    }
     this.synchronizeMouseTrackingState();
     this.cursorOn = true;
     this.scrollbarDirty = true;
@@ -605,6 +635,8 @@ export class GhosttyTerminalSurface {
     this.cancelSynchronizedRenderTimer();
     this.lastMouseMotionData = "";
     this.core.resetAndWrite(data);
+    this.predictor?.reset();
+    this.renderPrediction();
     this.synchronizeMouseTrackingState();
     this.cursorOn = true;
     this.forceFullRender = true;
@@ -617,6 +649,7 @@ export class GhosttyTerminalSurface {
     this.theme = theme;
     this.core.setTheme(theme);
     this.stylePreedit();
+    this.stylePrediction();
     this.forceFullRender = true;
     this.requestRender();
   }
@@ -823,6 +856,8 @@ export class GhosttyTerminalSurface {
 
   private sendPaste(text: string, skipEmpty = false): Promise<void> | void {
     if (this.inputBlocked) return;
+    // A paste can hold Enter and reach a prompt that does not echo: it ends the predicted echo's line of trust.
+    this.resetPrediction();
     if (text.length <= PASTE_CHUNK_BYTES && GhosttyTerminalSurface.pasteChunkEnd(text, 0) === text.length) {
       const encoded = this.core.encodePaste(text);
       if (!skipEmpty || encoded.length > 0) return this.orderInput(() => this.options.onData(encoded));
@@ -879,14 +914,84 @@ export class GhosttyTerminalSurface {
     this.pendingInput === null ? send() : this.queueInput(send);
 
   private sendInput(data: string): void {
+    // Anything but a typed key (a composition commit, a focus, mouse or wheel report) ends the predicted echo's line of
+    // trust (Perf-R6c): the next key waits for its own echo again.
+    this.resetPrediction();
+    this.writeInput(data);
+  }
+
+  private writeInput(data: string): void {
     if (this.inputBlocked) return;
     reportInputFailure(this.orderInput(() => this.options.onData(data)));
+  }
+
+  /** Typed text and keys: the echo predictor sees them before they leave (Perf-R6c). */
+  private sendTyped(data: string): void {
+    if (this.predictor && !this.inputBlocked) {
+      this.predictor.noteInput(data, Date.now());
+      this.renderPrediction();
+    }
+    this.writeInput(data);
+  }
+
+  private resetPrediction(): void {
+    if (!this.predictor) return;
+    this.predictor.reset();
+    this.renderPrediction();
+  }
+
+  /**
+   * Shows the predicted echo over the cursor cell, or hides it. A timer runs only while characters wait for their echo,
+   * to drop them when it is overdue.
+   */
+  private renderPrediction(): void {
+    const predictor = this.predictor;
+    const prediction = this.prediction;
+    if (!predictor || !prediction) return;
+    if (this.predictionTimer !== null) {
+      window.clearTimeout(this.predictionTimer);
+      this.predictionTimer = null;
+    }
+    const text = this.composing || this.inputBlocked || this.disposed ? "" : predictor.predicted;
+    if (text.length === 0) {
+      if (!prediction.hidden) {
+        prediction.hidden = true;
+        prediction.textContent = "";
+      }
+    } else {
+      prediction.textContent = text;
+      prediction.hidden = false;
+      this.stylePrediction();
+    }
+    const deadline = this.disposed ? null : predictor.deadline;
+    if (deadline === null) return;
+    this.predictionTimer = window.setTimeout(() => {
+      this.predictionTimer = null;
+      predictor.expire(Date.now());
+      this.renderPrediction();
+    }, Math.max(0, deadline - Date.now()));
+  }
+
+  /** Places the predicted echo on the cursor cell in the terminal's font, dimmed so it reads as not yet confirmed. */
+  private stylePrediction(): void {
+    const prediction = this.prediction;
+    if (!prediction || prediction.hidden) return;
+    const style = prediction.style;
+    const { foreground, background } = this.theme;
+    style.left = this.input.style.left;
+    style.top = this.input.style.top;
+    style.font = `${this.fontSize}px ${this.fontFamily}`;
+    style.lineHeight = `${this.metrics.height}px`;
+    style.color = `rgba(${foreground.r}, ${foreground.g}, ${foreground.b}, 0.6)`;
+    style.backgroundColor = `rgb(${background.r}, ${background.g}, ${background.b})`;
   }
 
   /** MUX-3: blocks keystrokes and pastes (dropped, never queued) and draws the cursor hollow; reading and copying work. */
   setInputBlocked(blocked: boolean): void {
     if (this.inputBlocked === blocked) return;
     this.inputBlocked = blocked;
+    if (blocked) this.predictor?.reset();
+    this.renderPrediction();
     this.forceFullRender = true;
     this.requestRender();
   }
@@ -897,6 +1002,7 @@ export class GhosttyTerminalSurface {
   sendEncodedInput(data: string, requireBracketedPaste = false): boolean {
     if (this.disposed || this.inputBlocked || data.length === 0) return false;
     if (requireBracketedPaste && !this.core.isBracketedPaste()) return false;
+    this.resetPrediction();
     reportInputFailure(this.orderInput(() => {
       if (requireBracketedPaste && !this.core.isBracketedPaste()) return;
       return this.options.onData(data);
@@ -1033,6 +1139,9 @@ export class GhosttyTerminalSurface {
     this.removeEvents();
     this.core.dispose();
     this.preedit.remove();
+    if (this.predictionTimer !== null) window.clearTimeout(this.predictionTimer);
+    this.predictionTimer = null;
+    this.prediction?.remove();
     if (
       this.canvas.parentElement === this.mount ||
       this.input.parentElement === this.mount ||
@@ -1169,7 +1278,7 @@ export class GhosttyTerminalSurface {
     this.encodedKeyCodes.add(event.code);
     event.preventDefault();
     event.stopPropagation();
-    this.sendInput(data);
+    this.sendTyped(data);
   };
 
   private readonly onKeyUp = (event: KeyboardEvent) => {
@@ -1292,6 +1401,8 @@ export class GhosttyTerminalSurface {
     this.clearPrimedCopy();
     this.clearCompositionInputSuppression();
     this.composing = true;
+    // An IME composition owns the cursor cell: no predicted echo while it composes, and none carried past it.
+    this.resetPrediction();
   };
 
   private readonly onCompositionUpdate = (event: CompositionEvent) => {
@@ -1309,6 +1420,7 @@ export class GhosttyTerminalSurface {
     this.composing = false;
     this.hidePreedit();
     const data = this.input.value || event.data;
+    // A commit is never predicted, even an ASCII one: sendInput ends the line of trust.
     if (data.length > 0) this.sendInput(data);
     this.input.value = "";
     this.compositionInputToSuppress = data;
@@ -1328,7 +1440,7 @@ export class GhosttyTerminalSurface {
       return;
     }
     this.clearCompositionInputSuppression();
-    if (data.length > 0) this.sendInput(data);
+    if (data.length > 0) this.sendTyped(data);
     this.input.value = "";
   };
 
@@ -2146,6 +2258,7 @@ export class GhosttyTerminalSurface {
     this.input.style.height = `${this.metrics.height}px`;
     // A composition follows the cursor while output moves it.
     this.stylePreedit();
+    this.stylePrediction();
   }
 
   private cellAt(clientX: number, clientY: number): { x: number; y: number } {

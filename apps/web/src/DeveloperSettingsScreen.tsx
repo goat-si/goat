@@ -4,7 +4,7 @@
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
 import { useState, useSyncExternalStore } from "react";
-import { CheckIcon, CopyIcon } from "./components/solar";
+import { CheckIcon, CopyIcon, DownloadIcon } from "./components/solar";
 import { StatsGrid } from "./components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "./components/settings/diagnosticsDuration";
 import { providerClients } from "./components/settings/providerDriverMeta";
@@ -17,10 +17,13 @@ import { useCopyToClipboard } from "./hooks/useCopyToClipboard";
 import { cn } from "./lib/utils";
 import { useWebLocale, useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { hostAuthToken, hostHttpBase } from "./host/hostHttpBase.ts";
 import {
+  fetchDiagnosticBundle,
   resolveConnectionStatus,
   serializeRedactedDiagnosticSnapshot,
   summarizeProvidersByDriver,
+  type DiagnosticBundleResult,
   type DeveloperConnectionStatus,
   type DeveloperDiagnosticsData,
 } from "./developerDiagnostics";
@@ -152,6 +155,41 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
     copyToClipboard(json, json);
   };
 
+  // The host builds and redacts the bundle; without a live host (demo, offline) there is none to ask.
+  const bundleHost = data.demoMode ? null : hostHttpBase();
+  const bundleToken = bundleHost ? hostAuthToken() : null;
+  const [bundleBusy, setBundleBusy] = useState(false);
+  const bundleFailure = (result: Extract<DiagnosticBundleResult, { ok: false }>): string =>
+    result.reason === "unreachable"
+      ? webT("settings.developer.downloadBundleUnreachable")
+      : result.reason === "not_zip"
+        ? webT("settings.developer.downloadBundleNotZip")
+        : webT("settings.developer.downloadBundleRefused", { status: String(result.status ?? 0) });
+  const handleDownloadBundle = async () => {
+    if (!bundleHost || !bundleToken || bundleBusy) return;
+    setBundleBusy(true);
+    // fetchDiagnosticBundle never rejects: every failure comes back as a reason.
+    const result = await fetchDiagnosticBundle(bundleHost, bundleToken, (url, init) => fetch(url, init));
+    setBundleBusy(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: webT("settings.developer.downloadBundleFailedTitle"),
+        description: bundleFailure(result),
+      });
+      return;
+    }
+    const url = URL.createObjectURL(result.blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = result.fileName;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
   const commitShort = data.build?.commit
     ? `${data.build.commit.slice(0, 7)}${data.build.dirty ? "+" : ""}`
     : null;
@@ -167,6 +205,17 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
               <Badge variant={connectionMeta.badgeVariant} size="sm" data-testid="developer-connection-badge">
                 {connectionLabel}
               </Badge>
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="developer-download-bundle"
+                disabled={!bundleHost || !bundleToken || bundleBusy}
+                title={bundleHost && bundleToken ? undefined : webT("settings.developer.downloadBundleNoHost")}
+                onClick={() => void handleDownloadBundle()}
+              >
+                <DownloadIcon className="size-3.5" />
+                {bundleBusy ? webT("settings.developer.downloadingBundle") : webT("settings.developer.downloadBundle")}
+              </Button>
               <Button
                 variant="outline"
                 size="sm"

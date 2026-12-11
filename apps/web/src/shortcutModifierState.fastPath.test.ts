@@ -69,4 +69,26 @@ describe("shortcutModifierState plain-key fast path", () => {
     expect(shortcutModifierStore.getSnapshot().metaKey).toBe(false);
     unsubscribe();
   });
+
+  it("resets stuck modifier state on visibilitychange and contextmenu (PR-035)", () => {
+    const unsubscribe = shortcutModifierStore.subscribe(() => undefined);
+    const pane = document.createElement("div");
+    document.body.append(pane);
+
+    press(pane, { key: "Meta", metaKey: true });
+    expect(shortcutModifierStore.getSnapshot().metaKey).toBe(true);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(shortcutModifierStore.getSnapshot().metaKey).toBe(false);
+
+    press(pane, { key: "Control", ctrlKey: true });
+    expect(shortcutModifierStore.getSnapshot().ctrlKey).toBe(true);
+    act(() => {
+      window.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    });
+    expect(shortcutModifierStore.getSnapshot().ctrlKey).toBe(false);
+
+    unsubscribe();
+  });
 });

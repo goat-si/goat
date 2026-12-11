@@ -13,6 +13,7 @@ import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { DEFAULT_HOST_SETTINGS } from "../generalSettingsHost.ts";
 import { V1I18n } from "../i18n.tsx";
+import { SettingsScopeProvider } from "../settings/settingsScope.tsx";
 import { AutoUpdateDesktopSync } from "./AutoUpdateParts.tsx";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog.tsx";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,11 +91,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openWith(value: unknown, settings: unknown = DEFAULT_HOST_SETTINGS) {
+async function openWith(value: unknown, settings: unknown = DEFAULT_HOST_SETTINGS, selectedMachineId: string | null = null) {
   const transport = new ScriptedTransport();
   let entries: OutboxEntry[] = [];
   const outbox = { load: () => entries, save: (next: OutboxEntry[]) => { entries = next; } };
   const client = new HostClient(transport, { outbox, cache: null, demo: null });
+  if (selectedMachineId) {
+    vi.spyOn(client, "hasRemoteSettingsCapability").mockReturnValue(true);
+    vi.spyOn(client, "watchRemoteSettingsCapability").mockImplementation((cb) => { cb(true); return () => {}; });
+    vi.spyOn(client, "watchFleet").mockImplementation((cb) => {
+      cb({ snapshot: {
+        generatedAt: "2026-12-12T00:00:00Z", localNodeId: "local-node",
+        summary: { total: 2, online: 2, offline: 0, running: 0, needsYou: 0, alerts: 0 },
+        machines: ["local-node", selectedMachineId].map((nodeId, index) => ({
+          status: { machine: { nodeId, name: nodeId }, state: "online", isLocal: index === 0 },
+          work: { runningCount: 0, needsYouCount: 0, agents: [] }, alerts: [],
+        })), relay: null,
+      } as never, unavailable: null });
+      return () => {};
+    });
+  }
   transport.setState("open");
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -104,7 +120,9 @@ async function openWith(value: unknown, settings: unknown = DEFAULT_HOST_SETTING
     root.render(
       <V1I18n>
         <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <UpdateEverythingDialog open={true} onOpenChange={() => {}} initialTab="runtimes" />
+          <SettingsScopeProvider pathname="/settings/general" selectedMachineId={selectedMachineId} onSelectMachine={() => {}}>
+            <UpdateEverythingDialog open={true} onOpenChange={() => {}} initialTab="runtimes" />
+          </SettingsScopeProvider>
         </HostProvider>
       </V1I18n>,
     );
@@ -151,6 +169,14 @@ describe("Automatic updates in the Update dialog", () => {
     const sent = transport.last("update_settings");
     expect(sent?.["automaticRuntimeUpdates"]).toBe(false);
     expect(sent?.["automaticServerUpdates"]).toBeUndefined();
+  });
+
+  it("uses the local settings feed even when a different machine is selected", async () => {
+    const transport = await openWith(check([updatedHere]), DEFAULT_HOST_SETTINGS, "remote-node");
+    expect(runtimesSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(runtimesSwitch().hasAttribute("data-disabled")).toBe(false);
+    act(() => { runtimesSwitch().click(); });
+    expect(transport.last("update_settings")?.["automaticRuntimeUpdates"]).toBe(false);
   });
 
   it("shows a Child's runtime switch as its Home's, read-only, and keeps its server switch its own", async () => {

@@ -24,9 +24,8 @@ private enum GhosttyRuntime {
 
 /// While a text field is first responder, iPadOS may consume presses before pressesBegan.
 /// Priority UIKeyCommands capture terminal shortcuts before the text-input system handles them.
+/// The bytes each press sends come from TerminalHardwareKeyMap.
 private enum TerminalHardwareKeyEncoder {
-  private static let controlInputs = "abcdefghijklmnopqrstuvwxyz@[\\]^_-? "
-
   static func makeKeyCommands(action: Selector) -> [UIKeyCommand] {
     var commands: [UIKeyCommand] = []
 
@@ -37,20 +36,33 @@ private enum TerminalHardwareKeyEncoder {
       UIKeyCommand.inputLeftArrow,
       UIKeyCommand.inputRightArrow,
       "\t",
+      UIKeyCommand.inputDelete,
+      UIKeyCommand.inputHome,
+      UIKeyCommand.inputEnd,
+      UIKeyCommand.inputPageUp,
+      UIKeyCommand.inputPageDown,
     ]
     for input in specialInputs {
       commands.append(makeCommand(input: input, modifierFlags: [], action: action))
     }
     commands.append(makeCommand(input: "\t", modifierFlags: .shift, action: action))
 
-    for character in controlInputs {
-      commands.append(makeCommand(input: String(character), modifierFlags: .control, action: action))
-      commands.append(
-        makeCommand(input: String(character), modifierFlags: [.control, .shift], action: action)
-      )
+    for chord in TerminalHardwareKeyMap.characterChords {
+      let flags = modifierFlags(for: chord.modifiers)
+      for character in chord.characters {
+        commands.append(makeCommand(input: String(character), modifierFlags: flags, action: action))
+      }
     }
 
     return commands
+  }
+
+  private static func modifierFlags(for modifiers: TerminalHardwareKeyModifiers) -> UIKeyModifierFlags {
+    var flags: UIKeyModifierFlags = []
+    if modifiers.contains(.shift) { flags.insert(.shift) }
+    if modifiers.contains(.control) { flags.insert(.control) }
+    if modifiers.contains(.alternate) { flags.insert(.alternate) }
+    return flags
   }
 
   private static func makeCommand(
@@ -64,48 +76,39 @@ private enum TerminalHardwareKeyEncoder {
   }
 
   static func sequence(input: String, modifiers: UIKeyModifierFlags) -> String? {
-    switch input {
-    case UIKeyCommand.inputEscape:
-      return "\u{1B}"
-    case UIKeyCommand.inputUpArrow:
-      return "\u{1B}[A"
-    case UIKeyCommand.inputDownArrow:
-      return "\u{1B}[B"
-    case UIKeyCommand.inputRightArrow:
-      return "\u{1B}[C"
-    case UIKeyCommand.inputLeftArrow:
-      return "\u{1B}[D"
-    case "\t":
-      return modifiers.contains(.shift) ? "\u{1B}[Z" : "\t"
-    default:
-      break
-    }
-
-    guard modifiers.contains(.control) else { return nil }
-    guard let scalar = input.lowercased().unicodeScalars.first else { return nil }
-    return controlSequence(for: scalar)
+    var keyModifiers: TerminalHardwareKeyModifiers = []
+    if modifiers.contains(.shift) { keyModifiers.insert(.shift) }
+    if modifiers.contains(.control) { keyModifiers.insert(.control) }
+    if modifiers.contains(.alternate) { keyModifiers.insert(.alternate) }
+    return TerminalHardwareKeyMap.sequence(for: key(for: input), modifiers: keyModifiers)
   }
 
-  private static func controlSequence(for scalar: Unicode.Scalar) -> String? {
-    switch scalar {
-    case "a"..."z":
-      return UnicodeScalar(scalar.value - 96).map(String.init)
-    case " ", "@":
-      return "\u{00}"
-    case "[":
-      return "\u{1B}"
-    case "\\":
-      return "\u{1C}"
-    case "]":
-      return "\u{1D}"
-    case "^":
-      return "\u{1E}"
-    case "_", "-":
-      return "\u{1F}"
-    case "?":
-      return "\u{7F}"
+  private static func key(for input: String) -> TerminalHardwareKey {
+    switch input {
+    case UIKeyCommand.inputEscape:
+      return .escape
+    case UIKeyCommand.inputUpArrow:
+      return .upArrow
+    case UIKeyCommand.inputDownArrow:
+      return .downArrow
+    case UIKeyCommand.inputRightArrow:
+      return .rightArrow
+    case UIKeyCommand.inputLeftArrow:
+      return .leftArrow
+    case "\t":
+      return .tab
+    case UIKeyCommand.inputDelete:
+      return .forwardDelete
+    case UIKeyCommand.inputHome:
+      return .home
+    case UIKeyCommand.inputEnd:
+      return .end
+    case UIKeyCommand.inputPageUp:
+      return .pageUp
+    case UIKeyCommand.inputPageDown:
+      return .pageDown
     default:
-      return nil
+      return .character(input)
     }
   }
 }

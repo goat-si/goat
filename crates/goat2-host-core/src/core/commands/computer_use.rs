@@ -379,10 +379,13 @@ impl Host {
             (a, b) => a.or(b),
         };
         let has_helper = launch.as_ref().is_some_and(|l| l.helper.is_some());
-        let probed =
-            crate::cua::status::read_with_meta_and_input_monitoring(launch, enabled, diagnostic)
-                .await;
-        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+        // Settings never blocks on a stuck permission read: past the soft deadline it answers
+        // that the check is still running, and the next check reuses that same check.
+        let probed = crate::cua::status::read_for_settings(launch, enabled, diagnostic).await;
+        // A check still running read no Input Monitoring answer: keep the tap state it had.
+        if let Some(engine) = self.inner.opts.app_engine.as_ref()
+            && !probed.check_pending
+        {
             engine.update_escape_tap_available(has_helper && probed.input_monitoring == Some(true));
         }
         let mut perms = probed.permissions;
@@ -392,7 +395,8 @@ impl Host {
                     .to_owned(),
             );
         }
-        let app_diag = self.screen_app_diagnostic(&ThreadId::new("_host")).await;
+        // Never waits on the permission check read above: a check still running reads as pending.
+        let app_diag = self.screen_app_snapshot(&ThreadId::new("_host")).await;
         if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
         {
             perms.diagnostic_reason = Some(app_diag.message);
@@ -404,6 +408,24 @@ impl Host {
     pub async fn screen_app_diagnostic(
         &self,
         thread: &ThreadId,
+    ) -> crate::screen::app_port::AppAvailabilityDiagnostic {
+        self.screen_app_availability(thread, false).await
+    }
+
+    /// Like [Self::screen_app_diagnostic], but never waits on a permission check that has not
+    /// answered (it reads as pending): the entry beside a finished `screen.run` cell and in the
+    /// Settings answer ([crate::screen::app_port::AppEngine::availability_snapshot]).
+    pub async fn screen_app_snapshot(
+        &self,
+        thread: &ThreadId,
+    ) -> crate::screen::app_port::AppAvailabilityDiagnostic {
+        self.screen_app_availability(thread, true).await
+    }
+
+    async fn screen_app_availability(
+        &self,
+        thread: &ThreadId,
+        snapshot: bool,
     ) -> crate::screen::app_port::AppAvailabilityDiagnostic {
         let settings = self.inner.settings.get();
         if !settings.computer_use_enabled {
@@ -440,7 +462,11 @@ impl Host {
                 ),
             };
         };
-        engine.availability_diagnostic(thread).await
+        if snapshot {
+            engine.availability_snapshot(thread).await
+        } else {
+            engine.availability_diagnostic(thread).await
+        }
     }
 }
 

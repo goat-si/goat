@@ -85,6 +85,7 @@
   "chat.openSubagent": "Открыть субагента: {title}",
   "chat.openThread": "Открыть тред: {title}",
   "chat.openWith": "Открыть с помощью",
+  "chat.outputDisplayTruncated": "Показан конец вывода (всего {size} байт). Начало скрыто; чтобы скопировать всё, нажмите кнопку копирования.",
   "chat.outputLoadError": "Не удалось загрузить вывод: {error}",
   "chat.outputNotKept": "Вывод этого запуска не был сохранен.",
   "chat.parallelCall": "Параллельный вызов",

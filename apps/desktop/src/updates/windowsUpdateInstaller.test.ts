@@ -79,6 +79,7 @@ function fakeHelper(behavior: "ready" | "silent" | "stale-marker" | "spawn-fails
 async function request(overrides: Partial<WindowsInstallRequest> = {}): Promise<WindowsInstallRequest> {
   const dir = overrides.updatesDir ?? (await updatesDir());
   return {
+    expectedSetupSha256: "a".repeat(64),
     setupPath: join(dir, "cache", "GOAT-2-nightly-0.2.0-abc1234-win-x64-setup.exe"),
     updatesDir: dir,
     processId: 1200,
@@ -98,6 +99,7 @@ describe("buildWindowsHelperArgs", () => {
     const args = buildWindowsHelperArgs({
       scriptPath: "C:\\Users\\Jane Doe (Work)\\updates\\install-helper.ps1",
       setupPath: setup,
+      expectedSetupSha256: "a".repeat(64),
       waitPids: [1200, 1300, 1200, 0, -5, 1.5],
       identity,
       currentExe: NIGHTLY_EXE,
@@ -121,7 +123,7 @@ describe("buildWindowsHelperArgs", () => {
     // Flags and values alternate after -File: no value was split or glued to another.
     const params = args.slice(args.indexOf("-File") + 2);
     assert.equal(params.length % 2, 0);
-    for (let i = 0; i < params.length; i += 2) assert.match(params[i] as string, /^-[A-Za-z]+$/u);
+    for (let i = 0; i < params.length; i += 2) assert.match(params[i] as string, /^-[A-Za-z0-9]+$/u);
   });
 
   it("refuses to start without a process to wait for", () => {
@@ -130,6 +132,7 @@ describe("buildWindowsHelperArgs", () => {
       () =>
         buildWindowsHelperArgs({
           scriptPath: "s",
+          expectedSetupSha256: "a".repeat(64),
           setupPath: "p",
           waitPids: [0],
           identity,
@@ -176,6 +179,28 @@ describe("Windows install identity, PowerShell path and wait bounds", () => {
     assert.equal(clampWindowsWaitSeconds(30), 120);
     assert.equal(clampWindowsWaitSeconds(600), 600);
     assert.equal(clampWindowsWaitSeconds(99_999), 3600);
+  });
+});
+
+describe("post-quit setup integrity", () => {
+  it("passes the prepared digest and checks it through a write-locked handle held until the installer starts", async () => {
+    const digest = "a".repeat(64);
+    const helper = fakeHelper("ready");
+    await startWindowsUpdateInstall(await request({ expectedSetupSha256: digest }), helper);
+    assert.equal(valueAfter(helper.spawns[0]!.args, "-ExpectedSetupSha256"), digest);
+    const script = helper.spawns[0]!.script;
+    // Hashing by path and then starting the file by path leaves a window to swap it: the hash is read from a handle
+    // that denies writes, deletes and renames, opened after the lock probes and closed only once the installer runs.
+    assert.equal(script.includes("Get-FileHash -LiteralPath $SetupPath"), false);
+    const open = script.indexOf("[System.IO.File]::Open($SetupPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)");
+    const lastProbe = script.lastIndexOf("Wait-FileShareProbe ([IO.Path]::Combine($installDir");
+    const run = script.indexOf("$info.FileName = $SetupPath");
+    const started = script.indexOf("$installer = [System.Diagnostics.Process]::Start($info)");
+    const released = script.indexOf("$setupLock.Dispose()", started);
+    assert.ok(open > lastProbe && lastProbe > 0, "the installer is hashed after the lock probes");
+    assert.ok(open < run && started > run && released > started, "the handle stays open until the installer started");
+    assert.match(script, /\$setupHash -ne \$ExpectedSetupSha256/);
+    assert.match(script, /Start-Previous[\s\S]*exit 8/);
   });
 });
 

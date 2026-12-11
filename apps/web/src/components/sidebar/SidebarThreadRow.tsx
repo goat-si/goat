@@ -127,6 +127,7 @@ import { InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+import { useWebT } from "../../i18n/index.ts";
 
 // Retain each trigger's Base UI root; keep a popup mounted after its first open for exit transitions.
 function RowTooltip({ children, popup, disabled }: {
@@ -160,11 +161,7 @@ export type SidebarProviderEntry = Pick<
   | "models"
 >;
 
-function terminalProcessLabel(count: number): string {
-  return `${count} terminal ${count === 1 ? "process" : "processes"} running`;
-}
-
-function SidebarThreadTooltip({
+export function SidebarThreadTooltip({
   thread,
   project,
   projectDisplayName,
@@ -197,6 +194,7 @@ function SidebarThreadTooltip({
   terminalProcessCount: number;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
+  const t = useWebT();
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
@@ -239,7 +237,7 @@ function SidebarThreadTooltip({
           <div className="flex min-w-0 items-start gap-2 text-warning">
             <CircleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
             <div className="min-w-0 flex-1 wrap-break-word">
-              You're currently checked out on another branch.
+              {t("sidebar.rowTooltip.branchMismatch")}
             </div>
           </div>
         ) : null}
@@ -269,7 +267,7 @@ function SidebarThreadTooltip({
           <div className="flex min-w-0 items-center gap-2">
             <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
             <div className="min-w-0 truncate text-foreground/75">
-              Handed off from {previousProviderNames.join(", ")}
+              {t("sidebar.rowTooltip.handedOffFrom", { providers: previousProviderNames.join(", ") })}
             </div>
           </div>
         ) : null}
@@ -280,7 +278,12 @@ function SidebarThreadTooltip({
               className={cn("size-3 shrink-0", terminalStatus.colorClass)}
             />
             <div className="min-w-0 truncate text-foreground/75">
-              {terminalProcessLabel(terminalProcessCount)}
+              {t(
+                terminalProcessCount === 1
+                  ? "sidebar.rowTooltip.terminalOne"
+                  : "sidebar.rowTooltip.terminalOther",
+                { count: terminalProcessCount },
+              )}
             </div>
           </div>
         ) : null}
@@ -294,8 +297,8 @@ function SidebarThreadTooltip({
             <CircleAlertIcon className="size-3 shrink-0 stroke-current" />
             <div className="min-w-0 truncate">
               {thread.runtime.lastErrorClass === "usage_limit"
-                ? "Usage limit reached"
-                : "Error occurred"}
+                ? t("sidebar.rowTooltip.usageLimit")
+                : t("sidebar.rowTooltip.error")}
             </div>
           </div>
         ) : null}

@@ -115,6 +115,7 @@
   "settings.appearance.reset.description": "Entfernt Agent-Design, Palette und Layout und kehrt zum Standardaussehen von GOAT zurück. Das aktuelle Aussehen bleibt unter „Letzte Designs“.",
   "settings.appearance.reset.title": "Auf Standard zurücksetzen",
   "settings.appearance.storageWarning": "Das Design gilt für diese Sitzung, aber der Browserspeicher ist auf diesem Gerät nicht verfügbar.",
+  "settings.appearance.themeCss.dismiss": "Hinweis zum Design-CSS schließen",
   "settings.appearance.themeCss.invalid": "Das CSS dieses Designs wird nicht unterstützt, daher werden nur seine Farben angewendet.",
   "settings.appearance.themeCss.resource": "Design-CSS kann keine Bilder laden, daher werden nur die Farben dieses Designs angewendet.",
   "settings.appearance.themeSection": "Design"

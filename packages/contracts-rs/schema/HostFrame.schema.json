@@ -15577,6 +15577,16 @@
       ],
       "type": "object"
     },
+    "PhoneAlertKind": {
+      "description": "What a phone alert is about (the push doorbell kinds that alert; a silent dismiss is never one).",
+      "enum": [
+        "needs_you",
+        "bot_reply",
+        "turn_completed",
+        "turn_failed"
+      ],
+      "type": "string"
+    },
     "PhoneCapacity": {
       "additionalProperties": false,
       "description": "Present on host_status when this host serves phones (R-E's pairing controls stay Planned without it).",
@@ -33575,6 +33585,51 @@
         "threadId",
         "reason",
         "threadOpenAsks"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as\nits push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and\npresence), sent the moment it is admitted, so a `notification_dismissed` for it always comes\nafter. Host-wide and unsolicited, sent only to paired phone connections that sent\n`set_client_presence` and may read orchestration; older clients drop the unknown frame type.\n`viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a\nphone registered there can leave it to the push.",
+      "properties": {
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PhoneAlertKind"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "phone_alert",
+          "type": "string"
+        },
+        "viaPush": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "eventId",
+        "kind",
+        "threadId",
+        "viaPush"
       ],
       "type": "object"
     },

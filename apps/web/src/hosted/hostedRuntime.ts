@@ -149,17 +149,17 @@ export function extractAndStripPairingFragment(
   hist: Pick<History, "replaceState"> | undefined = typeof window !== "undefined" ? window.history : undefined,
 ): HostedPairingFragment | null {
   if (!loc || !loc.hash || loc.hash.length <= 1) return null;
-  const rawCheck = loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.hash;
+  // Read the fragment once, before replaceState: `window.location` is live and reports an empty hash afterwards.
+  const raw = loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.hash;
+  const params = new URLSearchParams(raw);
   // Leave `#web_auth=` OAuth return fragments for `hostedAuth.extractAndScrubWebAuthFragment()`.
-  if (new URLSearchParams(rawCheck).has("web_auth")) return null;
+  if (params.has("web_auth")) return null;
   // Always scrub #fragment first so secrets never remain in URL/history even on invalid fragments.
   try {
     hist?.replaceState(null, "", `${loc.pathname}${loc.search}`);
   } catch {
     // Ignore history API errors in restricted sandboxed origins.
   }
-  const raw = loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.hash;
-  const params = new URLSearchParams(raw);
   const nodeId = params.get("node")?.trim() ?? "";
   const secret = params.get("pair")?.trim() ?? "";
   const rawRelay = params.get("relay")?.trim() ?? "";

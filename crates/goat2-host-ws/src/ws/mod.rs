@@ -113,7 +113,7 @@ pub fn test_listener() -> tokio::net::TcpListener {
     listener
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct WsOptions {
     pub ping_interval: Duration,
     /// Bytes a connection may have queued for the client; past it, subscription frames are
@@ -131,6 +131,9 @@ pub struct WsOptions {
     /// (goat2_perf_mobile_fleet); `GOAT2_PUSH=0` turns it off ([push_from_env]). Clients that send none
     /// of those frames get the same frames either way.
     pub push: bool,
+    /// The host's phone alert feed (capability [goat2_contracts::PHONE_ALERTS_CAPABILITY]): paired phones that sent
+    /// `set_client_presence` get each alert the doorbell let through as `phone_alert`. None: this router serves none.
+    pub phone_alerts: Option<goat2_host_ports::push::phone_alerts::PhoneAlertHub>,
     /// Grant SchemaBinary frames and the S2 credit window to clients that offer them (Part 9 P9-1).
     /// Off by default until the phone's native bridge ships; \`GOAT2_SCHEMA_BINARY=1\` turns it on
     /// ([schema_binary_from_env]). Off, an offer gets an empty grant and binary frames close with 1003.
@@ -145,6 +148,7 @@ impl Default for WsOptions {
             coalesce_bytes: 4096,
             first_remote_wait: FIRST_REMOTE_CAUGHT_UP_WAIT,
             push: push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()),
+            phone_alerts: None,
             schema_binary: schema_binary_from_env(
                 std::env::var("GOAT2_SCHEMA_BINARY").ok().as_deref(),
             ),

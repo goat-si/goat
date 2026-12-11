@@ -534,6 +534,10 @@ impl AppEngine for RoutingAppEngine {
         self.local.availability_diagnostic(thread).await
     }
 
+    async fn availability_snapshot(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {
+        self.local.availability_snapshot(thread).await
+    }
+
     async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
         self.local.set_agent_cursor_enabled(enabled).await
     }

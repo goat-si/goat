@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "スヌーズ中 · {count}",
   "sidebar.resize.aria": "サイドバーのサイズを変更",
   "sidebar.resize.title": "ドラッグでサイズ変更 · ダブルクリックでリセット",
+  "sidebar.rowTooltip.branchMismatch": "現在、別のブランチをチェックアウトしています。",
+  "sidebar.rowTooltip.error": "エラーが発生しました",
+  "sidebar.rowTooltip.handedOffFrom": "{providers} から引き継ぎ",
+  "sidebar.rowTooltip.terminalOne": "ターミナルプロセス {count} 件が実行中",
+  "sidebar.rowTooltip.terminalOther": "ターミナルプロセス {count} 件が実行中",
+  "sidebar.rowTooltip.usageLimit": "利用上限に達しました",
   "sidebar.search.noResults": "スレッドが見つかりません",
   "sidebar.search.searching": "スレッドのメッセージを検索中…",
   "sidebar.snooze.button": "スレッドをスヌーズ",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "メインサイドバーを切り替え（{shortcut}）",
   "sidebar.topBar.toggleSidebar": "サイドバーを切り替え",
   "sidebar.topBar.waitingOne": "対応待ち 1 件",
-  "sidebar.topBar.waitingOther": "対応待ち {count} 件"
+  "sidebar.topBar.waitingOther": "対応待ち {count} 件",
+  "sidebar.workspace.copyErrorFallback": "エラーが発生しました。",
+  "sidebar.workspace.copyFullPath": "フルパスをコピー",
+  "sidebar.workspace.copyPathFailed": "パスをコピーできませんでした"
 }

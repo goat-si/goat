@@ -30,6 +30,48 @@ export interface TurnFold {
   entryIds: ReadonlySet<string>;
   status: TurnFoldStatus;
   duration: string | null;
+  /** Set when the host's replay left this turn's work out (Perf-R6a): opening the fold loads it. */
+  hostFold?: HostFoldedTurn;
+}
+
+/**
+ * A settled turn the host's replay sent without its work (subscribe_thread foldSettledTurns, Perf-R6a): its fold row shows
+ * even when nothing here is left to hide, and opening it loads the omitted lines (HostClient.expandFoldedTurn).
+ */
+export interface HostFoldedTurn {
+  /** The run's time as the host measured it (FoldedTurnDigest.durationMs); the folded work is missing here. */
+  readonly durationMs?: number | undefined;
+  /** When the run started (its run.started line), to place the row of a run that has neither a prompt nor an answer. */
+  readonly startedAt?: string | undefined;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+
+/** The host-folded turns by run, from a thread view's digests, the pages loading them and its lines; undefined when none. */
+export function hostFoldedTurnsByRunId(
+  digests: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined,
+  pages: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined,
+  lines?: ReadonlyArray<{ readonly type: string; readonly at: string }>,
+): ReadonlyMap<RunId, HostFoldedTurn> | undefined {
+  if (digests === undefined || digests.length === 0) return undefined;
+  const startedAt = new Map<string, string>();
+  const folded = new Set(digests.map((digest) => digest.runId));
+  for (const line of lines ?? []) {
+    const runId = line.type === "run.started" ? (line as { readonly runId?: string }).runId : undefined;
+    if (runId !== undefined && folded.has(runId)) startedAt.set(runId, line.at);
+  }
+  const byRunId = new Map<RunId, HostFoldedTurn>();
+  for (const digest of digests) {
+    const page = pages?.[digest.runId];
+    const started = startedAt.get(digest.runId);
+    byRunId.set(RunId.make(digest.runId), {
+      ...(digest.durationMs === undefined ? {} : { durationMs: digest.durationMs }),
+      ...(started === undefined ? {} : { startedAt: started }),
+      loading: page?.reqId != null,
+      error: page?.reqId == null ? (page?.error ?? null) : null,
+    });
+  }
+  return byRunId;
 }
 
 export interface SupersededAttemptFold {
@@ -235,6 +277,8 @@ export function deriveTurnFolds(input: {
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
+  /** Turns the host's replay folded (Perf-R6a): each keeps a fold row whatever is left here to hide. */
+  hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
@@ -334,11 +378,15 @@ export function deriveTurnFolds(input: {
 
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
   for (const [runId, group] of groupsByRunId) {
+    // The host folds settled turns only (never the latest or a running one), and their work is not here to show
+    // unfolded: the row is the only way to reach it.
+    const hostFold = input.hostFoldedTurns?.get(runId);
     if (
-      input.unfoldedRunIds.has(runId) ||
-      interruptedRunIds.has(runId) ||
-      runlessFailedKeys.has(runId) ||
-      (input.runlessWorkActive && runId === runlessKey)
+      hostFold === undefined &&
+      (input.unfoldedRunIds.has(runId) ||
+        interruptedRunIds.has(runId) ||
+        runlessFailedKeys.has(runId) ||
+        (input.runlessWorkActive && runId === runlessKey))
     ) {
       continue;
     }
@@ -406,12 +454,12 @@ export function deriveTurnFolds(input: {
       if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) continue;
       hiddenEntryIds.add(entry.id);
     }
-    if (hiddenEntryIds.size === 0) {
+    if (hiddenEntryIds.size === 0 && hostFold === undefined) {
       continue;
     }
     const hidesNonCompactionWork = (entries: ReadonlyArray<TimelineEntry>) =>
       entries.some((entry) => hiddenEntryIds.has(entry.id) && !timelineEntryIsCompaction(entry));
-    if (!hidesNonCompactionWork(group.entries)) {
+    if (!hidesNonCompactionWork(group.entries) && hostFold === undefined) {
       continue;
     }
 
@@ -427,7 +475,9 @@ export function deriveTurnFolds(input: {
     // terminal message — take whichever ended last.
     const lastEntryEnd = timelineEntryEnd(lastEntry);
     const elapsedMs =
-      input.latestRun?.runId === runId && input.latestRun.startedAt && input.latestRun.completedAt
+      hostFold?.durationMs !== undefined
+        ? hostFold.durationMs
+        : input.latestRun?.runId === runId && input.latestRun.startedAt && input.latestRun.completedAt
         ? computeElapsedMs(input.latestRun.startedAt, input.latestRun.completedAt)
         : computeElapsedMs(
             group.startBoundary ?? firstEntry.createdAt,
@@ -441,7 +491,7 @@ export function deriveTurnFolds(input: {
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
-    if (hidesNonCompactionWork(firstSegment)) {
+    if (hidesNonCompactionWork(firstSegment) || hostFold !== undefined) {
       foldsByAnchorEntryId.set(group.anchorEntryId, {
         runId,
         anchorEntryId: group.anchorEntryId,
@@ -450,6 +500,7 @@ export function deriveTurnFolds(input: {
         entryIds: new Set(firstSegment.map((entry) => entry.id)),
         status: isLatestInterruptedTurn ? "stopped" : "worked",
         duration,
+        ...(hostFold === undefined ? {} : { hostFold }),
       });
     }
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
@@ -472,5 +523,63 @@ export function deriveTurnFolds(input: {
       });
     }
   }
+  // A host-folded turn that settled without an answer has nothing left to draw, so no group: its row sits right after
+  // the prompt that started it, or for a run started without one, before the first entry drawn after its start. Either
+  // way on an entry of a later turn, which exists because the host never folds the latest turn.
+  for (const [runId, hostFold] of input.hostFoldedTurns ?? []) {
+    if (groupsByRunId.has(runId)) continue;
+    const promptIndex = promptIndexByRunId.get(runId);
+    const startedAt = hostFold.startedAt === undefined ? Number.NaN : Date.parse(hostFold.startedAt);
+    const anchorIndex =
+      promptIndex !== undefined
+        ? promptIndex + 1
+        : input.timelineEntries.findIndex((entry) => Date.parse(entry.createdAt) >= startedAt);
+    const anchor = anchorIndex < 0 ? undefined : input.timelineEntries[anchorIndex];
+    if (anchor === undefined || foldsByAnchorEntryId.has(anchor.id)) continue;
+    foldsByAnchorEntryId.set(anchor.id, {
+      runId,
+      anchorEntryId: anchor.id,
+      createdAt: (promptIndex === undefined ? undefined : input.timelineEntries[promptIndex]?.createdAt) ?? hostFold.startedAt ?? anchor.createdAt,
+      hiddenEntryIds: new Set(),
+      entryIds: new Set(),
+      status: input.latestRun?.runId === runId && input.latestRun.status === "interrupted" ? "stopped" : "worked",
+      duration: hostFold.durationMs !== undefined ? formatDuration(hostFold.durationMs) : null,
+      hostFold,
+    });
+  }
   return foldsByAnchorEntryId;
+}
+
+/** The load a thread without older pages or folded turns hands to find. */
+const NO_LOAD = (): void => {};
+
+/**
+ * What thread find reads as "more to load" (Perf-R6a): the work of the turns the host's replay folded, which lies inside
+ * the loaded range, and older pages. Folded turns count only when `history.onFindOlder` (HostClient.readOlderForFind)
+ * can load them. `onLoadOlder` is always one of the history's stable callbacks, never a new function per render: find
+ * loads again whenever that reference changes, so a new one each streamed delta paged the whole thread under the reader.
+ */
+export function threadFindHistory(
+  history:
+    | {
+        readonly hasOlder: boolean;
+        readonly loading: boolean;
+        readonly error?: string | null;
+        readonly onLoadOlder: () => void;
+        readonly onFindOlder?: (() => void) | undefined;
+      }
+    | undefined,
+  foldedTurns: ReadonlyArray<{ readonly runId: string }> | undefined,
+  foldPages: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined,
+): { hasOlder: boolean; loading: boolean; pageError: string | null; onLoadOlder: () => void } {
+  const findOlder = history?.onFindOlder;
+  const folded = findOlder ? (foldedTurns ?? []) : [];
+  const pages = folded.map((turn) => foldPages?.[turn.runId]);
+  const failed = pages.find((page) => page?.reqId == null && page?.error !== undefined)?.error ?? null;
+  return {
+    hasOlder: folded.length > 0 || (history?.hasOlder ?? false),
+    loading: pages.some((page) => page?.reqId != null) || (folded.length === 0 && (history?.loading ?? false)),
+    pageError: folded.length > 0 ? failed : (history?.error ?? null),
+    onLoadOlder: findOlder ?? history?.onLoadOlder ?? NO_LOAD,
+  };
 }

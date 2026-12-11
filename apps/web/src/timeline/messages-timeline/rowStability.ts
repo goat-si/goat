@@ -77,6 +77,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
           ? a.status === bf.status && a.duration === bf.duration && a.memoryUserRow?.message === bf.memoryUserRow?.message && a.memoryUserRow?.projectedItem === bf.memoryUserRow?.projectedItem
           : a.kind === "attempt-fold" && bf.kind === "attempt-fold" && a.label === bf.label) &&
         a.expanded === bf.expanded &&
+        (a.kind === "turn-fold" && bf.kind === "turn-fold"
+          ? a.hostFold?.loading === bf.hostFold?.loading &&
+            a.hostFold?.error === bf.hostFold?.error &&
+            (a.hostFold === undefined) === (bf.hostFold === undefined)
+          : true) &&
         anchors.length === nextAnchors.length &&
         anchors.every((id, index) => id === nextAnchors[index])
       );

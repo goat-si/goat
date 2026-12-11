@@ -251,6 +251,10 @@ pub enum AutomationGrantStatus {
     NotDetermined,
     AppNotRunning,
     Unknown,
+    /// The host's check is still running past its soft deadline; nothing was read yet.
+    Pending,
+    /// The host's check ran past its hard deadline without answering; the grant is unknown.
+    TimedOut,
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -268,6 +272,10 @@ pub struct AutomationDiagnostics {
     pub settings_pane: String,
     #[serde(default = "default_automation_url")]
     pub settings_url: String,
+    /// How long the check had run when it answered [AutomationGrantStatus::Pending] or
+    /// [AutomationGrantStatus::TimedOut].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u64>,
 }
 fn default_automation_pane() -> String {
     AUTOMATION_SETTINGS_PANE.into()
@@ -282,10 +290,26 @@ impl Default for AutomationDiagnostics {
             targets: Vec::new(),
             settings_pane: default_automation_pane(),
             settings_url: default_automation_url(),
+            waited_ms: None,
         }
     }
 }
 impl AutomationDiagnostics {
+    /// A check still running after `waited`: never a grant.
+    pub fn pending(waited: std::time::Duration) -> Self {
+        Self::unanswered(AutomationGrantStatus::Pending, waited)
+    }
+    /// A check that did not answer within `after`: never a grant.
+    pub fn timed_out(after: std::time::Duration) -> Self {
+        Self::unanswered(AutomationGrantStatus::TimedOut, after)
+    }
+    fn unanswered(status: AutomationGrantStatus, waited: std::time::Duration) -> Self {
+        Self {
+            status,
+            waited_ms: Some(u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)),
+            ..Self::default()
+        }
+    }
     pub fn from_targets(targets: Vec<AutomationTargetStatus>) -> Self {
         use AutomationGrantStatus::*;
         let status = [Denied, Granted, NotDetermined, AppNotRunning]
@@ -299,6 +323,20 @@ impl AutomationDiagnostics {
         }
     }
     pub fn diagnostic_note(&self, app_name: &str) -> Option<String> {
+        let waited_s = self.waited_ms.unwrap_or(0) / 1000;
+        match self.status {
+            AutomationGrantStatus::Pending => {
+                return Some(format!(
+                    "The Automation permission check for {app_name} is still running after {waited_s}s; its status is unknown until it answers."
+                ));
+            }
+            AutomationGrantStatus::TimedOut => {
+                return Some(format!(
+                    "The Automation permission check for {app_name} did not answer within {waited_s}s; its status is unknown."
+                ));
+            }
+            _ => {}
+        }
         if self.status != AutomationGrantStatus::Denied {
             return None;
         }

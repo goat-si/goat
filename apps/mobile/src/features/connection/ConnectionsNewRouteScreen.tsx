@@ -2,6 +2,7 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import { useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import {
   StackActions,
   useIsFocused,
@@ -17,7 +18,7 @@ import { diagnosePairingFailure, type PairingDiagnosis } from "@goat2/client-run
 import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
 import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { use, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Linking, Platform, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -197,6 +198,7 @@ export function ConnectionsNewRouteScreen({
     (params.autoConnect === "1" || params.autoConnect === "true");
 
   const insets = useSafeAreaInsets();
+  const headerHeight = use(HeaderHeightContext) ?? 56; // iOS Pair sheets have no header context; 56pt is its glass header.
   const [hostInput, setHostInput] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [lastEditedManualField, setLastEditedManualField] = useState<"hub" | "pen">("hub");
@@ -861,6 +863,7 @@ export function ConnectionsNewRouteScreen({
           nestedScrollEnabled
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
           showsVerticalScrollIndicator={false}
           scrollEventThrottle={64}
@@ -877,7 +880,7 @@ export function ConnectionsNewRouteScreen({
           className="flex-1"
           contentContainerStyle={{
             paddingHorizontal: 16,
-            paddingTop: Platform.OS === "ios" && (routeName === "ConnectionsNew" || routeName === "Pair") ? 64 : 8,
+            paddingTop: Platform.OS === "ios" && (routeName === "ConnectionsNew" || routeName === "Pair") ? headerHeight + 8 : 8,
             paddingBottom: Math.max(insets.bottom, 18) + 18,
           }}
         >

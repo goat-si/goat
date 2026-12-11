@@ -214,6 +214,8 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
       navigate: (u) => navigated.push(u),
     });
 
+    // The real flow: this tab starts sign-in, then the OAuth redirect lands back here with #web_auth.
+    startHostedProviderSignIn("google");
     const promise = bootstrapHostedAuthIfNeeded({
       hostedOrigin: true,
       loc: { hash: "#web_auth=g2w_valid_exchange_code_1234", pathname: "/", search: "" },
@@ -232,11 +234,111 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
       "https://auth.trygoat.ai/v1/oauth/google/web-start?return_to=https%3A%2F%2Fnightly.app.trygoat.ai&prompt=select_account",
     );
     startHostedProviderSignIn("google");
-    expect(navigated[0]).toContain("https://auth.trygoat.ai/v1/oauth/google/web-start?return_to=");
+    expect(navigated[1]).toContain("https://auth.trygoat.ai/v1/oauth/google/web-start?return_to=");
 
     signOutHostedAuth();
     expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
     expect(getHostedAuthSnapshot().session).toBeNull();
+    expect(getHostedWorkspaceSnapshot().active).toBe(false);
+  });
+
+  it("refuses a #web_auth code this tab never started, an expired start, and a replay (login CSRF)", async () => {
+    const hostNoisePub = makeFakeHostNoisePub();
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        account: { accountId: "acct_owner_live", email: "o@example.com", name: "O", tier: "ultra", browserWorkspace: true, relayAllowed: true, maxHosts: 100 },
+        entitlement: "eyJhbGciOiJFZERTQSJ9.payload.sig",
+        entitlementExpiresAt: Date.now() + 3600_000,
+        assertion: { body: "Ym9keQ", sig: "c2ln" },
+        relayUrl: "https://158-180-76-7.sslip.io",
+        hosts: [{ nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" }],
+      }),
+    );
+    const boot = (code: string) => {
+      const replaceState = vi.fn();
+      const result = bootstrapHostedAuthIfNeeded({
+        hostedOrigin: true,
+        loc: { hash: `#web_auth=${code}`, pathname: "/", search: "" },
+        hist: { replaceState },
+      });
+      // The one-shot code is scrubbed from history whether it is accepted or refused.
+      expect(replaceState).toHaveBeenCalledWith(null, "", "/");
+      return result;
+    };
+
+    // 1. An attacker-crafted link: no sign-in was started in this tab.
+    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    await boot("g2w_attacker_code_1234567890");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
+    expect(getHostedAuthSnapshot().session).toBeNull();
+    expect(getHostedAuthSnapshot().error).not.toBeNull();
+    expect(getHostedWorkspaceSnapshot().active).toBe(false);
+
+    // 2. A start older than the sign-in window is refused and consumed.
+    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    startHostedProviderSignIn("google");
+    expect(window.sessionStorage.length).toBe(1);
+    nowSpy.mockReturnValue(1_000_000 + 11 * 60_000);
+    await boot("g2w_late_code_1234567890ab");
+    nowSpy.mockRestore();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
+    expect(window.sessionStorage.length).toBe(0);
+
+    // 3. A start from this tab is accepted exactly once, and nothing stays in storage.
+    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    startHostedProviderSignIn("google");
+    await boot("g2w_valid_exchange_code_1234");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getHostedAuthSnapshot().status).toBe("authenticated");
+    expect(window.sessionStorage.length).toBe(0);
+    expect(window.localStorage.length).toBe(0);
+
+    // 4. Replaying another code in the same tab without a new start is refused.
+    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    await boot("g2w_replayed_code_123456789");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
+  });
+
+  it("drops an in-flight exchange when the user signs out first (no session resurrection)", async () => {
+    const hostNoisePub = makeFakeHostNoisePub();
+    let resolveFetch: (res: Response) => void = () => undefined;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(31), navigate: () => undefined });
+    startHostedProviderSignIn("google");
+    const pending = bootstrapHostedAuthIfNeeded({
+      hostedOrigin: true,
+      loc: { hash: "#web_auth=g2w_inflight_code_123456789", pathname: "/", search: "" },
+      hist: { replaceState: () => undefined },
+    });
+    expect(getHostedAuthSnapshot().status).toBe("loading");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    signOutHostedAuth();
+    expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
+
+    resolveFetch(
+      jsonResponse({
+        account: { accountId: "acct_owner_live", email: "o@example.com", name: "O", tier: "ultra", browserWorkspace: true, relayAllowed: true, maxHosts: 100 },
+        entitlement: "eyJhbGciOiJFZERTQSJ9.payload.sig",
+        entitlementExpiresAt: Date.now() + 3600_000,
+        assertion: { body: "Ym9keQ", sig: "c2ln" },
+        relayUrl: "https://158-180-76-7.sslip.io",
+        hosts: [{ nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" }],
+      }),
+    );
+    await expect(pending).resolves.toBeNull();
+    expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
+    expect(getHostedAuthSnapshot().session).toBeNull();
+    expect(getHostedAuthSnapshot().error).toBeNull();
     expect(getHostedWorkspaceSnapshot().active).toBe(false);
   });
 
@@ -260,7 +362,8 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
       }),
     );
 
-    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(23) });
+    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(23), navigate: () => undefined });
+    startHostedProviderSignIn("google");
     await bootstrapHostedAuthIfNeeded({
       hostedOrigin: true,
       loc: { hash: "#web_auth=g2w_tier_gated_code_123456", pathname: "/", search: "" },
@@ -753,7 +856,9 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     __resetHostedAuthStoreForTests({
       fetchImpl: fetchMock,
       random: deterministicRandom(83),
+      navigate: () => undefined,
     });
+    startHostedProviderSignIn("google");
     const controller = createHostedSessionController({
       fetch: vi.fn(async () => {
         throw new Error("expired session must not dial relay");

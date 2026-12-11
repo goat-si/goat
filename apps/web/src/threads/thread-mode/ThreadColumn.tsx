@@ -298,6 +298,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const openAgentsPanel = useStableCallback((selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey));
   const cancelSetup = useStableCallback(async () => { onDeleteThread?.(); });
   const loadOlder = useStableCallback(() => { if (viewId !== null) client.readOlder(viewId); });
+  const expandFoldedTurn = useStableCallback((runId: string) => { if (viewId !== null) client.expandFoldedTurn(viewId, runId); });
+  // Thread find loads more through one stable callback: a new one each render re-ran its load on every streamed delta.
+  const findOlder = useStableCallback(() => { if (viewId !== null) client.readOlderForFind(viewId); });
   const { handoff, outbox, hasActiveOutbox, pending } = useThreadPendingTimeline({
     card,
     viewId,
@@ -642,7 +645,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   );
   // The timeline's older-history control, cached on what it shows: built inline in the timeline's props it was new on every
   // streamed delta and re-rendered the history control and every row reading it.
-  const timelineHistory = { hasOlder: thread.hasOlder, loading: view ? view.pageReqId !== null : false, error: view?.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: loadOlder };
+  const timelineHistory = { hasOlder: thread.hasOlder, loading: view ? view.pageReqId !== null : false, error: view?.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: loadOlder, onFindOlder: findOlder };
   // The banner stack reads the view's lines and running items only: keyed on the view object it rebuilt on every streamed delta.
   const viewLines = view ? view.lines : null;
   const bannerRunning = fenced || !view ? NO_RUNNING : view.running;
@@ -688,6 +691,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: openAgentsPanel } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
             history={timelineHistory}
+            foldedTurns={view.foldedTurns} foldPages={view.foldPages} onExpandFoldedTurn={expandFoldedTurn}
             pending={pending}
             firstSeen={fenced ? undefined : view.firstSeen}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}

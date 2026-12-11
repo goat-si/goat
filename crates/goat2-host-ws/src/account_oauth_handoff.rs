@@ -379,8 +379,16 @@ async fn redeem_handoff_at_auth(
     }
 }
 
-fn spawn_pen_login_completion(state: AccountHttpState, pending: PendingHandoff) {
+fn spawn_pen_login_completion(state: AccountHttpState, generation: u64, pending: PendingHandoff) {
     tokio::spawn(async move {
+        // Held across the check and the Pen call, like sign-out, unbind and deletion hold it: a
+        // sign-out either runs first (and this sign-in ends here) or waits until Pen answers this
+        // call or it times out. A request Pen only processes after that timeout is not covered;
+        // that needs a sign-out generation enforced by Pen itself.
+        let _account = state.mutation_lock.lock().await;
+        if state.pending_handoffs.generation() != generation {
+            return;
+        }
         let pen_req = json!({
             "op": "account.login.complete",
             "provider": pending.provider,
@@ -554,6 +562,41 @@ pub(super) async fn get_oauth_callback(
         );
     };
 
+    // Nothing is redeemed while the account is being deleted, and nothing either when this
+    // machine cannot tell (the state stays, so reloading the tab retries).
+    match state
+        .client
+        .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+        .await
+    {
+        Ok(status) if super::manage::raw_is_deleting(&status) => {
+            tracing::warn!("oauth callback: refused while the account is being deleted");
+            return html_callback_response(
+                StatusCode::CONFLICT,
+                "계정 삭제가 진행 중입니다",
+                "Account deletion in progress · Return to GOAT 2",
+                "계정 삭제가 끝난 뒤 GOAT 2 앱에서 다시 로그인하세요.",
+                "This account is being deleted. Sign in again from GOAT 2 once the deletion has finished.",
+                false,
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(
+                reason = pen_error_kind(&err),
+                "oauth callback: could not read the account state"
+            );
+            return html_callback_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "GOAT 2가 계정 상태를 확인하지 못했습니다",
+                "Account state unavailable · Return to GOAT 2",
+                "잠시 후 이 페이지를 새로 고쳐 다시 시도하세요.",
+                "GOAT 2 could not check this machine's account state. Reload this page in a moment to try again.",
+                false,
+            );
+        }
+    }
+
     let generation = state.pending_handoffs.generation();
     let Some(pending) = state
         .pending_handoffs
@@ -578,8 +621,21 @@ pub(super) async fn get_oauth_callback(
     )
     .await
     {
+        // A sign-out while the handoff was being redeemed ended this sign-in: Pen is not asked to
+        // finish it, or the machine would be signed back in.
+        Ok(()) if state.pending_handoffs.generation() != generation => {
+            tracing::warn!("oauth callback: signed out while the handoff was redeemed");
+            html_callback_response(
+                StatusCode::CONFLICT,
+                "로그인이 취소되었습니다",
+                "Sign-in canceled · Return to GOAT 2",
+                "이 로그인 도중 로그아웃되었습니다. GOAT 2 앱에서 새 로그인을 시작하세요.",
+                "You signed out while this sign-in was finishing. Start a fresh sign-in in GOAT 2.",
+                false,
+            )
+        }
         Ok(()) => {
-            spawn_pen_login_completion(state, pending);
+            spawn_pen_login_completion(state, generation, pending);
             html_callback_response(
                 StatusCode::OK,
                 "로그인 완료 · GOAT 2 앱으로 돌아가세요",

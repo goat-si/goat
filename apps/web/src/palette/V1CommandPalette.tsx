@@ -9,6 +9,7 @@ import { V1Boundary } from "../V1Boundary.tsx";
 import { LinkPullRequestDialogHost } from "../components/pullRequest/LinkPullRequestDialog.tsx";
 import { isConfirmDialogActive } from "../confirmDialog.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
+import { readDomShortcutContext } from "../ui-state/shortcuts.ts";
 import { installPalettePort, type PaletteHostPort } from "./palettePort.ts";
 import { InCommandPalette } from "./inCommandPalette.ts";
 import { PaletteSearchStatusOverlay } from "./PaletteSearchStatusOverlay.tsx";
@@ -50,20 +51,37 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
 
   useEffect(() => {
     // Capture-phase guard runs before lifted CommandPalette's bubble-phase window keydown listener,
-    // ensuring no palette/theme/usage shortcut can open over an active ConfirmDialog.
+    // ensuring no palette/theme/usage shortcut can open over an active ConfirmDialog or other blocking overlay.
     const onCaptureKeyDown = (event: KeyboardEvent) => {
-      if (!isConfirmDialogActive()) return;
+      if (event.defaultPrevented) return;
+      // Resolve before querying the DOM so plain typing never triggers document-wide overlay scans (Perf-R4).
       const command = resolveShortcutCommand(event, getResolvedKeybindings(), {});
+      const mode = overlayModeForCommand(command);
       if (
-        overlayModeForCommand(command) !== null ||
-        command === "appearance.cycle" ||
-        command === "theme.select" ||
-        command === "themeEditor.toggle" ||
-        command === "usage.open"
+        mode === null &&
+        command !== "appearance.cycle" &&
+        command !== "theme.select" &&
+        command !== "themeEditor.toggle" &&
+        command !== "usage.open"
       ) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
+        return;
       }
+      const ctx = readDomShortcutContext(event, {
+        confirmDialogActive: isConfirmDialogActive(),
+        canStopTurn: false,
+      });
+      if (ctx.inKeybindingCapture || !ctx.hasOverlay) return;
+      // Allow the palette's own listener to toggle/switch when it is the only open overlay.
+      if (
+        ctx.commandPaletteOpen === true &&
+        !ctx.hasOtherOverlay &&
+        !ctx.modelPickerOpen &&
+        !ctx.shortcutsHelpOpen
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
     };
     window.addEventListener("keydown", onCaptureKeyDown, true);
 

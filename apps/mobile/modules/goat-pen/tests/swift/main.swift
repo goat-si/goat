@@ -218,6 +218,61 @@ func testDiscoveryStatusEventsAndPathChange() {
   discovery.stop()
 }
 
+/// pause() and networkChanged(summary:) are called on the main thread (app lifecycle, path monitor): they must hand
+/// their work to the discovery queue and return while that queue is busy, and a later call on the queue sees it.
+func testPauseAndPathChangeDoNotWaitForTheQueue() {
+  func waitUntil(_ seconds: Double, _ cond: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline {
+      if cond() { return true }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+    }
+    return cond()
+  }
+  /// Holds the discovery queue with a work item, proves it runs, then times call on another thread. Returns whether
+  /// call returned before the queue was released (bounded at 2 s; a queue.sync waits for the release instead).
+  func returnsWhileQueueBusy(_ discovery: PenLANDiscovery, _ call: @escaping () -> Void) -> Bool {
+    let blockerRunning = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let returned = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      discovery.onQueue {
+        blockerRunning.signal()
+        release.wait()
+      }
+    }
+    guard blockerRunning.wait(timeout: .now() + 10) == .success else {
+      release.signal()
+      return false
+    }
+    DispatchQueue.global().async {
+      call()
+      returned.signal()
+    }
+    let prompt = returned.wait(timeout: .now() + 2) == .success
+    release.signal()
+    if !prompt { _ = returned.wait(timeout: .now() + 10) }
+    discovery.onQueue {}
+    return prompt
+  }
+
+  let discovery = PenLANDiscovery(defaults: UserDefaults(suiteName: "pen-lan-test-async")!, browseWindow: .seconds(30))
+  discovery.networkChanged(summary: "satisfied|wifi|wifi:en0")
+  discovery.onQueue { discovery.recordAddress("n1", "192.168.1.20:47021") }
+  check(returnsWhileQueueBusy(discovery) { discovery.networkChanged(summary: "satisfied|cellular|cellular:pdp_ip0") },
+    "networkChanged returns while the discovery queue is busy")
+  check(discovery.candidates(for: "n1") == "", "the path change applied once the queue ran it")
+
+  discovery.start()
+  check(waitUntil(3) { discovery.status(for: "n1")["browsing"] as? Bool == true }, "browsing after start")
+  check(returnsWhileQueueBusy(discovery) { discovery.pause() }, "pause returns while the discovery queue is busy")
+  check(discovery.status(for: "n1")["browsing"] as? Bool == false, "the pause applied once the queue ran it")
+  // Queue order holds: a path change right after pause still finds the discovery paused and does not browse.
+  discovery.networkChanged(summary: "satisfied|wifi|wifi:en1")
+  check(discovery.status(for: "n1")["browsing"] as? Bool == false, "no browse after pause and a path change")
+  discovery.stop()
+}
+
 /// Real dispatch queue, real clock: how long a burst's second frame waits for JS with an 8 ms and a 2 ms window.
 func measureBurstLatency(windowNs: UInt64) -> (idle: Double, burstMax: Double) {
   let queue = DispatchQueue(label: "measure")
@@ -266,6 +321,7 @@ testFinishDropReset()
 testDiscoveryHelpers()
 testDiscoveryPermissionAndAddresses()
 testDiscoveryStatusEventsAndPathChange()
+testPauseAndPathChangeDoNotWaitForTheQueue()
 if ProcessInfo.processInfo.environment["PEN_MEASURE"] == "1" {
   for window: UInt64 in [8_000_000, 2_000_000] {
     var idle: [Double] = [], burst: [Double] = []

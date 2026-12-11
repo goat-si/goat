@@ -9,6 +9,7 @@ import {
 } from "../../components/CommandPalette.logic";
 import { scrollCommandPaletteRowIntoView } from "../../components/CommandPaletteResults";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../../keybindings";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
@@ -257,7 +258,7 @@ export function createPaletteKeyboard(ctx: PaletteKeyboardInput) {
       event.key === "ArrowDown" &&
       highlightClearedRef.current &&
       firstItemValue &&
-      !event.nativeEvent.isComposing
+      !isImeComposingEvent(event)
     ) {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
@@ -272,7 +273,7 @@ export function createPaletteKeyboard(ctx: PaletteKeyboardInput) {
     }
 
     // Virtualization may unmount the highlighted row; handle Enter directly instead of Base UI's click.
-    if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+    if (event.key === "Enter" && !isImeComposingEvent(event)) {
       const highlightedItem = findHighlightedCommandPaletteItem(
         displayedGroups,
         highlightedItemValue ?? firstItemValue ?? null,

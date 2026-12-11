@@ -63,7 +63,7 @@ export function canonicalDesktopFeedPayload(feed: Readonly<Record<string, unknow
   return Buffer.from(JSON.stringify(canonicalJson(stripped)), "utf8");
 }
 
-/** Signs `feed` with the release key and checks the signature against every public key the release ships. */
+/** Signs `feed` with the release key and checks the signature against the trusted public keys the release ships. */
 export function signDesktopFeed(feed: UpdateFeedManifest, privateKeyPem: string, publicKeysPem: readonly string[]): UpdateFeedManifest {
   if (feed.minOs !== undefined) validateDesktopFeedMinOs(feed.minOs);
   if (feed.minimumSystemVersion !== undefined) validateDesktopFeedMinOs(feed.minimumSystemVersion);
@@ -73,8 +73,8 @@ export function signDesktopFeed(feed: UpdateFeedManifest, privateKeyPem: string,
   }
   const canonical = canonicalDesktopFeedPayload(feed as unknown as Record<string, unknown>);
   const manifestSignature = signEd25519Base64(canonical, privateKeyPem);
-  for (const publicKey of publicKeysPem) {
-    if (!verifyEd25519Base64(canonical, manifestSignature, publicKey)) throw new Error("The desktop feed signature does not verify with the release public key.");
+  if (!publicKeysPem.some((publicKey) => verifyEd25519Base64(canonical, manifestSignature, publicKey))) {
+    throw new Error("The desktop feed signature does not verify with the release public key.");
   }
   return { ...feed, manifestSignature, manifestSignatureAlgorithm: "ed25519" };
 }

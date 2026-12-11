@@ -79,12 +79,14 @@ export interface ResubscribableThreadView {
   readonly pageReqId: string | null;
   readonly subscriptionError?: string | null;
   readonly subscriptionErrorCode?: string | null;
+  /** Folded-turn pages in flight (Perf-R6a): a dropped connection loses their answers. */
+  readonly foldPages?: unknown;
 }
 
 /**
  * Every watched thread gets a fresh subId (frames of the old subscription become stale), is no longer caught up and
- * loses its page request and subscription error; a watched thread without a view gets `emptyView`. Other views keep
- * their object.
+ * loses its page requests (folded-turn pages too) and subscription error; a watched thread without a view gets
+ * `emptyView`. Other views keep their object.
  */
 export function freshThreadSubscriptions<V extends ResubscribableThreadView>(
   threads: Readonly<Record<string, V>>,
@@ -95,7 +97,9 @@ export function freshThreadSubscriptions<V extends ResubscribableThreadView>(
   const next: Record<string, V> = { ...threads };
   for (const threadId of watched) {
     const prev = next[threadId] ?? emptyView(threadId);
-    next[threadId] = { ...prev, subId: nextSubId(), caughtUp: false, pageReqId: null, subscriptionError: null, subscriptionErrorCode: null };
+    const fresh: V = { ...prev, subId: nextSubId(), caughtUp: false, pageReqId: null, subscriptionError: null, subscriptionErrorCode: null };
+    if (fresh.foldPages !== undefined) delete (fresh as { foldPages?: unknown }).foldPages;
+    next[threadId] = fresh;
   }
   return next;
 }

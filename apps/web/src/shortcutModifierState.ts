@@ -67,12 +67,16 @@ function createShortcutModifierStore(ignoreEditable: boolean) {
     window.addEventListener("keyup", onKeyboardEvent, true);
     window.addEventListener("paste", onResetEvent, true);
     window.addEventListener("blur", onResetEvent);
+    window.addEventListener("contextmenu", onResetEvent, true);
+    document.addEventListener("visibilitychange", onResetEvent);
     return () => {
       window.removeEventListener("focusin", onFocus);
       window.removeEventListener("keydown", onKeyboardEvent, true);
       window.removeEventListener("keyup", onKeyboardEvent, true);
       window.removeEventListener("paste", onResetEvent, true);
       window.removeEventListener("blur", onResetEvent);
+      window.removeEventListener("contextmenu", onResetEvent, true);
+      document.removeEventListener("visibilitychange", onResetEvent);
       state = EMPTY_SHORTCUT_MODIFIER_STATE;
     };
   };

@@ -114,6 +114,18 @@ impl Providers {
         Ok(removed)
     }
 
+    /// The gate that serializes the instance's credential changes: sign-in start, answer, pasted
+    /// address and sign-out.
+    pub(super) fn auth_gate(&self, instance_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.auth_gates
+                .lock()
+                .expect("auth gates")
+                .entry(instance_id.to_owned())
+                .or_default(),
+        )
+    }
+
     /// Whether `instance_id` is currently inside an auth-transition admission barrier or awaiting
     /// completion of a pending session recycle after a stop timeout.
     pub fn is_auth_transition_active(&self, instance_id: &str) -> bool {
@@ -285,6 +297,7 @@ impl Providers {
     }
 
     /// `provider_auth_start`: a running flow of the instance is returned as is (v1).
+    /// Starts of one instance run one at a time, so this holds for concurrent callers too.
     pub async fn auth_start(
         &self,
         host: &dyn ProvidersHost,
@@ -298,6 +311,7 @@ impl Providers {
                 "Enable this provider before signing in.".into(),
             ));
         }
+        let _change = self.auth_gate(instance_id).lock_owned().await;
         let running = self
             .state
             .lock()
@@ -370,6 +384,8 @@ impl Providers {
         response: goat2_contracts::ProviderAuthResponse,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        // No sign-out, start or other answer of the instance runs meanwhile.
+        let _change = self.auth_gate(instance_id).lock_owned().await;
         // Only the instance's running flow takes an answer, so a secret is not sent for a flow
         // that ended, was replaced, or did not survive a restart. The check and the driver call
         // are not one step (a flow can end in between), so a driver still refuses flows it does
@@ -460,36 +476,66 @@ impl Providers {
     }
 
     pub fn can_logout_instance(&self, instance_id: &str) -> bool {
-        let Ok((instance, _)) = self.lookup(instance_id) else {
+        if self.lookup(instance_id).is_err() {
             return false;
-        };
-        let probe_can_logout = self
-            .state
+        }
+        // Only a probe that says the provider cannot sign out spares the live sessions: when it
+        // does not say (not probed yet, or the driver does not report it), they are stopped.
+        self.state
             .lock()
             .expect("providers")
             .probes
             .get(instance_id)
-            .and_then(|p| p.auth.can_logout);
-        if probe_can_logout == Some(true) {
-            return true;
-        }
-        probe_can_logout != Some(false) && instance.driver == "antigravity"
+            .and_then(|p| p.auth.can_logout)
+            != Some(false)
     }
 
+    /// `provider_auth_logout`. The sign-out runs in a task of its own that finishes even when the
+    /// caller goes away, so the Antigravity barrier it holds is always released; it holds the
+    /// instance's auth gate until it ends, so no sign-in saves credentials it could still remove.
     pub async fn auth_logout(
         &self,
         host: &dyn ProvidersHost,
         instance_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let owned = host.clone_host();
+        let id = instance_id.to_owned();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = answer.send(owned.providers().run_logout(&*owned, &id).await);
+        });
+        host.track(&task);
+        answered.await.unwrap_or_else(|_| {
+            Err(ProviderRefusal::Internal(
+                "The sign-out stopped before it answered.".into(),
+            ))
+        })
+    }
+
+    async fn run_logout(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+    ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let _change = self.auth_gate(instance_id).lock_owned().await;
         let (instance, factory) = self.lookup(instance_id)?;
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
+        // Antigravity: admission is held and its sessions stopped while the agent signs out, so
+        // no session starts on the credentials being removed (as for a sign-in's code exchange).
+        let barrier = recycles_sessions_on_auth_change(&instance.driver);
+        if barrier {
+            self.acquire_auth_barrier(host, instance_id).await?;
+        }
         // The signed-out account's rate limits are not this instance's any more (lane E read
         // of 9514279a23d, P2); dropped also if the agent's own sign-out fails.
         invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
         self.publish(host);
         let result = bounded(factory.auth_logout(&target)).await;
+        if barrier {
+            self.release_auth_barrier(host, instance_id).await;
+        }
         // Re-probed in a task, also when the agent's own sign-out failed (the driver may have
         // forgotten the sign-in anyway): this answers a command and must not wait on a probe.
         let probing = host.clone_host();

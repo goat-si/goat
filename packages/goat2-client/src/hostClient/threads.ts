@@ -1,7 +1,7 @@
 // HostClient layer 3: thread views and history pages, VCS reads, terminal opens, remote capability getters, agent cursors and browser tab owners.
 // The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
 import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
-import { dropToolOutput, emptyThread } from "../hostStore.ts";
+import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad } from "../hostStore.ts";
 import type { CommandBody } from "../wire.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
@@ -100,6 +100,30 @@ export abstract class HostClientThreads extends HostClientCommands {
       : { ...t, pageReqId: plan.frame.reqId, pageCursor: plan.cursor, pageError: null, ...(t.inherited ? { inheritedStatus: "loading" as const } : {}) };
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
     if (plan.kind === "send") this.send(plan.frame);
+  }
+
+  /**
+   * Loads the work of a settled turn the host's replay folded (Perf-R6a), page by page, into the thread's lines; a retry
+   * after a failed page reads on from where it stopped. A turn that is not folded, or already loading, sends nothing.
+   */
+  expandFoldedTurn(threadId: string, runId: string): void {
+    if (this.snapshot.connection !== "open") return;
+    const plan = expandFoldedTurn(this.snapshot.state, threadId, runId, newId());
+    if (!plan) return;
+    this.setState(plan.state);
+    this.send(plan.frame);
+  }
+
+  /**
+   * More of the thread for find (Perf-R6a): the work of every turn the host's replay folded that is not loading yet (it
+   * lies inside the loaded range), together with one older page, so matches in either show after one round trip.
+   * Callers keep one stable reference to it, so find asks again only when its loading state changes.
+   */
+  readOlderForFind(threadId: string): void {
+    const view = this.snapshot.state.threads[threadId];
+    if (!view) return;
+    for (const runId of foldedTurnsToLoad(view)) this.expandFoldedTurn(threadId, runId);
+    this.readOlder(threadId);
   }
 
   /** Commits authored in a thread or one of its turns. */

@@ -8,7 +8,10 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { runtime } from "../../lib/runtime";
 import { useNotificationPermissionStatus } from "../../lib/useNotificationPermissionStatus";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
-import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
+import {
+  requestAgentNotificationPermission,
+  sendTestNotification,
+} from "../agent-awareness/notificationPermissions";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -17,10 +20,12 @@ export function GoatBotLocalNotificationsSettings() {
   const gt = useSafeGT();
   const [status, setStatus] = useNotificationPermissionStatus();
   const [requesting, setRequesting] = useState(false);
+  const [testSent, setTestSent] = useState(false);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const update = useAtomSet(updateMobilePreferencesAtom);
   const loaded = AsyncResult.isSuccess(preferences);
-  const enabled = loaded && preferences.value.goatBotLocalAlerts !== false && status === "enabled";
+  const alertsOn = loaded && preferences.value.goatBotLocalAlerts !== false;
+  const enabled = alertsOn && status === "enabled";
   const toggle = async (value: boolean) => {
     if (!value) {
       update({ goatBotLocalAlerts: false });
@@ -48,6 +53,20 @@ export function GoatBotLocalNotificationsSettings() {
       );
     }
   };
+  const sendTest = async () => {
+    setTestSent(false);
+    const result = await settlePromise(() =>
+      sendTestNotification({
+        title: gt("GOAT test notification"),
+        body: gt("Alerts from your computers will look like this."),
+      }),
+    );
+    if (result._tag === "Failure") {
+      Dialog.alert(gt("Notifications unavailable"), gt("Could not send a test notification."));
+      return;
+    }
+    setTestSent(true);
+  };
 
   return (
     <SettingsSection title={gt("GOAT Bot")}>
@@ -59,6 +78,16 @@ export function GoatBotLocalNotificationsSettings() {
         disabled={!loaded || requesting || status === "checking" || status === "unsupported"}
         onValueChange={(value) => void toggle(value)}
       />
+      {status === "undetermined" ? (
+        <SettingsRow
+          icon="bell.badge"
+          label={gt("Allow notifications")}
+          value={gt("GOAT has not asked for notification permission on this device yet.")}
+          valuePosition="below"
+          disabled={requesting}
+          onPress={() => void toggle(true)}
+        />
+      ) : null}
       {status === "disabled" ? (
         <SettingsRow
           icon="gearshape"
@@ -68,6 +97,14 @@ export function GoatBotLocalNotificationsSettings() {
           )}
           valuePosition="below"
           onPress={() => void Linking.openSettings()}
+        />
+      ) : null}
+      {enabled ? (
+        <SettingsRow
+          icon="bolt"
+          label={gt("Send test notification")}
+          {...(testSent ? { value: gt("Test notification sent."), valuePosition: "below" as const } : {})}
+          onPress={() => void sendTest()}
         />
       ) : null}
     </SettingsSection>

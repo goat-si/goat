@@ -42,8 +42,11 @@ describe("desktop feed signature (issue #4762)", () => {
       () => signDesktopFeed({ ...feed, minOs: "not-a-version" }, privatePem, [publicPem]),
       /Invalid minOs/u,
     );
-    // A bundled key that does not match the signing key stops the release.
+    // Rotation accepts either trusted key and rejects an unrelated key set.
     const stranger = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
-    assert.throws(() => signDesktopFeed(feed, privatePem, [publicPem, stranger]), /does not verify/u);
+    assert.doesNotThrow(() => signDesktopFeed(feed, privatePem, [stranger, publicPem]));
+    assert.doesNotThrow(() => signDesktopFeed(feed, privatePem, [publicPem, stranger]));
+    assert.throws(() => signDesktopFeed(feed, privatePem, [stranger]), /does not verify/u);
+    assert.throws(() => signDesktopFeed(feed, privatePem, []), /does not verify/u);
   });
 });

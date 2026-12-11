@@ -238,21 +238,22 @@ private struct ReviewDiffNativeStyle: Equatable {
       fileHeaderCountColumnWidth: metric(payload?.fileHeaderCountColumnWidth, fallback: 42),
       fileHeaderCountGap: metric(payload?.fileHeaderCountGap, fallback: 6),
       codeFontSize: metric(payload?.codeFontSize, fallback: 12),
-      codeFontWeight: fontWeight(payload?.codeFontWeight, fallback: .bold),
+      // Weight fallbacks match the weights the JS adapters send.
+      codeFontWeight: fontWeight(payload?.codeFontWeight, fallback: .regular),
       lineNumberFontSize: metric(payload?.lineNumberFontSize, fallback: 11),
-      lineNumberFontWeight: fontWeight(payload?.lineNumberFontWeight, fallback: .bold),
+      lineNumberFontWeight: fontWeight(payload?.lineNumberFontWeight, fallback: .regular),
       hunkFontSize: metric(payload?.hunkFontSize, fallback: 12),
-      hunkFontWeight: fontWeight(payload?.hunkFontWeight, fallback: .bold),
+      hunkFontWeight: fontWeight(payload?.hunkFontWeight, fallback: .medium),
       fileHeaderFontSize: metric(payload?.fileHeaderFontSize, fallback: 13),
-      fileHeaderFontWeight: fontWeight(payload?.fileHeaderFontWeight, fallback: .bold),
+      fileHeaderFontWeight: fontWeight(payload?.fileHeaderFontWeight, fallback: .semibold),
       fileHeaderMetaFontSize: metric(payload?.fileHeaderMetaFontSize, fallback: 12),
-      fileHeaderMetaFontWeight: fontWeight(payload?.fileHeaderMetaFontWeight, fallback: .bold),
+      fileHeaderMetaFontWeight: fontWeight(payload?.fileHeaderMetaFontWeight, fallback: .semibold),
       fileHeaderSubtextFontSize: metric(payload?.fileHeaderSubtextFontSize, fallback: 11),
       fileHeaderSubtextFontWeight: fontWeight(payload?.fileHeaderSubtextFontWeight, fallback: .medium),
       fileHeaderStatusFontSize: metric(payload?.fileHeaderStatusFontSize, fallback: 10),
-      fileHeaderStatusFontWeight: fontWeight(payload?.fileHeaderStatusFontWeight, fallback: .semibold),
+      fileHeaderStatusFontWeight: fontWeight(payload?.fileHeaderStatusFontWeight, fallback: .bold),
       emptyStateFontSize: metric(payload?.emptyStateFontSize, fallback: 13),
-      emptyStateFontWeight: fontWeight(payload?.emptyStateFontWeight, fallback: .semibold)
+      emptyStateFontWeight: fontWeight(payload?.emptyStateFontWeight, fallback: .medium)
     )
   }
 
@@ -1091,6 +1092,16 @@ private extension ReviewDiffNativeRow {
       return String(id[..<range.lowerBound])
     }
     return filePath ?? id
+  }
+
+  /** The section title JS sends, as the JS comment card shows it; English only when JS sent none. */
+  var commentTitle: String {
+    let rangeLabel = commentRangeLabel ?? ""
+    let sectionTitle = commentSectionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if sectionTitle.isEmpty {
+      return "Comment on \(rangeLabel.isEmpty ? "line" : rangeLabel)"
+    }
+    return rangeLabel.isEmpty ? sectionTitle : "\(sectionTitle) · \(rangeLabel)"
   }
 }
 
@@ -2260,9 +2271,8 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     let chevronRect = CGRect(x: cardRect.minX + 10, y: cardRect.minY + 11, width: 16, height: 16)
     drawDisclosureChevron(rect: chevronRect, color: theme.mutedText, collapsed: isCollapsed)
 
-    let title = "Comment on \(row.commentRangeLabel ?? "line")"
     drawSingleLineText(
-      title,
+      row.commentTitle,
       rect: CGRect(
         x: chevronRect.maxX + 10,
         y: cardRect.minY + 8,

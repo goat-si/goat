@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   createDesktopNotificationService,
+  electronNotificationOptions,
   MAX_RETAINED_NOTIFICATIONS,
   type DesktopNotificationLike,
   type DesktopNotificationRequest,
@@ -101,5 +102,22 @@ describe("desktopNotificationService", () => {
     for (let i = 0; i <= MAX_RETAINED_NOTIFICATIONS; i++) service.show(ask(`n${i}`, `t${i}`), 1);
     assert.equal(service.size(), MAX_RETAINED_NOTIFICATIONS);
     assert.equal(made[0]?.closed, 1);
+  });
+});
+
+describe("electronNotificationOptions", () => {
+  const request: DesktopNotificationRequest = { id: "n1", title: "Done", threadId: "t1", requireInteraction: true };
+  it("gives Linux notifications the app icon file and leaves Windows and macOS to their own registration", () => {
+    assert.deepEqual(electronNotificationOptions(request, "linux", "/opt/goat/icon.png"), {
+      id: "n1",
+      title: "Done",
+      body: "",
+      silent: false,
+      timeoutType: "never",
+      icon: "/opt/goat/icon.png",
+    });
+    assert.equal("icon" in electronNotificationOptions(request, "win32", "/x/icon.png"), false);
+    assert.equal("icon" in electronNotificationOptions(request, "darwin", "/x/icon.png"), false);
+    assert.equal("icon" in electronNotificationOptions(request, "linux", undefined), false);
   });
 });
