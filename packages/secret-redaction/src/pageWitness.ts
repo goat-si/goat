@@ -99,6 +99,12 @@ const PAGE_WAIT_FUNCTION = `function (args) {
   }
   var hintRe = /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|pin[-_ ]?code|cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\\s*번호|패스워드|암호|인증\\s*번호|보안\\s*문자|보안\\s*코드|주민\\s*(?:등록\\s*)?번호|카드\\s*번호|유효\\s*기간|계좌\\s*번호|생년\\s*월일)/i;
   var sensitiveCache = new Map();
+  // The element a node renders under: its parent, or the host of the open shadow root it sits in.
+  function upOf(node) {
+    if (node.parentElement) return node.parentElement;
+    var p = node.parentNode;
+    return p && p.host && p.nodeType === 11 ? p.host : null;
+  }
   // A masked or credential-labelled editable region's text never counts (observe() omits it too).
   function sensitiveEl(el) {
     if (sensitiveCache.has(el)) return sensitiveCache.get(el);
@@ -107,13 +113,40 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     var editable = el.isContentEditable === true || attr(el, "role") === "textbox";
     var hints = [el.id || "", attr(el, "name") || "", attr(el, "aria-label") || "", attr(el, "placeholder") || "", attr(el, "title") || ""].join(" ");
     var out = (sec !== "" && sec !== "none") || (editable && hintRe.test(hints));
-    if (!out && el.parentElement) out = sensitiveEl(el.parentElement);
+    var up = upOf(el);
+    if (!out && up) out = sensitiveEl(up);
     sensitiveCache.set(el, out);
     return out;
   }
+  // Text nodes in rendered order of the composed tree: an open shadow root's tree in place of its host's children,
+  // of which only slotted ones render (closed roots stay unread, as in observe()). Capped like the rest of the read.
+  function forEachText(root, visit) {
+    var stack = [root];
+    for (var count = 0; stack.length > 0 && count < 50000; count += 1) {
+      var node = stack.pop();
+      if (node.nodeType === 3) { visit(node); continue; }
+      var kids = [];
+      var shadow = node.nodeType === 1 ? node.shadowRoot : null;
+      if (shadow) {
+        for (var s = 0; s < shadow.childNodes.length; s += 1) kids.push(shadow.childNodes[s]);
+        for (var l = 0; l < node.childNodes.length; l += 1) if (node.childNodes[l].assignedSlot) kids.push(node.childNodes[l]);
+      } else {
+        for (var c = 0; c < node.childNodes.length; c += 1) kids.push(node.childNodes[c]);
+      }
+      for (var k = kids.length - 1; k >= 0; k -= 1) stack.push(kids[k]);
+    }
+  }
+  // The document and every open shadow root under it (nested ones too).
+  function openRoots() {
+    var roots = [document];
+    for (var r = 0; r < roots.length && roots.length < 1000; r += 1) {
+      var all = roots[r].querySelectorAll("*");
+      for (var e = 0; e < all.length && e < 50000; e += 1) if (all[e].shadowRoot) roots.push(all[e].shadowRoot);
+    }
+    return roots;
+  }
   // Rendered text outside sensitive regions, inline runs joined as innerText joins them (one space between blocks).
   function safeText(root) {
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     var parts = [];
     var lastBlock = null;
     var blockOf = function (el) {
@@ -126,29 +159,33 @@ const PAGE_WAIT_FUNCTION = `function (args) {
       return root;
     };
     var shown = new Map();
-    for (var node = walker.nextNode(), count = 0; node && count < 50000; node = walker.nextNode(), count += 1) {
-      var parent = node.parentElement;
-      if (!parent || parent.tagName === "SCRIPT" || parent.tagName === "STYLE" || parent.tagName === "NOSCRIPT") continue;
+    forEachText(root, function (node) {
+      var parent = upOf(node);
+      if (!parent || parent.tagName === "SCRIPT" || parent.tagName === "STYLE" || parent.tagName === "NOSCRIPT") return;
       if (!shown.has(parent)) shown.set(parent, typeof parent.checkVisibility === "function" ? parent.checkVisibility({ visibilityProperty: true }) : true);
-      if (!shown.get(parent) || sensitiveEl(parent)) continue;
+      if (!shown.get(parent) || sensitiveEl(parent)) return;
       var block = blockOf(parent);
       if (lastBlock !== null && block !== lastBlock) parts.push(" ");
       lastBlock = block;
       parts.push(node.nodeValue || "");
-    }
+    });
     return norm(parts.join(""));
   }
   function textPresent() {
     var root = document.body || document.documentElement;
     if (!root) return false;
     sensitiveCache = new Map();
-    // innerText is the cheap negative; a positive is confirmed without the text of sensitive regions.
-    if (norm(root.innerText || "").indexOf(needle) !== -1 && safeText(root).indexOf(needle) !== -1) return true;
-    var named = document.querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
-    for (var i = 0; i < named.length && i < 5000; i += 1) {
-      var el = named[i];
-      var label = el.tagName === "INPUT" ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
-      if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) return true;
+    // innerText is the cheap negative, but it leaves out shadow trees: with open shadow roots the walk always runs.
+    // A positive is confirmed without the text of sensitive regions.
+    var roots = openRoots();
+    if ((roots.length > 1 || norm(root.innerText || "").indexOf(needle) !== -1) && safeText(root).indexOf(needle) !== -1) return true;
+    for (var r = 0, seen = 0; r < roots.length && seen < 5000; r += 1) {
+      var named = roots[r].querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
+      for (var i = 0; i < named.length && seen < 5000; i += 1, seen += 1) {
+        var el = named[i];
+        var label = el.tagName === "INPUT" ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
+        if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) return true;
+      }
     }
     return false;
   }
@@ -225,6 +262,11 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     }
     mo = new MutationObserver(schedule);
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    // A document observer does not see inside shadow trees: observe the open roots there now (the poll covers later ones).
+    if (needle !== null) {
+      var shadowRoots = openRoots();
+      for (var o = 1; o < shadowRoots.length; o += 1) mo.observe(shadowRoots[o], { subtree: true, childList: true, attributes: true, characterData: true });
+    }
     poll = setInterval(schedule, 100);
     timer = setTimeout(function () { finish(check()); }, Math.min(args.timeoutMs, ${MAX_PAGE_WAIT_MS}));
   });
