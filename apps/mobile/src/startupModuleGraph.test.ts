@@ -318,6 +318,8 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
   });
 
   it("keeps react-native-webview out of app start", () => {
+    // Sees workspace files that import the package directly (iOS resolution); node_modules is not
+    // walked. scripts/measure-startup-modules.mts on a real export covers third-party paths too.
     expect(packages.has("react-native-webview"), chain("react-native-webview")).toBe(false);
   });
 
