@@ -1,7 +1,7 @@
 // One provider, as plain sections (boards 1PBB-2 list+detail, 1Q0P-2 sign-in, 2LET-2 cloud opt-in, 2LEU-2 repair /
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { confirmDialog, projectSettingsToast } from "@v1/surfaces";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
@@ -16,6 +16,7 @@ import { SignInTranscript, TerminalLineInput } from "./SignInTerminal.tsx";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 import { ProtectedSecretValue } from "../components/ProtectedSecretValue.tsx";
+import { registerSignInReconciler } from "../auth/signInReconcile.ts";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -249,6 +250,9 @@ function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEntry; onC
   );
 }
 
+const signInStartedAt = new Map<string, number>();
+const lastProviderRefresh = new Map<string, number>();
+
 function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProviderEntry; onAddAccount: (() => void) | null; autoSignIn?: number }) {
   const tr = useWebT();
   const call = useProviderCall();
@@ -259,6 +263,10 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [terminalLine, setTerminalLine] = useState("");
   const [callbackUrl, setCallbackUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // oxlint-disable-next-line goat/react-effect-budget -- clear the copy feedback timer when the account view unmounts
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   // Typed values belong to one instance, flow and step: any change (another provider, a new or cancelled flow) clears them.
   const stepKey = `${e.instanceId}/${flow?.flowId ?? ""}/${flow?.interaction?.id ?? ""}/${flow?.phase ?? ""}`;
   const [typedStepKey, setTypedStepKey] = useState(stepKey);
@@ -286,6 +294,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       await call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId });
     }
     const r = await call<{ flowId?: string | null; authorizationUrl?: string | null; interaction?: { type: string; requiresConsent?: boolean } | null }>("providerAuth.start", { instanceId: e.instanceId, ...(methodId ? { methodId } : {}) });
+    signInStartedAt.set(e.instanceId, Date.now());
     if (r?.flowId) started.current.add(r.flowId);
     // A step that asks for consent opens nothing until the person chooses Allow.
     if (!needsConsent(r)) openOnce(r?.flowId ?? null, r?.authorizationUrl);
@@ -301,25 +310,40 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     openUrl(action.url);
   });
   const waiting = flow && (flow.phase === "starting" || flow.phase === "waiting" || flow.phase === "verifying");
+  const reconcileProvider = useEffectEvent(async () => {
+    if (waiting || act.busy === "start") return;
+    const now = Date.now();
+    if (now - (lastProviderRefresh.get(e.instanceId) ?? 0) < 3_000) return;
+    lastProviderRefresh.set(e.instanceId, now);
+    await call("server.refreshProviders", { instanceId: e.instanceId });
+  });
+  const providerPending = useEffectEvent(() => {
+    const at = signInStartedAt.get(e.instanceId);
+    return at !== undefined && Date.now() - at < 600_000 && e.probe.auth.status !== "authenticated" && !waiting && act.busy !== "start";
+  });
+  // oxlint-disable-next-line goat/react-effect-budget -- reconcile recent sign-ins on browser return
+  useEffect(() => registerSignInReconciler("provider", reconcileProvider, providerPending), [e.instanceId]);
   const canAuth = e.setup?.canAuthenticate !== false;
   let body;
-  if (waiting) {
+  if (flow?.phase === "verifying" || (flow?.phase === "succeeded" && a.status !== "authenticated")) {
+    body = <div role="status" aria-live="polite" style={text(15, INK, 600)}>{tr("providers.auth.confirming")}</div>;
+  } else if (waiting) {
     const methods = flow.methods ?? [];
     const step = flow.interaction ?? null;
     const cancel = <Button onClick={() => { setSecrets({}); setTerminalLine(""); void act.run("cancel", () => call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId ?? "" })); }}>{tr("providers.action.cancel")}</Button>;
     const respond = (interactionId: string, response: unknown) => call("providerAuth.respond", { instanceId: e.instanceId, flowId: flow.flowId ?? "", interactionId, response });
-    const signInUrl = flow.authorizationUrl ?? (step?.type === "browser" ? step.url : null);
+    const signInUrl = flow.authorizationUrl ?? (step?.type === "browser" || step?.type === "deviceCode" ? step.url : null);
     const pageOpened = flow.flowId !== null && openedFlowIds.has(flow.flowId);
-    let heading = flow.phase === "verifying" ? tr("providers.auth.checking") : flow.phase === "starting" && !flow.authorizationUrl ? tr("providers.auth.starting") : tr("providers.auth.finishInBrowser");
+    let heading = flow.phase === "starting" && !flow.authorizationUrl ? tr("providers.auth.starting") : tr("providers.auth.finishInBrowser");
     let detail: ReactNode = <div style={text(13, MUTED)}>{flow.message ?? (pageOpened ? tr("providers.auth.pageOpened") : tr("providers.auth.openPage"))}</div>;
     let actions: ReactNode = (
       <>
         {signInUrl ? <Button primary onClick={() => { if (flow.flowId) markOpened(flow.flowId); openUrl(signInUrl); }}>{pageOpened ? tr("providers.auth.openBrowserAgain") : tr("providers.auth.openBrowser")}</Button> : null}
-        {signInUrl ? <Button onClick={() => void navigator.clipboard?.writeText(signInUrl)}>{tr("providers.auth.copyLink")}</Button> : null}
+        {signInUrl ? <Button onClick={() => void navigator.clipboard?.writeText(signInUrl).then(() => { setCopied(true); if (copyTimer.current) clearTimeout(copyTimer.current); copyTimer.current = setTimeout(() => setCopied(false), 2_000); })}>{tr(copied ? "providers.action.copied" : "providers.auth.copyLink")}</Button> : null}
         {cancel}
       </>
     );
-    if (step?.type === "browser" && step.requiresConsent && flow.phase !== "verifying") {
+    if (step?.type === "browser" && step.requiresConsent) {
       // v1 browser interaction with consent: the person allows or declines before the provider opens the page.
       heading = tr("providers.auth.consentHeading", { name: titleParts(e).name });
       detail = <div style={text(13, MUTED)}>{flow.message ?? tr("providers.auth.consentDetail")}</div>;
@@ -331,7 +355,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
         </>
       );
     }
-    if (step?.type === "credentials" && flow.phase !== "verifying") {
+    if (step?.type === "credentials") {
       heading = tr("providers.auth.credentialsHeading");
       detail = <Credentials fields={step.fields} values={secrets} onChange={setSecrets} />;
       actions = (
@@ -357,6 +381,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       actions = (
         <>
           <Button primary onClick={() => openUrl(step.url)}>{tr("providers.auth.openSignInPage")}</Button>
+          <Button onClick={() => void navigator.clipboard?.writeText(step.url).then(() => { setCopied(true); if (copyTimer.current) clearTimeout(copyTimer.current); copyTimer.current = setTimeout(() => setCopied(false), 2_000); })}>{tr(copied ? "providers.action.copied" : "providers.auth.copyLink")}</Button>
           {cancel}
         </>
       );
@@ -373,7 +398,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     }
     // A browser that could not come back to the provider (another device, a blocked page) shows an address that did not
     // load: pasted here, it finishes the sign-in (v1 providerAuth.complete). It holds the sign-in code: masked, sent once.
-    const acceptsCallback = step?.type === "browser" && step.acceptsCallback === true && flow.phase !== "verifying";
+    const acceptsCallback = step?.type === "browser" && step.acceptsCallback === true;
     const complete = () => {
       const pasted = callbackUrl.trim();
       setCallbackUrl("");
@@ -381,7 +406,8 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     };
     body = (
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div style={text(15, INK, 600)}>{heading}</div>
+        <div role="status" aria-live="polite" style={text(15, INK, 600)}>{heading}</div>
+        {signInUrl && !needsConsent(flow) ? <code style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: "text", minWidth: 0, maxWidth: "100%" }}>{signInUrl}</code> : null}
         {detail}
         <div style={{ alignItems: "center", display: "flex", gap: 8 }}>{actions}</div>
         {acceptsCallback ? (
@@ -405,6 +431,9 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
         ) : null}
       </div>
     );
+  } else if (flow?.phase === "failed" || flow?.phase === "cancelled") {
+    const failed = flow.phase === "failed";
+    body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr(failed ? "providers.auth.tryAgain" : "providers.auth.signIn")}</Button> : null}><span role="status" aria-live="polite">{tr(failed ? "providers.auth.didNotFinish" : "providers.auth.cancelled")}</span>{failed ? <div>{flow.message ?? tr("providers.auth.failed")}</div> : null}</Row>;
   } else if (a.status === "authenticated") {
     const who = [a.email ? maskEmail(a.email) : null, a.label].filter(Boolean).join(" · ") || tr("providers.auth.signedIn");
     body = (
@@ -416,9 +445,9 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   } else if (a.action) {
     body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>{tr("providers.auth.continue")}</Button>}>{tr("providers.auth.notSignedIn")}</Row>;
   } else if (a.status === "unauthenticated") {
-    body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{flow?.phase === "failed" ? (flow.message ?? tr("providers.auth.failed")) : tr("providers.auth.notSignedIn")}</Row>;
+    body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{tr("providers.auth.notSignedIn")}</Row>;
   } else if (a.status === "unknown" && canAuth && e.enabled && e.probe.installed && e.probe.status !== "error" && e.probe.status !== "disabled") {
-    body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button>}>{flow?.phase === "failed" ? (flow.message ?? tr("providers.auth.failed")) : (e.probe.message ?? tr("providers.auth.notSignedIn"))}</Row>;
+    body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button>}>{e.probe.message ?? tr("providers.auth.notSignedIn")}</Row>;
   } else {
     const routed = routedVia(e);
     body = <Row label={tr("providers.auth.account")}>{routed ? tr("providers.auth.routedNoSignIn", { endpoint: routed }) : e.driver === "omo" ? tr("providers.auth.usesPi") : tr("providers.auth.usesOwn")}</Row>;

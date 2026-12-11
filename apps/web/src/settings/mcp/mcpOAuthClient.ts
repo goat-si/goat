@@ -2,6 +2,7 @@
 // The host keeps every token; this client only ever sees connection metadata and the authorization URL
 // it opens in the browser. It polls the status only while a sign-in is waiting for its browser step.
 import { useSyncExternalStore } from "react";
+import { registerSignInReconciler, requestSignInReconcile } from "../../auth/signInReconcile.ts";
 import type {
   McpOAuthConnection,
   McpOAuthErrorCode,
@@ -110,6 +111,8 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   const now = deps.now ?? (() => Date.now());
   const listeners = new Set<() => void>();
   let snapshot: McpOAuthSnapshot = { phase: "idle", connections: {}, busy: null, failure: null };
+  let unregisterReconciler: (() => void) | undefined;
+  let refreshFlight: Promise<void> | undefined;
   let pollUntil = 0;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -128,7 +131,13 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     }, pollMs);
   };
 
-  async function refresh(): Promise<void> {
+  function refresh(): Promise<void> {
+    if (refreshFlight) return refreshFlight;
+    refreshFlight = refreshOnce().finally(() => { refreshFlight = undefined; });
+    return refreshFlight;
+  }
+
+  async function refreshOnce(): Promise<void> {
     const config = deps.config();
     if (!config) {
       set({ phase: "unavailable" });
@@ -178,6 +187,8 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       deps.openUrl(url);
       pollUntil = Math.min(started.expiresAtMs, now() + 10 * 60_000);
       set({ busy: null });
+      // An earlier status read may predate the login request.
+      if (refreshFlight) await refreshFlight;
       await refresh();
       return true;
     } catch {
@@ -202,6 +213,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       }
       const connections = parseConnections(await resp.json());
       set({ busy: null, ...(connections ? { connections } : {}) });
+      if (!connections) requestSignInReconcile("mcpOAuth");
       return true;
     } catch {
       set({ busy: null, failure: { server, code: "network" } });
@@ -212,9 +224,11 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   return {
     subscribe(listener) {
       listeners.add(listener);
+      unregisterReconciler ??= registerSignInReconciler("mcpOAuth", refresh, () => Object.values(snapshot.connections).some((c) => c.state === "pending"));
       if (snapshot.phase === "idle") void refresh();
       return () => {
         listeners.delete(listener);
+        if (listeners.size === 0) { unregisterReconciler?.(); unregisterReconciler = undefined; }
         if (listeners.size === 0 && pollTimer !== null) {
           clearTimeout(pollTimer);
           pollTimer = null;

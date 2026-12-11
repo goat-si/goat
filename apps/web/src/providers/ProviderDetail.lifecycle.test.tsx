@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { requestSignInReconcile } from "../auth/signInReconcile.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
@@ -357,6 +358,47 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     };
     const verifyingDom = mountDetail(verifyingEntry, makePort(call));
     expect(verifyingDom.querySelector("[data-provider-callback]")).toBeNull();
+  });
+
+  it("refreshes a recently started provider on focus and throttles repeat focus", async () => {
+    const base = demoProviderEntries(AT).find((item) => item.setup?.canAuthenticate !== false && item.probe.installed)!;
+    const entry: ServerProviderEntry = { ...base, instanceId: "focus-provider", probe: { ...base.probe, auth: { status: "unknown" } } };
+    const call = vi.fn(async (method: string) => method === "providerAuth.start" ? { flowId: "started" } : {});
+    const dom = mountDetail(entry, makePort(call));
+    const button = Array.from(dom.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Sign in")!;
+    await act(async () => { button.click(); await Promise.resolve(); });
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("server.refreshProviders", { instanceId: "focus-provider" }));
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(call.mock.calls.filter(([method]) => method === "server.refreshProviders")).toHaveLength(1);
+  });
+
+  it("does not probe while a sign-in flow is running, even on an explicit request", async () => {
+    const base = demoProviderEntries(AT).find((item) => item.setup?.canAuthenticate !== false && item.probe.installed)!;
+    const entry: ServerProviderEntry = { ...base, instanceId: "running-provider", probe: { ...base.probe, auth: { status: "unknown" } }, authFlow: { instanceId: "running-provider", phase: "waiting", flowId: "flow", authorizationUrl: null, expiresAt: null, message: null } };
+    const call = vi.fn().mockResolvedValue({});
+    mountDetail(entry, makePort(call));
+    requestSignInReconcile("provider");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(call).not.toHaveBeenCalledWith("server.refreshProviders", expect.anything());
+  });
+
+  it("shows confirming and failed flows without a misleading sign-in action", () => {
+    const base = demoProviderEntries(AT).find((item) => item.setup?.canAuthenticate !== false && item.probe.installed)!;
+    const entry: ServerProviderEntry = {
+      ...base,
+      probe: { ...base.probe, auth: { status: "unknown" } },
+      authFlow: { instanceId: base.instanceId, phase: "succeeded", flowId: "flow-1", authorizationUrl: null, expiresAt: null, message: null },
+    };
+    const dom = mountDetail(entry, makePort());
+    expect(dom.querySelector('[role="status"]')?.textContent).toContain("Signed in. Loading your account");
+    expect(Array.from(dom.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Sign in")).toBe(false);
+    act(() => activeRoot!.unmount()); activeRoot = null; activeHost!.remove(); activeHost = null;
+    const failed = mountDetail({ ...entry, authFlow: { ...entry.authFlow!, phase: "failed", message: "Provider declined" } }, makePort());
+    expect(failed.textContent).toContain("Sign-in didn’t finish");
+    expect(failed.textContent).toContain("Provider declined");
+    expect(Array.from(failed.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Try again")).toBe(true);
   });
 
   it("keeps the Sign in button visible for installed Antigravity when auth status is unknown", () => {
