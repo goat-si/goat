@@ -12,6 +12,9 @@ import type { AccountJoinApprovalRequest,AttachmentUploadRequest,ClientAppearanc
 import { FakeTerminals } from "../fakeTerminals.ts";
 import { FakeMemory } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
+import { FakeProactiveStore } from "./proactive.ts";
+import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
+import type { ProactiveBotSettings } from "@goat2/contracts-rs";
 import { createProject,deleteProject,openProjectFolder,updateProject,type ProjectOutcome } from "../fakeProjects.ts";
 import { FakeFleetUpdateController } from "../fleetUpdateRpc.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
@@ -168,6 +171,7 @@ export abstract class FakeHostState {
   /** Scene "storage-measure": host_status.storageMeasure and the measure_storage answer (null: a host without it). */
   protected storageMeasurement: StorageMeasurement | null = null;
   protected memory: FakeMemory | null = null;
+  protected readonly proactiveStore = new FakeProactiveStore();
   /** GOAT Artifacts P1-D (scene "artifacts"): host_status.artifacts and remoteArtifacts, the artifact frames and feed
    * answered from fakeArtifacts.ts. Off until enabled, as on a host without the store. */
   protected artifacts: FakeArtifacts | null = null;
@@ -543,5 +547,24 @@ export abstract class FakeHostState {
       this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran.", latestRunCompletedAt: at, latestRunOutcome: "completed" });
       if (oldest !== undefined) this.startDemoRun(t, [oldest]);
     }, this.opts.runStepMs);
+  }
+  protected proactiveSettings(): ProactiveBotSettings {
+    return this.settings.proactiveBot ?? DEFAULT_PROACTIVE_BOT_SETTINGS;
+  }
+  protected proactiveNowMs(): number {
+    const parsed = Date.parse(this.opts.now());
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }
+  protected proactiveMainBotId(): string {
+    return this.world.bots.find((b) => b.role === "main")?.botId ?? this.world.bots[0]?.botId ?? "goat";
+  }
+  protected proactiveDemoThreadId(): string {
+    return Object.values(this.world.threads).find((t) => t.card.kind === "user")?.card.id ?? "t-billing";
+  }
+  protected emitProactiveChanged(): void {
+    const status = this.proactiveStore.statusSnapshot(this.proactiveSettings(), this.proactiveNowMs());
+    for (const subId of this.cardSubs) {
+      this.emit({ type: "proactive_changed", subId, status });
+    }
   }
 }

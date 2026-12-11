@@ -408,6 +408,26 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<MediaLibraryPage>(&cfg)?;
         export::<MediaLibraryUpdateArgs>(&cfg)?;
         export::<MediaInputUploadResult>(&cfg)?;
+        export::<ProactiveLevel>(&cfg)?;
+        export::<ProactiveSourceKind>(&cfg)?;
+        export::<ProactiveSourcesSettings>(&cfg)?;
+        export::<ProactiveBotSettings>(&cfg)?;
+        export::<ProactiveBriefingKind>(&cfg)?;
+        export::<ProactiveTriggerKind>(&cfg)?;
+        export::<ProactiveUrgencyTier>(&cfg)?;
+        export::<ProactiveBriefingStatus>(&cfg)?;
+        export::<ProactiveDraftPlatform>(&cfg)?;
+        export::<ProactiveDraftStatus>(&cfg)?;
+        export::<ProactiveBriefingItem>(&cfg)?;
+        export::<ProactiveProvenance>(&cfg)?;
+        export::<ProactiveBriefing>(&cfg)?;
+        export::<ProactiveDraft>(&cfg)?;
+        export::<ProactiveDraftApprovalChallenge>(&cfg)?;
+        export::<ProactiveAuditOutcome>(&cfg)?;
+        export::<ProactiveAuditEntry>(&cfg)?;
+        export::<ProactiveStatusSnapshot>(&cfg)?;
+        export::<ProactiveAction>(&cfg)?;
+        export::<ProactiveActionResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

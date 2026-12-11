@@ -319,6 +319,17 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Proactive Bot Activity Memory, Morning Briefing, Contextual Nudge, and human-confirmed
+            /// channel Draft Reply operations. Authenticated owner UI / paired-phone sessions only.
+            ProactiveAction {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                action: Box<crate::ProactiveAction>,
+            },
             UpdateBot {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]

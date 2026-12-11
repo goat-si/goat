@@ -1885,6 +1885,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "memoryDreamRequireL1Approval",
         "memorySemanticEnabled",
         "directMode",
+        "proactiveBot",
     ];
 
     for key in person_only_keys {
@@ -2139,6 +2140,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             provider_order,
             remote_live_access: _,
             notifications: _,
+            proactive_bot: _,
             machine: _,
             blocked_browser_hosts: _,
         } => {

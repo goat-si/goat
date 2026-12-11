@@ -87,6 +87,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     fake.showFleetSnapshot(demoFleetSnapshot());
   }
   if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
+  if (scene === "proactive") fake.enableProactiveScene();
   if (scene === "machine-picker") {
     // A fleet of several machines for the new thread's Run on picker (dev web build screenshots, e2e).
     fake.showFleetSnapshot(demoFleetSnapshot());

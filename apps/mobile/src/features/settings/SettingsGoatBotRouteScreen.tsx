@@ -22,9 +22,11 @@ import {
   useKeptPerComputer,
 } from "../goat-bot/useKeptPerComputer";
 import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
+import { pickMobileGoatBotEnvironment } from "../goat-bot/goatBotHomeMode";
 import { useMobileGoatBotHomeSettings } from "../goat-bot/useMobileGoatBotHomeSettings";
 import { useMobileGoatBotModel } from "../goat-bot/useMobileGoatBotModel";
 import { MobileBackupModelsSection } from "./MobileBackupModelsSection";
+import { MobileProactiveBotSection } from "./MobileProactiveBotSection";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsRow } from "./components/SettingsRow";
@@ -38,9 +40,37 @@ import {
 /** The home belongs to the cluster, independent of the Settings environment filter. */
 export function SettingsGoatBotRouteScreen() {
   const gt = useSafeGT();
-  const { supported, resolution, targets, environments, writableIds, busy, error, changeHome } =
-    useMobileGoatBotHomeSettings();
+  const {
+    supported,
+    resolution,
+    targets,
+    environments,
+    writableIds,
+    busy,
+    error,
+    changeHome,
+    botRef,
+    pickedEnvironmentId,
+  } = useMobileGoatBotHomeSettings();
   const claim = resolution.state === "claimed" ? resolution.claim : null;
+  const fallbackProactiveEnv = supported
+    ? null
+    : (pickMobileGoatBotEnvironment(environments, botRef ?? null, pickedEnvironmentId ?? null) ??
+      environments.find((entry) => entry.connected) ??
+      environments[0] ??
+      null);
+  const proactiveTarget =
+    supported && resolution.state === "claimed" && resolution.homeKnown
+      ? {
+          environmentId: resolution.claim.environmentId,
+          connected: resolution.homeConnected,
+        }
+      : fallbackProactiveEnv !== null
+        ? {
+            environmentId: fallbackProactiveEnv.environmentId,
+            connected: fallbackProactiveEnv.connected,
+          }
+        : null;
   const label = (environmentId: EnvironmentId) =>
     environments.find((entry) => entry.environmentId === environmentId)?.label ?? environmentId;
   const status =
@@ -124,6 +154,15 @@ export function SettingsGoatBotRouteScreen() {
             ) : null}
           </>
         )}
+        {proactiveTarget !== null ? (
+          <MobileProactiveBotSection
+            key={"proactive:" + proactiveTarget.environmentId}
+            environmentId={proactiveTarget.environmentId}
+            computer={label(proactiveTarget.environmentId)}
+            connected={proactiveTarget.connected}
+            canWrite={writableIds.has(proactiveTarget.environmentId)}
+          />
+        ) : null}
         <GoatBotThreadsVisibilitySection />
       </ScreenScrollView>
     </SettingsScreen>

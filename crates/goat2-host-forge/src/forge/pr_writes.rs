@@ -2,9 +2,10 @@
 
 use super::super::credentials::{CredentialIdentity, CredentialSnapshot};
 use super::super::{
-    AdmittedValue, Backend, DispatchFence, ExecutionContext, ForgeError, ForgeOperation, ForgeRead,
-    ForgeService, PullRequestRef, RequestKey, State, invalidate_locked, map_backend_error,
-    map_credential_error, request_matches_origin, valid_repository,
+    AdmittedValue, Backend, DispatchFence, ExecutionContext, ForgeBackendError, ForgeError,
+    ForgeOperation, ForgeRead, ForgeService, PullRequestRef, RepositoryRef, RequestKey,
+    ScopedForgeBackend, State, invalidate_locked, map_backend_error, map_credential_error,
+    request_matches_origin, valid_repository,
 };
 use super::{ForgeHost, ForgeHostError, LOCAL_EXECUTION_CONTEXT};
 use goat2_contracts::{
@@ -69,18 +70,20 @@ impl Drop for WriteCredentialGuard {
 }
 
 impl ForgeService {
-    async fn dispatch_pr_write(
+    async fn dispatch_fenced_json<F>(
         &self,
-        request: &PullRequestRef,
         snapshot: &CredentialSnapshot,
-        method: &str,
-        input: &Value,
-    ) -> Result<Value, ForgeError> {
-        if !valid_repository(&request.repository)
-            || !request_matches_origin(&request.host, snapshot.identity().origin())
-        {
-            return Err(ForgeError::Unavailable);
-        }
+        call: F,
+    ) -> Result<Value, ForgeError>
+    where
+        F: FnOnce(
+            &dyn ScopedForgeBackend,
+            DispatchFence,
+        ) -> Result<
+            futures_util::future::BoxFuture<'static, Result<Value, ForgeBackendError>>,
+            ForgeBackendError,
+        >,
+    {
         let Backend::Scoped(backend) = &self.backend else {
             return Err(ForgeError::Unavailable);
         };
@@ -107,16 +110,7 @@ impl ForgeService {
             invalidated: Arc::new(AtomicBool::new(false)),
         };
         let future = snapshot
-            .if_current(&self.state, || {
-                backend.dispatch_pr_write(
-                    request,
-                    method,
-                    input,
-                    snapshot.identity(),
-                    snapshot.value(),
-                    fence,
-                )
-            })
+            .if_current(&self.state, || call(backend.as_ref(), fence))
             .map_err(map_credential_error)?
             .map_err(map_backend_error)?;
         let result = future.await.map_err(map_backend_error)?;
@@ -133,55 +127,65 @@ impl ForgeService {
         Ok(result)
     }
 
+    async fn dispatch_pr_write(
+        &self,
+        request: &PullRequestRef,
+        snapshot: &CredentialSnapshot,
+        method: &str,
+        input: &Value,
+    ) -> Result<Value, ForgeError> {
+        if !valid_repository(&request.repository)
+            || !request_matches_origin(&request.host, snapshot.identity().origin())
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        self.dispatch_fenced_json(snapshot, |backend, fence| {
+            backend.dispatch_pr_write(
+                request,
+                method,
+                input,
+                snapshot.identity(),
+                snapshot.value(),
+                fence,
+            )
+        })
+        .await
+    }
+
     /// `quota.spend` under the admitted credential (RL-C1), fenced like a PR write so the
     /// helper only ever sees the snapshot that is current, and refused if the answer echoes it.
     pub(super) async fn dispatch_quota_spend(
         &self,
         snapshot: &CredentialSnapshot,
     ) -> Result<Value, ForgeError> {
-        let Backend::Scoped(backend) = &self.backend else {
-            return Err(ForgeError::Unavailable);
-        };
-        let identity = snapshot.value().map(|value| {
-            let mut state = self.state.lock().expect("forge state poisoned");
-            let identity = snapshot.identity().clone();
-            let entry = state
-                .admitted_values
-                .entry(identity.clone())
-                .or_insert_with(|| AdmittedValue {
-                    value: value.clone(),
-                    waiters: 0,
-                });
-            entry.waiters += 1;
-            identity
-        });
-        let _credential_guard = WriteCredentialGuard {
-            state: self.state.clone(),
-            identity,
-        };
-        let fence = DispatchFence {
-            snapshot: snapshot.clone(),
-            state: self.state.clone(),
-            invalidated: Arc::new(AtomicBool::new(false)),
-        };
-        let future = snapshot
-            .if_current(&self.state, || {
-                backend.dispatch_quota_spend(snapshot.identity(), snapshot.value(), fence)
-            })
-            .map_err(map_credential_error)?
-            .map_err(map_backend_error)?;
-        let result = future.await.map_err(map_backend_error)?;
-        if self
-            .state
-            .lock()
-            .expect("forge state poisoned")
-            .admitted_values
-            .values()
-            .any(|entry| contains_secret(&result, entry.value.expose()))
+        self.dispatch_fenced_json(snapshot, |backend, fence| {
+            backend.dispatch_quota_spend(snapshot.identity(), snapshot.value(), fence)
+        })
+        .await
+    }
+
+    /// `repo.activity_feed` under the admitted credential, fenced and checked for echoed secrets.
+    pub(super) async fn dispatch_repo_activity_feed(
+        &self,
+        request: &RepositoryRef,
+        snapshot: &CredentialSnapshot,
+        input: &Value,
+    ) -> Result<Value, ForgeError> {
+        if !valid_repository(&request.repository)
+            || !request_matches_origin(&request.host, snapshot.identity().origin())
         {
-            return Err(ForgeError::Transport);
+            return Err(ForgeError::Unavailable);
         }
-        Ok(result)
+        self.dispatch_fenced_json(snapshot, |backend, fence| {
+            backend.dispatch_repo_activity_feed(
+                request,
+                input,
+                snapshot.identity(),
+                snapshot.value(),
+                fence,
+            )
+        })
+        .await
     }
 }
 

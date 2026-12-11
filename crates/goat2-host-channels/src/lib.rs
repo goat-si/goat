@@ -4,6 +4,7 @@
 pub mod attachments;
 pub mod bridge_client;
 pub mod discord;
+pub mod discord_passive;
 pub mod sidecar;
 pub mod slack;
 pub mod slack_agent;

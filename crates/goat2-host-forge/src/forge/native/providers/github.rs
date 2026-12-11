@@ -24,6 +24,7 @@ mod wire;
 
 mod actions;
 mod activity;
+mod activity_feed;
 mod activity_read;
 mod capabilities;
 mod checkout;
@@ -49,7 +50,7 @@ mod viewed;
 mod watch;
 
 #[cfg(test)]
-mod testkit;
+pub(super) mod testkit;
 #[cfg(test)]
 #[path = "github/tests.rs"]
 mod tests;

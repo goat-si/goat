@@ -31,7 +31,7 @@ export type StartCommandType =
   | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
   | "memory_external_sources" | "memory_external_source_add" | "memory_external_source_refresh" | "memory_external_source_remove"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
-  | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "import_from_dev"
+  | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "proactive_action" | "import_from_dev"
   | "dismiss_dev_import_offer";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
@@ -393,6 +393,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         }
         if (frame.memorySyncEnabled !== undefined) {
           this.settings = { ...this.settings, memorySyncEnabled: frame.memorySyncEnabled };
+        }
+        if (frame.proactiveBot !== undefined) {
+          this.settings = { ...this.settings, proactiveBot: frame.proactiveBot };
+          this.emitProactiveChanged();
         }
         this.memory?.applySettingsPatch({
           ...(frame.memoryEnabled !== undefined ? { memoryEnabled: frame.memoryEnabled } : {}),
@@ -789,6 +793,14 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return this.unavailable("not_available", "unavailable", "Slack is not available on the demo host.");
       case "bot_channel":
         return this.ok({ botChannel: runFakeBotChannelOp(this, frame.request, now) });
+      case "proactive_action": {
+        const outcome = this.proactiveStore.handleAction(frame.action, this.proactiveSettings(), this.proactiveNowMs(), this.proactiveMainBotId(), this.proactiveDemoThreadId());
+        if (!outcome.ok) return this.fail(outcome.code, outcome.message);
+        if (outcome.nextSettings !== undefined) this.settings = { ...this.settings, proactiveBot: outcome.nextSettings };
+        if (outcome.emitSettings) { for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false }); }
+        if (outcome.emitStatus) this.emitProactiveChanged();
+        return this.ok({ proactive: outcome.result });
+      }
       case "import_from_dev": {
         if (this.devImportStatus === null || !this.devImportStatus.available) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

@@ -456,7 +456,10 @@ pub(crate) fn handle_for_connection<'a>(
         // P4-B: commands wait for restart recovery (dedupe table, bots); a failed one refuses them.
         let ready = host.inner.sched.startup.wait_operational().await;
         ready.map_err(|why| command_error(Reason::NotAvailable, why))?;
-        if matches!(frame, Command::SlackChannel { .. }) {
+        if matches!(
+            frame,
+            Command::SlackChannel { .. } | Command::ProactiveAction { .. }
+        ) {
             return box_slack_channel_command(host, frame).await;
         }
         if matches!(frame, Command::BotChannel { .. }) {
@@ -511,19 +514,18 @@ pub(super) async fn bot_channel_command(host: &Host, frame: Command) -> CommandR
 /// write-only tokens, so it never enters the dedupe cache or the command log; every op is safe to
 /// repeat (settings are written whole, the bridge restart is idempotent).
 pub(super) async fn slack_channel_command(host: &Host, frame: Command) -> CommandReply {
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
     match frame {
-        Command::SlackChannel {
-            client_request_id,
-            request,
-            ..
-        } => {
-            if client_request_id.is_empty() {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "clientRequestId is empty",
-                ));
-            }
+        Command::SlackChannel { request, .. } => {
             crate::channels::slack_runtime::handle_command(host, request).await
+        }
+        Command::ProactiveAction { action, .. } => {
+            host.bot_runtime().proactive_action(host, *action).await
         }
         _ => Err(command_error(
             Reason::Internal,
@@ -541,7 +543,10 @@ pub fn handle_merge_back_for<'a>(
     // The command future is large (every command's state machine plus CommandValue); boxing it keeps
     // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
     // reached the 2 MiB test-thread stack on Linux debug builds).
-    if matches!(frame, Command::SlackChannel { .. }) {
+    if matches!(
+        frame,
+        Command::SlackChannel { .. } | Command::ProactiveAction { .. }
+    ) {
         return box_slack_channel_command(host, frame);
     }
     if matches!(frame, Command::BotChannel { .. }) {

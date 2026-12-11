@@ -14,6 +14,7 @@ import { Button, FAINT, INK, MUTED, Plus, text } from "../providers/ui.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { BackupModelsCard } from "./bot/BackupModelsCard.tsx";
 import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
+import { ProactiveBotCard } from "./bot/ProactiveBotCard.tsx";
 import { ToolsCard } from "./bot/ToolsCard.tsx";
 import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "./bot/botSettingsModel.ts";
 import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
@@ -212,6 +213,7 @@ function BotsChannelsInner({
             />
             <ToolsCard bot={bot} editable={editable} />
             <MemoryCard bot={bot} editable={editable} onOpenSettings={onOpenSettings} />
+            {bot.role === "main" && !remote ? <ProactiveBotCard editable={editable} /> : null}
             <ComputersCard onOpenSettings={onOpenSettings} />
             <VisibilityCard onOpenSettings={onOpenSettings} />
             <LifecycleCard

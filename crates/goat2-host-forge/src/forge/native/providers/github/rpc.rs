@@ -6,16 +6,16 @@ use serde_json::Value;
 
 use super::transport::Ctx;
 use super::{
-    actions, activity, capabilities, checkout, ci, detail, diff, identity, issue_writes, issues,
-    list, metadata, people, quota, repository, review_writes, search, status, summary, timeline,
-    viewed, watch,
+    actions, activity, activity_feed, capabilities, checkout, ci, detail, diff, identity,
+    issue_writes, issues, list, metadata, people, quota, repository, review_writes, search, status,
+    summary, timeline, viewed, watch,
 };
 use crate::forge::ForgeError;
 
 /// Every helper method the GitHub driver serves (reads, writes and candidates); the replay
 /// harness resolves fixture methods against it.
 #[cfg(test)]
-pub(crate) const METHODS: [&str; 47] = [
+pub(crate) const METHODS: [&str; 48] = [
     "pr.get",
     "pr.checkout_info",
     "pr.detail",
@@ -63,6 +63,7 @@ pub(crate) const METHODS: [&str; 47] = [
     "pr.milestone_candidates",
     "pr.set_milestone",
     "pr.watch_fingerprints",
+    "repo.activity_feed",
 ];
 
 pub(crate) async fn call(cx: &Ctx, method: &str, params: &Value) -> Result<Value, ForgeError> {
@@ -113,6 +114,7 @@ pub(crate) async fn call(cx: &Ctx, method: &str, params: &Value) -> Result<Value
         "pr.milestone_candidates" => people::rpc_milestone_candidates(cx, params).await,
         "pr.set_milestone" => people::rpc_set_milestone(cx, params).await,
         "pr.watch_fingerprints" => watch::rpc_watch_fingerprints(cx, params).await,
+        "repo.activity_feed" => activity_feed::rpc_activity_feed(cx, params).await,
         _ => Err(ForgeError::BadRequest),
     }
 }

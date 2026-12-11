@@ -89,6 +89,7 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { PoolPrimaryResult } from "./PoolPrimaryResult.ts";
+import type { ProactiveActionResult } from "./ProactiveActionResult.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
 import type { ProjectCloneStarted } from "./ProjectCloneStarted.ts";
@@ -569,6 +570,10 @@ slackChannel?: SlackChannelResult,
  * (never carries stored credentials).
  */
 botChannel?: BotChannelResult,
+/**
+ * Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
+ */
+proactive?: ProactiveActionResult,
 /**
  * Result of `ssh_host_prepare`.
  */

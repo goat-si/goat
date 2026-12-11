@@ -4,7 +4,10 @@
 //! computer use card that outlived its run (`cua::desk::person_card_due`) expires the same way.
 
 use goat2_contracts::RequestOutcome;
+use goat2_host_kit::armed_timer::{dir_has_extension, rearm, sleep_until_armed};
+use tokio::sync::broadcast::error::RecvError::{Closed, Lagged};
 
+use crate::api::CardUpdate::{Changed, Refreshed, Reset};
 use crate::core::Host;
 use crate::core::actor::{Msg, Resolution};
 
@@ -48,15 +51,33 @@ pub async fn sweep(host: &Host) -> usize {
     sent
 }
 
-/// The expiry timer (`GuardOptions::expiry_tick`).
+/// The expiry timer (`GuardOptions::expiry_tick`), armed while proposals are on, a card shows an
+/// ask or an escalation body waits (Perf-R8). Events only arm it; after a pass the store decides.
 pub fn start(host: &Host) {
-    let h = host.clone();
-    let tick = host.options().bot_guards.expiry_tick;
+    let (h, tick) = (host.clone(), host.options().bot_guards.expiry_tick);
+    let mut cards = host.inner.cards_tx.subscribe(); // before the first look: no change is missed
     let task = tokio::spawn(async move {
-        // The first sweep waits one tick, so host start reads nothing for it.
-        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
+        let timer = &h.inner.bot.state().expiry;
+        let dir = h.options().data_dir.join("bot/pending_escalations");
+        let work = || {
+            h.options().bot_proposals_enabled
+                || dir_has_extension(&dir, "json")
+                || h.store().cards().iter().any(|c| c.open_asks > 0)
+        };
+        let (mut armed, mut sweep_at) = (work(), None); // the first sweep waits one tick
         loop {
-            every.tick().await;
+            sweep_at = rearm(sweep_at, armed, tick);
+            tokio::select! {
+                () = sleep_until_armed(sweep_at), if sweep_at.is_some() => sweep_at = None,
+                () = timer.woken() => { armed = true; continue; } // an escalation body was written
+                update = cards.recv() => match update {
+                    Ok(Changed(c) | Refreshed(c)) => { armed |= c.open_asks > 0; continue; }
+                    Ok(Reset(_)) | Err(Lagged(_)) => { armed = work(); continue; }
+                    Err(Closed) => return,
+                    Ok(_) => continue,
+                },
+            }
+            timer.pass();
             sweep(&h).await;
             Box::pin(super::escalation::sweep(&h)).await;
             if h.options().bot_proposals_enabled
@@ -64,6 +85,7 @@ pub fn start(host: &Host) {
             {
                 tracing::warn!(%err, "bot proposal expiry failed");
             }
+            armed = work();
         }
     });
     host.track(&task);

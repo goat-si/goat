@@ -72,6 +72,7 @@ pub mod pool_brain;
 pub mod pool_replica;
 pub mod pr_checkout;
 pub mod preview_frames;
+pub mod proactive;
 pub mod probe;
 pub mod project;
 pub mod project_clone;
@@ -193,6 +194,7 @@ pub use phone::{
 };
 pub use pool_brain::{PoolBrainStatus, PoolFailoverNotice, PoolPrimaryResult};
 pub use preview_frames::*;
+pub use proactive::*;
 pub use probe::*;
 pub use project::*;
 pub use project_clone::*;

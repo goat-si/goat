@@ -269,6 +269,16 @@ pub trait BotRuntime: Send + Sync + 'static {
         bot_id: &BotId,
         action: BotChatTabAction,
     ) -> CommandReply;
+    async fn proactive_action(
+        &self,
+        _host: &Host,
+        _action: goat2_contracts::ProactiveAction,
+    ) -> CommandReply {
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "proactive bot runtime is not running",
+        ))
+    }
 }
 
 /// A brief waiting for the first turn of a new bot or worker session ([BotRuntime::apply_brief]):
