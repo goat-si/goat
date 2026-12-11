@@ -6,9 +6,11 @@
 import { useId, useState } from "react";
 import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
 import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../host/HostProvider.tsx";
+import type { HostClient } from "../host/client.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { ArtifactKindIcon } from "../artifacts/ArtifactIcons.tsx";
+import { ArtifactQuickActions } from "../artifacts/ArtifactQuickActions.tsx";
 import { matchesArtifactQuery, threadArtifacts } from "../artifacts/artifactGroups.ts";
 import { openInArtifacts } from "../artifacts/navigation.ts";
 import { useArtifactScopes } from "../artifacts/useArtifacts.ts";
@@ -32,11 +34,13 @@ export interface BotLibraryViewProps {
   /** GOAT Artifacts P1-D: the bot conversation's artifacts; null when the host has none (no Artifacts tab). */
   readonly artifacts?: { readonly items: readonly ArtifactRecord[]; readonly loading: boolean } | null | undefined;
   readonly onOpenArtifact?: ((artifact: ArtifactRecord) => void) | undefined;
+  readonly artifactClient?: HostClient | null | undefined;
+  readonly artifactMachine?: MachineRef | null | undefined;
 }
 
 type LibraryTab = LibraryFilter | "artifacts";
 
-function ArtifactRows(props: { readonly items: readonly ArtifactRecord[]; readonly loading: boolean; readonly query: string; readonly now: Date; readonly onOpen: (artifact: ArtifactRecord) => void }) {
+function ArtifactRows(props: { readonly items: readonly ArtifactRecord[]; readonly loading: boolean; readonly query: string; readonly now: Date; readonly onOpen: (artifact: ArtifactRecord) => void; readonly client?: HostClient | null | undefined; readonly machine?: MachineRef | null | undefined }) {
   const t = useWebT();
   const shown = props.items.filter((a) => matchesArtifactQuery(a, props.query));
   if (props.loading && props.items.length === 0) return <div role="status" data-library-state="loading" className="bh-note" style={{ padding: "6px 2px" }}>{t("artifacts.library.loading")}</div>;
@@ -44,7 +48,7 @@ function ArtifactRows(props: { readonly items: readonly ArtifactRecord[]; readon
   return (
     <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
       {shown.map((artifact) => (
-        <li key={artifact.artifactId}>
+        <li key={artifact.artifactId} className="artifact-list-select-row">
           <button type="button" className="bh-file-row" data-library-artifact={artifact.artifactId} onClick={() => props.onOpen(artifact)} style={{ background: "transparent", border: 0, cursor: "pointer", font: "inherit", textAlign: "left", width: "100%" }}>
             <span className="bh-file-icon"><ArtifactKindIcon kind={artifact.kind} size={15} /></span>
             <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
@@ -52,6 +56,7 @@ function ArtifactRows(props: { readonly items: readonly ArtifactRecord[]; readon
               <span className="bh-tabular" style={{ color: MUTED, fontSize: 12, lineHeight: "16px" }}>{t("artifacts.viewer.version", { version: artifact.latestVersion })} · {shortTime(new Date(artifact.updatedAtMs).toISOString(), props.now)}</span>
             </span>
           </button>
+          {props.client ? <ArtifactQuickActions client={props.client} artifact={artifact} machine={props.machine ?? null} /> : null}
         </li>
       ))}
     </ul>
@@ -77,7 +82,7 @@ function ItemRow({ item, botName, now, copy }: { readonly item: LibraryItem; rea
   );
 }
 
-export function BotLibraryView({ botName, view, online, now, onOpenMemory, artifacts = null, onOpenArtifact }: BotLibraryViewProps) {
+export function BotLibraryView({ botName, view, online, now, onOpenMemory, artifacts = null, onOpenArtifact, artifactClient, artifactMachine }: BotLibraryViewProps) {
   const copy = useBotSidebarCopy();
   const t = useWebT();
   const ids = useId();
@@ -136,7 +141,7 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory, artif
     ...(artifacts !== null ? [{ id: "artifacts" as const, label: t("artifacts.library.tab") }] : []),
   ];
   if (tab === "artifacts" && artifacts !== null) {
-    body = <ArtifactRows items={artifacts.items} loading={artifacts.loading} query={query} now={now} onOpen={(a) => onOpenArtifact?.(a)} />;
+    body = <ArtifactRows items={artifacts.items} loading={artifacts.loading} query={query} now={now} onOpen={(a) => onOpenArtifact?.(a)} client={artifactClient} machine={artifactMachine} />;
   }
   const showScope = tab !== "artifacts" && !loading;
   return (
@@ -211,6 +216,8 @@ export function BotLibrary({
       now={now()}
       onOpenMemory={onOpenMemory}
       artifacts={artifacts}
+      artifactClient={client}
+      artifactMachine={machine}
       onOpenArtifact={(artifact) => { openInArtifacts({ artifactId: artifact.artifactId, machine, title: artifact.title }); }}
     />
   );

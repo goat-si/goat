@@ -34,3 +34,17 @@ test("bulk selection confirms one delete for selected artifacts", async ({ page 
   await page.locator("[data-artifacts-bulk-confirm]").getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.locator("[data-artifacts-count]")).toHaveText("2");
 });
+
+test("artifact rows offer quick actions", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const row = page.locator(".artifact-list-select-row").filter({ hasText: "Release checklist" });
+  await row.hover();
+  await expect(row.locator("[data-artifact-quick-actions]")).toBeVisible({ timeout: 3000 });
+  await row.locator("[data-artifact-quick-actions] summary").click();
+  await expect(row.getByRole("button", { name: "Rename", exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "Rename", exact: true }).click();
+  await row.getByRole("textbox", { name: "Rename" }).fill("Updated checklist");
+  await row.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator("[data-artifact-row]").filter({ hasText: "Updated checklist" })).toBeVisible();
+});

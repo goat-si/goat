@@ -26,6 +26,8 @@ import { useArtifactMachines } from "./artifactMachines.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, type ArtifactDestination } from "./navigation.ts";
 import { useArtifactScopes } from "./useArtifacts.ts";
 import { deleteArtifact, setArtifactStarred } from "./api.ts";
+import { ArtifactQuickActions } from "./ArtifactQuickActions.tsx";
+import type { HostClient } from "../host/client.ts";
 import "./artifacts.css";
 
 
@@ -69,6 +71,7 @@ interface MachineSectionProps {
   readonly selecting: boolean;
   readonly selected: ReadonlySet<string>;
   readonly onSelect: (key: string, checked: boolean) => void;
+  readonly client: HostClient;
 }
 
 function selectionKey(machine: MachineRef | null, id: string): string { return (machine?.nodeId ?? "local") + "\u0000" + id; }
@@ -112,6 +115,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
                 <span className="artifact-list-row-meta">{webT("artifacts.list.meta", { version: artifact.latestVersion, when: relativeTime(artifact.updatedAtMs, now, locale) })}</span>
               </span>
             </button>
+            {!props.selecting ? <ArtifactQuickActions client={props.client} artifact={artifact} machine={machine} /> : null}
           </div>)}
         </div>
       ))}
@@ -188,6 +192,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         selecting={selecting}
         selected={selected}
         onSelect={onSelect}
+        client={client}
       />
     ));
   }

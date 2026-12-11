@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version} disponible",
   "artifacts.actions.noThread": "Un fil source est nécessaire pour enregistrer.",
   "artifacts.actions.openLatest": "Ouvrir la dernière version",
+  "artifacts.actions.openStudio": "Ouvrir dans Studio",
   "artifacts.actions.overwrite": "Remplacer",
   "artifacts.actions.overwriteConfirm": "Un fichier existe déjà à cet emplacement. Le remplacer ?",
   "artifacts.actions.rename": "Renommer",

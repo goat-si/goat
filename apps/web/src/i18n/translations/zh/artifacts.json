@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version} 可用",
   "artifacts.actions.noThread": "保存到工作区需要来源线程。",
   "artifacts.actions.openLatest": "打开最新版本",
+  "artifacts.actions.openStudio": "在工作室中打开",
   "artifacts.actions.overwrite": "覆盖",
   "artifacts.actions.overwriteConfirm": "此路径已存在文件。是否替换？",
   "artifacts.actions.rename": "重命名",

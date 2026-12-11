@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "Доступна v{version}",
   "artifacts.actions.noThread": "Для сохранения нужна исходная беседа.",
   "artifacts.actions.openLatest": "Открыть последнюю версию",
+  "artifacts.actions.openStudio": "Открыть в студии",
   "artifacts.actions.overwrite": "Перезаписать",
   "artifacts.actions.overwriteConfirm": "По этому пути уже есть файл. Заменить его?",
   "artifacts.actions.rename": "Переименовать",

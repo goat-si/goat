@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version} verfügbar",
   "artifacts.actions.noThread": "Zum Speichern ist ein Quell-Thread erforderlich.",
   "artifacts.actions.openLatest": "Neueste Version öffnen",
+  "artifacts.actions.openStudio": "Im Studio öffnen",
   "artifacts.actions.overwrite": "Überschreiben",
   "artifacts.actions.overwriteConfirm": "Unter diesem Pfad liegt bereits eine Datei. Ersetzen?",
   "artifacts.actions.rename": "Umbenennen",

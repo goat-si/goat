@@ -329,6 +329,17 @@
   min-width: 0;
 }
 
+.artifact-quick-actions {
+  flex: 0 0 auto;
+  opacity: 0;
+}
+
+.artifact-list-select-row:hover .artifact-quick-actions,
+.artifact-list-select-row:focus-within .artifact-quick-actions,
+.artifact-quick-actions:has(details[open]) {
+  opacity: 1;
+}
+
 .artifact-list-filters select,
 .artifact-list-filters button {
   background: var(--surface-code-well);

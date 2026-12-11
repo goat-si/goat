@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version} disponível",
   "artifacts.actions.noThread": "Uma conversa de origem é necessária para salvar.",
   "artifacts.actions.openLatest": "Abrir versão mais recente",
+  "artifacts.actions.openStudio": "Abrir no Studio",
   "artifacts.actions.overwrite": "Sobrescrever",
   "artifacts.actions.overwriteConfirm": "Já existe um arquivo neste caminho. Substituí-lo?",
   "artifacts.actions.rename": "Renomear",

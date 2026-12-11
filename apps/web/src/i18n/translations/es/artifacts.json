@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version} disponible",
   "artifacts.actions.noThread": "Se necesita un hilo de origen para guardar.",
   "artifacts.actions.openLatest": "Abrir la última versión",
+  "artifacts.actions.openStudio": "Abrir en Studio",
   "artifacts.actions.overwrite": "Sobrescribir",
   "artifacts.actions.overwriteConfirm": "Ya existe un archivo en esta ruta. ¿Reemplazarlo?",
   "artifacts.actions.rename": "Renombrar",

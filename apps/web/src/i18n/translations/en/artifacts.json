@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version} available",
   "artifacts.actions.noThread": "A source thread is required to save to a workspace.",
   "artifacts.actions.openLatest": "Open latest",
+  "artifacts.actions.openStudio": "Open in Studio",
   "artifacts.actions.overwrite": "Overwrite",
   "artifacts.actions.overwriteConfirm": "A file already exists at this path. Replace it?",
   "artifacts.actions.rename": "Rename",

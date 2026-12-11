@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version}を利用できます",
   "artifacts.actions.noThread": "保存には元のスレッドが必要です。",
   "artifacts.actions.openLatest": "最新版を開く",
+  "artifacts.actions.openStudio": "スタジオで開く",
   "artifacts.actions.overwrite": "上書き",
   "artifacts.actions.overwriteConfirm": "このパスにはファイルがあります。置き換えますか？",
   "artifacts.actions.rename": "名前を変更",

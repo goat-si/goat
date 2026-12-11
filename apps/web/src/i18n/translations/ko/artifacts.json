@@ -13,6 +13,7 @@
   "artifacts.actions.newVersion": "v{version} 사용 가능",
   "artifacts.actions.noThread": "작업 공간에 저장하려면 원본 스레드가 필요합니다.",
   "artifacts.actions.openLatest": "최신 버전 열기",
+  "artifacts.actions.openStudio": "스튜디오에서 열기",
   "artifacts.actions.overwrite": "덮어쓰기",
   "artifacts.actions.overwriteConfirm": "이 경로에 파일이 이미 있습니다. 덮어쓸까요?",
   "artifacts.actions.rename": "이름 변경",
