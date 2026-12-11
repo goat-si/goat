@@ -8,42 +8,15 @@ import { loadOrCreateAgentAwarenessDeviceId } from "../../persistence/imperative
 import { secureStore } from "../../persistence/namespaced-secure-store";
 import { createPenPushRegistrar, type NativePushToken, type PenPushNative, type PenPushRegistrar } from "./penPushRegistration";
 import { configPenPushTarget, parsePenPushEntitlement, parsePenPushTarget } from "./penPushTarget";
+import { pushChannelsReadyWithin } from "./pushChannelsReady";
 import { resolveApsEnvironment } from "./registrationPayload";
+
+export { notePushChannelsReady } from "./pushChannelsReady";
 
 const STATE_KEY = "goat.pen.push.registrations";
 let askedForPermission = false;
-// On Android the push channels must exist before a token read or permission prompt (Android 13+ shows the
-// POST_NOTIFICATIONS prompt only once a channel exists). A session can hand over a push target before the
-// notification hook has created them, so registration waits for the hook's first channel setup.
-let firstChannelsSetup: ((ok: Promise<boolean>) => void) | undefined;
-let pushChannelsReady: Promise<boolean> =
-  Platform.OS === "android" ? new Promise<boolean>((resolve) => (firstChannelsSetup = resolve)) : Promise.resolve(true);
-
-/** The notification hook's channel setup (true when both channels exist). */
-export function notePushChannelsReady(ready: Promise<boolean>): void {
-  const settled = ready.then(
-    (ok) => ok,
-    () => false,
-  );
-  if (firstChannelsSetup !== undefined) {
-    firstChannelsSetup(settled);
-    firstChannelsSetup = undefined;
-  } else {
-    pushChannelsReady = settled;
-  }
-}
-
 // Bounded so a hook that never mounts cannot hold the registrar's queue (unpair removals wait behind it).
 const CHANNELS_WAIT_MS = 30_000;
-function channelsReadyWithin(ms: number): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms);
-    void pushChannelsReady.then((ok) => {
-      clearTimeout(timer);
-      resolve(ok);
-    });
-  });
-}
 
 async function loadNative(): Promise<PenPushNative | null> {
   try {
@@ -65,7 +38,7 @@ async function loadNative(): Promise<PenPushNative | null> {
 async function readPushToken(): Promise<NativePushToken | null> {
   if (Platform.OS !== "ios" && Platform.OS !== "android") return null;
   try {
-    const channelsReady = await channelsReadyWithin(CHANNELS_WAIT_MS);
+    const channelsReady = await pushChannelsReadyWithin(CHANNELS_WAIT_MS);
     let permissions = await Notifications.getPermissionsAsync();
     if (
       channelsReady &&
@@ -121,6 +94,14 @@ export function notePenPushTarget(environmentId: string, phoneKeyRef: string, pu
 /** The machine was unpaired (its environment removed). */
 export function forgetPenPushEnvironment(environmentId: string): Promise<void> {
   return penPushRegistrar().forgetEnvironment(environmentId);
+}
+
+/**
+ * Whether the machine's own pushes reach this phone. Its pushes already follow its holds and presence rules, so
+ * local alerts (goatBotLocalAlerts.ts) stand down for it and one event never alerts twice.
+ */
+export function machinePushesToThisPhone(environmentId: string): Promise<boolean> {
+  return penPushRegistrar().pushesTo(environmentId);
 }
 
 /** Mounted once with the notification hook: syncs at startup, on every return to the foreground and on token refresh. */
