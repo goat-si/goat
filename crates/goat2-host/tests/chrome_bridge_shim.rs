@@ -1,5 +1,7 @@
 //! Integration tests for `goat2-host --chrome-native-host` and `goat2-host chrome-bridge`.
 
+use goat2_host_testkit as _;
+
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
