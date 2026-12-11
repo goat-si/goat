@@ -2,6 +2,7 @@
 // permission check that has not answered; app calls keep the full readiness wait.
 
 /// A helper launch whose check is held in its slot: started, never answering.
+#[cfg(target_os = "macos")]
 async fn engine_with_a_stuck_check() -> (
     tempfile::TempDir,
     CuaAppEngine,
