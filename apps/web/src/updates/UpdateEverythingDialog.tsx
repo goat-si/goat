@@ -2,7 +2,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 1 parity Fleet Update modal (`App & servers` | `Runtimes` + `Sync OpenCodex` + `Update N` + SSH prepare).
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
-import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
+import { isErrorDesktopUpdateStatus, useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import type {
   FleetAppOrServerUpdateItem,
   FleetUpdateCheckResult,
@@ -98,7 +98,7 @@ export function UpdateEverythingDialog({
     appStatus === "available" || appStatus === "downloading" || appStatus === "staging" ||
     appStatus === "ready" || appStatus === "downloaded" || desktop.restartingPending;
   const desktopAppNeedsUpdate =
-    inDesktopApp && (appHasUpdate || ((appStatus === "error" || appStatus === "error_retryable") &&
+    inDesktopApp && (appHasUpdate || (isErrorDesktopUpdateStatus(appStatus) &&
       (desktop.state?.errorContext === "download" || desktop.state?.errorContext === "install" || desktop.state?.availableVersion !== null)));
   const appReadyToRestart = inDesktopApp && (desktop.summary.actionKind === "install" || desktop.restartingPending);
 

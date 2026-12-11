@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import type { EnvironmentId } from "@goat2/contracts";
 import type { SnoozePreset } from "@goat2/client-runtime/state/thread-settled";
-import { CustomSnoozeDialogHost } from "../CustomSnoozeDialog";
+import { CustomSnoozeDialogHost, prefetchCustomSnoozeDialog } from "../CustomSnoozeDialogHost";
 import { formatShortTimestamp } from "../../timestampFormat";
 import {
   __resetSnoozeSettingsCacheForTests,
@@ -14,6 +14,8 @@ import {
 import { V1I18n } from "../../i18n";
 import { setGoat2Navigator, type NavigateOptions } from "../../npm-shims/tanstack-react-router";
 import { SnoozeMenuButton } from "./SidebarSnoozeMenuButton";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => prefetchCustomSnoozeDialog(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

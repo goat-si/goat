@@ -31,6 +31,7 @@ import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
+import type { DirectoryBrowseEntry } from "./DirectoryBrowseEntry.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
@@ -144,6 +145,7 @@ import type { TurnMemoryReceipt } from "./TurnMemoryReceipt.ts";
 import type { UsageLedgerScopeReport } from "./UsageLedgerScopeReport.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
+import type { WorkspaceDirectoryCreated } from "./WorkspaceDirectoryCreated.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
 import type { WorkspaceFileWritten } from "./WorkspaceFileWritten.ts";
 import type { WorkspaceGitStatusList } from "./WorkspaceGitStatusList.ts";
@@ -365,6 +367,14 @@ workspaceFile?: WorkspaceFile,
  * `workspace_write_file`: the file was saved.
  */
 workspaceFileWritten?: WorkspaceFileWritten,
+/**
+ * `workspace_create_directory`: the folder was made.
+ */
+workspaceDirectoryCreated?: WorkspaceDirectoryCreated,
+/**
+ * `create_directory`: the folder that was made, by name and full path.
+ */
+directoryCreated?: DirectoryBrowseEntry,
 /**
  * `workspace_git_status`: the workspace's changed paths.
  */

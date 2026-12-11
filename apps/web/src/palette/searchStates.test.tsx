@@ -2,7 +2,7 @@
 // Verdicts 95 & 97 + localized indexing progress tests across palette, hook, and footer components.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { blankCard } from "../host/fakeHost.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -19,6 +19,9 @@ import {
 import { PaletteSearchStatusOverlay } from "./PaletteSearchStatusOverlay.tsx";
 import { SearchStatusFooter } from "./SearchStatusFooter.tsx";
 import { V1CommandPalette } from "./V1CommandPalette.tsx";
+import { OpenCommandPaletteDialog } from "../components/CommandPalette";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => OpenCommandPaletteDialog.preload(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

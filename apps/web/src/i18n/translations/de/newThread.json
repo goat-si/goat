@@ -1,4 +1,7 @@
 {
+  "newThread.addProject.newFolder": "Neuer Ordner „{name}“",
+  "newThread.addProject.newFolderFailed": "Ordner konnte nicht erstellt werden",
+  "newThread.addProject.newFolderIn": "In {parent} erstellen und öffnen",
   "newThread.addProject.remoteOutdated": "Auf {name} läuft ein älteres GOAT 2, das keine Projekte von einem anderen Rechner annimmt. Aktualisiere es über Geräteflotte oder öffne GOAT auf {name}, um das Projekt dort hinzuzufügen.",
   "newThread.addProject.remoteUnknown": "{name} hat noch nicht geantwortet, daher lässt sich dort von hier aus kein Projekt hinzufügen. Warte, bis der Rechner verbunden ist, und versuche es dann erneut.",
   "newThread.addProject.sourcesOn": "Projekt auf {name} hinzufügen",

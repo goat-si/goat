@@ -380,6 +380,22 @@ describe("UpdateEverythingDialog tab-scoped updates & Hub-first guard", () => {
     expect(getApplyBtn().textContent).toBe("Update 1");
   });
 
+  it.each(["error_disk_space", "error_permission", "error_translocated_or_readonly", "timeout_stalled"] as const)(
+    "keeps Child server updates blocked while the Desktop App Hub update failed with %s",
+    async (status) => {
+      installBridge(desktopState({ status, errorContext: "download", availableVersion: NEXT, canRetry: true }));
+      const snapshot = makeCheck({
+        appAndServers: [
+          makeHubServer({ status: "up_to_date", currentVersion: NEXT, targetVersion: NEXT }),
+          makeChildServer("server:cc-01", "cc-01"),
+        ],
+      });
+      await mountOpenDialog(snapshot);
+      expect(document.querySelector("[data-fleet-hub-first-guard]")).not.toBeNull();
+      expect(getRowCheckbox("server:cc-01").getAttribute("aria-disabled")).toBe("true");
+    },
+  );
+
   it("blocks Child server updates while Hub server has an available or failed update, and unlocks Child after Hub succeeds", async () => {
     const snapshot = makeCheck({
       appAndServers: [

@@ -549,6 +549,12 @@ impl ClientFrame {
             | Self::WorkspaceWriteFile {
                 client_request_id, ..
             }
+            | Self::WorkspaceCreateDirectory {
+                client_request_id, ..
+            }
+            | Self::CreateDirectory {
+                client_request_id, ..
+            }
             | Self::WorkspaceAssetUrl {
                 client_request_id, ..
             }

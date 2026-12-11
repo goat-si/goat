@@ -35,7 +35,9 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::ForgetMachine { .. }
         | Command::ForkThread { .. }
         | Command::TrustMachine { .. }
-        | Command::WorkspaceWriteFile { .. } => 0,
+        | Command::WorkspaceWriteFile { .. }
+        | Command::WorkspaceCreateDirectory { .. }
+        | Command::CreateDirectory { .. } => 0,
         Command::OpenMachine { .. }
         | Command::RetryMachine { .. }
         | Command::LocateThread { .. }

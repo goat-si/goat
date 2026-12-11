@@ -198,6 +198,83 @@ macro_rules! client_frame_workspace_turns {
                 #[schemars(with = "crate::workspace_files::WorkspaceTextFormat")]
                 text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
             },
+            /// Make a new folder in a thread's workspace (the Files tree's New folder). `relativePath` names
+            /// the folder relative to the workspace (`a/b` makes `a` too when it is missing); every segment
+            /// is a plain folder name: not empty, `.` or `..`, no control character, at most 255 bytes, not
+            /// a Git metadata name, and on a Windows host none of `<>:"|?*`, no trailing dot or space and
+            /// no device name. As `workspace_write_file` the host resolves the thread's own folder on the
+            /// machine that runs it (`cwd` is never trusted to pick another checkout), refuses a path
+            /// outside it, through a link out of it, in a Git folder or in the host's data folder outside
+            /// its managed worktrees, and never replaces anything: the last folder must be new.
+            /// On Unix every folder is made relative to its parent held from `/` without following links;
+            /// on Windows each parent is held open as itself (no reparse point followed, not renameable
+            /// while held) and checked to be the folder that was resolved before the next one is made.
+            /// Answer: `command_result` with `workspaceDirectoryCreated`. Refusals (`error.reason`):
+            /// `invalid_name`, `already_exists` (`conflict`), `workspace_path_outside_root`,
+            /// `resolved_path_outside_root`, `permission_denied`, `operation_failed`, `thread_not_found`,
+            /// `not_available` (the workspace is not ready). A mutation: a repeat of the same
+            /// `clientRequestId` replays the first answer (kept as a durable receipt), other arguments on it
+            /// are an `idempotency_conflict`. Folders made on the way stay when the last step is refused.
+            #[serde(deserialize_with = "closed_workspace_create_directory")]
+            #[schemars(extend("additionalProperties" = false))]
+            WorkspaceCreateDirectory {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                cwd: crate::ProjectText,
+                /// Resolve this thread's workspace instead of trusting the supplied cwd.
+                thread_id: ThreadId,
+                /// The thread's machine; omitted for the current host.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                #[schemars(length(min = 1, max = 4096), regex(pattern = r"^[^\x00]*$"))]
+                relative_path: String,
+            },
+            /// Make a new folder under a folder Add project is browsing (the folder browser's New folder).
+            /// `parentPath` is resolved as `browse_directory` resolves a path (absolute, `~` expanded by the
+            /// host, a Windows path only on a Windows host; trimmed, at most
+            /// [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units); `name` is one plain folder name (the
+            /// rules of `workspace_create_directory`). The parent must be an existing folder outside a Git
+            /// folder and outside the host's data folder (its managed worktrees excepted); the folder is
+            /// made with one non-recursive create that never replaces anything, under the parent held as
+            /// `workspace_create_directory` holds it. Answer: `command_result` with `directoryCreated`
+            /// (`fullPath` is the parent as resolved, not through its links, joined with `name`). Refusals
+            /// (`code` / `reason`): `invalid_request` / `invalid_name`, `invalid_request` /
+            /// `windows_path_unsupported`, `invalid_request` / `parent_not_absolute`, `not_found` /
+            /// `parent_missing`, `failed_precondition` / `parent_not_directory`, `conflict` /
+            /// `already_exists`, `permission_denied` / `permission_denied`, `permission_denied` /
+            /// `protected_location`, `internal` / `create_directory_failed`. A message never carries the
+            /// path. A mutation: a repeat of the same `clientRequestId` replays the first answer (a durable
+            /// receipt), other arguments on it are an `idempotency_conflict`.
+            #[serde(deserialize_with = "closed_create_directory")]
+            #[schemars(extend("additionalProperties" = false))]
+            CreateDirectory {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 512), regex(pattern = r"\S"))]
+                parent_path: String,
+                #[schemars(length(min = 1, max = 255))]
+                name: String,
+                /// Another machine of this fleet makes it (mesh capability
+                /// `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`
             /// parity). Resolves `.app` bundle icons without triggering OS permission prompts, caches
             /// bounded 64x64 PNGs under `<dataDir>/cache/native-app-icons/`, and serves them through the

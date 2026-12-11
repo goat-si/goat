@@ -3338,6 +3338,10 @@
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
+        "directoryCreated": {
+          "$ref": "#/$defs/DirectoryBrowseEntry",
+          "description": "`create_directory`: the folder that was made, by name and full path."
+        },
         "fleetRouting": {
           "description": "`fleet_routing`: that machine's Remote MCP Connect JSON for that step."
         },
@@ -4131,6 +4135,10 @@
         "usageLedgerScope": {
           "$ref": "#/$defs/UsageLedgerScopeReport",
           "description": "Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with\nits own totals or why it did not answer. Absent-only; null is invalid."
+        },
+        "workspaceDirectoryCreated": {
+          "$ref": "#/$defs/WorkspaceDirectoryCreated",
+          "description": "`workspace_create_directory`: the folder was made."
         },
         "workspaceFile": {
           "$ref": "#/$defs/WorkspaceFile",
@@ -31181,6 +31189,18 @@
         "attempt",
         "status",
         "event"
+      ],
+      "type": "object"
+    },
+    "WorkspaceDirectoryCreated": {
+      "description": "`command_result.value.workspaceDirectoryCreated`: the folder `workspace_create_directory` made,\nrelative to the workspace (`./a`, `a/` and `b/../a` all report `a`).",
+      "properties": {
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relativePath"
       ],
       "type": "object"
     },

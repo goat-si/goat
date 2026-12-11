@@ -425,6 +425,7 @@
   "desktop.updates.stagingAction": "Preparing…",
   "desktop.updates.stagingDescription": "Preparing update{version}…",
   "desktop.updates.stopAndForceRestart": "Stop and force restart",
+  "desktop.updates.swapTakingLong": "Taking longer than expected. The installer reopens GOAT when it finishes; you can check the update log.",
   "desktop.updates.unlinkedBundleDescription": "GOAT 2 was moved or replaced on disk while running. Quit and reopen to run the version on disk.",
   "desktop.updates.unlinkedBundleTitle": "Restart required to finish updating",
   "desktop.updates.upToDateDescription": "GOAT is up to date (v{version}).",

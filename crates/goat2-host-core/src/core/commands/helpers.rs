@@ -354,3 +354,86 @@ pub(super) fn thread_value(id: &ThreadId) -> CommandValue {
         ..Default::default()
     }
 }
+
+/// A command that runs without the command lock: it waits on work outside this host (a peer, git,
+/// a download, a person) or serializes itself, so other commands proceed meanwhile.
+pub(super) fn runs_off_the_command_lock(frame: &Command) -> bool {
+    matches!(
+        frame,
+        Command::FleetUpdateCheck { .. }
+        | Command::IdentityRead { .. }
+        | Command::IdentitySet { .. }
+        // Commits through the Pool record's leader (a quorum round trip): never under the command lock.
+        | Command::PoolPrimarySet { .. }
+        // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
+        | Command::TailnetPeersList { .. }
+        // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
+        | Command::CodeJoinStart { .. }
+        | Command::CodeJoinFinish { .. }
+        | Command::CodeJoinAnswer { .. }
+        | Command::AccountJoinAnswer { .. }
+        | Command::MachineJoinInvite { .. }
+        // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
+        // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
+        | Command::LanLease { .. }
+        | Command::OpencodexSync { .. }
+        | Command::SearchAcpRegistry { .. }
+        | Command::PrepareAcpRegistryAgent { .. }
+        // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
+        | Command::ListAcpRegistrySessions { .. }
+        | Command::RescanGlobalSkills { .. }
+        | Command::TerminalOpenTui { .. }
+        | Command::WorkspaceWriteFile { .. }
+        | Command::WorkspaceCreateDirectory { .. }
+        | Command::CreateDirectory { .. }
+        | Command::GetTurnItem { .. }
+        | Command::CreateAssetUrl { .. }
+        // Waits up to stop_agents_wait for runs to end: never under the command lock.
+        | Command::StopAgents { .. }
+        // git, a snapshot and a folder move (P5-W): never under the command lock.
+        | Command::RemoveWorktree { .. }
+        | Command::CleanWorktreeBuildArtifacts { .. }
+        | Command::RestoreThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::RevertCheckpoint { .. }
+        // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
+        | Command::GitRunAction { .. }
+        | Command::GitPull { .. }
+        | Command::IssueWrite { .. }
+        | Command::PullRequestRunAction { .. }
+        | Command::PullRequestUpdate { .. }
+        | Command::PullRequestComment { .. }
+        | Command::PullRequestUpdateComment { .. }
+        | Command::PullRequestSubmitReview { .. }
+        | Command::PullRequestReplyThread { .. }
+        | Command::PullRequestSetThreadResolution { .. }
+        | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestSetFileViewed { .. }
+        | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetLabels { .. }
+        | Command::PullRequestSetMilestone { .. }
+        | Command::PullRequestSetAssignees { .. }
+        | Command::GitCreateBranch { .. }
+        | Command::GitCheckoutBranch { .. }
+        | Command::GitPreparePullRequestThread { .. }
+        | Command::GitInit { .. }
+        | Command::GitApplyPatch { .. }
+        | Command::PublishRepository { .. }
+        | Command::GitDeleteBranch { .. }
+        | Command::LinkThreadPullRequest { .. }
+        | Command::UnlinkThreadPullRequest { .. }
+        | Command::WatchThreadPullRequest { .. }
+        | Command::RunStorageCleanup { .. }
+        | Command::RespondWorktreeCleanupPreview { .. }
+        // Downloads and verifies the pinned driver (up to minutes on a slow link); the install
+        // runs one at a time on its own lock, never under the command lock.
+        | Command::ComputerUseInstallDriver { .. }
+        // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
+        | Command::OpenMachine { .. }
+        | Command::RetryMachine { .. }
+        | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
+        | Command::StartThread { machine: Some(_), .. }
+    )
+}

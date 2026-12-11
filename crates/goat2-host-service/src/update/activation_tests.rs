@@ -5,6 +5,78 @@ use super::*;
 #[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
+#[test]
+fn shared_launcher_lock_and_service_activation() {
+    use std::process::Command;
+    if let Some(mode) = std::env::var_os("GOAT_LOCK_TEST_MODE") {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let a = home.join("a");
+        let b = home.join("b");
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&a).unwrap();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let guard = lock_update(&a).unwrap();
+            ready_tx.send(()).unwrap();
+            done_rx.recv().unwrap();
+            drop(guard);
+        });
+        ready_rx.recv().unwrap();
+        fs::write(bin.join("goat2"), "installed by the first updater").unwrap();
+        let before = snapshot_launchers(&bin).unwrap();
+        let result = if mode == "prefix" {
+            lock_update(&b).map(|_| ())
+        } else {
+            crate::service::activate::run(&home.join("data"), "v1")
+                .map(|_| ())
+                .map_err(|(_, e)| e)
+        };
+        let after = snapshot_launchers(&bin).unwrap();
+        done_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let error = result.expect_err("concurrent activation must be refused");
+        assert!(error.contains("another update"), "{error}");
+        assert_eq!(before, after);
+        return;
+    }
+    let mut failures = Vec::new();
+    for mode in ["prefix", "service"] {
+        let home = tempfile::tempdir().unwrap();
+        let fake_bin = home.path().join("fake-bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        for name in ["launchctl", "systemctl"] {
+            use std::os::unix::fs::PermissionsExt;
+            let command = fake_bin.join(name);
+            fs::write(&command, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(command, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let exe = home.path().join("a/versions/v1/goat2-host");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let output = Command::new(exe)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", &fake_bin)
+            .env("GOAT_LOCK_TEST_MODE", mode)
+            .arg("--exact")
+            .arg("update::activation::tests::shared_launcher_lock_and_service_activation")
+            .arg("--nocapture")
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            failures.push(format!(
+                "{mode}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 struct Prefix {
     _dir: tempfile::TempDir,
     prefix: PathBuf,
@@ -27,6 +99,132 @@ fn prefix_with(versions: &[&str]) -> Prefix {
         prefix,
         bin,
     }
+}
+
+#[test]
+fn update_refuses_a_locked_prefix_before_recovery() {
+    if std::env::var_os("GOAT_PREFIX_LOCK_TEST").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("GOAT_PREFIX_LOCK_TEST", "1")
+            .args([
+                "--exact",
+                "update::activation::tests::update_refuses_a_locked_prefix_before_recovery",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let p = prefix_with(&["v1"]);
+    let journal = Journal {
+        pid: std::process::id(),
+        started_ms: now_ms(),
+        target: p.prefix.join("versions/v1"),
+        previous: snapshot_launchers(&p.bin).unwrap(),
+        on_crash: OnCrash::Restore,
+    };
+    let path = p.prefix.join("versions").join(JOURNAL);
+    let bytes = serde_json::to_vec(&journal).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let lock_path = p.prefix.join("update.lock");
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let lock = fs::File::create(lock_path).unwrap();
+        lock.try_lock().unwrap();
+        ready_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    ready_rx.recv().unwrap();
+    let options = crate::update::Options {
+        archive: Some(p.prefix.join("missing")),
+        sha256: None,
+        signature: None,
+        public_key: None,
+        mldsa65_signature: None,
+        mldsa65_public_key: None,
+        mldsa65_policy: None,
+        base_url: None,
+        version: "v1".into(),
+        prefix: p.prefix.clone(),
+        data_dir: p.prefix.join("data"),
+        yes: false,
+        stage_only: false,
+        restart_unmanaged: false,
+        not_after_ms: None,
+        go_file: None,
+        fence_file: None,
+        target_policy: Default::default(),
+        interrupt_running: false,
+    };
+    let err = crate::update::run(&options).unwrap_err();
+    let journal_after = fs::read(path).unwrap();
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    assert!(err.contains("another update"), "{err}");
+    assert_eq!(journal_after, bytes);
+}
+
+#[test]
+fn commit_never_deletes_another_activations_journal() {
+    completion_preserves_foreign_journal(false);
+}
+
+#[test]
+fn recovery_refuses_a_journal_for_an_unlocked_bin() {
+    let p = prefix_with(&["v1"]);
+    let other = p.prefix.join("other-bin");
+    fs::create_dir_all(&other).unwrap();
+    let journal = Journal {
+        pid: std::process::id(),
+        started_ms: now_ms(),
+        target: p.prefix.join("versions/v1"),
+        previous: snapshot_launchers(&p.bin).unwrap(),
+        on_crash: OnCrash::Restore,
+    };
+    let path = p.prefix.join("versions").join(JOURNAL);
+    let bytes = serde_json::to_vec(&journal).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let error = recover_for_bin(&p.prefix, &other, now_ms(), |_| false, |_| Ok(())).unwrap_err();
+    assert!(error.contains("different launcher directory"), "{error}");
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn rollback_never_deletes_another_activations_journal() {
+    completion_preserves_foreign_journal(true);
+}
+
+fn completion_preserves_foreign_journal(rollback: bool) {
+    let p = prefix_with(&["v1"]);
+    let activation = Activation::switch(
+        &p.prefix,
+        &p.bin,
+        &p.prefix.join("versions/v1"),
+        OnCrash::Restore,
+        || Ok(()),
+    )
+    .unwrap();
+    let path = p.prefix.join("versions").join(JOURNAL);
+    let mut foreign: Journal = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    foreign.started_ms = foreign.started_ms.wrapping_add(1);
+    let bytes = serde_json::to_vec(&foreign).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    if rollback {
+        let _ = activation.roll_back();
+    } else {
+        activation.commit();
+    }
+    assert_eq!(fs::read(path).unwrap(), bytes, "rollback={rollback}");
 }
 
 #[cfg(unix)]

@@ -97,3 +97,61 @@ async fn the_owner_refuses_a_projects_feed_that_names_a_machine() {
     .unwrap_err();
     assert_eq!(err.reason, "invalid_request", "{err:?}");
 }
+
+fn new_folder(parent: &std::path::Path, key: &str, name: &str) -> Box<ClientFrame> {
+    Box::new(
+        serde_json::from_value(serde_json::json!({
+            "type": "create_directory", "reqId": "r", "clientRequestId": key,
+            "parentPath": parent.to_string_lossy(), "name": name
+        }))
+        .unwrap(),
+    )
+}
+
+/// Add project's New folder from another machine: made here as this host's own command, its key bound
+/// to the Pen-proved sender (a repeat from that peer replays, the same key from another peer is its own
+/// request), never inside this host's data folder, never a second hop.
+#[tokio::test]
+async fn a_peer_makes_a_new_folder_here_with_its_key_bound_to_that_peer() {
+    let (host, data) = open_host().await;
+    let browse = tempfile::tempdir().unwrap();
+    let parent = std::fs::canonicalize(browse.path()).unwrap();
+    let made = execute_peer_projects_frame(&host, new_folder(&parent, "k", "app"), "peer-a")
+        .await
+        .expect("made");
+    assert_eq!(made["directoryCreated"]["name"], "app", "{made}");
+    assert!(parent.join("app").is_dir());
+    let again = execute_peer_projects_frame(&host, new_folder(&parent, "k", "app"), "peer-a")
+        .await
+        .expect("the first answer again");
+    assert_eq!(
+        again["directoryCreated"]["fullPath"], made["directoryCreated"]["fullPath"],
+        "{again}"
+    );
+    execute_peer_projects_frame(&host, new_folder(&parent, "k", "other"), "peer-b")
+        .await
+        .expect("another peer's own request");
+    assert!(parent.join("other").is_dir());
+    let conflict = execute_peer_projects_frame(&host, new_folder(&parent, "k", "third"), "peer-a")
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict", "{conflict:?}");
+    assert!(!parent.join("third").exists());
+    let inside_data =
+        execute_peer_projects_frame(&host, new_folder(data.path(), "k2", "x"), "peer-a")
+            .await
+            .unwrap_err();
+    assert_eq!(inside_data.reason, "protected_location", "{inside_data:?}");
+    assert!(!data.path().join("x").exists());
+    let mut hop = serde_json::to_value(&*new_folder(&parent, "k3", "hop")).unwrap();
+    hop["machine"] = serde_json::json!({"nodeId": "peer-c", "name": "peer-c"});
+    let refused = execute_peer_projects_frame(
+        &host,
+        Box::new(serde_json::from_value(hop).unwrap()),
+        "peer-a",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.reason, "invalid_request", "{refused:?}");
+    assert!(!parent.join("hop").exists());
+}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import { ProjectId, ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
 import type { DirectoryBrowse, Project, ThreadCard } from "@goat2/contracts-rs";
@@ -53,6 +53,9 @@ import {
   installPalettePort,
 } from "./palettePort";
 import { V1CommandPalette, type V1CommandPaletteProps } from "./V1CommandPalette";
+import { OpenCommandPaletteDialog } from "../components/CommandPalette";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => OpenCommandPaletteDialog.preload(), 30_000);
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

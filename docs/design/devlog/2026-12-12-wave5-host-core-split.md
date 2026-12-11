@@ -44,16 +44,24 @@ antigravity 5325 -> 5260, bot 4957 -> 4892). The bot `SESSION_RULES` fingerprint
 
 ## Ratchets
 
-- `rust-file-lines-over-1000`: 136 -> 109 (111 measured on the base; 109 after the split).
+- `rust-file-lines-over-1000`: 136 -> 110 (111 on the base, 109 after the split; 110 after merging `origin/goat2`,
+  which added one file over 1000 lines).
 - `prompt-budget`: 15206 -> 14718 (measured after the change).
-- `host-core-src-lines`: 119680 -> 119745. The split moves no code out of host-core; each new module adds its doc
+- `host-core-src-lines`: 119680 -> 119752 (119745 on the split's base, +7 from the merged `origin/goat2`). The split moves no code out of host-core; each new module adds its doc
   line, `use super::*;` and blank lines, and the parents add their `mod`/`pub use` lines (+65 net after the
   RULE_VISUALS_PREVIEW removal).
 
 ## Proofs
 
 - RED: on `d651aeadb3b` (tests only, before the removal) `cargo test -p goat2-host-core --lib visuals` failed:
-  `assertion failed: !composed.contains("NEVER call \`html.preview\` by default")`. The file-size ceiling 109
+  `assertion failed: !composed.contains("NEVER call \`html.preview\` by default")`. The file-size ceiling 110
   fails on the base (111 files).
 - GREEN: see the PR for the exact-head gate lines (`cargo test -p goat2-host-core`, clippy, fmt, ratchets, layers,
   discipline).
+
+## Merge with origin/goat2 (#5366)
+
+`#5366` changed `locked_admission` and `execute_part` in the old `commands.rs` (`is_reserved_write`,
+`unknown_write_message`, `WorkspaceCreateDirectory`/`CreateDirectory`). The merge applies those hunks in
+`commands/admission.rs` and `commands/execute.rs`. With them `admission.rs` reached 1004 lines, so the
+unlocked-command list moved verbatim into `commands/helpers.rs` `runs_off_the_command_lock` (926 lines left).

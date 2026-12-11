@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -25,8 +25,13 @@ use goat2_contracts::{AgentSurfaceErrorCode, CommandError, limits};
 use super::paths;
 use super::policy::{self, AccessPurpose, InternalSubpathKind, ThreadInternalScope};
 
+mod create_dir;
 mod read_file;
 mod write_file;
+pub use create_dir::{
+    CreateDirectoryError, FOLDER_NAME_MAX_BYTES, create_browsed_directory, create_directory,
+    valid_folder_name_on,
+};
 use read_file::{in_git_folder, libc_eloop, libc_enotdir, read_up_to, same_file_state};
 pub(crate) use read_file::{is_git_metadata_name, open_asset_file};
 pub use read_file::{read, read_anchored, read_budget, read_with_scope, resolve_asset_file};
@@ -60,6 +65,10 @@ pub enum FileFailure {
     ChangedOnDisk,
     DeletedOnDisk,
     UnsupportedTextFormat,
+    /// New folder: the name is taken (a file, a folder or a link).
+    AlreadyExists,
+    /// New folder: a segment is not a plain folder name (`create_dir::valid_folder_name_on`).
+    InvalidName,
     OperationFailed,
 }
 
@@ -75,6 +84,8 @@ impl FileFailure {
             Self::ChangedOnDisk => "changed_on_disk",
             Self::DeletedOnDisk => "deleted_on_disk",
             Self::UnsupportedTextFormat => "unsupported_text_format",
+            Self::AlreadyExists => "already_exists",
+            Self::InvalidName => "invalid_name",
             Self::OperationFailed => "operation_failed",
         }
     }
@@ -91,6 +102,8 @@ impl FileFailure {
             Self::ChangedOnDisk => "The file changed on disk.",
             Self::DeletedOnDisk => "The file was deleted on disk.",
             Self::UnsupportedTextFormat => "The file's text format is not supported.",
+            Self::AlreadyExists => "A file or folder with this name already exists.",
+            Self::InvalidName => "The folder name is not valid.",
             Self::OperationFailed => "The file operation failed.",
         }
     }
@@ -104,7 +117,8 @@ impl FileFailure {
             Self::PathNotFile | Self::BinaryFile | Self::UnsupportedTextFormat => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
-            Self::ChangedOnDisk => AgentSurfaceErrorCode::Conflict,
+            Self::ChangedOnDisk | Self::AlreadyExists => AgentSurfaceErrorCode::Conflict,
+            Self::InvalidName => AgentSurfaceErrorCode::InvalidRequest,
             Self::DeletedOnDisk => AgentSurfaceErrorCode::NotFound,
             Self::OperationFailed => AgentSurfaceErrorCode::Internal,
         }

@@ -4,6 +4,8 @@ import type { DirectoryBrowseEntry, MachineRef, ProjectCloneSnapshot } from "@go
 import { useClient } from "../../host/HostProvider.tsx";
 import { useHostProjectClones } from "../../host/useHostProjectClones.ts";
 import { formatCloneFailureMessage } from "../../surfaces.ts";
+import { NewFolderField } from "../../components/files/NewFolderField.tsx";
+import { newFolderErrorMessage } from "../../files/newFolderErrors.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { projectSettingsToast, projectCloneProgressSummary } from "../../surfaces.ts";
@@ -26,6 +28,26 @@ import {
   segmentButtonStyle,
   SUBTLE_BOX_STYLE,
 } from "./styles.tsx";
+
+/** Where Add project's New folder goes for a typed folder path, and the name it starts with: a path ending in a
+ * separator (or a folder just picked or matched by name) is the parent itself, otherwise its last segment is the
+ * name to make in the folder before it. An empty path makes the folder in the home folder. */
+export function newFolderTarget(
+  typed: string,
+  matching: ReadonlyArray<DirectoryBrowseEntry>,
+  picked: string | null,
+): { readonly parent: string; readonly name: string } {
+  const trimmed = typed.trim();
+  if (!trimmed || trimmed === "~") return { parent: "~/", name: "" };
+  if (/[\\/]$/u.test(trimmed)) return { parent: trimmed, name: "" };
+  const separator = trimmed.includes("\\") && !trimmed.includes("/") ? "\\" : "/";
+  if (trimmed === picked) return { parent: trimmed + separator, name: "" };
+  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const name = trimmed.slice(cut + 1);
+  const existing = matching.find((entry) => entry.name === name);
+  if (existing) return { parent: existing.fullPath + separator, name: "" };
+  return cut < 0 ? { parent: "~/", name } : { parent: trimmed.slice(0, cut + 1), name };
+}
 
 export type CloneRepositoryHandler = (
   input: CloneRepositoryDraft & { readonly cloneUrl: string },
@@ -66,6 +88,26 @@ export function AddProjectCard({
   const [suggestions, setSuggestions] = useState<ReadonlyArray<DirectoryBrowseEntry>>([]);
   const browseSeq = useRef(0);
   const lastPickedPath = useRef<string | null>(null);
+  // Add project's New folder: the folder it goes in and the name it starts with, while its field is open.
+  const [newFolder, setNewFolder] = useState<{ readonly parent: string; readonly name: string } | null>(null);
+  const createFolder = async (name: string): Promise<string | null> => {
+    if (newFolder === null) return null;
+    const result = await client.command({
+      type: "create_directory",
+      parentPath: newFolder.parent,
+      name,
+      ...(machine ? { machine } : {}),
+    });
+    const made = result.ok ? result.value?.directoryCreated : undefined;
+    if (!made) return newFolderErrorMessage(result.error);
+    lastPickedPath.current = made.fullPath;
+    setWorkspaceRoot(made.fullPath);
+    setSuggestions([]);
+    setError(null);
+    setNewFolder(null);
+    document.getElementById("add-project-folder-input")?.focus();
+    return null;
+  };
 
   // oxlint-disable-next-line goat/react-effect-budget -- settles the active host clone when its subscription reaches a terminal state
   useEffect(() => {
@@ -477,8 +519,35 @@ export function AddProjectCard({
                   {webT("settings.projects.add.browse")}
                 </button>
               )}
+              <button
+                type="button"
+                disabled={busy}
+                aria-expanded={newFolder !== null}
+                data-add-project-new-folder
+                onClick={() =>
+                  setNewFolder((open) =>
+                    open === null ? newFolderTarget(workspaceRoot, suggestions, lastPickedPath.current) : null,
+                  )
+                }
+                style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
+              >
+                {webT("settings.projects.add.newFolder")}
+              </button>
             </div>
           </div>
+
+          {newFolder !== null ? (
+            <div style={SUBTLE_BOX_STYLE}>
+              <NewFolderField
+                key={newFolder.parent}
+                nested={false}
+                location={newFolder.parent}
+                initialName={newFolder.name}
+                onSubmit={createFolder}
+                onCancel={() => setNewFolder(null)}
+              />
+            </div>
+          ) : null}
 
           {suggestionList}
 
