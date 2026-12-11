@@ -59,7 +59,12 @@ Rules:
 
 ## Progress
 
-- Contract written; `cargo test -p goat2-contracts` run after bless (see Verification).
+- Contract written and locked; three slices (Rust host, web, mobile) built on it, then a web continuation and a
+  web polish pass after the lead's visual audit.
+- `origin/goat2` merged once (`233a0f52b8`): upstream had moved the UI artifact commands to
+  `crates/goat2-host-core/src/core/commands/artifact_ui.rs` and the MCP handlers to `goat2-host-mcp-dispatch`; the
+  lane's arms, `save_refusal` and MCP `artifact.rename` were carried into those homes.
+- Independent review of `2601e6e01f` (one round): APPROVE, no P0/P1; both P2 findings fixed with tests before the PR.
 
 ## Decisions during the build
 
@@ -76,8 +81,15 @@ Rules:
   `unsupported_platform`, `write_failed`.
 - MCP `artifact.rename` is listed in the catalog, the agent instructions, the instruction catalog groups and
   the engine tool inventory.
+- **The Studio shortcut is `artifacts.open` on mod+alt+l**, a remappable keybinding command. Mod+Shift+A is
+  `composer.mode` everywhere outside a terminal, so taking it would have broken an existing binding.
+- **A conflicting edit never re-bases silently.** After `version_conflict`, Open latest shows the latest text beside
+  the draft; Save stays disabled until the person picks Use latest or Keep my draft over vN (review P2).
+- **A complete re-list tombstones what it no longer lists**, so a viewer open on an artifact deleted while the client
+  was away closes into the deleted state; a re-list cut short by the page cap tombstones nothing (review P2).
+- **Mobile loads the share module on use**, keeping `expo-sharing` out of app start.
 
-## Evidence so far
+## First-failing evidence
 
 | Behaviour | First failing proof |
 |---|---|
@@ -100,4 +112,28 @@ imports.
 
 ## Verification
 
-Filled in as each gate runs on the exact head.
+All on `6f8ebf69f1` (the final head adds only this devlog):
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy` on the 11 changed crates and `goat2-host`, `--all-targets -D warnings` | clean |
+| `cargo test` on the 11 changed crates | 4387 passed, 0 failed, 4 ignored |
+| `cargo test -p goat2-host` artifacts_ws, artifacts_mcp, remote_thread_view, artifacts_render, artifacts_store_switch | 81 passed, 0 failed, 1 ignored |
+| `pnpm -r typecheck` | clean |
+| web unit suite (`2601e6e01f`, before the two review fixes) | 6931 passed, 1 skipped |
+| web artifact, shortcut and keybinding tests (final head) | 161 passed |
+| Playwright `e2e/artifacts.spec.ts`, `e2e/artifacts-lifecycle.spec.ts` | 28 passed |
+| `pnpm --filter @goat2/client test` | 1931 passed |
+| client-runtime `session.test.ts` | 27 passed |
+| mobile unit suite | 8778 passed, 1 skipped |
+| `pnpm check:ratchets`, `check:parity`, `check:i18n` | clean |
+| `check-layers.py`, `check-discipline.ts origin/goat2 HEAD` | ok, 0 findings |
+
+`checkpoint_stop_tests::a_run_stopped_after_editing_files_keeps_its_turn_diff` failed once under load in an
+earlier run (a stop racing a completing run) and passed alone and in the final run; this lane does not touch it.
+
+NOT RUN: Windows save-to-workspace (refused by design; the Windows cross-check of `goat2-host-assets` needs the
+Windows SDK headers this Mac lacks, so CI's Windows check covers compilation). iOS simulator and Android emulator
+proof of the mobile viewer (the paired-host seed has no artifacts yet; the coordinator captures it). Full
+`goat2-host-device` tests (not run on this machine by rule). Packaged-app run against a live host.
