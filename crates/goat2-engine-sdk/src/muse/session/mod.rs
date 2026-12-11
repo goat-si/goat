@@ -68,6 +68,9 @@ struct Inner {
     events: mpsc::UnboundedSender<Inbound>,
     /// The helper's streaming stage (Bearer hold-back) in front of the translator.
     stream: Mutex<DeltaStage>,
+    /// The current start's write cancel (session/state.rs start_stopped): an unnamed interrupt abandons a
+    /// `turn/start` not yet written, synchronously with the writer.
+    start_cancel: Mutex<Arc<crate::jsonl::WriteCancel>>,
     /// The helper's event redaction (redact.ts redactEvent) on everything the stage lets out.
     scrubber: Scrubber,
     process: tokio::sync::Mutex<Option<ChildProcess>>,
@@ -122,6 +125,20 @@ impl Inner {
         command_id: Option<String>,
         gate: Option<Arc<dyn SendGate>>,
     ) -> Result<Value, MspError> {
+        self.command_until(method, params, command_id, gate, None)
+            .await
+    }
+
+    /// [Self::command] that gives up while nothing was written once `cancel` turns true
+    /// ([MspError::Cancelled], which does not fail the session).
+    async fn command_until(
+        self: &Arc<Self>,
+        method: &str,
+        params: Map<String, Value>,
+        command_id: Option<String>,
+        gate: Option<Arc<dyn SendGate>>,
+        cancel: Option<Arc<crate::jsonl::WriteCancel>>,
+    ) -> Result<Value, MspError> {
         let mut body = Map::new();
         body.insert("sessionId".into(), json!(self.engine_ref));
         body.extend(params);
@@ -130,6 +147,7 @@ impl Inner {
             max_attempts: if method == "turn/start" { 3 } else { 1 },
             timeout: COMMAND_TIMEOUT,
             gate,
+            cancel,
         };
         let ungated = options.gate.is_none();
         let answer = self.client.command(method, body, options).await;
