@@ -23,6 +23,7 @@ import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./mobilePresence";
 import { startMobileNotificationDismissSync } from "./mobileNotificationDismissRuntime";
+import { startLocalAgentActivityLazily } from "./localAgentActivityRuntime";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 import { notePushChannelsReady, startPenPushRegistration } from "./penPushRuntime";
@@ -146,6 +147,15 @@ export function useAgentNotificationNavigation(
           task?.taskId === target.taskId
         );
       }),
+    [registry],
+  );
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep one Live Activity and Watch feed for the app session.
+  useEffect(
+    () =>
+      startLocalAgentActivityLazily(registry, () =>
+        import("./localAgentActivityApp").then((module) => module.startAppLocalAgentActivity),
+      ),
     [registry],
   );
 
