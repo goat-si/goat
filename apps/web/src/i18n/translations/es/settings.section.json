@@ -5,6 +5,7 @@
   "settings.section.archivedThreads": "Hilos archivados",
   "settings.section.bots": "Bots",
   "settings.section.botsChannels": "Bots y canales",
+  "settings.section.browser": "Navegador",
   "settings.section.channels": "Canales",
   "settings.section.computerUse": "Uso del ordenador",
   "settings.section.developer": "Desarrollador",
@@ -17,6 +18,7 @@
   "settings.section.memoryStorage": "Memoria y almacenamiento",
   "settings.section.notifications": "Notificaciones",
   "settings.section.permissions": "Permisos",
+  "settings.section.phoneDevices": "Teléfono y dispositivos",
   "settings.section.projects": "Proyectos",
   "settings.section.projectsGit": "Proyectos y Git",
   "settings.section.providers": "Proveedores",
@@ -27,5 +29,6 @@
   "settings.section.snapshots": "Capturas",
   "settings.section.sourceControl": "Control de versiones",
   "settings.section.storage": "Almacenamiento",
+  "settings.section.vaultSecrets": "Bóveda y secretos",
   "settings.section.voice": "Voz"
 }

@@ -1,7 +1,7 @@
-// Canonical 4-group · 13-page Settings paths + permanent redirects for retired legacy routes (IA-RULE-02).
+// Canonical 5-group · 15-page Settings paths + permanent redirects for retired legacy routes (IA-RULE-02).
 import type { UiState } from "../ui-state/uiState.ts";
 
-// Canonical 13 Settings pages (4 groups):
+// Canonical 15 Settings pages (5 groups):
 // App (3): General, Appearance, Account
 export const SETTINGS_GENERAL_PATH = "/settings/general";
 export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
@@ -10,15 +10,18 @@ export const SETTINGS_ACCOUNT_PATH = "/settings/account";
 export const SETTINGS_PROVIDERS_PATH = "/settings/providers";
 export const SETTINGS_BOTS_CHANNELS_PATH = "/settings/bots-channels";
 export const SETTINGS_SKILLS_MCP_PATH = "/settings/skills-mcp";
+// Controls (4): Computer use, Browser, Phone & Devices, Vault & Secrets
+export const SETTINGS_COMPUTER_USE_PATH = "/settings/computer-use";
+export const SETTINGS_BROWSER_PATH = "/settings/browser";
+export const SETTINGS_DEVICES_PATH = "/settings/devices";
+export const SETTINGS_SECRETS_PATH = "/settings/secrets";
 // Workspace (2): Projects & Git, Memory & Storage
 export const SETTINGS_PROJECTS_GIT_PATH = "/settings/projects-git";
 export const SETTINGS_MEMORY_STORAGE_PATH = "/settings/memory-storage";
-// System (5): Computer Use, Security & System, Fleet, Machines, Devices
-export const SETTINGS_COMPUTER_USE_PATH = "/settings/computer-use";
-export const SETTINGS_SECURITY_SYSTEM_PATH = "/settings/security-system";
+// System (3): Fleet, Machines, Security & System
 export const SETTINGS_FLEET_PATH = "/settings/fleet";
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
-export const SETTINGS_DEVICES_PATH = "/settings/devices";
+export const SETTINGS_SECURITY_SYSTEM_PATH = "/settings/security-system";
 
 // Legacy paths preserved as constants for permanent redirects and backward compatibility.
 export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
@@ -35,7 +38,6 @@ export const SETTINGS_STORAGE_PATH = "/settings/storage";
 export const SETTINGS_MEMORY_PATH = "/settings/memory";
 export const SETTINGS_DEVELOPER_PATH = "/settings/developer";
 export const SETTINGS_ABOUT_PATH = "/settings/about";
-export const SETTINGS_SECRETS_PATH = "/settings/secrets";
 export const SETTINGS_ROUTINES_PATH = "/settings/routines";
 export const SETTINGS_NOTIFICATIONS_LEGACY_PATH = "/settings/notifications";
 export const SETTINGS_PERMISSIONS_LEGACY_PATH = "/settings/permissions";
@@ -47,13 +49,15 @@ export type CanonicalSettingsPath =
   | typeof SETTINGS_PROVIDERS_PATH
   | typeof SETTINGS_BOTS_CHANNELS_PATH
   | typeof SETTINGS_SKILLS_MCP_PATH
+  | typeof SETTINGS_COMPUTER_USE_PATH
+  | typeof SETTINGS_BROWSER_PATH
+  | typeof SETTINGS_DEVICES_PATH
+  | typeof SETTINGS_SECRETS_PATH
   | typeof SETTINGS_PROJECTS_GIT_PATH
   | typeof SETTINGS_MEMORY_STORAGE_PATH
-  | typeof SETTINGS_COMPUTER_USE_PATH
-  | typeof SETTINGS_SECURITY_SYSTEM_PATH
   | typeof SETTINGS_FLEET_PATH
   | typeof SETTINGS_MACHINES_PATH
-  | typeof SETTINGS_DEVICES_PATH;
+  | typeof SETTINGS_SECURITY_SYSTEM_PATH;
 
 export type GeneralSettingsTab = "general" | "notifications" | "shortcuts";
 export type MemoryStorageTab = "memory" | "storage" | "archived";
@@ -109,10 +113,10 @@ function resolveSecuritySystemTab(search?: Readonly<Record<string, string>>, has
   const tab = search?.tab;
   if (tab === "secrets" || tab === "os-permissions" || tab === "developer" || tab === "about") return tab;
   const h = cleanHash(hash);
-  if (h === "os-permissions" || h === "permissions") return "os-permissions";
+  if (h === "secrets" || h === "vault" || h === "vault-passkeys") return "secrets";
   if (h === "developer" || h === "diagnostics") return "developer";
   if (h === "about" || h === "app-version" || h === "app-updates" || h === "open-source-licenses") return "about";
-  return "secrets";
+  return "os-permissions";
 }
 
 function resolveFleetTab(search?: Readonly<Record<string, string>>, hash?: string): FleetSettingsTab {
@@ -258,13 +262,47 @@ export function resolveSettingsRoute(
     };
   }
 
-  // Group 4: System
+  // Group 3: Controls (Computer use, Browser, Phone & Devices, Vault & Secrets)
   if (path === SETTINGS_COMPUTER_USE_PATH) {
-    return { kind: "settings", canonicalPath: SETTINGS_COMPUTER_USE_PATH, search, redirected: false };
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_COMPUTER_USE_PATH,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: false,
+    };
   }
+  if (path === SETTINGS_BROWSER_PATH || path === "/settings/extension" || path === "/settings/chrome-extension") {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_BROWSER_PATH,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: path !== SETTINGS_BROWSER_PATH,
+    };
+  }
+  if (path === SETTINGS_DEVICES_PATH || path === "/settings/phone" || path === "/settings/phone-use") {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_DEVICES_PATH,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: path !== SETTINGS_DEVICES_PATH,
+    };
+  }
+  if (path === SETTINGS_SECRETS_PATH || path === "/settings/vault") {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_SECRETS_PATH,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: path !== SETTINGS_SECRETS_PATH,
+    };
+  }
+
+  // Group 5: System
   if (
     path === SETTINGS_SECURITY_SYSTEM_PATH ||
-    path === SETTINGS_SECRETS_PATH ||
     path === SETTINGS_PERMISSIONS_LEGACY_PATH ||
     path === SETTINGS_DEVELOPER_PATH ||
     path === "/settings/diagnostics" ||
@@ -277,9 +315,7 @@ export function resolveSettingsRoute(
           ? "developer"
           : path === SETTINGS_ABOUT_PATH
             ? "about"
-            : path === SETTINGS_SECRETS_PATH
-              ? "secrets"
-              : resolveSecuritySystemTab(search, rawHash);
+            : resolveSecuritySystemTab(search, rawHash);
     return {
       kind: "settings",
       canonicalPath: SETTINGS_SECURITY_SYSTEM_PATH,
@@ -317,15 +353,6 @@ export function resolveSettingsRoute(
       ...(hashAnchor ? { anchor: hashAnchor } : {}),
       search,
       redirected: path !== SETTINGS_MACHINES_PATH,
-    };
-  }
-  if (path === SETTINGS_DEVICES_PATH) {
-    return {
-      kind: "settings",
-      canonicalPath: SETTINGS_DEVICES_PATH,
-      ...(hashAnchor ? { anchor: hashAnchor } : {}),
-      search,
-      redirected: false,
     };
   }
 

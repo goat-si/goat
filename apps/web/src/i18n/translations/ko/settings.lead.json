@@ -2,6 +2,7 @@
   "settings.lead.about": "앱 버전, 업데이트, 릴리스 노트 및 오픈소스 라이선스입니다.",
   "settings.lead.appearance": "이 기기의 테마, 대비, 읽기 너비, 글꼴, 모션을 정해요.",
   "settings.lead.botsChannels": "봇과 Slack, Telegram, Discord 같은 메시징 채널을 관리합니다.",
+  "settings.lead.browser": "에이전트의 웹 탐색 권한과 차단 사이트를 정하고, 내장 브라우저와 확장 연결 상태를 관리해요.",
   "settings.lead.developer": "실시간 연결 상태, 빌드 정보, 스토어 수, 프로바이더 상태, 민감 정보를 가린 진단 스냅샷을 확인해요.",
   "settings.lead.devices": "이 컴퓨터의 시뮬레이터, 에뮬레이터 및 실제 기기와 에이전트 제어 설정을 관리합니다.",
   "settings.lead.general": "표시, 읽기, 변경 사항, 사이드바, 링크, 입력창, 다시 알림, 워크트리, 확인 창의 기본값을 정해요.",

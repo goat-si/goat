@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "Deixe seu telefone alcançar este computador",
   "settings.devices.lanTimeout": "Este computador não começou a aceitar conexões nesta rede a tempo. Tente parear um dispositivo de novo.",
   "settings.devices.lastSeenAgo": "Visto por último {time}",
+  "settings.devices.overviewSubtitle": "Conecte iPhones, iPads, dispositivos Android, simuladores e celulares pareados.",
   "settings.devices.pairDevice": "Parear um dispositivo",
   "settings.devices.pairedAgo": "Pareado {time}",
   "settings.devices.pairingCodeAria": "Código de pareamento",

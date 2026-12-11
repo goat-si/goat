@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "让手机连接到这台电脑",
   "settings.devices.lanTimeout": "这台电脑未能及时开始接受此网络上的连接。请再次尝试配对设备。",
   "settings.devices.lastSeenAgo": "最后在线 {time}",
+  "settings.devices.overviewSubtitle": "连接 iPhone、iPad、Android 设备、模拟器及已配对的移动设备，管理手机控制功能。",
   "settings.devices.pairDevice": "配对设备",
   "settings.devices.pairedAgo": "配对于 {time}",
   "settings.devices.pairingCodeAria": "配对码",

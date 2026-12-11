@@ -1,14 +1,16 @@
-// 4-group · 13-page Settings sidebar + universal `← Back to [prev] (Esc)` (IA-RULE-03/04).
-// Uses unified 1.75px monochrome SVG glyphs and the single Settings search registry (no vertical scroll on 13" screens).
+// 5-group · 15-page Settings sidebar + universal `← Back to [prev] (Esc)` (IA-RULE-03/04).
+// Uses unified 1.75px monochrome SVG glyphs, bilingual `/` & `⌘K` search, and calm consumer-desktop rhythm.
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { scrollToSettingsTarget, setV1Location } from "../surfaces.ts";
 import { XIcon } from "../solarEntry.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
+import "./settingsChrome.css";
 import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_BROWSER_PATH,
   SETTINGS_COMPUTER_USE_PATH,
   SETTINGS_DEVICES_PATH,
   SETTINGS_FLEET_PATH,
@@ -17,6 +19,7 @@ import {
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
+  SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
   resolveSettingsRoute,
@@ -29,6 +32,7 @@ import {
   SettingsAppearanceSvg,
   SettingsArrowLeftSvg,
   SettingsBotsChannelsSvg,
+  SettingsBrowserSvg,
   SettingsComputerUseSvg,
   SettingsDevicesSvg,
   SettingsFleetSvg,
@@ -39,6 +43,7 @@ import {
   SettingsSecuritySystemSvg,
   SettingsSkillsMcpSvg,
   SettingsSlidersSvg,
+  SettingsVaultSvg,
 } from "./settingsNavIcons.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
@@ -65,7 +70,7 @@ export function settingsSectionDisplayLabel(
   return item.labelKey ? translate(item.labelKey) : item.label;
 }
 
-/** 4 groups · 13 canonical pages (App, Agents, Workspace, System incl. Fleet, Machines, Devices). */
+/** 5 groups · 15 canonical pages (App, Agents, Controls, Workspace, System). */
 export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
   {
     label: "App",
@@ -86,6 +91,16 @@ export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
     ],
   },
   {
+    label: "Controls",
+    labelKey: "settings.group.controls",
+    sections: [
+      { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", labelKey: "settings.section.computerUse", icon: SettingsComputerUseSvg, live: true },
+      { path: SETTINGS_BROWSER_PATH, label: "Browser", labelKey: "settings.section.browser", icon: SettingsBrowserSvg, live: true },
+      { path: SETTINGS_DEVICES_PATH, label: "Phone & Devices", labelKey: "settings.section.phoneDevices", icon: SettingsDevicesSvg, live: true },
+      { path: SETTINGS_SECRETS_PATH, label: "Vault & Secrets", labelKey: "settings.section.vaultSecrets", icon: SettingsVaultSvg, live: true },
+    ],
+  },
+  {
     label: "Workspace",
     labelKey: "settings.group.workspace",
     sections: [
@@ -97,11 +112,9 @@ export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
     label: "System",
     labelKey: "settings.group.system",
     sections: [
-      { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", labelKey: "settings.section.computerUse", icon: SettingsComputerUseSvg, live: true },
-      { path: SETTINGS_SECURITY_SYSTEM_PATH, label: "Security & System", labelKey: "settings.section.securitySystem", icon: SettingsSecuritySystemSvg, live: true },
       { path: SETTINGS_FLEET_PATH, label: "Fleet", labelKey: "settings.section.fleet", icon: SettingsFleetSvg, live: true },
       { path: SETTINGS_MACHINES_PATH, label: "Machines", labelKey: "settings.section.machines", icon: SettingsMachinesSvg, live: true },
-      { path: SETTINGS_DEVICES_PATH, label: "Devices", labelKey: "settings.section.devices", icon: SettingsDevicesSvg, live: true },
+      { path: SETTINGS_SECURITY_SYSTEM_PATH, label: "Security & System", labelKey: "settings.section.securitySystem", icon: SettingsSecuritySystemSvg, live: true },
     ],
   },
 ];
@@ -215,7 +228,7 @@ export function SettingsNav({
   const resolvedActive = resolveSettingsRoute(path);
   const canonicalActivePath = resolvedActive.kind === "settings" ? resolvedActive.canonicalPath : path;
 
-  // "/" focuses settings search; "Escape" returns to the previous workspace when not editing or inside a modal.
+  // "/" or Cmd/Ctrl+K focuses settings search; "Escape" returns to the previous workspace when not editing or inside a modal.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
@@ -223,7 +236,17 @@ export function SettingsNav({
       const inEditable =
         target instanceof Element &&
         Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
-      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable) {
+      const hasOpenModal = Boolean(
+        document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-sidebar-overlay="true"]'),
+      );
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenModal) {
+        e.preventDefault();
+        e.stopPropagation();
+        input.current?.focus();
+        input.current?.select();
+        return;
+      }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && !hasOpenModal) {
         e.preventDefault();
         input.current?.focus();
         return;
@@ -236,15 +259,15 @@ export function SettingsNav({
         !e.shiftKey &&
         !e.defaultPrevented &&
         !inEditable &&
-        !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-sidebar-overlay="true"]') &&
+        !hasOpenModal &&
         returnRef.current
       ) {
         e.preventDefault();
         returnRef.current.onReturn();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
   const isSearching = query.trim().length > 0;
@@ -309,6 +332,21 @@ export function SettingsNav({
       openSearchResult(target);
     }
   };
+
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
+  const quickTopics: ReadonlyArray<{ readonly label: string; readonly query: string }> = [
+    { label: webT("settings.nav.quickTopicComputer"), query: webT("settings.nav.quickTopicComputer") },
+    { label: webT("settings.nav.quickTopicBrowser"), query: webT("settings.nav.quickTopicBrowser") },
+    { label: webT("settings.nav.quickTopicPhone"), query: webT("settings.nav.quickTopicPhone") },
+    { label: webT("settings.nav.quickTopicVault"), query: webT("settings.nav.quickTopicVault") },
+  ];
+
+  // Keep the keyboard-selected search result visible while stepping with ArrowUp / ArrowDown.
+  // oxlint-disable-next-line goat/react-effect-budget -- keeps keyboard-highlighted listbox option scrolled into view
+  useEffect(() => {
+    if (!isSearching) return;
+    activeOptionRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [isSearching, activeResult?.id]);
 
   return (
     <nav
@@ -377,13 +415,13 @@ export function SettingsNav({
             <span
               aria-hidden="true"
               style={{
-                border: "1px solid var(--goat2-border-strong, #DADADA)",
+                border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
                 borderRadius: 4,
                 flexShrink: 0,
                 paddingBlock: 1,
                 paddingInline: 4,
-                ...text(11, FAINT),
-                lineHeight: "12px",
+                ...text(12, FAINT),
+                lineHeight: "14px",
               }}
             >
               {webT("settings.nav.escKey")}
@@ -415,18 +453,21 @@ export function SettingsNav({
       ) : null}
 
       <label
+        data-settings-search-box=""
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
+          backgroundColor: "var(--surface-code-well, var(--goat2-input-bg, #EDEDED))",
+          border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
           borderRadius: 8,
+          boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
           gap: 8,
-          height: 30,
+          height: 32,
           paddingInline: 9,
         }}
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
           <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.75" />
           <path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="1.75" strokeLinecap="round" />
         </svg>
@@ -445,7 +486,7 @@ export function SettingsNav({
             setActiveIndex(0);
           }}
           onKeyDown={handleSearchKeyDown}
-          style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: INK }}
+          style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: "var(--font-sans, system-ui, sans-serif)", fontSize: 13, lineHeight: "16px", color: INK }}
         />
         {isSearching ? (
           <button
@@ -460,77 +501,133 @@ export function SettingsNav({
             <XIcon size={12} />
           </button>
         ) : (
-          <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
+          <span aria-hidden="true" style={{ border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
         )}
       </label>
 
       {isSearching ? (
         results.length === 0 ? (
-          <div role="status" style={{ ...text(12, FAINT), padding: "12px 8px" }}>{webT("settings.nav.noMatches")}</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "12px 6px" }}>
+            <div role="status" style={{ ...text(12, MUTED) }}>
+              {webT("settings.nav.noMatches")}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span style={{ ...text(12, FAINT, 500) }}>{webT("settings.nav.quickTopics")}</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {quickTopics.map((topic) => (
+                  <button
+                    key={topic.label}
+                    type="button"
+                    data-settings-quick-chip=""
+                    onClick={() => {
+                      setQuery(topic.query);
+                      setActiveIndex(0);
+                      input.current?.focus();
+                    }}
+                    style={{
+                      all: "unset",
+                      boxSizing: "border-box",
+                      backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
+                      border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+                      borderRadius: 999,
+                      cursor: "pointer",
+                      padding: "3px 9px",
+                      ...text(12, INK, 500),
+                    }}
+                  >
+                    {topic.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         ) : (
-          <div
-            id={RESULTS_LISTBOX_ID}
-            role="listbox"
-            aria-label={webT("settings.nav.resultsAria")}
-            style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 4 }}
-          >
-            {results.map((item, index) => {
-              const active = index === clampedActiveIndex;
-              const Icon = sectionIconForPath(item.path);
-              const subtitle =
-                item.section !== item.pageLabel && item.title !== item.pageLabel
-                  ? `${item.pageLabel} · ${item.section}`
-                  : item.pageLabel;
-              return (
-                <button
-                  key={item.id}
-                  id={`settings-nav-search-result-${item.id}`}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  data-settings-search-result={item.id}
-                  tabIndex={-1}
-                  onClick={() => openSearchResult(item)}
-                  style={{
-                    all: "unset",
-                    boxSizing: "border-box",
-                    alignItems: "flex-start",
-                    borderRadius: 8,
-                    cursor: "pointer",
-                    display: "flex",
-                    flexShrink: 0,
-                    gap: 10,
-                    minHeight: 36,
-                    padding: "6px 8px",
-                    color: active ? INK : "var(--goat2-muted, #5D5D5D)",
-                    ...(active ? { backgroundColor: "var(--goat2-row-selected, #EAEAEA)" } : {}),
-                  }}
-                >
-                  <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, paddingTop: 1 }}>
-                    <Icon size={15} />
-                  </span>
-                  <span style={{ display: "flex", flex: 1, flexDirection: "column", minWidth: 0, textAlign: "left" }}>
-                    <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, fontWeight: 500, lineHeight: "16px", color: INK, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {item.title}
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, paddingTop: 2 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingInline: 8,
+                paddingBlock: 2,
+                ...text(12, FAINT, 500),
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              <span>{webT("settings.nav.resultsCount", { count: results.length })}</span>
+              <span aria-hidden="true">↑↓ ↵</span>
+            </div>
+            <div
+              id={RESULTS_LISTBOX_ID}
+              role="listbox"
+              aria-label={webT("settings.nav.resultsAria")}
+              style={{ display: "flex", flexDirection: "column", gap: 2 }}
+            >
+              {results.map((item, index) => {
+                const active = index === clampedActiveIndex;
+                const Icon = sectionIconForPath(item.path);
+                const subtitle =
+                  item.title === item.pageLabel
+                    ? item.section
+                    : item.section !== item.pageLabel
+                      ? `${item.pageLabel} · ${item.section}`
+                      : item.pageLabel;
+                return (
+                  <button
+                    key={item.id}
+                    ref={active ? activeOptionRef : undefined}
+                    id={`settings-nav-search-result-${item.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-settings-search-result={item.id}
+                    tabIndex={-1}
+                    onClick={() => openSearchResult(item)}
+                    style={{
+                      all: "unset",
+                      boxSizing: "border-box",
+                      alignItems: "flex-start",
+                      borderRadius: 8,
+                      cursor: "pointer",
+                      display: "flex",
+                      flexShrink: 0,
+                      gap: 9,
+                      padding: "7px 8px",
+                      color: active ? INK : MUTED,
+                      ...(active ? { backgroundColor: "var(--surface-row-selected, var(--goat2-row-selected, #EAEAEA))" } : {}),
+                    }}
+                  >
+                    <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, paddingTop: 2 }}>
+                      <Icon size={15} />
                     </span>
-                    <span style={{ ...text(12, FAINT), lineHeight: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {subtitle}
+                    <span style={{ display: "flex", flex: 1, flexDirection: "column", gap: 2, minWidth: 0, textAlign: "left" }}>
+                      <span style={{ fontFamily: "var(--font-sans, system-ui, sans-serif)", fontSize: 13, fontWeight: 500, lineHeight: "16px", color: INK, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {item.title}
+                      </span>
+                      <span style={{ ...text(12, active ? MUTED : FAINT), lineHeight: "15px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {subtitle}
+                      </span>
+                      {item.description ? (
+                        <span style={{ ...text(12, MUTED), lineHeight: "15px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {item.description}
+                        </span>
+                      ) : null}
                     </span>
-                  </span>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {groups.map((g, groupIndex) => (
             <div key={g.label} role="group" aria-label={g.displayLabel} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
               <div
                 style={{
-                  paddingBottom: 3,
+                  paddingBottom: 2,
                   paddingInline: 8,
-                  paddingTop: groupIndex === 0 ? 4 : 9,
+                  paddingTop: groupIndex === 0 ? 3 : 8,
                   ...text(12, FAINT, 500),
                   lineHeight: "15px",
                 }}
@@ -557,13 +654,13 @@ export function SettingsNav({
                       display: "flex",
                       flexShrink: 0,
                       gap: 9,
-                      height: 29,
+                      height: 28,
                       paddingInline: 8,
                       cursor: "pointer",
-                      color: on ? INK : "var(--goat2-muted, #5D5D5D)",
+                      color: on ? INK : MUTED,
                       ...(on
                         ? {
-                            backgroundColor: "var(--goat2-row-selected, #EAEAEA)",
+                            backgroundColor: "var(--surface-row-selected, var(--goat2-row-selected, #EAEAEA))",
                             boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
                           }
                         : {}),
@@ -577,10 +674,10 @@ export function SettingsNav({
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
-                        fontFamily: '"SF Pro", system-ui, sans-serif',
+                        fontFamily: "var(--font-sans, system-ui, sans-serif)",
                         fontSize: 13,
                         lineHeight: "16px",
-                        color: on ? INK : "var(--goat2-ink-secondary, #3C3C3C)",
+                        color: on ? INK : "var(--fg-secondary, var(--goat2-ink-secondary, #3C3C3C))",
                         ...(on ? { fontWeight: 500 } : {}),
                       }}
                     >
@@ -590,12 +687,13 @@ export function SettingsNav({
                       <span
                         data-settings-memory-review=""
                         style={{
-                          ...text(11, MUTED, 600),
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          border: "1px solid var(--goat2-border-strong, #DADADA)",
+                          ...text(12, MUTED, 500),
+                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
+                          border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
                           borderRadius: 999,
                           flexShrink: 0,
-                          padding: "1px 6px",
+                          padding: "0 7px",
+                          lineHeight: "16px",
                         }}
                       >
                         {webT("settings.memory.dreamReview.pendingBadge")}

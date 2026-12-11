@@ -470,11 +470,22 @@
 }
 
 /* Phase 1 Desktop strict 720px single-column Settings alignment (DESIGN.md):
-   align every lifted v1 SettingsPageContainer 1:1 with SettingsPageShell & SettingsSegmentTabs (720px + 28px padding). */
+   align every lifted v1 SettingsPageContainer 1:1 with SettingsPageShell & SettingsSegmentTabs (720px + 28px padding),
+   and unify grouped cards to calm 1px hairline surfaces without legacy drop shadows. */
 [data-v1] [data-settings-page-scroll] > div {
   box-sizing: border-box;
   max-width: 720px;
   padding-inline: 28px;
+}
+
+[data-v1] [data-slot="grouped-card"] {
+  background-color: var(--surface-well, var(--goat2-surface, #FFFFFF));
+  border-color: var(--border-subtle, var(--goat2-border, #ECECEC));
+  box-shadow: none;
+}
+
+[data-v1] [data-slot="settings-group"] > :not(:first-child) {
+  border-top-color: var(--border-subtle, var(--goat2-line, #F0F0F0));
 }
 
 /* ============================================================================
