@@ -67,7 +67,7 @@ vi.mock("../native/ProjectChipIconImages", () => ({
   projectGlyphKey: () => "",
 }));
 
-import { useContextChipIcons, useLiveThreadLinkLabels } from "./entities";
+import { threadChipIconsAtom, useContextChipIcons, useLiveThreadLinkLabels } from "./entities";
 import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -143,4 +143,13 @@ it("labels a link with the title of the thread another machine relays under its 
   } finally {
     state.index = new Map();
   }
+});
+it("keeps chip icon atoms for a bounded number of link sets", () => {
+  const key = (index: number) =>
+    JSON.stringify({ targets: [], lookedUp: { [`thread-${index}`]: null } });
+  const first = threadChipIconsAtom(key(0));
+  expect(threadChipIconsAtom(key(0))).toBe(first);
+  // A long session streams many messages, each with its own link set: the oldest are let go.
+  for (let index = 1; index <= 100; index += 1) threadChipIconsAtom(key(index));
+  expect(threadChipIconsAtom(key(0))).not.toBe(first);
 });
