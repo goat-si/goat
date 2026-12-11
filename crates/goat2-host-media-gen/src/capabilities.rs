@@ -5,7 +5,9 @@
 //! - provider selection (`service.rs`), and
 //! - `GET /api/media-gen/capabilities` (Web & Mobile UI controls).
 
-use goat2_contracts::{MediaCapabilitiesResponse, MediaKind, MediaModelCapability, MediaOperation};
+use goat2_contracts::{
+    MediaCapabilitiesResponse, MediaKind, MediaModelCapability, MediaOperation, MediaRouteKind,
+};
 
 /// Hardcoded allowlist of vault secret names permitted for official BYOK media generation.
 /// Caller input may NEVER name arbitrary secrets.
@@ -371,6 +373,8 @@ pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaMode
         kind,
         operations,
         configured,
+        route_kind: Some(MediaRouteKind::Byok),
+        route_detail: Some(profile.required_secret.to_owned()),
         required_secret_name: Some(profile.required_secret.to_owned()),
         max_reference_images: profile.max_reference_images,
         supports_transparent_background: profile.supports_transparent_background,
@@ -410,5 +414,8 @@ pub fn build_capabilities(has_secret: impl Fn(&str) -> bool) -> MediaCapabilitie
             to_wire_capability(profile, configured)
         })
         .collect();
-    MediaCapabilitiesResponse { models }
+    MediaCapabilitiesResponse {
+        models,
+        providers: Vec::new(),
+    }
 }

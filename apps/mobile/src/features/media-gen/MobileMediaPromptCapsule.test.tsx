@@ -43,6 +43,47 @@ afterEach(() => { act(() => root.unmount()); container.remove(); });
 describe("media prompt capsule", () => {
   it("shows image and video options", async () => { await render(); expect(container.textContent).toContain("Image"); expect(container.textContent).toContain("720p"); expect(container.textContent).toContain("1"); controller.setDraft(d => ({ ...d, mode: "video" })); await render(); expect(container.textContent).toContain("Video"); expect(container.textContent).toContain("6s"); });
   it("offers key connection when unconfigured", async () => { (controller as unknown as { capabilities: unknown }).capabilities = { status: "ready", data: { models: [{ ...model, configured: false }] }, error: null }; await render(); expect(container.textContent).toContain("Connect key"); expect(container.textContent).not.toContain("720p"); });
+  it("shows only configured models grouped by route and unlocks BYOS CLI without BYOK key", async () => {
+    (controller as unknown as { capabilities: unknown }).capabilities = {
+      status: "ready",
+      data: {
+        models: [
+          { ...model, provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: true },
+          { ...model, provider: "openai", modelId: "gpt-off", displayName: "Hidden Off Model", routeKind: "byok", configured: false },
+        ],
+      },
+      error: null,
+    };
+    await render();
+    expect(container.textContent).toContain("Codex CLI Image");
+    expect(container.textContent).not.toContain("Connect key");
+    click("Codex CLI Image");
+    expect(container.textContent).toContain("Subscription CLI");
+    expect(container.textContent).not.toContain("Hidden Off Model");
+  });
+  it("demands explicit model choice instead of silently switching when selected provider is disabled", async () => {
+    (controller as unknown as { draft: typeof controller.draft }).draft = {
+      ...EMPTY_MEDIA_STUDIO_DRAFT,
+      prompt: "minimal desk",
+      provider: "codex_cli",
+      modelId: "codex-cli-image",
+    };
+    (controller as unknown as { capabilities: unknown }).capabilities = {
+      status: "ready",
+      data: {
+        models: [
+          { ...model, provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: false },
+          { ...model, provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6", routeKind: "byok", configured: true },
+        ],
+      },
+      error: null,
+    };
+    await render();
+    expect(container.textContent).toContain("Choose model");
+    expect(container.textContent).not.toContain("GPT Image 2.6");
+    const genBtn = [...container.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === "Generate");
+    expect(genBtn?.disabled).toBe(true);
+  });
   it("updates ratio and generates", async () => { await render(); click("1:1"); click("16:9"); expect(controller.draft.aspectRatio).toBe("16:9"); click("Generate"); expect(controller.generate).toHaveBeenCalledOnce(); });
   it("sizes ratio glyphs", () => { expect(mediaRatioGlyphSize("16:9", 16)).toEqual({ width: 16, height: 9 }); expect(mediaRatioGlyphSize("bad", 16)).toEqual({ width: 16, height: 16 }); });
 });

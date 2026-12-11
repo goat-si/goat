@@ -529,7 +529,7 @@ async fn run_handler(
             caller,
             screen_capable,
             code_mode_exposed,
-            describe::Switches::of(host),
+            &describe::Switches::resolve(host).await,
         ),
         "html.list" => {
             host.html_list(caller, decode!(args, e, api::HtmlListArgs))

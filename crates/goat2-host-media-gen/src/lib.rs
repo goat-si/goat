@@ -4,6 +4,7 @@
 //! xAI Imagine Image & Video) wired directly into `goat2-host-mcp` and `goat2-host-ws` without
 //! adding dependencies, fields, or locks to `goat2-host-core`.
 
+pub mod byos;
 pub mod capabilities;
 pub mod download;
 pub mod error;
@@ -12,14 +13,19 @@ pub mod idempotency;
 pub mod imaging;
 pub mod inputs;
 pub mod library;
+pub mod provider_prefs;
 pub mod providers;
 pub mod save_path;
 pub mod service;
 pub mod validate;
 
 #[cfg(test)]
+mod byos_tests;
+#[cfg(test)]
 mod tests;
 
+pub use byos::probe::{ByosRuntime, LiveRoutesSnapshot};
+pub use byos::{ByosCliRunner, CliCommandOutput, CliCommandSpec};
 pub use capabilities::{
     MODEL_PROFILES, ModelProfile, SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY,
     SECRET_VERTEX_ACCESS_TOKEN, SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY,

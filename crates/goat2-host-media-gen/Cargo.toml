@@ -31,6 +31,7 @@ reqwest = { workspace = true, features = ["multipart", "stream"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -43,5 +44,4 @@ libc.workspace = true
 [dev-dependencies]
 axum.workspace = true
 goat2-host-store.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

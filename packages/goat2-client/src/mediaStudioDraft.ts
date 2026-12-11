@@ -10,7 +10,7 @@ import type {
 } from "@goat2/contracts-rs";
 import {
   defaultMediaModel,
-  filterMediaModels,
+  filterConfiguredMediaModels,
   validateMediaImageRequest,
   validateMediaVideoRequest,
   type MediaValidationIssue,
@@ -33,6 +33,8 @@ export interface MediaStudioReference {
 export interface MediaStudioDraft {
   readonly mode: MediaStudioMode;
   readonly prompt: string;
+  /** Chosen provider route paired with `modelId`; null uses the default configured model. */
+  readonly provider: string | null;
   /** Chosen model id; null uses the default for the mode (first configured). */
   readonly modelId: string | null;
   readonly aspectRatio: string | null;
@@ -48,6 +50,7 @@ export interface MediaStudioDraft {
 export const EMPTY_MEDIA_STUDIO_DRAFT: MediaStudioDraft = {
   mode: "image",
   prompt: "",
+  provider: null,
   modelId: null,
   aspectRatio: "1:1",
   resolution: null,
@@ -64,14 +67,27 @@ export function mediaStudioOperation(mode: MediaStudioMode): MediaOperation {
   return mode === "video" ? "generate_video" : mode === "edit" ? "edit_image" : "generate_image";
 }
 
-/** The model the draft runs on: its chosen id when that model serves the mode, else the mode's default. */
+/**
+ * The configured model the draft runs on using composite `(provider, modelId)` identity.
+ * Never silently falls back from an explicit unconfigured/stale selection to a different provider;
+ * when no model is explicitly selected (`modelId === null`), returns the first configured model.
+ */
 export function resolveMediaStudioModel(
   capabilities: MediaCapabilitiesResponse | null | undefined,
-  draft: Pick<MediaStudioDraft, "mode" | "modelId">,
+  draft: Pick<MediaStudioDraft, "mode" | "modelId"> & { readonly provider?: string | null | undefined },
 ): MediaModelCapability | null {
   const operation = mediaStudioOperation(draft.mode);
-  const models = filterMediaModels(capabilities, operation);
-  return models.find((m) => m.modelId === draft.modelId) ?? defaultMediaModel(capabilities, operation);
+  const configured = filterConfiguredMediaModels(capabilities, operation);
+  if (draft.modelId === null) {
+    return defaultMediaModel(capabilities, operation);
+  }
+  if (draft.provider) {
+    return (
+      configured.find((m) => m.provider === draft.provider && m.modelId === draft.modelId) ?? null
+    );
+  }
+  const matches = configured.filter((m) => m.modelId === draft.modelId);
+  return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
 /** Ratios the model accepts, in the studio's order first; an empty list means the model picks. */
@@ -86,7 +102,7 @@ export function mediaStudioRatios(model: MediaModelCapability | null, preferred:
 /** Switching mode keeps the prompt and references, drops options the new mode's model does not take. */
 export function withMediaStudioMode(draft: MediaStudioDraft, mode: MediaStudioMode): MediaStudioDraft {
   if (draft.mode === mode) return draft;
-  return { ...draft, mode, modelId: null, resolution: null, durationSeconds: null, maskPath: mode === "edit" ? draft.maskPath : null };
+  return { ...draft, mode, provider: null, modelId: null, resolution: null, durationSeconds: null, maskPath: mode === "edit" ? draft.maskPath : null };
 }
 
 export type MediaStudioItemIntent = "edit" | "reuse" | "reference";
@@ -99,7 +115,7 @@ export function mediaStudioDraftFromItem(
 ): MediaStudioDraft {
   const reference: MediaStudioReference = { path: item.inputPath, previewUrl: item.thumbUrl ?? item.url ?? null, itemId: item.id };
   if (intent === "edit") {
-    return { ...draft, mode: "edit", modelId: null, references: [reference], maskPath: null, prompt: "" };
+    return { ...draft, mode: "edit", provider: null, modelId: null, references: [reference], maskPath: null, prompt: "" };
   }
   if (intent === "reference") {
     if (item.kind !== "image" || draft.references.some((r) => r.path === reference.path)) return draft;
@@ -110,6 +126,7 @@ export function mediaStudioDraftFromItem(
     ...draft,
     mode,
     prompt: item.prompt,
+    provider: item.provider || null,
     modelId: item.model,
     aspectRatio: item.aspectRatio ?? draft.aspectRatio,
     references: mode === "edit" ? draft.references : [],
@@ -117,7 +134,16 @@ export function mediaStudioDraftFromItem(
 }
 
 function providerChoice(provider: string | undefined): MediaProviderChoice | undefined {
-  if (provider === "openai" || provider === "google" || provider === "xai") return provider;
+  if (
+    provider === "openai" ||
+    provider === "google" ||
+    provider === "xai" ||
+    provider === "codex_cli" ||
+    provider === "antigravity_cli" ||
+    provider === "grok_cli"
+  ) {
+    return provider;
+  }
   return undefined;
 }
 
