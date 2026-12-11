@@ -1,5 +1,6 @@
 import { sha256 } from "~/npm-shims/noble-hashes-sha2.ts";
-import JSZip from "jszip";
+// JSZip (~100 KB) opens an installed theme's package only: it loads with the first install (PR-057).
+import type JSZip from "jszip";
 import { parse, type ParseError } from "jsonc-parser";
 
 import type { ThemeDefinition } from "./themePalette";
@@ -670,7 +671,9 @@ export async function importOpenVsxThemeExtension(
   let zip: JSZip;
   try {
     const inspectedPackageBytes = inspectZipDirectory(packageBytes);
-    zip = await JSZip.loadAsync(inspectedPackageBytes);
+    const { default: JSZipLibrary } = await import("jszip");
+    signal?.throwIfAborted();
+    zip = await JSZipLibrary.loadAsync(inspectedPackageBytes);
     signal?.throwIfAborted();
     inspectZip(zip);
   } catch (cause) {

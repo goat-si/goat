@@ -10,11 +10,29 @@ import { useState } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../SettingsListDetail.tsx";
 import { Button, text } from "../../providers/ui.tsx";
-import { MemoryEditor, type MemoryEditConflict } from "./MemoryEditor.tsx";
+import type { MemoryEditConflict } from "./MemoryEditor.tsx";
 import { MemoryFileTree } from "./MemoryFileTree.tsx";
 import { MemoryFileView } from "./MemoryFileView.tsx";
 import { MemorySearchPanel, type MemorySearchBotOption } from "./MemorySearchPanel.tsx";
 import { type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
+import { deferredSurface } from "../../deferredSurface.ts";
+import { webT } from "../../i18n/index.ts";
+
+// PR-057: the rich editor (TipTap starter kit, ProseMirror plugins, the markdown codec) is its own chunk. Opening a file
+// fetches it, so Edit finds it loaded; a chunk that did not load says so in the editor's place with a retry.
+function MemoryEditorLoadFailed({ retry }: { readonly retry: () => void }) {
+  return (
+    <div data-memory-editor-load-failed="" role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8, color: "var(--fg-muted)", fontSize: 13 }}>
+      <p style={{ margin: 0 }}>{webT("app.chunkLoadFailed")}</p>
+      <Button onClick={retry}>{webT("app.errorBoundary.tryAgain")}</Button>
+    </div>
+  );
+}
+const MemoryEditor = deferredSurface(() => import("./MemoryEditor.tsx").then((m) => m.MemoryEditor), {
+  failed: MemoryEditorLoadFailed,
+});
+/** Fetch the editor ahead of Edit (a file opened in the overview). Never rejects: a failed fetch shows in its place. */
+const prefetchMemoryEditor = (): Promise<void> => MemoryEditor.preload().catch(() => undefined);
 
 export interface MemoryOverviewTabProps {
   readonly status: MemoryStatusSnapshot;
@@ -137,6 +155,7 @@ export function MemoryOverviewTab({
   // Picking the file that is already open only shows it again: re-selecting it would reset the page's file state and
   // drop an edit in progress.
   const openFile = (path: string) => {
+    void prefetchMemoryEditor();
     setListShown(false);
     if (path !== selectedPath) onSelectFile(path);
   };
