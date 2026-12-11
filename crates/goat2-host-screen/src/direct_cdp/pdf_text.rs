@@ -347,7 +347,7 @@ fn run_content(
             }
             "TJ" => {
                 if let Some(Pv::Arr(items)) = &last {
-                    for item in items {
+                    for item in items.iter() {
                         match item {
                             Pv::Num(n) => sink.adjust(*n, known_widths),
                             Pv::Str(s) => {
@@ -474,13 +474,13 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
     } else {
         for (page, resources) in &pages {
             sink.page();
-            let items: Vec<Pv> = match doc.resolve(page.get("Contents")) {
+            let items: std::rc::Rc<Vec<Pv>> = match doc.resolve(page.get("Contents")) {
                 Some(Pv::Arr(list)) => list.clone(),
-                _ => page.get("Contents").cloned().into_iter().collect(),
+                _ => std::rc::Rc::new(page.get("Contents").cloned().into_iter().collect()),
             };
             // A page's content array is one stream split in parts: join them before reading.
             let mut joined = Vec::new();
-            for item in &items {
+            for item in items.iter() {
                 if let Some(data) = doc.decode(Some(item)) {
                     joined.extend_from_slice(&data);
                     joined.push(b'\n');

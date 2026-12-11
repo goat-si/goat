@@ -11,6 +11,8 @@ export const PDF_TEXT_LIMITS = {
   maxDecodedBytes: 32 * 1024 * 1024,
   /** ToUnicode mapping entries written per document, overwrites included. */
   maxCmapEntries: 1_000_000,
+  /** Bytes the object parser may consume per document (objects, trailers, object-stream entries; a re-parse counts). */
+  maxParsedBytes: 32 * 1024 * 1024,
   /** Longest text one ToUnicode code may map to (ligatures and decompositions are a few units). */
   maxCmapDestUnits: 256,
   /** Text all ToUnicode mappings of a document may hold, in UTF-16 units. */
@@ -39,6 +41,7 @@ export class Budget {
   decoded = 0;
   cmapEntries = 0;
   cmapChars = 0;
+  parsed = 0;
   operators = 0;
   truncated = false;
   /** Something that was read could not be (a stream that would not decode, an object or content that would not
@@ -194,7 +197,36 @@ export class Lexer {
   }
 }
 
-export function hexDigit(c: number): number {
+export /**
+ * The next "N G obj" header at or after `from`: the object number and where "obj" ends. Linear: each "obj" walks back
+ * over whitespace and digits only up to the previous token, so no run of digits is scanned twice (a regular
+ * expression here backtracks quadratically on long digit runs). The Rust copy is parse.rs next_object_header.
+ */
+function nextObjectHeader(b: Uint8Array, text: string, from: number): { readonly num: number; readonly end: number } | null {
+  const isDigit = (c: number | undefined): boolean => c !== undefined && c >= 0x30 && c <= 0x39;
+  const isWord = (c: number | undefined): boolean =>
+    c !== undefined && ((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f);
+  for (let at = text.indexOf("obj", from); at >= 0; at = text.indexOf("obj", at + 1)) {
+    if (isWord(b[at + 3])) continue;
+    let j = at;
+    const ws1 = j;
+    while (j > 0 && WS.has(b[j - 1] as number)) j -= 1;
+    if (j === ws1) continue;
+    const genEnd = j;
+    while (j > 0 && isDigit(b[j - 1])) j -= 1;
+    if (j === genEnd) continue;
+    const ws2 = j;
+    while (j > 0 && WS.has(b[j - 1] as number)) j -= 1;
+    if (j === ws2) continue;
+    const numEnd = j;
+    while (j > 0 && isDigit(b[j - 1])) j -= 1;
+    if (j === numEnd) continue;
+    return { num: Number(text.slice(j, numEnd)), end: at + 3 };
+  }
+  return null;
+}
+
+function hexDigit(c: number): number {
   if (c >= 0x30 && c <= 0x39) return c - 0x30;
   if (c >= 0x41 && c <= 0x46) return c - 0x37;
   if (c >= 0x61 && c <= 0x66) return c - 0x57;
@@ -271,18 +303,30 @@ export class PdfDoc {
     this.budget = budget;
   }
 
+  /** Charges what one parse consumed; false once the document's parse budget is spent (the load stops there). */
+  private charge(from: number, to: number): boolean {
+    this.budget.parsed += Math.max(0, to - from);
+    if (this.budget.parsed <= PDF_TEXT_LIMITS.maxParsedBytes) return true;
+    this.budget.truncated = true;
+    this.budget.incomplete = true;
+    return false;
+  }
+
   load(): void {
     const text = latin1(this.bytes);
-    const objRe = /(\d+)[\0\t\n\f\r ]+(\d+)[\0\t\n\f\r ]+obj(?![A-Za-z0-9_])/g;
-    let m: RegExpExecArray | null;
-    while ((m = objRe.exec(text)) !== null) {
+    let from = 0;
+    for (;;) {
+      const header = nextObjectHeader(this.bytes, text, from);
+      if (header === null) break;
       if (this.objects.size >= PDF_TEXT_LIMITS.maxObjects) {
         this.budget.truncated = true;
         break;
       }
-      const num = Number(m[1]);
-      const lx = new Lexer(this.bytes, m.index + m[0].length);
+      from = header.end;
+      const num = header.num;
+      const lx = new Lexer(this.bytes, header.end);
       const value = parseValue(lx, 0);
+      if (!this.charge(header.end, lx.pos)) break;
       if (value === undefined) {
         this.budget.incomplete = true;
         continue;
@@ -305,13 +349,16 @@ export class PdfDoc {
           end = found < 0 ? this.bytes.length : found;
         }
         stream = { dict: value, raw: this.bytes.subarray(start, end) };
-        objRe.lastIndex = Math.max(objRe.lastIndex, end);
-      } else objRe.lastIndex = Math.max(objRe.lastIndex, after);
+        from = Math.max(from, end);
+      } else from = Math.max(from, after);
       this.objects.set(num, stream ? { value, stream } : { value });
     }
-    const trailerRe = /trailer[\0\t\n\f\r ]*<</g;
-    while ((m = trailerRe.exec(text)) !== null) {
-      const v = parseValue(new Lexer(this.bytes, m.index + "trailer".length), 0);
+    for (let at = text.indexOf("trailer"); at >= 0 && !this.budget.truncated; at = text.indexOf("trailer", at + 7)) {
+      const lx = new Lexer(this.bytes, at + 7);
+      lx.skipWs();
+      if (this.bytes[lx.pos] !== 0x3c || this.bytes[lx.pos + 1] !== 0x3c) continue;
+      const v = parseValue(lx, 0);
+      if (!this.charge(at + 7, lx.pos)) break;
       if (isDict(v)) this.trailers.push(v);
     }
     for (const obj of [...this.objects.values()]) {
@@ -334,14 +381,20 @@ export class PdfDoc {
       if (a.t !== "num" || b.t !== "num") break;
       entries.push([a.v, b.v]);
     }
+    // Each offset is parsed once: entries that alias an offset another entry already took are skipped.
+    const offsets = new Set<number>();
     for (const [num, offset] of entries) {
       if (this.objects.size >= PDF_TEXT_LIMITS.maxObjects) {
         this.budget.truncated = true;
         return;
       }
-      if (this.objects.has(num)) continue;
-      const value = parseValue(new Lexer(data, first + offset), 0);
+      if (this.objects.has(num) || offsets.has(offset)) continue;
+      offsets.add(offset);
+      const lx = new Lexer(data, first + offset);
+      const value = parseValue(lx, 0);
+      if (!this.charge(first + offset, lx.pos)) return;
       if (value !== undefined) this.objects.set(num, { value });
+      else this.budget.incomplete = true;
     }
   }
 
@@ -417,8 +470,19 @@ export class PdfDoc {
           return null;
         }
       } else if (f === "ASCIIHexDecode" || f === "AHx") data = asciiHex(data);
-      else if (f === "ASCII85Decode" || f === "A85") data = ascii85(data);
-      else return null;
+      else if (f === "ASCII85Decode" || f === "A85") {
+        const out = ascii85(data, PDF_TEXT_LIMITS.maxStreamBytes);
+        if (out === null) {
+          this.budget.truncated = true;
+          return null;
+        }
+        data = out;
+      } else return null;
+      // Every stage stays within the per-stream cap, so a filter chain cannot grow past it.
+      if (data.length > PDF_TEXT_LIMITS.maxStreamBytes) {
+        this.budget.truncated = true;
+        return null;
+      }
     }
     return data;
   }
@@ -483,7 +547,8 @@ function asciiHex(data: Uint8Array): Uint8Array {
   return Uint8Array.from(out);
 }
 
-function ascii85(data: Uint8Array): Uint8Array {
+/** ASCII85 decoding, or null past `cap` output bytes ("z" turns one byte into four). */
+function ascii85(data: Uint8Array, cap: number): Uint8Array | null {
   const out: number[] = [];
   const group: number[] = [];
   const flush = (n: number) => {
@@ -495,6 +560,7 @@ function ascii85(data: Uint8Array): Uint8Array {
   for (const c of data) {
     if (c === 0x7e) break;
     if (WS.has(c)) continue;
+    if (out.length > cap) return null;
     if (c === 0x7a && group.length === 0) {
       out.push(0, 0, 0, 0);
       continue;

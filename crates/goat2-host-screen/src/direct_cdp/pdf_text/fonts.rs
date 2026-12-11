@@ -5,6 +5,7 @@ use super::parse::{
     name_of, parse_value,
 };
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Windows-1252 differs from Latin-1 only in 0x80..0x9f.
 pub(super) const WIN_ANSI_HIGH: [char; 32] = [
@@ -136,7 +137,7 @@ pub(super) fn parse_to_unicode(data: &[u8], budget: &mut Budget) -> ToUnicode {
     }
     enum Op {
         Str(Vec<u8>),
-        Arr(Vec<Pv>),
+        Arr(Rc<Vec<Pv>>),
     }
     let mut lx = Lexer::new(data, 0);
     let mut ranges = Vec::new();
@@ -377,6 +378,11 @@ pub(super) fn make_widths(
         Some(Pv::Arr(m)) if type3 => num(m.first()).map_or(0.001, f64::abs),
         _ => 0.001,
     };
+    // A Widths array shared by many fonts is work per font: it is charged to the mapping budget.
+    *work += raw.len();
+    if *work > limit {
+        return None;
+    }
     let list = raw.iter().map(|v| num(Some(v))).collect();
     Some(Widths::Simple { list, first, scale })
 }
@@ -570,11 +576,22 @@ pub(super) fn make_font(doc: &mut Doc<'_>, font_ref: Option<&Pv>) -> Font {
         };
     }
     let mut differences = HashMap::new();
-    if let Some(Pv::Dict(enc)) = doc.resolve(font.get("Encoding"))
-        && let Some(Pv::Arr(diffs)) = doc.resolve(enc.get("Differences"))
-    {
+    let diffs: Option<Rc<Vec<Pv>>> = match doc.resolve(font.get("Encoding")) {
+        Some(Pv::Dict(enc)) => match doc.resolve(enc.get("Differences")) {
+            Some(Pv::Arr(d)) => Some(d.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(diffs) = diffs {
+        // A Differences array shared by many fonts is work per font: every entry is charged to the mapping budget.
+        let room = MAX_CMAP_ENTRIES.saturating_sub(doc.budget.cmap_entries);
+        doc.budget.cmap_entries += diffs.len().min(room + 1);
+        if diffs.len() > room {
+            doc.budget.truncated = true;
+        }
         let mut code: f64 = 0.0;
-        for item in diffs {
+        for item in diffs.iter().take(room) {
             match item {
                 Pv::Num(n) => code = *n,
                 Pv::Name(n) => {

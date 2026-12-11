@@ -3,6 +3,7 @@
 
 use flate2::{Decompress, FlushDecompress, Status};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub(super) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_OBJECTS: usize = 20_000;
@@ -12,6 +13,8 @@ pub(super) const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
 /// ToUnicode mapping entries written per document, overwrites included.
 pub(super) const MAX_CMAP_ENTRIES: usize = 1_000_000;
+/// Bytes the object parser may consume per document (objects, trailers, object-stream entries; a re-parse counts).
+pub(super) const MAX_PARSED_BYTES: usize = 32 * 1024 * 1024;
 /// Longest text one ToUnicode code may map to, in UTF-16 units (ligatures and decompositions are a few).
 pub(super) const MAX_CMAP_DEST_UNITS: usize = 256;
 /// Text all ToUnicode mappings of a document may hold, in UTF-16 units.
@@ -26,26 +29,22 @@ pub(super) enum Pv {
     Name(String),
     Ref(u64),
     Str(Vec<u8>),
-    Arr(Vec<Pv>),
+    /// Shared: inherited page resources and content arrays are referenced, never deep-copied.
+    Arr(Rc<Vec<Pv>>),
     Dict(Dict),
 }
 
+/// A dictionary, shared and hashed: a clone is a pointer copy and a lookup is constant time however many keys it
+/// has. A repeated key keeps its last value, as the TypeScript copy's Map does.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Dict(Vec<(String, Pv)>);
+pub(super) struct Dict(Rc<HashMap<String, Pv>>);
 
 impl Dict {
     pub(super) fn get(&self, key: &str) -> Option<&Pv> {
-        self.0.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.0.get(key)
     }
     pub(super) fn has(&self, key: &str) -> bool {
-        self.get(key).is_some()
-    }
-    pub(super) fn set(&mut self, key: String, value: Pv) {
-        if let Some(slot) = self.0.iter_mut().find(|(k, _)| *k == key) {
-            slot.1 = value;
-        } else {
-            self.0.push((key, value));
-        }
+        self.0.contains_key(key)
     }
 }
 
@@ -61,6 +60,7 @@ pub(super) struct Budget {
     pub(super) decoded: usize,
     pub(super) cmap_entries: usize,
     pub(super) cmap_chars: usize,
+    pub(super) parsed: usize,
     pub(super) operators: usize,
     pub(super) truncated: bool,
 }
@@ -317,20 +317,20 @@ pub(super) fn parse_value(lx: &mut Lexer<'_>, depth: usize, first: Option<Tok>) 
             let mut items = Vec::new();
             loop {
                 match lx.next() {
-                    Tok::Close => return Some(Pv::Arr(items)),
+                    Tok::Close => return Some(Pv::Arr(Rc::new(items))),
                     Tok::Eof => return None,
                     t => items.push(parse_value(lx, depth + 1, Some(t))?),
                 }
             }
         }
         Tok::DictOpen => {
-            let mut dict = Dict::default();
+            let mut dict: HashMap<String, Pv> = HashMap::new();
             loop {
                 match lx.next() {
-                    Tok::DictClose => return Some(Pv::Dict(dict)),
+                    Tok::DictClose => return Some(Pv::Dict(Dict(Rc::new(dict)))),
                     Tok::Name(k) => {
                         let v = parse_value(lx, depth + 1, None)?;
-                        dict.set(k, v);
+                        dict.insert(k, v);
                     }
                     _ => return None,
                 }
@@ -445,6 +445,18 @@ impl<'a> Doc<'a> {
         }
     }
 
+    /// Charges what one parse consumed; false once the document's parse budget is spent (the load stops there), so
+    /// failed objects re-parsed from every header inside them, trailers inside strings or aliased object-stream
+    /// offsets cannot multiply the work.
+    fn charge(&mut self, from: usize, to: usize) -> bool {
+        self.budget.parsed = self.budget.parsed.saturating_add(to.saturating_sub(from));
+        if self.budget.parsed <= MAX_PARSED_BYTES {
+            return true;
+        }
+        self.budget.truncated = true;
+        false
+    }
+
     pub(super) fn load(&mut self, extra: &mut Vec<Vec<u8>>) {
         let b = self.bytes;
         let mut from = 0usize;
@@ -455,7 +467,11 @@ impl<'a> Doc<'a> {
             }
             from = header_end;
             let mut lx = Lexer::new(b, header_end);
-            let Some(value) = parse_value(&mut lx, 0, None) else {
+            let parsed = parse_value(&mut lx, 0, None);
+            if !self.charge(header_end, lx.pos) {
+                break;
+            }
+            let Some(value) = parsed else {
                 continue;
             };
             let after = lx.pos;
@@ -501,6 +517,9 @@ impl<'a> Doc<'a> {
         }
         let mut at = 0usize;
         while let Some(i) = find(b, b"trailer", at) {
+            if self.budget.truncated {
+                break;
+            }
             at = i + 7;
             let mut k = at;
             while k < b.len() && is_ws(b[k]) {
@@ -509,7 +528,12 @@ impl<'a> Doc<'a> {
             if !b[k.min(b.len())..].starts_with(b"<<") {
                 continue;
             }
-            if let Some(Pv::Dict(d)) = parse_value(&mut Lexer::new(b, at), 0, None) {
+            let mut lx = Lexer::new(b, at);
+            let parsed = parse_value(&mut lx, 0, None);
+            if !self.charge(at, lx.pos) {
+                break;
+            }
+            if let Some(Pv::Dict(d)) = parsed {
                 self.trailers.push(d);
             }
         }
@@ -553,20 +577,27 @@ impl<'a> Doc<'a> {
             }
             i += 1.0;
         }
+        // Each offset is parsed once: entries that alias an offset another entry already took are skipped.
+        let mut offsets: HashSet<u64> = HashSet::new();
         for (num, offset) in entries {
             if self.objects.len() >= MAX_OBJECTS {
                 self.budget.truncated = true;
                 return;
             }
             let num = num as u64;
-            if self.objects.contains_key(&num) {
+            if self.objects.contains_key(&num) || !offsets.insert(offset.to_bits()) {
                 continue;
             }
             let at = first + offset;
             if at < 0.0 {
                 continue;
             }
-            if let Some(value) = parse_value(&mut Lexer::new(data, at as usize), 0, None) {
+            let mut lx = Lexer::new(data, at as usize);
+            let parsed = parse_value(&mut lx, 0, None);
+            if !self.charge(at as usize, lx.pos) {
+                return;
+            }
+            if let Some(value) = parsed {
                 self.insert(
                     num,
                     Obj {
@@ -672,8 +703,19 @@ impl<'a> Doc<'a> {
                     }
                 }
                 Some("ASCIIHexDecode" | "AHx") => data = ascii_hex(&data),
-                Some("ASCII85Decode" | "A85") => data = ascii85(&data),
+                Some("ASCII85Decode" | "A85") => match ascii85(&data, MAX_STREAM_BYTES) {
+                    Some(out) => data = out,
+                    None => {
+                        self.budget.truncated = true;
+                        return None;
+                    }
+                },
                 _ => return None,
+            }
+            // Every stage stays within the per-stream cap, so a filter chain cannot grow past it.
+            if data.len() > MAX_STREAM_BYTES {
+                self.budget.truncated = true;
+                return None;
             }
         }
         Some(data)
@@ -748,7 +790,7 @@ impl<'a> Doc<'a> {
         let resources = self.dict(node.get("Resources")).or(inherited);
         match self.resolve(node.get("Kids")) {
             Some(Pv::Arr(kids)) => {
-                for kid in kids {
+                for kid in kids.iter() {
                     if out.len() >= MAX_PAGES {
                         *cut = true;
                         return;
@@ -837,7 +879,8 @@ pub(super) fn ascii_hex(data: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(super) fn ascii85(data: &[u8]) -> Vec<u8> {
+/// ASCII85 decoding, or None past `cap` output bytes ("z" turns one byte into four).
+pub(super) fn ascii85(data: &[u8], cap: usize) -> Option<Vec<u8>> {
     pub(super) fn flush(group: &[u64], n: usize, out: &mut Vec<u8>) {
         let v = group.iter().fold(0u64, |v, &g| v * 85 + g);
         let bytes = [
@@ -856,6 +899,9 @@ pub(super) fn ascii85(data: &[u8]) -> Vec<u8> {
         }
         if is_ws(c) {
             continue;
+        }
+        if out.len() > cap {
+            return None;
         }
         if c == b'z' && group.is_empty() {
             out.extend_from_slice(&[0, 0, 0, 0]);
@@ -877,5 +923,5 @@ pub(super) fn ascii85(data: &[u8]) -> Vec<u8> {
         }
         flush(&group, n, &mut out);
     }
-    out
+    Some(out)
 }

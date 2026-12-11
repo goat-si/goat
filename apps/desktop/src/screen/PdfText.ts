@@ -82,6 +82,12 @@ function makeWidths(doc: PdfDoc, font: PdfDict | null, composite: boolean): ((co
   const matrix = doc.resolve(font.get("FontMatrix"));
   const scaleRaw = nameOf(font.get("Subtype")) === "Type3" && Array.isArray(matrix) ? doc.resolve(matrix[0]) : null;
   const scale = typeof scaleRaw === "number" ? Math.abs(scaleRaw) : 0.001;
+  // A Widths array shared by many fonts is work per font: it is charged to the mapping budget.
+  doc.budget.cmapEntries += widthsRaw.length;
+  if (doc.budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) {
+    doc.budget.truncated = true;
+    return null;
+  }
   const list = widthsRaw.map((v) => doc.resolve(v));
   return (code) => {
     const v = list[code - firstRaw];
@@ -97,7 +103,7 @@ const GLYPH_NAMES: Readonly<Record<string, string>> = {
   quotesingle: "'", parenleft: "(", parenright: ")", asterisk: "*", plus: "+", comma: ",", hyphen: "-", period: ".",
   slash: "/", zero: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8",
   nine: "9", colon: ":", semicolon: ";", less: "<", equal: "=", greater: ">", question: "?", at: "@",
-  bracketleft: "[", backslash: "\u005c", bracketright: "]", asciicircum: "^", underscore: "_", grave: "\u0060",
+  bracketleft: "[", backslash: "\u005c", bracketright: "]", asciicircum: "^", underscore: "_", grave: "`",
   braceleft: "{", bar: "|", braceright: "}", asciitilde: "~", quoteleft: "\u2018", quoteright: "\u2019",
   quotedblleft: "\u201c", quotedblright: "\u201d", endash: "\u2013", emdash: "\u2014", bullet: "\u2022",
   ellipsis: "\u2026", fi: "fi", fl: "fl", ff: "ff", ffi: "ffi", ffl: "ffl", minus: "\u2212", copyright: "\u00a9",
@@ -312,7 +318,13 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
     const diffs = doc.resolve(encoding.get("Differences"));
     if (Array.isArray(diffs)) {
       let code = 0;
+      // A Differences array shared by many fonts is work per font: every entry is charged to the mapping budget.
       for (const item of diffs) {
+        doc.budget.cmapEntries += 1;
+        if (doc.budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) {
+          doc.budget.truncated = true;
+          break;
+        }
         if (typeof item === "number") code = item;
         else if (isName(item)) {
           const text = glyphText(item.n);
@@ -558,7 +570,7 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
   }
 }
 
-/** The next two-letter operator (ID, EI) standing alone between whitespace, from \u0060from\u0060; -1 when none. */
+/** The next two-letter operator (ID, EI) standing alone between whitespace, from `from`; -1 when none. */
 function findWord(data: Uint8Array, from: number, a: number, b: number): number {
   for (let i = Math.max(0, from); i + 1 < data.length; i += 1) {
     if (data[i] !== a || data[i + 1] !== b) continue;
