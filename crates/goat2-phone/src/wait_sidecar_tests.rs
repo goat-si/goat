@@ -482,7 +482,10 @@ async fn sidecar_wait_stable_fails_closed_on_curtained_receipt_or_host_curtain()
                     "settled": true,
                     "locked": false,
                     "secureScreenDetected": false,
-                    "privacyCurtainActive": false
+                    "privacyCurtainActive": false,
+                    // waitStable compares elements; a frame without any proves nothing (#5244).
+                    "elements": [{ "role": "button", "label": "Continue",
+                                   "bounds": { "x": 20, "y": 600, "width": 350, "height": 44 } }]
                 }),
             };
             let resp = json!({

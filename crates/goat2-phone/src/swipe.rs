@@ -20,6 +20,10 @@ pub(crate) struct CachedObservationGuard {
     pub locked: Option<bool>,
     pub secure_screen_detected: bool,
     pub secure_boxes: Vec<BoundingBox>,
+    /// True when `elements` was a well-formed array and every secure element in it carried finite
+    /// bounds, so `secure_boxes` lists every secure element of that screen. A probe without this
+    /// cannot prove an earlier secure box is gone.
+    pub secure_boxes_complete: bool,
     pub orientation: Option<String>,
     pub os_version: Option<String>,
     /// The snapshot's elements for the `target_covered` recheck; `None` when the tree was
@@ -71,26 +75,7 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         .get("secureScreenDetected")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let secure_boxes = receipt
-        .detail
-        .get("elements")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|el| el.get("isSecure").and_then(Value::as_bool) == Some(true))
-                .filter_map(|el| {
-                    let b = el.get("bounds")?;
-                    Some(BoundingBox {
-                        x: b.get("x")?.as_f64()?,
-                        y: b.get("y")?.as_f64()?,
-                        width: b.get("width")?.as_f64()?,
-                        height: b.get("height")?.as_f64()?,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let (secure_boxes, secure_boxes_complete) = parse_secure_boxes(&receipt.detail);
     let orientation = receipt
         .detail
         .get("orientation")
@@ -119,10 +104,62 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         locked,
         secure_screen_detected,
         secure_boxes,
+        secure_boxes_complete,
         orientation,
         os_version,
         cover_elements: parse_cover_elements(&receipt.detail).map(Arc::new),
     }
+}
+
+/// Bounds of every secure element (`isSecure` or `is_secure` true) in an observation, and whether
+/// that list is complete: `truncated` and `elementsMalformed` are absent or `false`, every entry is
+/// an object carrying a boolean `isSecure` or `is_secure` (no null, no other type), and every
+/// secure element has finite bounds. Anything else could hide a secure element.
+fn parse_secure_boxes(detail: &Value) -> (Vec<BoundingBox>, bool) {
+    let explicitly_false = |key: &str| matches!(detail.get(key), None | Some(Value::Bool(false)));
+    let Some(items) = detail.get("elements").and_then(Value::as_array) else {
+        return (Vec::new(), false);
+    };
+    let mut complete = explicitly_false("truncated") && explicitly_false("elementsMalformed");
+    let mut boxes = Vec::new();
+    for el in items {
+        let Some(fields) = el.as_object() else {
+            complete = false;
+            continue;
+        };
+        let mut secure = false;
+        let mut flagged = false;
+        for key in ["isSecure", "is_secure"] {
+            match fields.get(key) {
+                None => {}
+                Some(Value::Bool(b)) => {
+                    flagged = true;
+                    secure |= *b;
+                }
+                Some(_) => complete = false,
+            }
+        }
+        if !flagged {
+            complete = false;
+        }
+        if !secure {
+            continue;
+        }
+        let parsed = el.get("bounds").and_then(|b| {
+            let field = |key: &str| b.get(key)?.as_f64().filter(|v| v.is_finite());
+            Some(BoundingBox {
+                x: field("x")?,
+                y: field("y")?,
+                width: field("width")?,
+                height: field("height")?,
+            })
+        });
+        match parsed {
+            Some(b) => boxes.push(b),
+            None => complete = false,
+        }
+    }
+    (boxes, complete)
 }
 
 fn is_generic_os_version(version: &str) -> bool {
