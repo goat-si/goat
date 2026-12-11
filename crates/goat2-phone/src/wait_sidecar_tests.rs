@@ -96,7 +96,7 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
                     seen_t.lock().unwrap().push("act:release_hid".to_owned());
                     continue;
                 }
-                // The pinned agent-iphone v0.1.0-alpha.13 answers a waitStable act with this detail
+                // The pinned agent-iphone v0.1.0-alpha.14 answers a waitStable act with this detail
                 // and no security flags (`agent-iphone act --mock`), so it proves nothing about the
                 // screen it waited on.
                 "act" if params["command"]["type"] == "wait_stable" => {

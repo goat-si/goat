@@ -1357,8 +1357,9 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
     assert_eq!(taps, [json!("snap_0001")]);
 }
 
-/// The pinned agent-iphone (v0.1.0-alpha.13) advertises no capabilities (no `status` method, a bare
-/// `ping`) yet honors `background: true`: its probe answers with its own snapshot ID and leaves
+/// agent-iphone up to v0.1.0-alpha.13 advertised no capabilities (no `status` method, a bare
+/// `ping`), and the pinned v0.1.0-alpha.14 still does not advertise `backgroundObserve`; both
+/// honor `background: true`: the probe answers with its own snapshot ID and leaves
 /// the interactive one alone. Clearing the caller's snapshot after that probe refused every ref
 /// tap and fill as `stale_snapshot`, even right after a fresh observe. The caller's snapshot stays
 /// bound and the daemon, which checks every snapshot ID it receives, decides whether it is stale.
