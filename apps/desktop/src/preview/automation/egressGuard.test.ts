@@ -610,7 +610,9 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
       off: () => {},
     });
     let agentActive = true;
+    let dnsGate: Promise<void> | undefined;
     const lookup = async (host: string) => {
+      if (dnsGate) await dnsGate;
       if (host === "nas.local") return [{ address: "192.168.1.60", family: 4 }];
       if (host === "rebind.local") return [{ address: "169.254.169.254", family: 4 }];
       if (host === "loop.local") return [{ address: "127.0.0.1", family: 4 }];
@@ -693,8 +695,17 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
       "redirect bounce into the LAN origin",
     );
 
-    // The agent comes back: the exception ends at once.
+    // An agent that becomes active while the DNS check is pending ends the exception before admission.
+    let releaseDns: (() => void) | undefined;
+    dnsGate = new Promise<void>((resolve) => { releaseDns = resolve; });
+    const racing = worker("http://nas.local:5000/api", "http://nas.local:5000");
+    await new Promise((resolve) => setImmediate(resolve));
     agentActive = true;
+    releaseDns!();
+    assert.equal((await racing).cancel, true, "agent became active during the DNS check");
+    dnsGate = undefined;
+
+    // The agent stays: the exception is gone.
     assert.equal((await worker("http://192.168.1.50:8080/api", "http://192.168.1.50:8080")).cancel, true, "agent active again");
     assert.ok(blocked.length > 0);
     for (const dispose of disposers) dispose();

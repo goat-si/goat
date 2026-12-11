@@ -18,10 +18,14 @@ export const SENSITIVE_PROTO_TARGETS: ReadonlySet<string> = new Set([
   "Performance",
 ]);
 export const GET_PROTOTYPE_OF_METHODS: ReadonlySet<string> = new Set(["getPrototypeOf"]);
-/** Methods whose result still holds (or is) an element of the container they were called on. */
+/**
+ * Methods whose result may still hold (or be) an element of the container they were called on,
+ * including callback results that can hand the element straight back (`map(x => x)`, `reduce((a, x) => x)`).
+ */
 const CONTAINER_KEEP_METHODS: ReadonlySet<string> = new Set([
   "at", "pop", "shift", "find", "findLast", "slice", "filter", "reverse", "toReversed", "sort", "toSorted",
-  "concat", "flat", "splice", "values", "entries", "keys", "get", "with", "deref", "next",
+  "concat", "flat", "splice", "values", "entries", "keys", "get", "with", "deref", "next", "map", "flatMap",
+  "reduce", "reduceRight",
 ]);
 /** Methods that hand each element of the container to a callback. */
 const ITERATION_CALLBACK_METHODS: ReadonlySet<string> = new Set([
@@ -305,14 +309,6 @@ function fnKind(aliases: SensitiveAliases, name: string): HostKind | null {
   if (aliases.navFns.has(name)) return "nav";
   if (aliases.perfFns.has(name)) return "perf";
   return null;
-}
-
-export function aliasVarKind(aliases: SensitiveAliases, name: string): HostKind | null {
-  return varKind(aliases, name);
-}
-
-export function aliasFnKind(aliases: SensitiveAliases, name: string): HostKind | null {
-  return fnKind(aliases, name);
 }
 
 /** True when the token before pos ends a value, so "[" / "(" at pos indexes or calls it. */

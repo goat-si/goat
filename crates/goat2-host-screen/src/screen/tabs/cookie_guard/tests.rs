@@ -39,6 +39,12 @@ const CONTAINER_FLOW_BLOCKED: &[&str] = &[
     "const { 0: d } = [document]; d.cookie",
     "[navigator].at(0).credentials.get({ password: true })",
     "[performance].pop().getEntries()",
+    "[document].map(x=>x)[0].cookie",
+    "[document].flatMap(x=>[x])[0].cookie",
+    "[document].reduce((a,x)=>x).cookie",
+    "[document].reduceRight((a, x) => x, null).cookie",
+    "[window].map((w) => w)[0].localStorage",
+    "const arr = [document]; arr.map((d) => d).pop().cookie",
 ];
 
 const CONTAINER_FLOW_ALLOWED: &[&str] = &[

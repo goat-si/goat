@@ -76,11 +76,13 @@ const OPAQUE_HOST_LONG_LABEL_CHARS = 16;
 const OPAQUE_HOST_LETTER_RUN_CHARS = 12;
 const OPAQUE_HOST_LETTER_RUN_MAX_VOWEL_SHARE = 0.2;
 const OPAQUE_HOST_LETTER_RUN_MIN_BITS = 3.2;
+/** Labels this long whose characters are nearly all distinct read as random, vowels or not. */
+const OPAQUE_HOST_DISTINCT_LABEL_MIN_BITS = 3.8;
 
 /**
  * True when a hostname label reads like an opaque token: hex/base36 ids mixing several digits with
  * letters, long high-entropy runs, or long letter runs with almost no vowels. Real host labels
- * (`developer`, `s3-us-west-2`, `cdn77`) stay below every bound.
+ * (`developer`, `s3-us-west-2`, `cdn77`, `internationalization`) stay below every bound.
  */
 function isOpaqueHostLabel(label: string): boolean {
   const compact = label.replace(/-/g, "");
@@ -100,6 +102,7 @@ function isOpaqueHostLabel(label: string): boolean {
   if (compact.length >= OPAQUE_HOST_LONG_LABEL_CHARS && digits > 0 && bits >= HIGH_ENTROPY_SINGLE_CLASS_BITS) {
     return true;
   }
+  if (compact.length >= OPAQUE_HOST_LONG_LABEL_CHARS && bits >= OPAQUE_HOST_DISTINCT_LABEL_MIN_BITS) return true;
   return (
     letters >= OPAQUE_HOST_LETTER_RUN_CHARS &&
     vowels / letters < OPAQUE_HOST_LETTER_RUN_MAX_VOWEL_SHARE &&

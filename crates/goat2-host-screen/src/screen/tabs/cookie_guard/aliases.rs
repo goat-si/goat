@@ -22,7 +22,8 @@ pub(super) const SENSITIVE_PROTO_TARGETS: &[&str] = &[
     "Navigator",
     "Performance",
 ];
-/// Methods whose result still holds (or is) an element of the container they were called on.
+/// Methods whose result may still hold (or be) an element of the container they were called on,
+/// including callback results that can hand the element straight back (`map(x => x)`, `reduce((a, x) => x)`).
 const CONTAINER_KEEP_METHODS: &[&str] = &[
     "at",
     "pop",
@@ -45,6 +46,10 @@ const CONTAINER_KEEP_METHODS: &[&str] = &[
     "with",
     "deref",
     "next",
+    "map",
+    "flatMap",
+    "reduce",
+    "reduceRight",
 ];
 /// Methods that hand each element of the container to a callback.
 const ITERATION_CALLBACK_METHODS: &[&str] = &[
@@ -87,6 +92,9 @@ const EXPRESSION_KEYWORDS: &[&str] = &[
 pub(super) const MAX_HOST_NESTING: usize = 64;
 
 const NONE: usize = usize::MAX;
+
+/// Classification cache: (start, end) -> (alias version it was computed at, kind).
+type ClassifyMemo = HashMap<(usize, usize), (u64, Option<HostKind>)>;
 
 /// The token list with its delimiter matches, computed once in one stack pass.
 pub(super) struct Toks {
@@ -211,7 +219,7 @@ pub(super) struct SensitiveAliases {
     pub(super) perf_fns: HashSet<String>,
     /// Bumped on every new alias; memoized classifications from older versions are ignored.
     version: u64,
-    classify_memo: RefCell<HashMap<(usize, usize), (u64, Option<HostKind>)>>,
+    classify_memo: RefCell<ClassifyMemo>,
     depth: Cell<usize>,
     too_deep: Cell<bool>,
 }

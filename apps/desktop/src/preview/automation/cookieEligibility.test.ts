@@ -15,6 +15,9 @@ const OPAQUE_HOST_VALUES = [
   "https://a8f3k2j9x7q1m5n4b6v8.com",
   "https://k9x2m7q4w8z1p6.example.com:8443",
   "tok-4f9a2c-7e1b3d-9a8f6e.dev",
+  "qwertyuiopasdfgh.com",
+  "https://qwertyuiopasdfgh.com:443",
+  "www.zxcvbnmasdfghjklqw.io",
 ];
 
 const PUBLIC_HOST_VALUES = [
@@ -30,6 +33,10 @@ const PUBLIC_HOST_VALUES = [
   "web2.example",
   "https://www.amazon.com",
   "https://shop.example.com:8443",
+  "internationalization.example",
+  "electroencephalograph.org",
+  "stackoverflow.com",
+  "en.m.wikipedia.org",
 ];
 
 describe("Wave 19: cookie eligibility hostname entropy bound", () => {
