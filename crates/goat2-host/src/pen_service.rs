@@ -542,13 +542,19 @@ async fn session(
     });
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());
-    // Reconcile when a TOFU binding arrives after the first snapshot, and hourly so seven-day holds
-    // still expire on a host that stays running ([card_holds::card_holds_loop], Perf-R7).
+    // Reconcile when a TOFU binding arrives after the first snapshot (at most once a minute), and
+    // hourly so seven-day holds still expire on a host that stays running (Perf-R7).
     let _card_holds = pen_links.as_ref().map(|links| {
         host.reconcile_remote_card_holds(links);
         let host = host.clone();
         let links = links.clone();
-        AbortOnDrop(tokio::spawn(card_holds::card_holds_loop(
+        let cadence = goat2_host_kit::scan_loop::ScanCadence {
+            active: Duration::from_secs(60),
+            idle: Duration::from_secs(60 * 60),
+            idle_streak: 1,
+        };
+        AbortOnDrop(tokio::spawn(goat2_host_kit::scan_loop::run_on_changes(
+            cadence,
             mesh.bindings.watch_changes(),
             move || host.reconcile_remote_card_holds(&links),
         )))
@@ -979,7 +985,6 @@ pub(crate) fn sync_peer_access_and_paths(
 
 mod support;
 pub use support::*;
-mod card_holds;
 
 #[cfg(test)]
 mod tests;

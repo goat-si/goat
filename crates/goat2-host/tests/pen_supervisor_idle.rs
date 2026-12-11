@@ -1,9 +1,18 @@
 //! Perf-R7: a healthy or deliberately stopped Pen is probed at an idle cadence; a failed probe brings back the
-//! full cadence, and [PenSupervisor::probe_now] probes at once (docs/design/devlog/2026-12-12-perf-r7-host-idle-timers.md).
+//! full cadence, and `PenSupervisor::probe_now` probes at once (docs/design/devlog/2026-12-12-perf-r7-host-idle-timers.md).
+//! Public API only, so it lives outside `src/` (goat2-host-src-lines).
 
+use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
-use super::*;
+use goat2_host::pen_supervisor::{
+    BoxFuture, ExternalPenStatus, HealthProbe, PenHealthState, PenProcess, PenSupervisor,
+    ProcessSpawner, SupervisorConfig,
+};
+use goat2_host_testkit as _;
+use goat2_mesh::pen::PenChannel;
 
 const VERSION: &str = "pen 0.1.0-nightly.20261205.6";
 const MINUTE: Duration = Duration::from_secs(60);

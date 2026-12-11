@@ -25,7 +25,7 @@ nothing. Every wake source that existed before still wakes the loop at once.
 | mesh status monitor | 15 s per wanted member, connected or not | 15 s only while the member is connected | `state_tx` (a connect already fetches the status itself, so the next refresh is 15 s after it) |
 | forge status / branch debouncer, degraded watcher (`vcs_broadcaster_loops.rs`) | `git status` every `degraded_resync_interval` (5 s) | 5 s while polls find changes; 30 s (`DEGRADED_RESYNC_IDLE_FACTOR` 6) after 3 quiet polls | watcher events, host Git mutations (`notify_mutation`), a poll that finds a change |
 | Pen supervisor probes (`goat2-host/src/pen_supervisor.rs`): attached external Pen, both standby waits, managed child | every `health_probe_interval` (5 s) | 5 s; 30 s (`HEALTH_PROBE_IDLE_FACTOR` 6) after 3 probes in a row found nothing new | a failed probe (back to 5 s), `PenSupervisor::probe_now` (new), child exit (unchanged) |
-| remote card-hold reconcile (`goat2-host/src/pen_service/card_holds.rs`) | every 60 s | on a binding change (at most once a minute) and hourly | `Bindings::watch_changes` (new, bumped after every saved binding change) |
+| remote card-hold reconcile (`goat2-host/src/pen_service.rs`, through the new `scan_loop::run_on_changes`) | every 60 s | on a binding change (at most once a minute) and hourly | `Bindings::watch_changes` (new, bumped after every saved binding change) |
 
 Contracts kept:
 
@@ -52,6 +52,11 @@ Kept as they are, by audit:
 - The Pen service's own `RETRY` loops in `pen_service.rs` (session retry and the managed loop) were outside this
   lane's list and are unchanged.
 
+Facade budget (`goat2-host-src-lines`): the card-hold cadence is the generic `run_on_changes` in
+`goat2-host-kit/src/scan_loop.rs`, `BackoffPolicy` moved unchanged to `goat2-host-kit/src/backoff.rs` (re-exported
+from `goat2_host::pen_supervisor`), and the supervisor idle tests use only the public API, so they live in
+`crates/goat2-host/tests/pen_supervisor_idle.rs`.
+
 ## Verification
 
 Regression tests (each counts timer wakeups or polls; "before" is the same test run on the base code where noted):
@@ -61,8 +66,8 @@ Regression tests (each counts timer wakeups or polls; "before" is the same test 
 | `goat2-host-cua` `live_frames::idle_timer_tests` (paused time) | 72 timer wakeups in an idle minute, 71 in a watched one (measured on base) | 0 idle; 11-12 watched; a new viewer is served at 0 ms; a failed capture retries after exactly 1 s |
 | `goat2-host-mesh` `pen_links::tasks::idle_timer_tests` (paused time) | 5 timer wakeups in an unobserved minute (measured on base) | 0; an observer gets a relay sample at 0 ms; 3-4 sweeps in an observed minute; at most one wakeup after the observer leaves, then 0 |
 | `goat2-host-forge` `vcs_broadcaster::idle_tests` (real time, degraded watcher, 300 ms period) | 12 polls in 12 quiet periods (measured on base) | 1-3; a host mutation during the idle wait is published with no poll in between |
-| `goat2-host` `pen_supervisor::idle_tests` (paused time, production 5 s interval) | 12 probes a healthy minute, 24 in two standby minutes (fixed 5 s interval; not run on base, the test uses the new `probe_now`) | 4-5 in the first healthy minute, then 2 a minute; 5-6 in two standby minutes; `probe_now` attaches a returning Pen at 0 ms; a wedge falls through 5 s after the first failure |
-| `goat2-host` `pen_service::card_holds::tests` (paused time) | 120 reconciles in two quiet hours (fixed 60 s interval; arithmetic) | 2; a new binding reconciles at 0 ms; a second within a minute is coalesced |
+| `goat2-host` `tests/pen_supervisor_idle.rs` (paused time, production 5 s interval) | 12 probes a healthy minute, 24 in two standby minutes (fixed 5 s interval; not run on base, the test uses the new `probe_now`) | 4-5 in the first healthy minute, then 2 a minute; 5-6 in two standby minutes; `probe_now` attaches a returning Pen at 0 ms; a wedge falls through 5 s after the first failure |
+| `goat2-host-kit` `scan_loop::tests::run_on_changes_*` (paused time, the card-hold cadence) | 120 reconciles in two quiet hours (fixed 60 s interval; arithmetic) | 2; a new binding reconciles at 0 ms; a second within a minute is coalesced |
 
 Gate commands and their results on the final head are in the PR body.
 

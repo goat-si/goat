@@ -111,6 +111,37 @@ impl AdaptiveScanLoop {
         self.due = Instant::now() + self.interval();
     }
 }
+/// Runs `pass` when `changes` changes, never closer than [ScanCadence::active], and every
+/// [ScanCadence::idle] while nothing changes; the caller ran the first pass. For reconciles driven by a
+/// change signal that still need a slow time-based check (Perf-R7, remote card holds:
+/// docs/design/devlog/2026-12-12-perf-r7-host-idle-timers.md).
+pub async fn run_on_changes<T>(
+    cadence: ScanCadence,
+    mut changes: tokio::sync::watch::Receiver<T>,
+    pass: impl Fn(),
+) {
+    let cadence = ScanCadence {
+        idle_streak: 1,
+        ..cadence
+    };
+    let mut scan = AdaptiveScanLoop::new(cadence, Arc::new(Notify::new()));
+    scan.record(false);
+    let mut open = true;
+    loop {
+        tokio::select! {
+            () = scan.next_pass() => {
+                pass();
+                scan.record(false);
+            }
+            res = changes.changed(), if open => {
+                open = res.is_ok();
+                if open {
+                    scan.waker().notify_one();
+                }
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -183,5 +214,41 @@ mod tests {
         let start = Instant::now();
         scan.next_pass().await;
         assert_eq!(start.elapsed(), Duration::from_millis(600));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn run_on_changes_passes_on_a_change_at_most_once_per_active_and_otherwise_every_idle() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cadence = ScanCadence {
+            active: Duration::from_secs(60),
+            idle: Duration::from_secs(3600),
+            idle_streak: 1,
+        };
+        let (changes, rx) = tokio::sync::watch::channel(0u64);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = runs.clone();
+        let task = tokio::spawn(run_on_changes(cadence, rx, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        let settle = || async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        };
+        // A fixed minute timer (the remote card-hold reconcile before Perf-R7) ran 120 times in two quiet hours.
+        tokio::time::sleep(Duration::from_secs(2 * 3600 + 300)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        // A change runs a pass at once.
+        changes.send_modify(|n| *n += 1);
+        settle().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        // Another change 10 s later waits for one active interval after the last pass.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        changes.send_modify(|n| *n += 1);
+        settle().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        tokio::time::sleep(Duration::from_secs(50)).await;
+        settle().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
+        task.abort();
     }
 }
