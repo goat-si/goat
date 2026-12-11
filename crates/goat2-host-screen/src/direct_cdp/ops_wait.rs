@@ -6,7 +6,10 @@
 //! never gets an in-page answer: it stays on observe()'s masked path. wait_for_function is not served
 //! by the headless helper either (unsupported_op).
 
-use super::ops_input::{Target, parse_role_selector, parse_target};
+use super::ops_input::{
+    RoleNameMatcher, Target, compile_role_regex, matches_role_name, parse_role_selector_spec,
+    parse_target,
+};
 use super::outcome::{ok_value, refused};
 use super::scripts::{self, PageWaitArgs};
 use super::tab::TabHandle;
@@ -188,18 +191,35 @@ pub(crate) fn evaluate_condition(
                 .iter()
                 .find(|e| e["backendNodeId"].as_u64() == Some(*id))
                 .copied(),
-            Target::Selector(s) => match parse_role_selector(s) {
-                Some((role, name)) => elements
-                    .iter()
-                    .find(|e| {
-                        e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
-                            == Some(role.as_str())
-                            && name.as_ref().is_none_or(|n| {
-                                e["name"].as_str() == Some(n.as_str())
-                                    || e["text"].as_str() == Some(n.as_str())
+            Target::Selector(s) => match parse_role_selector_spec(s) {
+                Some((role, matcher)) => {
+                    let compiled = match &matcher {
+                        Some(RoleNameMatcher::Regex { source, flags }) => {
+                            compile_role_regex(source, flags)
+                        }
+                        _ => None,
+                    };
+                    let invalid_regex = matches!(matcher, Some(RoleNameMatcher::Regex { .. }))
+                        && compiled.is_none();
+                    if invalid_regex {
+                        None
+                    } else {
+                        elements
+                            .iter()
+                            .find(|e| {
+                                e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
+                                    == Some(role.as_str())
+                                    && matcher.as_ref().is_none_or(|m| {
+                                        e["name"].as_str().is_some_and(|text| {
+                                            matches_role_name(m, compiled.as_ref(), text)
+                                        }) || e["text"].as_str().is_some_and(|text| {
+                                            matches_role_name(m, compiled.as_ref(), text)
+                                        })
+                                    })
                             })
-                    })
-                    .copied(),
+                            .copied()
+                    }
+                }
                 None => selector_node.and_then(|id| {
                     elements
                         .iter()
@@ -207,7 +227,7 @@ pub(crate) fn evaluate_condition(
                         .copied()
                 }),
             },
-            Target::Point(x, y) => elements
+            Target::Point(x, y) | Target::ScreenshotPoint(x, y) => elements
                 .iter()
                 .find(|e| {
                     let b = &e["bounds"];
@@ -304,7 +324,7 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
                 .0,
         );
         if let Some(Target::Selector(s)) = &condition.target
-            && parse_role_selector(s).is_none()
+            && parse_role_selector_spec(s).is_none()
         {
             selector_node = handle
                 .call_world(scripts::QUERY_SELECTOR_FN, &[json!(s)])
@@ -313,9 +333,24 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
                 .and_then(|v| v.as_u64());
         }
     }
+    let scaled_condition = match &condition.target {
+        Some(Target::ScreenshotPoint(x, y)) => {
+            let (sx, sy, ox, oy) = handle
+                .with_tab(|t| t.screenshot_scale)
+                .flatten()
+                .unwrap_or((1.0, 1.0, 0.0, 0.0));
+            let mut next = condition.clone();
+            next.target = Some(Target::Point(
+                (*x * sx + ox).round(),
+                (*y * sy + oy).round(),
+            ));
+            Some(next)
+        }
+        _ => None,
+    };
     Some(evaluate_condition(
         (&url, &title, &phase),
-        condition,
+        scaled_condition.as_ref().unwrap_or(condition),
         observation.as_ref(),
         selector_node,
     ))
@@ -324,7 +359,7 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
 fn in_page_args(condition: &Condition) -> Option<PageWaitArgs> {
     let selector = match &condition.target {
         None => None,
-        Some(Target::Selector(s)) if parse_role_selector(s).is_none() => Some(s.clone()),
+        Some(Target::Selector(s)) if parse_role_selector_spec(s).is_none() => Some(s.clone()),
         Some(_) => return None,
     };
     if selector.is_none() && condition.text.is_none() {

@@ -1002,30 +1002,6 @@
   "replace": "'var(--goat2-primary-ink, #FFFFFF)'"
  },
  {
-  "part": "ShapeOption",
-  "find": "'#F7F7F8'",
-  "nth": 0,
-  "replace": "'var(--goat2-surface-subtle, #F7F7F8)'"
- },
- {
-  "part": "ShapeOptionSelected",
-  "find": "'#E9E9EC'",
-  "nth": 0,
-  "replace": "'var(--goat2-selected-strong, #E9E9EC)'"
- },
- {
-  "part": "ShapeOptionSelected",
-  "find": "'#111113 0px 0px 0px 1.5px inset'",
-  "nth": 0,
-  "replace": "'var(--goat2-ink, #111113) 0px 0px 0px 1.5px inset'"
- },
- {
-  "part": "ColorOptionSelected",
-  "find": "'#FFFFFF 0px 0px 0px 2px, #111113 0px 0px 0px 3.5px'",
-  "nth": 0,
-  "replace": "'var(--goat2-popover, #FFFFFF) 0px 0px 0px 2px, var(--goat2-ink, #111113) 0px 0px 0px 3.5px'"
- },
- {
   "part": "ThreadPanel",
   "find": "'#ECECEC'",
   "nth": 0,

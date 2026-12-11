@@ -12,7 +12,7 @@ import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
 import { usePinnedRowsDnd } from "./usePinnedRowsDnd.ts";
-import { DndContext, type DragEndEvent } from "@dnd-kit/core";
+import { DndContext, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import * as Schema from "effect/Schema";
@@ -399,6 +399,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [priorityCount, setPriorityCount] = useState(SECTION_INITIAL_COUNT);
   const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
   const [draggingPinKey, setDraggingPinKey] = useState<string | null>(null);
+  // v1 Sidebar.tsx:1461-1469: while a pinned row's drag is past the list's edge it carries its thread (the ghost) and
+  // every row drops its sort transform.
+  const [pinContextDrag, setPinContextDrag] = useState(false);
   const virtualSettledRows = props.foldOpen ? shelf.listed : shelf.rendered;
   const virtualized =
     priorityRows.length + pinnedRows.length + activeRows.length + visibleSnoozed.length + virtualSettledRows.length >=
@@ -416,12 +419,24 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // The same keys keep the same sortable ids and collision function, and the sensors never change (PERF-P0-05):
   // dnd-kit's SortableContext and DndContext hand every row a new context value when any of them changes.
   const pinnedSortableKeys = (isGroupedNonActivity || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf).join("\n");
-  const { dndSensors, pinnedSortable, pinnedCollision } = usePinnedRowsDnd(pinnedSortableKeys, finishPinDrag);
+  const { dndSensors, pinnedSortable, pinnedCollision, threadContextDrag } = usePinnedRowsDnd(pinnedSortableKeys, finishPinDrag, setPinContextDrag);
+  // v1 handleThreadDragStart (Sidebar.tsx:1607-1614): the context half learns the row and its list's edges. Every
+  // sidebar view marks its list [data-goat2-thread-list]; the virtualized one scrolls inside it.
+  const handlePinnedDragStart = (event: DragStartEvent) => {
+    const key = String(event.active.id);
+    setDraggingPinKey(key);
+    const origin = event.activatorEvent.target instanceof Element ? event.activatorEvent.target : null;
+    threadContextDrag.begin({ key, title: cardByKey.get(key)?.title ?? "", list: origin?.closest("[data-goat2-thread-list]") ?? null, origin });
+  };
+  const clearPinnedDrag = () => {
+    setDraggingPinKey(null);
+    setPinContextDrag(false);
+  };
   // v1 handleThreadDragEnd, plan "reorder-pinned" (Sidebar.tsx:1796-1945, planPinnedReorder): the moved row gets a
   // key between its new neighbours, or the shown pins get spread keys when there is no room; the writes go one by one
   // and stop at the first refusal.
   const handlePinnedDragEnd = (event: DragEndEvent) => {
-    setDraggingPinKey(null);
+    clearPinnedDrag();
     const moved = String(event.active.id);
     const over = event.over === null ? null : String(event.over.id);
     if (over === null || over === moved || pinDrop !== null) return;
@@ -564,7 +579,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       <SidebarRowItem key={key} hoverCard={card} hoverKey={key} hoverDragging={draggingPinKey !== null} onOpenHoverThread={props.onOpenThread}
           sortableId={key}
           sortableDisabled={!reorderablePin}
-          contextDrag={false}
+          contextDrag={pinContextDrag}
           thread={thread}
           section={isSnoozed ? "snoozed" : section}
           reorderable={reorderablePin}
@@ -886,7 +901,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
             onToggleFold={() => props.onFoldOpenChange(!props.foldOpen)}
             renderThreadRow={(thread, section) => renderRow(thread, section)}
-            extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
@@ -942,8 +957,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       collisionDetection={pinnedCollision}
       modifiers={DND_MODIFIERS}
       autoScroll={SidebarPointerSensor.autoScrollOptions}
-      onDragStart={(event) => setDraggingPinKey(String(event.active.id))}
-      onDragCancel={() => setDraggingPinKey(null)}
+      onDragStart={handlePinnedDragStart}
+      onDragCancel={clearPinnedDrag}
       onDragEnd={handlePinnedDragEnd}
     >
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}

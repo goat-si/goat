@@ -367,11 +367,6 @@ P("NewBotDialog", "2PU-1", NB, "New bot", "preview: ReactNode; shuffle: object; 
   attrs={"0.1": "{...close}", "1.0.1.0": "{...shuffle}", "1.0.1.1": "{...upload}", "5.0": "{...cancel}", "5.1": "{...create}", "": 'role="dialog" aria-modal="true" aria-label="New bot"'},
   before={"5.0": "{error}"})
 P("ShapeGrid", "2PU-1", NB + ".3.1", "flexWrap", "children: ReactNode", slots={"0": "{children}"}, drop=[str(i) for i in range(1, 12)])
-P("ShapeOption", "2PU-1", NB + ".3.1.0", "#F7F7F8", "face: ReactNode; root: object", slots={"0": "{face}"}, attrs={"": "{...root}"})
-P("ShapeOptionSelected", "2PU-1", NB + ".3.1.1", "1.5px inset", "face: ReactNode; root: object", slots={"0": "{face}"}, attrs={"": "{...root}"})
-P("ColorRow", "2PU-1", NB + ".4.1", "gap: '14px'", "children: ReactNode", slots={"0": "{children}"}, drop=[str(i) for i in range(1, 11)])
-P("ColorOption", "2PU-1", NB + ".4.1.0", "30px", "swatch: ReactNode; root: object", slots={"0": "{swatch}"}, attrs={"": "{...root}"})
-P("ColorOptionSelected", "2PU-1", NB + ".4.1.8", "3.5px", "swatch: ReactNode; root: object", slots={"0": "{swatch}"}, attrs={"": "{...root}"})
 
 # 25D-0: worker thread opened in the right panel (replaces the Overview).
 TP = "0.0.1.1.1.0.1"

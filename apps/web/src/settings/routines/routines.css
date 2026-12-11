@@ -260,6 +260,11 @@
   color: var(--goat2-muted, #595D66);
 }
 
+/* On the hover fill the count steps up from faint to muted ink so it stays above 4.5:1 (DESIGN.md row promotion). */
+.rt-sb-filter-btn:hover .rt-sb-count {
+  color: var(--goat2-muted, #595D66);
+}
+
 .rt-sb-count--danger {
   color: var(--goat2-danger, #D83A3A);
 }

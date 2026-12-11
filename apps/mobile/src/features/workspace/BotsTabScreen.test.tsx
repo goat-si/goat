@@ -265,6 +265,9 @@ vi.mock("../goat-bot/useMobileBotManage", () => ({
 vi.mock("../goat-bot/useMobileGoatBotMemberModel", () => ({
   useMobileGoatBotColorEditable: () => mocks.colorEditable,
 }));
+vi.mock("../goat-bot/useMobileBotAvatarActions", () => ({
+  useMobileBotAvatarActions: () => undefined,
+}));
 vi.mock("../goat-bot/MobileNewBotModel", () => ({
   MobileNewBotModel: () => <span data-testid="new-bot-model" />,
 }));

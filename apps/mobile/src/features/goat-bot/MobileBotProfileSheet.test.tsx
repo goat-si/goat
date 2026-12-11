@@ -3,7 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: ({ emoji }: { emoji: string | null }) => <span>{emoji}</span> }));
+vi.mock("./GoatBotFace", () => ({
+  GoatBotFace: () => <i data-goat-head="" />,
+  GoatBotFaceAvatar: ({ emoji, imageUri }: { emoji?: string | null; imageUri?: string | null }) => (
+    <span data-avatar-img={imageUri ?? undefined}>{emoji}</span>
+  ),
+}));
 const uuid = vi.hoisted(() => ({ next: 0 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => `face-test-${++uuid.next}` }));
 vi.mock("./MobileBotFacePreset", async () => {
@@ -63,6 +68,26 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
+  Switch: ({
+    accessibilityLabel,
+    value,
+    disabled,
+    onValueChange,
+  }: {
+    accessibilityLabel?: string;
+    value?: boolean;
+    disabled?: boolean;
+    onValueChange?: (next: boolean) => void;
+  }) => (
+    <input
+      type="checkbox"
+      role="switch"
+      aria-label={accessibilityLabel}
+      checked={Boolean(value)}
+      disabled={disabled}
+      onChange={(event) => onValueChange?.(event.target.checked)}
+    />
+  ),
 }));
 
 import { MobileBotProfileSheet } from "./MobileBotProfileSheet";
@@ -77,11 +102,23 @@ it("saves a bot's selected runtime mode", async () => {
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ runtimeMode: "approval-required" });
 });
 
-it("does not offer a face picker for the main bot or send an avatar when renaming", async () => {
+it("defaults final confirmation to off and saves when toggled on", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit);
+  const toggle = container.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Final confirmation before external actions"]')!;
+  expect(toggle).not.toBeNull();
+  expect(toggle.checked).toBe(false);
+  await act(async () => toggle.click());
+  await act(async () => save().click());
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ finalConfirm: true });
+});
+
+it("offers the face picker for the main bot without sending an unchanged avatar when renaming", async () => {
   const onSubmit = vi.fn(async (_changes: object) => null);
   await mount(onSubmit, true, "edit", undefined, { isMainBot: true });
-  expect(container.querySelector('button[aria-label="Shuffle"]')).toBeNull();
-  expect(container.querySelector('[data-shape]')).toBeNull();
+  expect(container.querySelector('button[aria-label="Classic GOAT"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="Cat"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="Shuffle"]')).not.toBeNull();
   await type("Name", "Coordinator");
   await act(async () => save().click());
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ name: "Coordinator" });

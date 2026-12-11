@@ -45,7 +45,7 @@ pub async fn run_image(
         (
             format!("{base}/v1/images/edits"),
             json!({
-                "model": req.profile.model_id,
+                "model": req.model_id,
                 "prompt": req.prompt,
                 "images": encoded_refs,
                 "n": 1,
@@ -56,7 +56,7 @@ pub async fn run_image(
         (
             format!("{base}/v1/images/generations"),
             json!({
-                "model": req.profile.model_id,
+                "model": req.model_id,
                 "prompt": req.prompt,
                 "n": 1,
                 "response_format": "b64_json",

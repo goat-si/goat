@@ -1292,7 +1292,7 @@
       "type": "object"
     },
     "BotFace": {
-      "description": "A bot's face, drawn by `packages/bot-face`.",
+      "description": "A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.",
       "properties": {
         "color": {
           "type": "string"
@@ -1300,6 +1300,20 @@
         "goat": {
           "description": "The GOAT mark instead of a generated face.",
           "type": "boolean"
+        },
+        "imageCrop": {
+          "description": "Optional crop framing for custom avatar images (`\"circle\" | \"rounded\" | \"square\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageUrl": {
+          "description": "Optional host-stored custom avatar image path (`/api/bots/avatars/av_<32hex>.<ext>`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "shape": {
           "type": "string"
@@ -1403,6 +1417,10 @@
         },
         "face": {
           "$ref": "#/$defs/BotFace"
+        },
+        "finalConfirm": {
+          "description": "When true, this bot pauses once via `request.ask` before externally visible sends, posts,\npurchases, deletions, or final submits not yet confirmed. Default false (follow through).",
+          "type": "boolean"
         },
         "instructions": {
           "description": "v1 `BotInstructions`: at most 16384 characters, checked by serde and schema alike. v1's\n16384 UTF-8 byte cap is enforced by the host's bot store, not by this contract.",
@@ -1743,6 +1761,7 @@
           "enum": [
             "aside",
             "ego",
+            "chrome",
             "builtin"
           ],
           "type": "string"
@@ -9441,6 +9460,11 @@
         "enableAgentThemeWrites": {
           "default": false,
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
+          "type": "boolean"
+        },
+        "finalConfirm": {
+          "default": false,
+          "description": "Whether normal threads pause once via `request.ask` before externally visible sends, posts,\npurchases, deletions, or final submits not yet confirmed (default false = follow through).",
           "type": "boolean"
         },
         "followChangeRequestTemplates": {
@@ -23479,6 +23503,83 @@
           "required": [
             "op",
             "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Open an agent tab explicitly pinned to a named browser engine (e.g. `chrome` or `builtin`)\nand optional Chrome profile label.",
+          "properties": {
+            "engine": {
+              "$ref": "#/$defs/BrowserEngine"
+            },
+            "op": {
+              "const": "open_in_engine",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "url",
+            "engine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List open tabs in an explicitly named browser engine (e.g. `chrome` non-incognito user tabs).",
+          "properties": {
+            "engine": {
+              "$ref": "#/$defs/BrowserEngine"
+            },
+            "op": {
+              "const": "list_engine_tabs",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            }
+          },
+          "required": [
+            "op",
+            "engine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Claim an existing user tab in-place in an external browser engine (e.g. `chrome`) with\noptional origin/URL staleness guards (`stale_tab_mention`).",
+          "properties": {
+            "engine": {
+              "$ref": "#/$defs/BrowserEngine"
+            },
+            "expectedOrigin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "expectedUrl": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "op": {
+              "const": "claim_external_tab",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "tabId": {
+              "$ref": "#/$defs/ScreenRelayTabId"
+            }
+          },
+          "required": [
+            "op",
+            "engine",
+            "tabId"
           ],
           "type": "object"
         },

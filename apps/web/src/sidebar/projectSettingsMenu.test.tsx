@@ -166,6 +166,14 @@ async function openContextMenuOnRow(container: HTMLElement, threadId: string): P
     // contextMenuFallback arms pointer clicks on the next animation frame.
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   });
+  // Project settings sits in the row menu's More submenu (owner 2026-12-11).
+  const more = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    (btn) => btn.textContent?.trim() === "More",
+  );
+  expect(more, "More submenu").toBeDefined();
+  await act(async () => {
+    more!.click();
+  });
   const menuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
     (btn) => btn.textContent?.includes("Project settings"),
   );

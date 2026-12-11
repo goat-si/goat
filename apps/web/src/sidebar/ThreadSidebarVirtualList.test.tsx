@@ -250,6 +250,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+
+/** Opens the row menu's More submenu (owner 2026-12-11), where the secondary thread actions live. */
+function openMoreSubmenu(): void {
+  const more = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim() === "More");
+  expect(more, "More submenu").toBeDefined();
+  more!.click();
+}
+
 describe("S25 ThreadSidebarList LegendList virtualization", () => {
   it("places active virtual rows before the settled shelf", () => {
     const card = makeCard("reopened", "Reopened thread", 0, { settledOverride: "active" });
@@ -555,6 +563,8 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
       );
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
+    // Mark unread sits in the row menu's More submenu (owner 2026-12-11).
+    await act(async () => openMoreSubmenu());
     const markUnreadBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
       (btn) => btn.textContent?.includes("Mark unread"),
     );
@@ -841,7 +851,7 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     client.close();
   });
 
-  it("a remote row's New thread on <branch> opens the new-thread draft on that machine, project and branch (S3)", async () => {
+  it("a remote row's New chat on <branch> opens the new-thread draft on that machine, project and branch (S3)", async () => {
     const machine = { nodeId: "studio-node", name: "mac-studio" };
     const remote = makeCard("remote-b", "Remote branch thread", 0, { machine, projectId: "proj-r", workspace: { branch: "feature/remote", worktreePath: null, preparation: null } } as Partial<Goat2SidebarCard>);
     const view = renderList({ cards: { [threadKey("remote-b", machine)]: remote }, foldOpen: true });
@@ -850,7 +860,9 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
       row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
-    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim().startsWith("New thread on feature/remote"));
+    // In the row menu's More submenu, worded "New chat on <branch>" (owner 2026-12-11).
+    await act(async () => openMoreSubmenu());
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim().startsWith("New chat on feature/remote"));
     expect(item).toBeDefined();
     expect(item!.disabled || item!.getAttribute("aria-disabled") === "true").toBe(false);
     expect(item!.textContent).not.toContain("isn't available");

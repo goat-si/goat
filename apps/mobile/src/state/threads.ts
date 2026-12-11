@@ -1,6 +1,5 @@
 import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
 import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
-import { Persistence } from "@goat2/client-runtime/platform";
 import { createDecisionInboxAtoms } from "@goat2/client-runtime/state/decision-inbox";
 import { createChildThreadApprovalsAtom } from "@goat2/client-runtime/state/thread-requests";
 import {
@@ -35,6 +34,7 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { defaultCoalescedCursorKvStore } from "../connection/cursor-persistence";
+import { loadCachedShellSnapshot } from "./cachedShellLoad";
 import {
   hydrateCachedThreadTailPage,
   type CachedThreadTailEntry,
@@ -49,6 +49,7 @@ import {
 } from "../features/threads/threadListV2LaunchFold";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { mobileGoatBotHomeEnvironmentIdAtom } from "./goatBotHomeEnvironment";
+import { withCachedRowsForUnreadMachines } from "./homeCachedRows";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
 import { appAtomRegistry } from "./atom-registry";
@@ -236,28 +237,12 @@ const loadedCachedShellSnapshots = new Map<EnvironmentId, OrchestrationV2ShellSn
  * Keeps `steadyShells` isolated from `stateAtom` and avoids mounting `environmentShell.stateAtom`
  * from `steadyShells`, while `Atom.keepAlive` + `loadedCachedShellSnapshots` retain the loaded
  * snapshot across tab/route unmounts so returning to Home or Bots never flashes empty rows or
- * re-runs SQLite reads.
+ * re-runs SQLite reads. Reads go through the hydration slot: the viewed machine first, the rest
+ * one at a time.
  */
 export const cachedShellSnapshotAtom = Atom.family((environmentId: EnvironmentId) =>
   connectionAtomRuntime
-    .atom(
-      Effect.flatMap(Persistence.EnvironmentCacheStore, (store) =>
-        store.loadShell(environmentId),
-      ).pipe(
-        Effect.map((option) => {
-          const snapshot = Option.getOrNull(option);
-          if (snapshot !== null) {
-            loadedCachedShellSnapshots.set(environmentId, snapshot);
-          }
-          return snapshot;
-        }),
-        Effect.catch(() =>
-          Effect.succeed<OrchestrationV2ShellSnapshot | null>(
-            loadedCachedShellSnapshots.get(environmentId) ?? null,
-          ),
-        ),
-      ),
-    )
+    .atom(loadCachedShellSnapshot(environmentId, loadedCachedShellSnapshots))
     .pipe(
       Atom.keepAlive,
       Atom.map((result) =>
@@ -293,26 +278,44 @@ const baseSteadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
   snapshotAtom: steadyShells.snapshotAtom,
 }).navigationThreadShellsAtom;
 
+let previousSteadyNavigationShells: ReadonlyArray<EnvironmentThreadShell> = [];
 /**
  * The threads that lists arrange across ALL enabled environments so cached threads from
  * machines 4..30 stay visible in Home, BotsTab, and Machine Pill filtering while live
- * anti-flicker steady-shell tracking stays scoped to MAX_LIVE_MACHINES. On Frame 0 before
- * live/L2 shells populate, falls back to synthesized rows from `hotShellThreadShellsAtom`.
+ * anti-flicker steady-shell tracking stays scoped to MAX_LIVE_MACHINES. A machine whose shell
+ * is not read yet (Frame 0, a pending or failed cache read) shows its rows synthesized from
+ * `hotShellThreadShellsAtom`.
  */
 export const steadyNavigationThreadShellsAtom = Atom.make(
   (get): ReadonlyArray<EnvironmentThreadShell> => {
     const shells = get(baseSteadyNavigationThreadShellsAtom);
-    if (shells.length > 0) {
-      return shells;
-    }
     const cachedAtom = ShellState.hotShellThreadShellsAtom;
-    if (cachedAtom !== undefined) {
-      const cached = get(cachedAtom);
-      if (cached.length > 0) {
-        return cached;
-      }
+    if (cachedAtom === undefined) return shells;
+    const cached = get(cachedAtom);
+    const borrowing = new Map<EnvironmentId, boolean>();
+    const mayBorrow = (environmentId: EnvironmentId): boolean => {
+      const known = borrowing.get(environmentId);
+      if (known !== undefined) return known;
+      const entry = get(environmentCatalog.catalogValueAtom).entries.get(environmentId);
+      // Not in the machine list yet (the first frames): its cached rows show. A disabled machine,
+      // or one whose shell was read, shows only what it has now.
+      const borrows =
+        entry === undefined ||
+        (entry.enabled &&
+          entry.unsupportedReason === undefined &&
+          get(steadyShells.snapshotAtom(environmentId)) === null);
+      borrowing.set(environmentId, borrows);
+      return borrows;
+    };
+    const next = withCachedRowsForUnreadMachines(shells, cached, mayBorrow);
+    if (
+      next.length === previousSteadyNavigationShells.length &&
+      next.every((thread, index) => thread === previousSteadyNavigationShells[index])
+    ) {
+      return previousSteadyNavigationShells;
     }
-    return shells;
+    previousSteadyNavigationShells = next;
+    return next;
   },
 ).pipe(Atom.withLabel("mobile-steady-navigation-thread-shells"));
 

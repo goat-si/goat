@@ -142,6 +142,8 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
             shape: DEFAULT_BOT_FACE_SHAPE.to_owned(),
             color: DEFAULT_BOT_FACE_COLOR.to_owned(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
     };
 
@@ -169,6 +171,7 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
 
     let frame = ClientFrame::CreateBot {
         runtime_mode: None,
+        final_confirm: None,
         machine: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
@@ -410,6 +413,7 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
         capabilities: None,
         approved_fallbacks: None,
         runtime_mode: args.runtime_mode,
+        final_confirm: None,
     };
 
     let updated = match WsHost::command(host, frame).await {

@@ -62,8 +62,8 @@ export interface FieldState {
   readonly placeholder?: string;
 }
 
-/** v1's allow-listed tree attributes (S/pageSecrets.ts:176-177 @916b5ccc1b2) plus focus and occlusion. */
-export const ELEMENT_STATES = ["active", "checked", "mixed", "disabled", "expanded", "pressed", "selected", "focused", "pointer", "occluded", "offscreen"] as const;
+/** Allow-listed tree attributes plus focus, occlusion, and semantic form states. */
+export const ELEMENT_STATES = ["active", "checked", "mixed", "disabled", "expanded", "collapsed", "pressed", "selected", "focused", "pointer", "occluded", "offscreen", "readonly", "required", "invalid", "modal"] as const;
 export type ElementState = (typeof ELEMENT_STATES)[number];
 
 export interface ObservedElement {
@@ -92,8 +92,8 @@ export interface Observation {
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
   readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
-  /** An open JavaScript dialog: its type and masked message (v1 status.dialog). */
-  readonly dialog?: ObservedDialog;
+  /** An open JavaScript dialog: its type, sequence number and masked message (v1 status.dialog). */
+  readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
   /** DOM order (frames in tree order, each frame's elements in document order). */
   readonly elements: ReadonlyArray<ObservedElement>;
@@ -102,10 +102,7 @@ export interface Observation {
   readonly limits: ObservationLimits;
 }
 
-export interface ObservedDialog {
-  readonly type: "alert" | "confirm" | "prompt" | "beforeunload";
-  readonly message: string;
-}
+export interface ObservedDialog { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string; }
 
 export interface ObservationLimits {
   readonly maxElements: number;
@@ -138,7 +135,7 @@ export interface ObservationDraft {
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
   readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
-  readonly dialog?: ObservedDialog;
+  readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
   /** Elements the producer did not emit (its own budget): counted as cap, and the observation is truncated. */
@@ -233,7 +230,7 @@ export const ARIA_ROLES: ReadonlySet<string> = new Set([
   "progressbar", "radio", "radiogroup", "region", "row", "rowgroup", "rowheader", "scrollbar", "search", "searchbox",
   "separator", "slider", "spinbutton", "status", "strong", "subscript", "superscript", "switch", "tab", "table",
   "tablist", "tabpanel", "term", "textbox", "time", "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
-  "StaticText", "LineBreak", "text", "iframe", "Iframe", "RootWebArea", "WebArea", "LabelText", "ListMarker",
+  "StaticText", "LineBreak", "text", "iframe", "Iframe", "RootWebArea", "WebArea", "LabelText", "ListMarker", "canvas",
 ]);
 // v1 strips data: payloads to their media type (S/ServerBrowserPage.ts:325-364 @916b5ccc1b2).
 const DATA_URL = /data:([\w.+-]+\/[\w.+-]+)?[^\s"'<>)]*/gi;
@@ -355,14 +352,12 @@ export function finalizeObservation(
 
   const kept = elements;
 
-  const out: { url: string; title: string; dialog?: { type: ObservedDialog["type"]; message: string } } = { url: draft.url, title: draft.title };
-  if (draft.dialog) out.dialog = { type: DIALOG_TYPES.has(draft.dialog.type) ? draft.dialog.type : "alert", message: draft.dialog.message };
-  const slots: Slot[] = [
-    { get: () => out.title, set: (value) => (out.title = value), max: limits.maxNameChars },
-    { get: () => out.url, set: (value) => (out.url = value), max: limits.maxUrlChars },
-  ];
-  const dialog = out.dialog;
-  if (dialog) slots.push({ get: () => dialog.message, set: (value) => (dialog.message = value), max: limits.maxRunChars });
+  const out: { url: string; title: string; dialog?: { seq?: number; type: ObservedDialog["type"]; message: string }; recentAlerts?: string[] } = { url: draft.url, title: draft.title };
+  if (draft.dialog) out.dialog = { ...(typeof draft.dialog.seq === "number" ? { seq: draft.dialog.seq } : {}), type: DIALOG_TYPES.has(draft.dialog.type) ? draft.dialog.type : "alert", message: draft.dialog.message };
+  if (draft.recentAlerts && draft.recentAlerts.length > 0) out.recentAlerts = draft.recentAlerts.slice(-4).map((m) => String(m));
+  const slots: Slot[] = [{ get: () => out.title, set: (v) => (out.title = v), max: limits.maxNameChars }, { get: () => out.url, set: (v) => (out.url = v), max: limits.maxUrlChars }];
+  const dialog = out.dialog; if (dialog) slots.push({ get: () => dialog.message, set: (v) => (dialog.message = v), max: limits.maxRunChars });
+  const alerts = out.recentAlerts; if (alerts) alerts.forEach((_, idx) => slots.push({ get: () => alerts[idx] as string, set: (v) => (alerts[idx] = v), max: limits.maxNameChars }));
   for (const frame of frames) {
     if (frame.url !== undefined) slots.push({ get: () => frame.url as string, set: (value) => (frame.url = value), max: limits.maxUrlChars });
     if (frame.origin !== undefined) slots.push({ get: () => frame.origin as string, set: (value) => (frame.origin = value), max: limits.maxUrlChars });
@@ -395,7 +390,7 @@ export function finalizeObservation(
     url: out.url,
     title: out.title,
     ...(draft.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
-    ...(out.dialog ? { dialog: out.dialog } : {}),
+    ...(out.dialog ? { dialog: out.dialog } : {}), ...(out.recentAlerts && out.recentAlerts.length > 0 ? { recentAlerts: out.recentAlerts } : {}),
     frames,
     elements: kept,
     truncated,
@@ -670,6 +665,7 @@ export function observationSlots(observation: Observation): Slot[] {
   const root = observation as unknown as Writable;
   const slots: Slot[] = [slotOf(root, "title", Infinity), slotOf(root, "url", Infinity)];
   if (observation.dialog) slots.push(slotOf(observation.dialog as unknown as Writable, "message", Infinity));
+  if (observation.recentAlerts) observation.recentAlerts.forEach((_, index) => slots.push(slotOf(observation.recentAlerts as unknown as Writable, String(index), Infinity)));
   for (const frame of observation.frames) {
     if (frame.url !== undefined) slots.push(slotOf(frame as unknown as Writable, "url", Infinity));
     if (frame.origin !== undefined) slots.push(slotOf(frame as unknown as Writable, "origin", Infinity));
@@ -734,7 +730,7 @@ export function isSensitiveOopifOrigin(
   }
   if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") return true;
   if (parsed.username !== "" || parsed.password !== "") return true;
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (!host) return true;
   if (SENSITIVE_OOPIF_HOST_LABEL_RE.test(host)) return true;
   for (const suffix of SENSITIVE_OOPIF_HOST_SUFFIXES) {
@@ -760,6 +756,7 @@ export interface OopifTargetDescriptor {
   readonly targetId: string;
   readonly frameId: string;
   readonly parentFrameId: string | null;
+  readonly parentSessionId?: string;
   readonly type: string;
   readonly url: string;
   readonly depth: number;
@@ -774,9 +771,10 @@ export async function collectSafeOopifObservations(input: {
   readonly attachedTargets: ReadonlyArray<OopifTargetDescriptor>;
   readonly readFrame: (
     target: OopifTargetDescriptor & { readonly origin: string; readonly frameAlias: string },
-  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>>;
+  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }> | { readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>; readonly frames?: ReadonlyArray<ObservedFrame> }>;
   readonly fencedOrigins?: ReadonlySet<string>;
   readonly isFencedOrigin?: (origin: string) => boolean;
+  readonly keepAutoAttach?: boolean;
 }): Promise<ObservationDraft> {
   await input.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   try {
@@ -826,33 +824,33 @@ export async function collectSafeOopifObservations(input: {
       const frameIndex = observedCount + 1;
       const frameAlias = `f${frameIndex}`;
       try {
-        const childElements = await input.readFrame({ ...target, origin, frameAlias });
+        const readResult = await input.readFrame({ ...target, origin, frameAlias });
+        const childElements = "elements" in readResult ? readResult.elements : readResult;
+        const extraFrames = "elements" in readResult ? readResult.frames : undefined;
         observedCount += 1;
         if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
         framesById.set(target.frameId, {
-          frameId: target.frameId,
-          parentFrameId: target.parentFrameId,
-          url: target.url,
-          origin,
-          ...(target.name ? { name: target.name } : {}),
-          ...(target.id ? { id: target.id } : {}),
-          ...(bounds ? { bounds } : {}),
-          frameAlias,
+          frameId: target.frameId, parentFrameId: target.parentFrameId, url: target.url, origin,
+          ...(target.name ? { name: target.name } : {}), ...(target.id ? { id: target.id } : {}), ...(bounds ? { bounds } : {}), frameAlias,
         });
+        const nestedSafeFrames = new Set<string>([target.frameId]);
+        if (extraFrames) {
+          for (const sub of extraFrames) {
+            if (sub.frameId === target.frameId || !FRAME_ID.test(sub.frameId)) continue;
+            if (!framesById.has(sub.frameId)) frameOrder.push(sub.frameId);
+            framesById.set(sub.frameId, sub);
+            if (sub.omitted === undefined) nestedSafeFrames.add(sub.frameId);
+          }
+        }
         const offsetX = bounds?.x ?? 0;
         const offsetY = bounds?.y ?? 0;
         for (const child of childElements) {
           const translatedBounds = child.bounds
-            ? {
-                x: child.bounds.x + offsetX,
-                y: child.bounds.y + offsetY,
-                width: child.bounds.width,
-                height: child.bounds.height,
-              }
+            ? { x: child.bounds.x + offsetX, y: child.bounds.y + offsetY, width: child.bounds.width, height: child.bounds.height }
             : undefined;
+          const preservedFrameId = nestedSafeFrames.has(child.frameId) ? child.frameId : target.frameId;
           elements.push({
-            ...child,
-            frameId: target.frameId,
+            ...child, frameId: preservedFrameId,
             ...(translatedBounds ? { bounds: translatedBounds } : {}),
             ...(child.backendNodeId > 0 ? { stitchedRef: formatStitchedRef(frameIndex, child.backendNodeId) } : {}),
           });
@@ -862,14 +860,12 @@ export async function collectSafeOopifObservations(input: {
       }
     }
 
-    const frames = frameOrder
-      .map((id) => framesById.get(id))
-      .filter((frame): frame is ObservedFrame => frame !== undefined);
+    const frames = frameOrder.map((id) => framesById.get(id)).filter((frame): frame is ObservedFrame => frame !== undefined);
     return { ...input.baseDraft, frames, elements };
   } finally {
-    await input
-      .send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true })
-      .catch(() => undefined);
+    if (!input.keepAutoAttach) {
+      await input.send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
+    }
   }
 }
 

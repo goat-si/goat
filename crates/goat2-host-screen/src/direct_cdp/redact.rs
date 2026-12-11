@@ -11,6 +11,7 @@ const ROLES: &[&str] = &[
     "banner",
     "blockquote",
     "button",
+    "canvas",
     "caption",
     "cell",
     "checkbox",
@@ -271,7 +272,99 @@ pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
     .contains(&first)
         || goat2_host_secrets::blocked_hosts::is_blocked_host(host).is_some()
 }
+/// Fixed 8-bullet mask replacing password bullet runs in AX trees and observed text so password
+/// length never leaks through observations (PRD Part 6 §7.2).
+pub const FIXED_PASSWORD_MASK: &str =
+    "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+
+fn is_password_bullet(ch: char) -> bool {
+    matches!(ch, '\u{2022}' | '\u{25CF}' | '\u{25E6}' | '\u{25A0}')
+}
+
+/// Replaces any contiguous run of 2 or more password mask bullets (`•`, `●`, `◦`, `■`) with the
+/// fixed 8-character [`FIXED_PASSWORD_MASK`]. Single bullets (e.g. `"Home • Docs"`, `"● Live"`)
+/// are left intact so ordinary webpage separators are never corrupted; 1-char protected AX password
+/// fields are masked separately by the `is_protected && !text.is_empty()` branch.
+pub(crate) fn mask_password_bullets(raw: &str) -> String {
+    if !raw.chars().any(is_password_bullet) {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if is_password_bullet(ch) {
+            let mut run_len = 1usize;
+            while chars.peek().copied().is_some_and(is_password_bullet) {
+                let _ = chars.next();
+                run_len += 1;
+            }
+            if run_len >= 2 {
+                out.push_str(FIXED_PASSWORD_MASK);
+            } else {
+                out.push(ch);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Masks password bullet runs and protected/password node values across `Accessibility.get*AXTree`
+/// CDP payloads using fixed 8-character masking.
+#[allow(dead_code)] // reason: wired by ChromeExtensionEngine AX observation in PR E4
+pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
+    let Some(nodes) = ax_tree.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for node in nodes {
+        let is_protected = node
+            .get("properties")
+            .and_then(Value::as_array)
+            .is_some_and(|props| {
+                props.iter().any(|prop| {
+                    let name = prop.get("name").and_then(Value::as_str).unwrap_or("");
+                    let val_bool = prop
+                        .pointer("/value/value")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let val_str = prop
+                        .pointer("/value/value")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    (name == "protected" && val_bool)
+                        || (name == "roleDescription"
+                            && val_str.to_ascii_lowercase().contains("password"))
+                })
+            });
+
+        for field in ["value", "name", "description"] {
+            if let Some(s) = node.pointer_mut(&format!("/{field}/value"))
+                && let Some(text) = s.as_str()
+            {
+                if is_protected && !text.is_empty() && field == "value" {
+                    *s = Value::String(FIXED_PASSWORD_MASK.to_owned());
+                } else if text.chars().any(is_password_bullet) {
+                    *s = Value::String(mask_password_bullets(text));
+                }
+            }
+        }
+        if let Some(props) = node.get_mut("properties").and_then(Value::as_array_mut) {
+            for prop in props {
+                if let Some(s) = prop.pointer_mut("/value/value")
+                    && let Some(text) = s.as_str()
+                    && text.chars().any(is_password_bullet)
+                {
+                    *s = Value::String(mask_password_bullets(text));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn redact_observed_text(raw: &str) -> String {
+    let bullet_masked = mask_password_bullets(raw);
+    let raw = bullet_masked.as_str();
     if contains_luhn_card_number(raw) {
         return "[REDACTED]".into();
     }
@@ -554,16 +647,21 @@ pub(crate) fn finalize_observation(
                     "mixed",
                     "disabled",
                     "expanded",
+                    "collapsed",
                     "pressed",
                     "selected",
                     "focused",
                     "pointer",
                     "occluded",
                     "offscreen",
+                    "readonly",
+                    "required",
+                    "invalid",
+                    "modal",
                 ]
                 .contains(s)
             })
-            .take(11)
+            .take(16)
             .collect();
         if !states.is_empty() {
             v["states"] = json!(states);
@@ -666,7 +764,11 @@ pub(crate) fn finalize_observation(
         result["contentType"] = json!("application/pdf");
     }
     if let Some(dialog) = raw.get("dialog").filter(|v| v.is_object()) {
-        result["dialog"] = json!({"type":dialog["type"].as_str().filter(|s| ["alert","confirm","prompt","beforeunload"].contains(s)).unwrap_or("alert"),"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),secrets,false),limits.max_run_chars,&mut budget,&mut truncated)});
+        let mut dlg = json!({"type":dialog["type"].as_str().filter(|s| ["alert","confirm","prompt","beforeunload"].contains(s)).unwrap_or("alert"),"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),secrets,false),limits.max_run_chars,&mut budget,&mut truncated)});
+        if let Some(seq) = dialog.get("seq").and_then(Value::as_u64) {
+            dlg["seq"] = json!(seq);
+        }
+        result["dialog"] = dlg;
         result["truncated"] = json!(truncated);
     }
     (result, truncated)
@@ -696,14 +798,20 @@ fn field_kind(v: &Value) -> &str {
         })
         .unwrap_or("other")
 }
-pub(crate) fn build_read_page(obs: &Value, max_chars: Option<u32>) -> Value {
+pub(crate) fn build_read_page_with_options(
+    obs: &Value,
+    format: &str,
+    offset: usize,
+    max_chars: Option<u32>,
+) -> Value {
+    let markdown = format == "markdown";
     let text = obs["elements"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|e| e.get("omitted").is_none())
         .filter_map(|e| {
-            e["text"]
+            let body = e["text"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| {
@@ -712,15 +820,48 @@ pub(crate) fn build_read_page(obs: &Value, max_chars: Option<u32>) -> Value {
                     } else {
                         None
                     }
-                })
+                })?
+                .trim();
+            if body.is_empty() {
+                return None;
+            }
+            if markdown && e["role"] == "heading" {
+                let lvl = e["level"].as_u64().unwrap_or(2).clamp(1, 6) as usize;
+                return Some(format!("{} {body}", "#".repeat(lvl)));
+            }
+            if markdown
+                && e["role"] == "link"
+                && let Some(href) = e["href"].as_str().filter(|h| !h.is_empty())
+            {
+                return Some(format!("[{body}]({href})"));
+            }
+            Some(body.to_owned())
         })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
+    let total_chars = text.chars().count();
     let max = max_chars.map_or(usize::MAX, |n| n as usize);
-    let cut = text.chars().count() > max;
-    json!({"url":obs["url"],"title":obs["title"],"text":text.chars().take(max).collect::<String>(),"truncated":obs["truncated"].as_bool().unwrap_or(false)||cut,"omitted":obs["omitted"]})
+    let sliced: String = text.chars().skip(offset).take(max).collect();
+    let sliced_len = sliced.chars().count();
+    let next_offset = offset.saturating_add(sliced_len);
+    let has_more = next_offset < total_chars;
+    let obs_truncated = obs["truncated"].as_bool().unwrap_or(false);
+    let mut out = json!({
+        "url": obs["url"],
+        "title": obs["title"],
+        "format": format,
+        "text": sliced,
+        "truncated": obs_truncated || has_more,
+        "omitted": obs["omitted"],
+    });
+    if offset > 0 || has_more {
+        out["offset"] = json!(offset);
+        out["hasMore"] = json!(has_more);
+        if has_more {
+            out["nextOffset"] = json!(next_offset);
+        }
+    }
+    out
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CollectedField {

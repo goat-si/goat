@@ -397,7 +397,7 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
     ]);
 
@@ -408,11 +408,11 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
     ]);
   });
@@ -432,7 +432,7 @@ describe("guestPreload", () => {
     assert.deepEqual(orderA.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
     ]);
 
@@ -443,11 +443,11 @@ describe("guestPreload", () => {
     assert.deepEqual(orderA.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
     ]);
 
@@ -464,11 +464,11 @@ describe("guestPreload", () => {
     assert.deepEqual(orderB.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
     ]);
 
@@ -507,7 +507,7 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
     ]);
 
@@ -522,11 +522,11 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition" },
+        payload: { kind: "composition", sentAt: 10_000 },
       },
     ]);
   });
@@ -778,5 +778,41 @@ describe("guestPreload", () => {
     assert.ok(!html.includes("kor-pw-123"), "Korean placeholder password must be scrubbed");
     assert.ok(!html.includes("654321"), "Korean aria-label OTP must be scrubbed");
     assert.ok(html.includes("remember-on"), "checkbox must not be scrubbed");
+  });
+
+  it("B7: reports throttled trusted wheel events with sentAt and stamps thumb-press reports", () => {
+    const harness = loadGuestPreload();
+    // Untrusted synthetic wheel is ignored.
+    harness.dispatchWindow("wheel", { isTrusted: false, clientX: 50, clientY: 60 });
+    assert.equal(harness.sent.length, 0);
+
+    // First trusted wheel emits immediately with coordinates + sentAt.
+    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 120, clientY: 240 });
+    assert.deepEqual(harness.sent, [
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "wheel", x: 120, y: 240, sentAt: 10_000 },
+      },
+    ]);
+
+    // Burst within 150ms keepalive window is throttled.
+    harness.advanceTime(100);
+    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 125, clientY: 245 });
+    assert.equal(harness.sent.length, 1);
+
+    // After 150ms keepalive, next trusted wheel reports with updated sentAt.
+    harness.advanceTime(60);
+    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 130, clientY: 250 });
+    assert.deepEqual(harness.sent.at(-1), {
+      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+      payload: { kind: "wheel", x: 130, y: 250, sentAt: 10_160 },
+    });
+
+    // Thumb-press pointer report carries sentAt too.
+    harness.dispatchIpc(GuestProtocol.THUMB_PRESS_CHANNEL, "down", 80, 90, 3);
+    assert.deepEqual(harness.sent.at(-1), {
+      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+      payload: { kind: "pointer", x: 80, y: 90, button: 3, sentAt: 10_160 },
+    });
   });
 });

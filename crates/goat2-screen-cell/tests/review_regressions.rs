@@ -2130,9 +2130,7 @@ fn discover_unwraps_collection_shapes_and_two_arg_drag_accepts_xy_points() {
           const d2 = await screen.discover();
           const tab = await screen.tab();
           const drg = await tab.drag({ x: 10, y: 20 }, { x: 200, y: 220 }, { steps: 6 });
-          let mixedRejected = false;
-          try { await tab.drag({ x: 10, y: 20 }, '#target'); }
-          catch (e) { mixedRejected = e.code === 'unsupported' && e.nothingSent === true; }
+          const mixed = await tab.drag({ x: 10, y: 20 }, '#target');
           return {
             apps1: d1.apps.map((a) => a.name),
             windows1: d1.windows.map((w) => w.window_id),
@@ -2141,7 +2139,7 @@ fn discover_unwraps_collection_shapes_and_two_arg_drag_accepts_xy_points() {
             windows2: d2.windows.map((w) => w.window_id),
             tabs2: d2.tabs.map((t) => t.tabId),
             drgOk: drg.ok,
-            mixedRejected,
+            mixedOk: mixed.ok,
           };
         })()"#,
     );
@@ -2184,6 +2182,19 @@ fn discover_unwraps_collection_shapes_and_two_arg_drag_accepts_xy_points() {
     assert_eq!(drg["args"][0]["steps"], 6, "{drg}");
     p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":drg["callId"],"result":{"v":{},"c":"confirmed"}}));
 
+    let mixed = p.next_work();
+    assert_eq!(mixed["method"], "drag", "{mixed}");
+    assert_eq!(
+        mixed["args"][0]["sourcePoint"],
+        json!({"x": 10, "y": 20, "coordinateSpace": "css"}),
+        "{mixed}"
+    );
+    assert_eq!(
+        mixed["args"][0]["destinationSelector"], "#target",
+        "{mixed}"
+    );
+    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":mixed["callId"],"result":{"v":{},"c":"confirmed"}}));
+
     let result = p.next_work();
     assert_eq!(result["t"], "result", "{result}");
     assert_eq!(result["status"], "completed", "{result}");
@@ -2197,7 +2208,7 @@ fn discover_unwraps_collection_shapes_and_two_arg_drag_accepts_xy_points() {
             "windows2": [9],
             "tabs2": ["tab-2"],
             "drgOk": true,
-            "mixedRejected": true,
+            "mixedOk": true,
         })
     );
 }

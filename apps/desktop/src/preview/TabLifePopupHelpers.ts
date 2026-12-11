@@ -36,12 +36,17 @@ export function composePopupAttachCleanup(
   disposeDialogs: () => void,
   control: Pick<ControlSessions, "detachControlSession">,
   popupWcId: number,
+  detachInput?: () => void,
 ): () => void {
   return () => {
     try {
       disposeDialogs();
     } finally {
-      void Promise.resolve(control.detachControlSession(popupWcId)).catch(() => undefined);
+      try {
+        detachInput?.();
+      } finally {
+        void Promise.resolve(control.detachControlSession(popupWcId)).catch(() => undefined);
+      }
     }
   };
 }

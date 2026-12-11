@@ -100,7 +100,12 @@ impl Bridge {
         }
         if matches!(
             pending.method.as_str(),
-            "select_tab" | "open_tab" | "bind_app" | "launch_app" | "phone_bind"
+            "select_tab"
+                | "open_tab"
+                | "claim_external_tab"
+                | "bind_app"
+                | "launch_app"
+                | "phone_bind"
         ) {
             // Keys are passed as JS numbers and must remain exactly representable.
             if self.bindings.len() >= MAX_BINDINGS || self.next_binding >= (1u64 << 53) - 1 {
@@ -246,13 +251,15 @@ impl Engine {
         })));
         let ctx = Context::full(&rt)?;
         let trusted = Context::full(&rt)?;
-        let (guest_object, guest_array, guest_state, guest_promise, guest_error) =
+        let (guest_object, guest_array, guest_state, guest_promise, guest_error, guest_regexp) =
             ctx.with(|ctx| -> rquickjs::Result<_> {
                 strip_dangerous_globals(&ctx)?;
                 let object: rquickjs::Object = ctx.globals().get("Object")?;
                 let array: rquickjs::Object = ctx.globals().get("Array")?;
+                let regexp: rquickjs::Object = ctx.globals().get("RegExp")?;
                 let object: Value = object.get("prototype")?;
                 let array: Value = array.get("prototype")?;
+                let regexp: Value = regexp.get("prototype")?;
                 let state: Value = ctx.eval("({})")?;
                 let promise: Value = ctx.globals().get("Promise")?;
                 let error: Value = ctx.globals().get("Error")?;
@@ -262,6 +269,7 @@ impl Engine {
                     Persistent::save(&ctx, state),
                     Persistent::save(&ctx, promise),
                     Persistent::save(&ctx, error),
+                    Persistent::save(&ctx, regexp),
                 ))
             })?;
         let bridge = Rc::new(RefCell::new(Bridge {
@@ -542,9 +550,9 @@ impl Engine {
             let native_clear_sleep=Function::new(ctx.clone(), move |id: f64| -> bool {
                 id.is_finite() && id >= 0.0 && b.borrow_mut().timers.remove(&(id as u64)).is_some()
             })?;
-            let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
+            let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?; guest.set(5, guest_regexp.restore(&ctx)?)?;
             let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?; native_fns.set(5, native_clear_sleep)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4], __nativeClearSleep = __natives[5]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; __resetCellTimers(); }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}, () => {{ try {{ return __screenEmitted.length ? __jsonStringify(__screenEmitted) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?; let read_emitted: Function=functions.get(4)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4], __nativeClearSleep = __natives[5]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4], __guestRegExpPrototype = __guest[5]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; __resetCellTimers(); }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}, () => {{ try {{ return __screenEmitted.length ? __jsonStringify(__screenEmitted) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?; let read_emitted: Function=functions.get(4)?;
             let screen: Value = ctx.globals().get("screen")?;
             let sleep_fn: Value = ctx.globals().get("sleep")?;
             let timers = Array::new(ctx.clone())?;

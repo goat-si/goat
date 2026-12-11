@@ -13,6 +13,7 @@ import { watchHubProxySnapshot } from "./hubProxySnapshot.ts";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -26,8 +27,17 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
+import {
+  foregroundResumeDelayMs,
+  isHydrationSchedulingEnabled,
+  withHydrationSlot,
+} from "../connection/hydrationScheduler.ts";
 import { connectionProjectionPhase, type PreparedConnection } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import {
+  getViewedEnvironment,
+  subscribeViewedEnvironment,
+} from "../connection/viewedEnvironment.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
@@ -170,26 +180,108 @@ interface LiveShell {
   readonly origin: Persistence.ShellCacheOrigin | undefined;
 }
 
+// Mounted live shells in mount order (with a mount count), for the foreground resume stagger.
+const mountedLiveShells = new Map<EnvironmentId, number>();
+
+const registerLiveShell = (environmentId: EnvironmentId) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      mountedLiveShells.set(environmentId, (mountedLiveShells.get(environmentId) ?? 0) + 1);
+    }),
+    () =>
+      Effect.sync(() => {
+        const count = (mountedLiveShells.get(environmentId) ?? 1) - 1;
+        if (count > 0) mountedLiveShells.set(environmentId, count);
+        else mountedLiveShells.delete(environmentId);
+      }),
+  );
+
+/**
+ * After a long background the viewed shell resubscribes at once and the others one stagger step
+ * apart. Wakeups during the wait fold into the one pending resubscribe, which fires at once when
+ * this machine becomes the viewed one.
+ */
+function staggeredResubscriptions(
+  environmentId: EnvironmentId,
+  wakeups: Stream.Stream<unknown>,
+): Stream.Stream<void> {
+  return Stream.callback<void>(
+    (queue) =>
+      Effect.gen(function* () {
+        let pending: Deferred.Deferred<void> | null = null;
+        const fireNow = (signal: Deferred.Deferred<void>) =>
+          Deferred.doneUnsafe(signal, Effect.void);
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            subscribeViewedEnvironment((viewed) => {
+              if (viewed === environmentId && pending !== null) fireNow(pending);
+            }),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        );
+        yield* wakeups.pipe(
+          Stream.runForEach(() =>
+            Effect.gen(function* () {
+              const delay = isHydrationSchedulingEnabled()
+                ? foregroundResumeDelayMs(environmentId, getViewedEnvironment(), [
+                    ...mountedLiveShells.keys(),
+                  ])
+                : 0;
+              if (pending !== null) {
+                if (delay === 0) fireNow(pending);
+                return;
+              }
+              if (delay === 0) {
+                yield* Queue.offer(queue, undefined);
+                return;
+              }
+              const signal = Deferred.makeUnsafe<void>();
+              pending = signal;
+              yield* Effect.raceFirst(Effect.sleep(delay), Deferred.await(signal)).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    pending = null;
+                  }),
+                ),
+                Effect.andThen(Queue.offer(queue, undefined)),
+                Effect.forkScoped,
+              );
+            }),
+          ),
+          Effect.forkScoped,
+        );
+      }),
+    { bufferSize: 1, strategy: "sliding" },
+  );
+}
+
 export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ShellSnapshotLoader.ShellSnapshotLoader;
   const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
   const environmentId = supervisor.target.environmentId;
-  const cached = yield* cache.loadShell(environmentId).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Could not load cached environment shell.").pipe(
-        Effect.annotateLogs({
-          environmentId,
-          ...safeErrorLogAttributes(error),
-        }),
-        Effect.as(Option.none<Persistence.CachedShellSnapshot>()),
+  yield* registerLiveShell(environmentId);
+  // Cached rows decode through the hydration slot, so the viewed machine's come first.
+  const [cached, cachedMeta] = yield* withHydrationSlot(
+    environmentId,
+    "live",
+  )(
+    Effect.all([
+      cache.loadShell(environmentId).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not load cached environment shell.").pipe(
+            Effect.annotateLogs({
+              environmentId,
+              ...safeErrorLogAttributes(error),
+            }),
+            Effect.as(Option.none<Persistence.CachedShellSnapshot>()),
+          ),
+        ),
       ),
-    ),
+      cache.loadShellMeta(environmentId).pipe(Effect.catch(() => Effect.succeedNone)),
+    ]),
   );
-  const cachedMeta = yield* cache
-    .loadShellMeta(environmentId)
-    .pipe(Effect.catch(() => Effect.succeedNone));
   const cachedSnapshot = Option.map(cached, ({ origin: _origin, ...rows }) =>
     withoutDeferredPullRequests(rows),
   );
@@ -626,7 +718,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const foregroundResubscriptions = Option.match(wakeups, {
     onNone: () => Stream.never,
     onSome: (service) =>
-      service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+      staggeredResubscriptions(
+        environmentId,
+        service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+      ),
   });
 
   yield* setSynchronizing;

@@ -129,6 +129,8 @@ vi.mock("react-native", async () => {
     );
   return {
     View,
+    // Buttons and the Load earlier spinner import it; nothing in these screens asserts on it.
+    ActivityIndicator: () => null,
     AppState: {
       addEventListener: (_: string, listener: (state: string) => void) => {
         bridge.active.add(listener);

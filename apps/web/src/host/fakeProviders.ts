@@ -88,7 +88,7 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
     e("antigravity", "antigravity", probe(at, { installed: true, version: "1.4.2", cli: "present", status: "warning",
       auth: { status: "unauthenticated", action: { elicitationId: "agy-signin-1", url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=antigravity-demo", message: "Sign in with Google to see Antigravity limits." } },
       message: "Sign in with Google to see Antigravity limits.", models: [model("antigravity-default", "Antigravity default", true)] }),
-      { setup: setup(true, false) }),
+      { setup: setup(true, true) }),
     e("opencode", "opencode", probe(at, { installed: true, version: "1.19.4", cli: "present", status: "ready", auth: { status: "authenticated", label: "3 providers" },
       models: [model("openai/gpt-5", "GPT-5 (OpenAI)", true), model("opencode/big-pickle", "Big Pickle")] }), { setup: setup(true, true) }),
     e("cursor", "cursor", probe(at, { installed: true, version: null, status: "ready", auth: { status: "authenticated", label: "Cursor account", email: "you@example.com" },

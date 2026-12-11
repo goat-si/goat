@@ -316,6 +316,10 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 runtime_mode: Option<crate::RuntimeMode>,
+                /// Sets `BotProfile.finalConfirm` (default false = follow through).
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                final_confirm: Option<bool>,
                 /// Settings > Bots & Channels for another Pen-linked machine (only sent when
                 /// `host_status.remoteBots`): that machine's bots and channels answer.
                 #[serde(

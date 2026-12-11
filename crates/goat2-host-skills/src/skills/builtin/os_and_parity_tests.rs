@@ -26,12 +26,11 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
         for required in [
             "screen.tab()",
             "screen.app()",
-            "Tier 1 Hard-Block",
-            "accessibility_denied",
-            "screen_recording_denied",
-            "automation_denied",
+            "OS/guard stops (ask person)",
+            "permission denied",
             "user_in_control",
-            "app_excluded",
+            "excluded/private/secret surface",
+            "lock screen",
             "Tier 2",
             "driver_refused",
             "not_editable",
@@ -40,6 +39,7 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
             "control_unsupported",
             "DO NOT STOP",
             "RefusedResult",
+            "confirm/plan guard",
             "verdict: \"unverifiable\"",
             "NEVER confirmation",
         ] {
@@ -48,6 +48,7 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
                 "L0 core for {profile:?} missing required token `{required}`:\n{core}"
             );
         }
+        assert!(!core.contains("Tier 1 Hard-Block"));
     }
 }
 
@@ -823,4 +824,32 @@ fn the_artifacts_skill_materializes_only_with_the_store_listed_and_enabled() {
     }
     assert!(ARTIFACTS_SKILL_MD.starts_with("---\nname: artifacts\n"));
     assert!(ARTIFACTS_SKILL_MD.contains("GOAT_UNTRUSTED_ARTIFACT_BEGIN"));
+}
+
+#[test]
+fn b7_browser_and_screen_code_skills_match_live_b5_b7_capabilities() {
+    let browser_md = browser_skill_md(|_| true);
+    for stale in [
+        "takes strings only, never a RegExp",
+        "Cells have no `setTimeout`",
+    ] {
+        assert!(
+            !browser_md.contains(stale),
+            "browser SKILL.md still contains stale claim: {stale}"
+        );
+        assert!(
+            !SCREEN_CODE_SKILL_MD.contains(stale),
+            "screen-code SKILL.md still contains stale claim: {stale}"
+        );
+    }
+    for required in ["RegExp", "Page.fileChooserOpened", "recentAlerts"] {
+        assert!(
+            browser_md.contains(required),
+            "browser SKILL.md missing B5-B7 capability: {required}"
+        );
+    }
+    assert!(
+        SCREEN_CODE_SKILL_MD.contains("setTimeout"),
+        "screen-code SKILL.md missing bounded setTimeout documentation"
+    );
 }

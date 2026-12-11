@@ -51,8 +51,9 @@ use crate::core::Host;
 
 pub use goat2_host_core::bot::brief::{HandoffContext, rules_fingerprint};
 pub use goat2_host_ports::bot::prompts::{
-    ASK_FIRST, DELEGATED_LOCAL_HISTORY_RULE, FINISH, PERSONAL_DATA_RULE, REPORT_RESULT,
-    SESSION_PREFIX_HEADINGS, SESSION_RULES,
+    DELEGATED_LOCAL_HISTORY_RULE, EXTERNAL_PERSONAL_DATA_RULE, FINAL_CONFIRM_RULE, FINISH,
+    FOLLOW_THROUGH_RULE, OWNER_PERSONAL_DATA_RULE, PERSONAL_DATA_RULE, REPORT_RESULT,
+    SESSION_PREFIX_HEADINGS, SESSION_RULES, session_rules_for, worker_rules_for,
 };
 
 const TAIL_MESSAGES: usize = 20;
@@ -217,6 +218,10 @@ pub struct SessionRecord {
     /// rotates the session so the frozen L1 `<goat_memory>` system block is recomputed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclude_shared_memory: bool,
+    /// Opt-in final-confirmation prompt state when this session was briefed; changing it
+    /// rotates the session so the next turn picks up the updated rule.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub final_confirm: bool,
     /// Effective capability ceiling at the time the session was briefed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
@@ -756,6 +761,7 @@ pub fn rotation_reason_at(
     });
     if record.identity != identity_section(bot)
         || record.exclude_shared_memory != bot.exclude_shared_memory
+        || record.final_confirm != bot.final_confirm
         || recorded_caps != super::capabilities::effective_bot_capabilities(bot)
         || record.capabilities_explicit.unwrap_or(false) != bot.capabilities.is_some()
         || record.tools != bot.tools

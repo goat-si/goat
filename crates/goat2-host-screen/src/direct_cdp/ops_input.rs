@@ -12,6 +12,7 @@ use super::scripts;
 use super::tab::{OpError, TabHandle};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
+use unicode_normalization::UnicodeNormalization;
 
 const MAX_TEXT_UNITS: usize = 65_536;
 const MAX_KEY_CHARS: usize = 64;
@@ -39,6 +40,7 @@ pub(crate) enum Target {
     Ref(u64),
     Selector(String),
     Point(f64, f64),
+    ScreenshotPoint(f64, f64),
 }
 
 pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
@@ -55,14 +57,43 @@ pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
         "point" => {
             let p = raw.get("point")?;
             let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
-            (x.is_finite() && y.is_finite()).then_some(Target::Point(x, y))
+            if !(x.is_finite() && y.is_finite()) {
+                return None;
+            }
+            let is_screenshot = p.get("coordinateSpace").and_then(Value::as_str)
+                == Some("screenshot")
+                || (p
+                    .get("observationId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    && p.get("regionId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty()));
+            Some(if is_screenshot {
+                Target::ScreenshotPoint(x, y)
+            } else {
+                Target::Point(x, y)
+            })
         }
         _ => None,
     }
 }
 
-/// `role=button[name="Go"]` (conditions.ts parseRoleSelector).
-pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<String>)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RoleNameMatcher {
+    Substring(String),
+    Exact(String),
+    Regex { source: String, flags: String },
+}
+
+fn norm_role_text(s: &str) -> String {
+    let nfc: String = s.nfc().collect();
+    nfc.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn parse_role_selector_spec(
+    selector: &str,
+) -> Option<(String, Option<RoleNameMatcher>)> {
     let rest = selector.trim().strip_prefix("role=")?;
     let (role, tail) = match rest.find('[') {
         Some(i) => (&rest[..i], Some(&rest[i..])),
@@ -79,10 +110,78 @@ pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<Stri
     let Some(tail) = tail else {
         return Some((role, None));
     };
-    let inner = tail.strip_prefix("[name=")?.strip_suffix(']')?;
-    let inner = inner.strip_suffix(" s").unwrap_or(inner).trim_end();
-    let name: String = serde_json::from_str(inner).ok()?;
-    Some((role, Some(name)))
+    let inner = tail.strip_prefix("[name=")?.strip_suffix(']')?.trim();
+    if let Some(after_slash) = inner.strip_prefix('/') {
+        let last_slash = after_slash.rfind('/')?;
+        let source = &after_slash[..last_slash];
+        let flags = &after_slash[last_slash + 1..];
+        if source.is_empty()
+            || source.len() > 256
+            || !flags.chars().all(|c| matches!(c, 'i' | 'm' | 's' | 'u'))
+        {
+            return None;
+        }
+        return Some((
+            role,
+            Some(RoleNameMatcher::Regex {
+                source: source.to_owned(),
+                flags: flags.to_owned(),
+            }),
+        ));
+    }
+    let (quoted, exact) = if let Some(s) = inner.strip_suffix(" s") {
+        (s.trim_end(), true)
+    } else if let Some(s) = inner.strip_suffix(" exact") {
+        (s.trim_end(), true)
+    } else if let Some(s) = inner.strip_suffix(" i") {
+        (s.trim_end(), false)
+    } else {
+        (inner, false)
+    };
+    let name: String = serde_json::from_str(quoted).ok()?;
+    let matcher = if exact {
+        RoleNameMatcher::Exact(name)
+    } else {
+        RoleNameMatcher::Substring(name)
+    };
+    Some((role, Some(matcher)))
+}
+
+/// `role=button[name="Go"]` (compatibility helper returning string name when non-regex).
+#[cfg(test)]
+pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<String>)> {
+    let (role, matcher) = parse_role_selector_spec(selector)?;
+    let name = match matcher {
+        None => None,
+        Some(RoleNameMatcher::Substring(s) | RoleNameMatcher::Exact(s)) => Some(s),
+        Some(RoleNameMatcher::Regex { .. }) => return None,
+    };
+    Some((role, name))
+}
+
+pub(crate) fn compile_role_regex(source: &str, flags: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(source)
+        .case_insensitive(flags.contains('i'))
+        .multi_line(flags.contains('m'))
+        .dot_matches_new_line(flags.contains('s'))
+        .size_limit(1 << 18)
+        .build()
+        .ok()
+}
+
+pub(crate) fn matches_role_name(
+    matcher: &RoleNameMatcher,
+    compiled: Option<&regex::Regex>,
+    candidate: &str,
+) -> bool {
+    let got = norm_role_text(candidate);
+    match matcher {
+        RoleNameMatcher::Exact(wanted) => got == norm_role_text(wanted),
+        RoleNameMatcher::Substring(wanted) => got
+            .to_lowercase()
+            .contains(&norm_role_text(wanted).to_lowercase()),
+        RoleNameMatcher::Regex { .. } => compiled.is_some_and(|re| re.is_match(&got)),
+    }
 }
 
 fn parse_modifiers(raw: Option<&Value>) -> Option<Vec<String>> {
@@ -107,7 +206,14 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
     match target {
         Target::Ref(id) => Ok(*id),
         Target::Selector(selector) => {
-            if let Some((role, name)) = parse_role_selector(selector) {
+            if let Some((role, matcher)) = parse_role_selector_spec(selector) {
+                let compiled = match &matcher {
+                    Some(RoleNameMatcher::Regex { source, flags }) => Some(
+                        compile_role_regex(source, flags)
+                            .ok_or_else(|| refused("params_not_allowed"))?,
+                    ),
+                    _ => None,
+                };
                 let limits = super::redact::lower_limits(None);
                 let (observation, _) = super::ops::observe_value(handle, &limits, None)
                     .await
@@ -119,9 +225,13 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
                     .find(|e| {
                         e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
                             == Some(role.as_str())
-                            && name.as_ref().is_none_or(|n| {
-                                e["name"].as_str() == Some(n.as_str())
-                                    || e["text"].as_str() == Some(n.as_str())
+                            && matcher.as_ref().is_none_or(|m| {
+                                e["name"]
+                                    .as_str()
+                                    .is_some_and(|s| matches_role_name(m, compiled.as_ref(), s))
+                                    || e["text"]
+                                        .as_str()
+                                        .is_some_and(|s| matches_role_name(m, compiled.as_ref(), s))
                             })
                     })
                     .and_then(|e| e["backendNodeId"].as_u64())
@@ -137,7 +247,7 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
                 Err(OpError::Closed) => Err(refused("tab_closed")),
             }
         }
-        Target::Point(..) => Err(refused("params_not_allowed")),
+        Target::Point(..) | Target::ScreenshotPoint(..) => Err(refused("params_not_allowed")),
     }
 }
 
@@ -147,8 +257,17 @@ async fn resolve_point(
     target: &Target,
     effect: &mut Effect,
 ) -> Result<(f64, f64), Value> {
-    if let Target::Point(x, y) = target {
-        return Ok((*x, *y));
+    match target {
+        Target::Point(x, y) => return Ok((*x, *y)),
+        Target::ScreenshotPoint(x, y) => {
+            // Input.dispatchMouseEvent expects visual-viewport CSS coords (Chromium applies offsetX/Y internally).
+            let (sx, sy, _, _) = handle
+                .with_tab(|t| t.screenshot_scale)
+                .flatten()
+                .unwrap_or((1.0, 1.0, 0.0, 0.0));
+            return Ok(((*x * sx).round(), (*y * sy).round()));
+        }
+        _ => {}
     }
     let id = match resolve_node(handle, target).await {
         Ok(id) => id,
@@ -163,19 +282,38 @@ async fn resolve_point(
     if expired(handle) {
         return Err(effect.fail("expired"));
     }
+    if let Some(raw_bid) = id.checked_sub(super::pierce::CLOSED_SHADOW_ID_OFFSET) {
+        let admitted = raw_bid > 0
+            && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
+        if !admitted {
+            return Err(refused("field_mismatch"));
+        }
+        effect.started = true;
+        return match super::pierce::closed_shadow_node_center(handle, raw_bid).await {
+            Ok(pt) => Ok(pt),
+            Err(OpError::Expired) => Err(effect.fail("expired")),
+            Err(_) => Err(refused("field_mismatch")),
+        };
+    }
     let center = handle
         .call_world(scripts::CENTER_BY_ID_FN, &[json!(id)])
         .await;
-    effect.started = true;
     match center {
-        Ok(v) => match (
-            v.get("x").and_then(Value::as_f64),
-            v.get("y").and_then(Value::as_f64),
-        ) {
-            (Some(x), Some(y)) => Ok((x, y)),
-            _ => Err(refused("field_mismatch")),
-        },
-        Err(_) => Err(lost_channel()),
+        Ok(Value::Null) => Err(refused("field_mismatch")),
+        Ok(v) => {
+            effect.started = true;
+            match (
+                v.get("x").and_then(Value::as_f64),
+                v.get("y").and_then(Value::as_f64),
+            ) {
+                (Some(x), Some(y)) => Ok((x, y)),
+                _ => Err(lost_channel()),
+            }
+        }
+        Err(_) => {
+            effect.started = true;
+            Err(lost_channel())
+        }
     }
 }
 
@@ -296,6 +434,92 @@ async fn click_at(
     clicked
 }
 
+/// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs.
+const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
+
+/// Read-only isolated-world probe for `click({ checked })`: returns `{ checked: boolean | "mixed", disabled }` or `"not_checkable"`.
+const PROBE_CHECKED_BY_ID_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return 'not_found'; var ref = reg.idToEl.get(id); var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; if (!el || !el.isConnected || el.nodeType !== 1) return 'not_found'; var tag = (el.tagName || '').toUpperCase(); var type = tag === 'INPUT' ? (el.type || '').toLowerCase() : ''; var role = (el.getAttribute('role') || '').toLowerCase(); var disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'; if (type === 'checkbox' || type === 'radio') return { checked: el.indeterminate ? 'mixed' : Boolean(el.checked), disabled: disabled }; var ac = el.getAttribute('aria-checked'); if (ac === 'true') return { checked: true, disabled: disabled }; if (ac === 'false') return { checked: false, disabled: disabled }; if (ac === 'mixed') return { checked: 'mixed', disabled: disabled }; if (role === 'checkbox' || role === 'radio' || role === 'switch') return { checked: false, disabled: disabled }; return 'not_checkable'; })";
+
+fn is_field_mismatch(outcome: &Value) -> bool {
+    outcome.get("kind").and_then(Value::as_str) == Some("refused")
+        && outcome.get("reason").and_then(Value::as_str) == Some("field_mismatch")
+}
+
+/// Dispatches Unicode NFC-normalized text. Only translates `\n` into real `Enter` and `\t` into
+/// real `Tab` when requested (rich editors vs textareas vs native single-line inputs).
+async fn insert_rich_text(
+    handle: &TabHandle,
+    raw_text: &str,
+    translate_enter: bool,
+    translate_tab: bool,
+) -> Result<(), OpError> {
+    let normalized: String = raw_text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .nfc()
+        .collect();
+    if !translate_enter && !translate_tab {
+        if !normalized.is_empty() {
+            dispatch(handle, "Input.insertText", json!({"text": &normalized})).await?;
+        }
+        return Ok(());
+    }
+    let mut buf = String::new();
+    for ch in normalized.chars() {
+        if ch == '\n' && translate_enter {
+            if !buf.is_empty() {
+                dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
+                buf.clear();
+            }
+            press_combo(handle, "Enter", &[]).await?;
+        } else if ch == '\t' && translate_tab {
+            if !buf.is_empty() {
+                dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
+                buf.clear();
+            }
+            press_combo(handle, "Tab", &[]).await?;
+        } else {
+            buf.push(ch);
+        }
+    }
+    if !buf.is_empty() {
+        dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
+    }
+    Ok(())
+}
+
+/// Clears the currently focused editor/input reliably across macOS/Linux/Windows using explicit
+/// CDP editing commands (`selectAll` + `deleteBackward`).
+async fn clear_focused_input(handle: &TabHandle) -> Result<(), OpError> {
+    dispatch(
+        handle,
+        "Input.dispatchKeyEvent",
+        json!({"type": "rawKeyDown", "key": "a", "commands": ["selectAll"]}),
+    )
+    .await?;
+    dispatch(
+        handle,
+        "Input.dispatchKeyEvent",
+        json!({"type": "rawKeyDown", "key": "Backspace", "commands": ["deleteBackward"]}),
+    )
+    .await
+}
+
+/// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
+pub(crate) async fn click_target_for_chooser(
+    handle: &TabHandle,
+    target: &Target,
+) -> Result<(), Value> {
+    let mut effect = Effect::default();
+    let (x, y) = resolve_point(handle, target, &mut effect).await?;
+    if expired(handle) {
+        return Err(effect.fail("expired"));
+    }
+    click_at(handle, x, y, "left", 1, &[])
+        .await
+        .map_err(|_| lost_channel())
+}
+
 fn text_param(request: &Map<String, Value>) -> Option<String> {
     let text = request.get("text")?.as_str()?;
     (text.encode_utf16().count() <= MAX_TEXT_UNITS).then(|| text.to_owned())
@@ -317,16 +541,35 @@ async fn viewport_center(handle: &TabHandle) -> (f64, f64) {
     ((w / 2.0).round(), (h / 2.0).round())
 }
 
-fn parse_points(raw: &Value) -> Option<Vec<(f64, f64)>> {
+fn parse_points(
+    raw: &Value,
+    screenshot_scale: Option<(f64, f64, f64, f64)>,
+) -> Option<Vec<(f64, f64)>> {
     let items = raw.as_array()?;
     if items.len() < 2 || items.len() > MAX_DRAG_POINTS {
         return None;
     }
+    let (sx, sy, _, _) = screenshot_scale.unwrap_or((1.0, 1.0, 0.0, 0.0));
     items
         .iter()
         .map(|p| {
             let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
-            (x.is_finite() && y.is_finite()).then(|| (x.round(), y.round()))
+            if !(x.is_finite() && y.is_finite()) {
+                return None;
+            }
+            let is_shot = p.get("coordinateSpace").and_then(Value::as_str) == Some("screenshot")
+                || (p
+                    .get("observationId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    && p.get("regionId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty()));
+            Some(if is_shot {
+                ((x * sx).round(), (y * sy).round())
+            } else {
+                (x.round(), y.round())
+            })
         })
         .collect()
 }
@@ -339,9 +582,10 @@ async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             _ => return refused("params_not_allowed"),
         },
     };
+    let shot_scale = handle.with_tab(|t| t.screenshot_scale).flatten();
     let explicit = match request.get("path") {
         None => None,
-        Some(raw) => match parse_points(raw) {
+        Some(raw) => match parse_points(raw, shot_scale) {
             Some(points) => Some(points),
             None => return refused("params_not_allowed"),
         },
@@ -436,18 +680,92 @@ pub(crate) async fn run(
             let button = request.get("button").map_or(Some("left"), Value::as_str);
             let count = request.get("count").map_or(Some(1), Value::as_u64);
             let modifiers = parse_modifiers(request.get("modifiers"));
+            let want_checked = match request.get("checked") {
+                None | Some(Value::Null) => Some(None),
+                Some(Value::Bool(b)) => Some(Some(*b)),
+                Some(_) => None,
+            };
+            let timeout_ms = match request.get("timeoutMs") {
+                None | Some(Value::Null) => Some(None),
+                Some(v) => v
+                    .as_u64()
+                    .filter(|&ms| (1..=60_000).contains(&ms))
+                    .map(Some),
+            };
             let (
                 Some(target),
                 Some(button @ ("left" | "right")),
                 Some(count @ 1..=3),
                 Some(modifiers),
-            ) = (target, button, count, modifiers)
+                Some(want_checked),
+                Some(timeout_ms),
+            ) = (target, button, count, modifiers, want_checked, timeout_ms)
             else {
                 return refused("params_not_allowed");
             };
-            let (x, y) = match resolve_point(handle, &target, &mut effect).await {
-                Ok(p) => p,
-                Err(o) => return o,
+            let wait_until = timeout_ms
+                .map(|ms| {
+                    (Instant::now() + std::time::Duration::from_millis(ms)).min(handle.deadline)
+                })
+                .unwrap_or(handle.deadline);
+            // If `checked` is requested, verify checkable state (and skip click if already matching).
+            if let Some(want) = want_checked {
+                if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+                    return refused("params_not_allowed");
+                }
+                let node_id = loop {
+                    match resolve_node(handle, &target).await {
+                        Ok(id) => break id,
+                        Err(o)
+                            if timeout_ms.is_some()
+                                && is_field_mismatch(&o)
+                                && Instant::now() < wait_until =>
+                        {
+                            let delay = std::time::Duration::from_millis(50)
+                                .min(wait_until.saturating_duration_since(Instant::now()));
+                            tokio::time::sleep(delay).await;
+                        }
+                        Err(o) => return o,
+                    }
+                };
+                if node_id >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
+                    return refused("unsupported_op");
+                }
+                match handle
+                    .call_world(PROBE_CHECKED_BY_ID_FN, &[json!(node_id)])
+                    .await
+                {
+                    Ok(v) if v.get("checked").and_then(Value::as_bool) == Some(want) => {
+                        return dispatched_ok(&handle.request_id, None);
+                    }
+                    Ok(v)
+                        if v.get("checked").is_some_and(Value::is_boolean)
+                            || v.get("checked").and_then(Value::as_str) == Some("mixed") =>
+                    {
+                        if v.get("disabled").and_then(Value::as_bool) == Some(true) {
+                            return refused("field_mismatch");
+                        }
+                    }
+                    Ok(_) => return refused("field_mismatch"),
+                    Err(OpError::Expired) => return refused("expired"),
+                    Err(_) => return refused("unavailable"),
+                }
+            }
+            let (x, y) = loop {
+                match resolve_point(handle, &target, &mut effect).await {
+                    Ok(p) => break p,
+                    Err(o)
+                        if timeout_ms.is_some()
+                            && !effect.started
+                            && is_field_mismatch(&o)
+                            && Instant::now() < wait_until =>
+                    {
+                        let delay = std::time::Duration::from_millis(50)
+                            .min(wait_until.saturating_duration_since(Instant::now()));
+                        tokio::time::sleep(delay).await;
+                    }
+                    Err(o) => return o,
+                }
             };
             if expired(handle) {
                 return effect.fail("expired");
@@ -458,12 +776,38 @@ pub(crate) async fn run(
             }
         }
         "hover" => {
-            let Some(target) = parse_target(request.get("target")) else {
+            let timeout_ms = match request.get("timeoutMs") {
+                None | Some(Value::Null) => Some(None),
+                Some(v) => v
+                    .as_u64()
+                    .filter(|&ms| (1..=60_000).contains(&ms))
+                    .map(Some),
+            };
+            let (Some(target), Some(timeout_ms)) =
+                (parse_target(request.get("target")), timeout_ms)
+            else {
                 return refused("params_not_allowed");
             };
-            let (x, y) = match resolve_point(handle, &target, &mut effect).await {
-                Ok(p) => p,
-                Err(o) => return o,
+            let wait_until = timeout_ms
+                .map(|ms| {
+                    (Instant::now() + std::time::Duration::from_millis(ms)).min(handle.deadline)
+                })
+                .unwrap_or(handle.deadline);
+            let (x, y) = loop {
+                match resolve_point(handle, &target, &mut effect).await {
+                    Ok(p) => break p,
+                    Err(o)
+                        if timeout_ms.is_some()
+                            && !effect.started
+                            && is_field_mismatch(&o)
+                            && Instant::now() < wait_until =>
+                    {
+                        let delay = std::time::Duration::from_millis(50)
+                            .min(wait_until.saturating_duration_since(Instant::now()));
+                        tokio::time::sleep(delay).await;
+                    }
+                    Err(o) => return o,
+                }
             };
             if expired(handle) {
                 return effect.fail("expired");
@@ -500,8 +844,16 @@ pub(crate) async fn run(
             if expired(handle) {
                 return effect.fail("expired");
             }
-            match handle.cdp("Input.insertText", json!({"text": text})).await {
-                Ok(_) => dispatched_ok(&handle.request_id, None),
+            let active_kind = handle
+                .call_world(ACTIVE_INPUT_KIND_FN, &[])
+                .await
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "input".to_owned());
+            let translate_enter = active_kind == "rich" || active_kind == "textarea";
+            let translate_tab = active_kind == "rich";
+            match insert_rich_text(handle, &text, translate_enter, translate_tab).await {
+                Ok(()) => dispatched_ok(&handle.request_id, None),
                 Err(_) => lost_channel(),
             }
         }
@@ -568,23 +920,27 @@ pub(crate) async fn run(
             else {
                 return refused("params_not_allowed");
             };
-            if let Target::Point(x, y) = target {
+            if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+                let (x, y) = match resolve_point(handle, &target, &mut effect).await {
+                    Ok(p) => p,
+                    Err(o) => return o,
+                };
                 if expired(handle) {
                     return refused("expired");
                 }
-                let select_all = if cfg!(target_os = "macos") {
-                    "meta"
-                } else {
-                    "ctrl"
-                };
                 let typed = async {
                     click_at(handle, x, y, "left", 1, &[]).await?;
-                    press_combo(handle, "a", &[select_all.to_owned()]).await?;
-                    press_combo(handle, "Backspace", &[]).await?;
+                    clear_focused_input(handle).await?;
                     if !text.is_empty() {
-                        handle
-                            .cdp("Input.insertText", json!({"text": text}))
-                            .await?;
+                        let active_kind = handle
+                            .call_world(ACTIVE_INPUT_KIND_FN, &[])
+                            .await
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .unwrap_or_else(|| "input".to_owned());
+                        let translate_enter = active_kind == "rich" || active_kind == "textarea";
+                        let translate_tab = active_kind == "rich";
+                        insert_rich_text(handle, &text, translate_enter, translate_tab).await?;
                     }
                     Ok::<(), OpError>(())
                 }
@@ -601,14 +957,77 @@ pub(crate) async fn run(
             if expired(handle) {
                 return refused("expired");
             }
-            match handle
-                .call_world(
-                    scripts::SET_VALUE_BY_ID_FN,
-                    &[json!({"backendNodeId": id, "text": text})],
-                )
-                .await
+            let normalized: String = text.nfc().collect();
+            let (direct, translate_enter, translate_tab) = if let Some(raw_bid) =
+                id.checked_sub(super::pierce::CLOSED_SHADOW_ID_OFFSET)
             {
+                let admitted = raw_bid > 0
+                    && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
+                if !admitted {
+                    return refused("field_mismatch");
+                }
+                let Ok(meta) = super::pierce::describe_closed_shadow_node(handle, raw_bid).await
+                else {
+                    return refused("field_mismatch");
+                };
+                let editable = meta.contenteditable
+                    || meta.tag_name == "TEXTAREA"
+                    || (meta.tag_name == "INPUT"
+                        && !matches!(
+                            meta.input_type.as_str(),
+                            "button"
+                                | "submit"
+                                | "reset"
+                                | "checkbox"
+                                | "radio"
+                                | "file"
+                                | "image"
+                                | "hidden"
+                        ));
+                if meta.disabled || meta.readonly || !editable {
+                    return refused("field_mismatch");
+                }
+                (
+                    Ok(Value::String("rich_editor".to_owned())),
+                    meta.contenteditable || meta.tag_name == "TEXTAREA",
+                    meta.contenteditable,
+                )
+            } else {
+                (
+                    handle
+                        .call_world(
+                            scripts::SET_VALUE_BY_ID_FN,
+                            &[json!({"backendNodeId": id, "text": normalized})],
+                        )
+                        .await,
+                    true,
+                    true,
+                )
+            };
+            match direct {
                 Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+                Ok(Value::String(s)) if s == "rich_editor" => {
+                    let (x, y) = match resolve_point(handle, &Target::Ref(id), &mut effect).await {
+                        Ok(p) => p,
+                        Err(o) => return o,
+                    };
+                    if expired(handle) {
+                        return effect.fail("expired");
+                    }
+                    let typed = async {
+                        click_at(handle, x, y, "left", 1, &[]).await?;
+                        clear_focused_input(handle).await?;
+                        if !text.is_empty() {
+                            insert_rich_text(handle, &text, translate_enter, translate_tab).await?;
+                        }
+                        Ok::<(), OpError>(())
+                    }
+                    .await;
+                    match typed {
+                        Ok(()) => dispatched_ok(&handle.request_id, None),
+                        Err(_) => lost_channel(),
+                    }
+                }
                 Ok(_) => refused("field_mismatch"),
                 Err(_) => lost_channel(),
             }
@@ -617,12 +1036,27 @@ pub(crate) async fn run(
             let target = parse_target(request.get("target"));
             let value = request.get("value");
             let label = request.get("label");
+            let values: Option<Option<Vec<String>>> = match request.get("values") {
+                None => Some(None),
+                Some(raw) => raw
+                    .as_array()
+                    .filter(|a| !a.is_empty() && a.len() <= 64)
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|v| v.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .map(Some),
+            };
             let valid = |v: Option<&Value>| v.is_none_or(Value::is_string);
-            let Some(target) = target
-                .filter(|_| valid(value) && valid(label) && (value.is_some() || label.is_some()))
+            let (Some(target), Some(values)) =
+                (target.filter(|_| valid(value) && valid(label)), values)
             else {
                 return refused("params_not_allowed");
             };
+            if value.is_none() && label.is_none() && values.is_none() {
+                return refused("params_not_allowed");
+            }
             let id = match resolve_node(handle, &target).await {
                 Ok(id) => id,
                 Err(o) => return o,
@@ -630,7 +1064,12 @@ pub(crate) async fn run(
             if expired(handle) {
                 return refused("expired");
             }
-            let args = json!({"backendNodeId": id, "value": value.cloned().unwrap_or(Value::Null), "label": label.cloned().unwrap_or(Value::Null)});
+            let args = json!({
+                "backendNodeId": id,
+                "value": value.cloned().unwrap_or(Value::Null),
+                "label": label.cloned().unwrap_or(Value::Null),
+                "values": values.map(Value::from).unwrap_or(Value::Null),
+            });
             match handle
                 .call_world(scripts::SELECT_OPTION_BY_ID_FN, &[args])
                 .await

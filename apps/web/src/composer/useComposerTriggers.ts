@@ -1,7 +1,7 @@
 // Unified composer trigger orchestration hook (W5-S2):
 // Connects trigger detection, Escape-dismiss state, live/client-local sources, keyboard routing,
 // and inline chip / slash-command acceptance for GOAT 2's ThreadColumn composer.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type {
@@ -336,283 +336,274 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     };
   });
 
-  const selectItem = useCallback(
-    (item: ComposerTriggerItem) => {
-      const current = triggerState.getActiveTrigger() ?? stateRef.current.activeTrigger;
-      if (!current) return;
-      const editor = editorRef.current;
-      const latchQuery =
-        current.kind === "path" ? parseMentionQuery(current.query).query : current.query;
+  const selectItem = (item: ComposerTriggerItem) => {
+    const current = triggerState.getActiveTrigger() ?? stateRef.current.activeTrigger;
+    if (!current) return;
+    const editor = editorRef.current;
+    const latchQuery =
+      current.kind === "path" ? parseMentionQuery(current.query).query : current.query;
 
-      switch (item.kind) {
-        case "skill-harness-group":
-          setExpandedOtherHarnesses((prev) => {
-            const next = new Set(prev);
-            if (next.has(item.harness)) {
-              next.delete(item.harness);
-            } else {
-              next.add(item.harness);
-            }
-            return next;
-          });
-          return;
-        case "category":
-          // Category row inserts its type prefix without a trailing space so the menu stays open narrowed.
-          editor?.replaceTriggerWithText(current, item.prefix, {
-            appendSpace: false,
-            keepTriggerOpen: true,
-          });
-          setHighlightTarget(null);
-          return;
-        case "cua-notice":
-          editor?.clearTrigger(current);
-          stateRef.current.onOpenComputerUseSettings?.(item.settingsAction);
-          break;
-        case "capability":
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-capability",
-            attrs: createCapabilityChipAttrs(item.capability),
-          });
-          break;
-        case "app":
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-app",
-            attrs: createAppChipAttrs(item.bundleId, item.name, null, {
+    switch (item.kind) {
+      case "skill-harness-group":
+        setExpandedOtherHarnesses((prev) => {
+          const next = new Set(prev);
+          if (next.has(item.harness)) {
+            next.delete(item.harness);
+          } else {
+            next.add(item.harness);
+          }
+          return next;
+        });
+        return;
+      case "category":
+        // Category row inserts its type prefix without a trailing space so the menu stays open narrowed.
+        editor?.replaceTriggerWithText(current, item.prefix, {
+          appendSpace: false,
+          keepTriggerOpen: true,
+        });
+        setHighlightTarget(null);
+        return;
+      case "cua-notice":
+        editor?.clearTrigger(current);
+        stateRef.current.onOpenComputerUseSettings?.(item.settingsAction);
+        break;
+      case "capability":
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-capability",
+          attrs: createCapabilityChipAttrs(item.capability),
+        });
+        break;
+      case "app":
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-app",
+          attrs: createAppChipAttrs(item.bundleId, item.name, null, {
+            bundlePath: item.bundlePath,
+            iconUrl: item.iconUrl,
+          }),
+        });
+        break;
+      case "window":
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-app",
+          attrs: createAppChipAttrs(
+            item.bundleId,
+            item.appName,
+            {
+              windowId: item.windowId,
+              title: item.windowTitle,
+            },
+            {
               bundlePath: item.bundlePath,
               iconUrl: item.iconUrl,
-            }),
+            },
+          ),
+        });
+        break;
+      case "path":
+        if (item.searchTarget !== undefined && !isPathSuggestionCurrent(item.searchTarget, current, stateRef.current.cwd)) return;
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-mention",
+          attrs: createMentionChipAttrs(item.path, item.pathKind),
+        });
+        break;
+      case "skill":
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-skill",
+          attrs: createSkillChipAttrs(item.name, item.displayName),
+        });
+        break;
+      case "model":
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-model",
+          attrs: createModelChipAttrs(item.instanceId, item.model, item.label),
+        });
+        break;
+      case "tab":
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-tab",
+          attrs: createTabChipAttrs(item.tabId, item.title, item.url),
+        });
+        break;
+      case "thread":
+        recordMentionPick(item.id, latchQuery);
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-thread",
+          attrs: createThreadChipAttrs(item.threadId, item.title, item.machine ?? item.host),
+        });
+        break;
+      case "issue":
+        if (current.kind !== "pull-request" || !stateRef.current.items.includes(item)) return;
+        editor?.replaceTriggerWithChip(current, { type: "composer-tab", attrs: createTabChipAttrs(`issue-${item.number}`, `#${item.number} ${item.title}`, item.url) });
+        break;
+      case "pull-request":
+        if (current.kind !== "pull-request" || !stateRef.current.items.includes(item)) return;
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-tab",
+          attrs: createTabChipAttrs(`pr-${item.number}`, `#${item.number} ${item.title}`, item.url, {
+            isPullRequest: true,
+          }),
+        });
+        break;
+      case "provider-slash-command":
+        editor?.replaceTriggerWithText(current, `/${item.command.name}`, { appendSpace: true });
+        break;
+      case "slash-command":
+        if (item.command === "plan" || item.command === "default") {
+          editor?.clearTrigger(current);
+          stateRef.current.onInteractionModeChange?.(item.command);
+        } else if (item.command === "side") {
+          editor?.replaceTriggerWithText(current, "/side", { appendSpace: true });
+        } else if (item.command === "model") {
+          editor?.clearTrigger(current);
+          stateRef.current.onOpenModelPicker?.();
+        } else if (item.command === "fork") {
+          editor?.clearTrigger(current);
+          stateRef.current.onForkThread?.();
+        } else if (item.command === "clear") {
+          editor?.clearTrigger(current);
+          stateRef.current.onClearSession?.();
+        } else if (item.command === "status") {
+          editor?.clearTrigger(current);
+          const s = stateRef.current;
+          const clientSnap = s.client?.getSnapshot();
+          const card = s.threadId
+            ? (s.cardsOverride?.[s.threadId] ?? clientSnap?.state?.cards?.[s.threadId] ?? null)
+            : null;
+          const liveUsage = s.threadId
+            ? (clientSnap?.state?.threads?.[s.threadId]?.usage?.usage ?? card?.contextUsage ?? null)
+            : (card?.contextUsage ?? null);
+          const snapshot = buildComposerStatusSnapshot({
+            threadId: s.threadId,
+            cwd: s.cwd,
+            providers: s.providers,
+            card,
+            contextUsage: liveUsage,
+            connection: clientSnap?.connection ?? null,
+            demo: clientSnap?.demo ?? null,
+            override: s.statusSnapshotOverride,
           });
-          break;
-        case "window":
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-app",
-            attrs: createAppChipAttrs(
-              item.bundleId,
-              item.appName,
-              {
-                windowId: item.windowId,
-                title: item.windowTitle,
-              },
-              {
-                bundlePath: item.bundlePath,
-                iconUrl: item.iconUrl,
-              },
-            ),
-          });
-          break;
-        case "path":
-          if (item.searchTarget !== undefined && !isPathSuggestionCurrent(item.searchTarget, current, stateRef.current.cwd)) return;
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-mention",
-            attrs: createMentionChipAttrs(item.path, item.pathKind),
-          });
-          break;
-        case "skill":
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-skill",
-            attrs: createSkillChipAttrs(item.name, item.displayName),
-          });
-          break;
-        case "model":
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-model",
-            attrs: createModelChipAttrs(item.instanceId, item.model, item.label),
-          });
-          break;
-        case "tab":
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-tab",
-            attrs: createTabChipAttrs(item.tabId, item.title, item.url),
-          });
-          break;
-        case "thread":
-          recordMentionPick(item.id, latchQuery);
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-thread",
-            attrs: createThreadChipAttrs(item.threadId, item.title, item.machine ?? item.host),
-          });
-          break;
-        case "issue":
-          if (current.kind !== "pull-request" || !stateRef.current.items.includes(item)) return;
-          editor?.replaceTriggerWithChip(current, { type: "composer-tab", attrs: createTabChipAttrs(`issue-${item.number}`, `#${item.number} ${item.title}`, item.url) });
-          break;
-        case "pull-request":
-          if (current.kind !== "pull-request" || !stateRef.current.items.includes(item)) return;
-          editor?.replaceTriggerWithChip(current, {
-            type: "composer-tab",
-            attrs: createTabChipAttrs(`pr-${item.number}`, `#${item.number} ${item.title}`, item.url, {
-              isPullRequest: true,
-            }),
-          });
-          break;
-        case "provider-slash-command":
-          editor?.replaceTriggerWithText(current, `/${item.command.name}`, { appendSpace: true });
-          break;
-        case "slash-command":
-          if (item.command === "plan" || item.command === "default") {
-            editor?.clearTrigger(current);
-            stateRef.current.onInteractionModeChange?.(item.command);
-          } else if (item.command === "side") {
-            editor?.replaceTriggerWithText(current, "/side", { appendSpace: true });
-          } else if (item.command === "model") {
-            editor?.clearTrigger(current);
-            stateRef.current.onOpenModelPicker?.();
-          } else if (item.command === "fork") {
-            editor?.clearTrigger(current);
-            stateRef.current.onForkThread?.();
-          } else if (item.command === "clear") {
-            editor?.clearTrigger(current);
-            stateRef.current.onClearSession?.();
-          } else if (item.command === "status") {
-            editor?.clearTrigger(current);
-            const s = stateRef.current;
-            const clientSnap = s.client?.getSnapshot();
-            const card = s.threadId
-              ? (s.cardsOverride?.[s.threadId] ?? clientSnap?.state?.cards?.[s.threadId] ?? null)
-              : null;
-            const liveUsage = s.threadId
-              ? (clientSnap?.state?.threads?.[s.threadId]?.usage?.usage ?? card?.contextUsage ?? null)
-              : (card?.contextUsage ?? null);
-            const snapshot = buildComposerStatusSnapshot({
-              threadId: s.threadId,
-              cwd: s.cwd,
-              providers: s.providers,
-              card,
-              contextUsage: liveUsage,
-              connection: clientSnap?.connection ?? null,
-              demo: clientSnap?.demo ?? null,
-              override: s.statusSnapshotOverride,
-            });
-            openComposerStatusSheet(
-              composerStatusScopeKey(s.threadId, card?.kind === "bot"),
-              snapshot,
-            );
-            s.onOpenStatusSheet?.(snapshot);
-          }
-          break;
-      }
+          openComposerStatusSheet(
+            composerStatusScopeKey(s.threadId, card?.kind === "bot"),
+            snapshot,
+          );
+          s.onOpenStatusSheet?.(snapshot);
+        }
+        break;
+    }
 
-      triggerState.resetTrigger(null);
-      setHighlightTarget(null);
-      setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
-    },
-    [editorRef, triggerState],
-  );
+    triggerState.resetTrigger(null);
+    setHighlightTarget(null);
+    setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
+  };
 
-  const dismiss = useCallback(() => {
+  const dismiss = () => {
     const current = triggerState.getActiveTrigger() ?? stateRef.current.activeTrigger;
     triggerState.dismissTrigger(current);
     setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
-  }, [triggerState]);
+  };
 
-  const onTriggerEvent = useCallback(
-    (event: ComposerTriggerEditorEvent) => {
-      if (stateRef.current.suspended) {
-        triggerState.resetTrigger(null);
-        return;
+  const onTriggerEvent = (event: ComposerTriggerEditorEvent) => {
+    if (stateRef.current.suspended) {
+      triggerState.resetTrigger(null);
+      return;
+    }
+    if (event.type === "edit") {
+      triggerState.onEdit(event.trigger);
+    } else if (event.type === "caret") {
+      triggerState.onCaretMove(event.trigger);
+    } else {
+      triggerState.resetTrigger(event.trigger);
+    }
+  };
+
+  const onEditorKeyDown = (event: KeyboardEvent): boolean => {
+    const s = stateRef.current;
+    const liveTrigger = triggerState.getActiveTrigger();
+    // The trigger machine updates synchronously, but menu items belong to the last React render.
+    // Never accept (Enter/Tab) an old suggestion for a query (or token) the user has already changed.
+    // Escape and arrows follow the live trigger, as in GOAT 1 (composerCommandKey.ts:218-238).
+    const liveOpen = !s.suspended && liveTrigger !== null;
+    const renderedIsLive = liveOpen && s.open && s.activeTrigger !== null &&
+      liveTrigger.kind === s.activeTrigger.kind && liveTrigger.query === s.activeTrigger.query &&
+      liveTrigger.pmFrom === s.activeTrigger.pmFrom && liveTrigger.pmTo === s.activeTrigger.pmTo;
+    const selected = s.items[s.highlightedIndex];
+    const stalePathSelection = liveTrigger?.kind === "path" && selected?.kind === "path";
+    const isOpen = event.key === "Enter" || event.key === "Tab" ? renderedIsLive || (liveOpen && stalePathSelection) : liveOpen;
+    if (
+      !isOpen &&
+      event.key === "Escape" &&
+      !event.isComposing &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      const clientSnap = s.client?.getSnapshot();
+      const card = s.threadId
+        ? (s.cardsOverride?.[s.threadId] ?? clientSnap?.state?.cards?.[s.threadId] ?? null)
+        : null;
+      const scopeKey = composerStatusScopeKey(s.threadId, card?.kind === "bot");
+      if (hasOpenComposerStatusSheet(scopeKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeComposerStatusSheet(scopeKey);
+        return true;
       }
-      if (event.type === "edit") {
-        triggerState.onEdit(event.trigger);
-      } else if (event.type === "caret") {
-        triggerState.onCaretMove(event.trigger);
+    }
+    const retryNavigable = s.hasRetryAction && !s.isLoading;
+    const action = routeTriggerMenuKeyDown({
+      open: isOpen,
+      event,
+      itemCount: s.items.length,
+      highlightedIndex: s.highlightedIndex,
+      sectionStarts: s.sectionStarts,
+      hasRetryAction: retryNavigable,
+      requireExplicitSelection: s.itemsStaleForQuery || (liveTrigger?.kind === "pull-request" && s.highlightedIndex < 0),
+    });
+    if (!action) return false;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (action.type === "dismiss") {
+      triggerState.dismissTrigger(liveTrigger);
+      return true;
+    }
+    if (action.type === "highlight") {
+      if (action.nextIndex < 0) {
+        setHighlightTarget(null);
+      } else if (retryNavigable && action.nextIndex === s.items.length) {
+        setHighlightTarget({ kind: "retry", key: s.highlightScopeKey });
       } else {
-        triggerState.resetTrigger(event.trigger);
+        const item = s.items[action.nextIndex];
+        if (item) setHighlightTarget({ kind: "item", id: item.id, key: s.highlightScopeKey });
       }
-    },
-    [triggerState],
-  );
-
-  const onEditorKeyDown = useCallback(
-    (event: KeyboardEvent): boolean => {
-      const s = stateRef.current;
-      const liveTrigger = triggerState.getActiveTrigger();
-      // The trigger machine updates synchronously, but menu items belong to the last React render.
-      // Never accept (Enter/Tab) an old suggestion for a query (or token) the user has already changed.
-      // Escape and arrows follow the live trigger, as in GOAT 1 (composerCommandKey.ts:218-238).
-      const liveOpen = !s.suspended && liveTrigger !== null;
-      const renderedIsLive = liveOpen && s.open && s.activeTrigger !== null &&
-        liveTrigger.kind === s.activeTrigger.kind && liveTrigger.query === s.activeTrigger.query &&
-        liveTrigger.pmFrom === s.activeTrigger.pmFrom && liveTrigger.pmTo === s.activeTrigger.pmTo;
-      const selected = s.items[s.highlightedIndex];
-      const stalePathSelection = liveTrigger?.kind === "path" && selected?.kind === "path";
-      const isOpen = event.key === "Enter" || event.key === "Tab" ? renderedIsLive || (liveOpen && stalePathSelection) : liveOpen;
-      if (
-        !isOpen &&
-        event.key === "Escape" &&
-        !event.isComposing &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey
-      ) {
-        const clientSnap = s.client?.getSnapshot();
-        const card = s.threadId
-          ? (s.cardsOverride?.[s.threadId] ?? clientSnap?.state?.cards?.[s.threadId] ?? null)
-          : null;
-        const scopeKey = composerStatusScopeKey(s.threadId, card?.kind === "bot");
-        if (hasOpenComposerStatusSheet(scopeKey)) {
-          event.preventDefault();
-          event.stopPropagation();
-          closeComposerStatusSheet(scopeKey);
-          return true;
-        }
+      return true;
+    }
+    if (action.type === "retry") {
+      if (!s.isLoading && s.onRetrySearch) {
+        setHighlightTarget(null);
+        s.onRetrySearch();
       }
-      const retryNavigable = s.hasRetryAction && !s.isLoading;
-      const action = routeTriggerMenuKeyDown({
-        open: isOpen,
-        event,
-        itemCount: s.items.length,
-        highlightedIndex: s.highlightedIndex,
-        sectionStarts: s.sectionStarts,
-        hasRetryAction: retryNavigable,
-        requireExplicitSelection: s.itemsStaleForQuery || (liveTrigger?.kind === "pull-request" && s.highlightedIndex < 0),
-      });
-      if (!action) return false;
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      if (action.type === "dismiss") {
-        triggerState.dismissTrigger(liveTrigger);
-        return true;
+      return true;
+    }
+    if (action.type === "accept") {
+      if (!renderedIsLive) return true;
+      const chosen = s.items[action.index];
+      if (chosen) {
+        selectItem(chosen);
       }
-      if (action.type === "highlight") {
-        if (action.nextIndex < 0) {
-          setHighlightTarget(null);
-        } else if (retryNavigable && action.nextIndex === s.items.length) {
-          setHighlightTarget({ kind: "retry", key: s.highlightScopeKey });
-        } else {
-          const item = s.items[action.nextIndex];
-          if (item) setHighlightTarget({ kind: "item", id: item.id, key: s.highlightScopeKey });
-        }
-        return true;
-      }
-      if (action.type === "retry") {
-        if (!s.isLoading && s.onRetrySearch) {
-          setHighlightTarget(null);
-          s.onRetrySearch();
-        }
-        return true;
-      }
-      if (action.type === "accept") {
-        if (!renderedIsLive) return true;
-        const chosen = s.items[action.index];
-        if (chosen) {
-          selectItem(chosen);
-        }
-        return true;
-      }
-      return false;
-    },
-    [selectItem, triggerState],
-  );
+      return true;
+    }
+    return false;
+  };
 
   return {
     issueSearchAvailable,

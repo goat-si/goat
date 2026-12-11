@@ -24,7 +24,7 @@ fn sample_target() -> LiveTargetInfo {
     }
 }
 
-fn open_snapshot() -> LiveControlSnapshot {
+pub(super) fn open_snapshot() -> LiveControlSnapshot {
     LiveControlSnapshot {
         enabled: true,
         frames_supported: true,
@@ -39,7 +39,7 @@ fn open_snapshot() -> LiveControlSnapshot {
     }
 }
 
-fn sample_watch(max_width: Option<u32>, interval_ms: Option<u32>) -> PreviewFrameWatch {
+pub(super) fn sample_watch(max_width: Option<u32>, interval_ms: Option<u32>) -> PreviewFrameWatch {
     PreviewFrameWatch {
         thread_id: ThreadId::new("t1"),
         bundle_id: Some("com.apple.Notes".into()),
@@ -373,9 +373,9 @@ fn pace_enforces_minimum_interval_with_jitter_carry() {
     assert_eq!(pace(3_000, Some(first), 500), Some(3_250));
 }
 
-struct MockProvider {
-    snap: Mutex<LiveControlSnapshot>,
-    signal: Arc<LiveStateSignal>,
+pub(super) struct MockProvider {
+    pub(super) snap: Mutex<LiveControlSnapshot>,
+    pub(super) signal: Arc<LiveStateSignal>,
 }
 
 #[async_trait]
@@ -388,16 +388,16 @@ impl LiveControlProvider for MockProvider {
     }
 }
 
-struct MockSource {
+pub(super) struct MockSource {
     calls: Mutex<Vec<(u64, Vec<CaptureTarget>)>>,
     sink: Mutex<Option<mpsc::UnboundedSender<HelperFrameMessage>>>,
-    fail_next_calls: AtomicU64,
+    pub(super) fail_next_calls: AtomicU64,
     stops: AtomicU64,
     notify_call: Notify,
 }
 
 impl MockSource {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
             sink: Mutex::new(None),
@@ -413,7 +413,7 @@ impl MockSource {
         }
     }
 
-    async fn wait_calls(&self, count: usize) -> (u64, Vec<CaptureTarget>) {
+    pub(super) async fn wait_calls(&self, count: usize) -> (u64, Vec<CaptureTarget>) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let notified = self.notify_call.notified();

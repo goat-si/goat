@@ -87,6 +87,7 @@ impl Receipts {
 
 struct PortInner {
     config: DirectCdpConfig,
+    external_only: bool,
     policy: Arc<Mutex<ScreenBrowserPolicy>>,
     browser: tokio::sync::Mutex<Option<Arc<Browser>>>,
     closed: AtomicBool,
@@ -119,11 +120,16 @@ fn agent_policy(policy: &ScreenBrowserPolicy) -> AgentPolicy {
 
 impl DirectCdpTabPort {
     pub fn new(config: DirectCdpConfig) -> Self {
+        Self::new_with_mode(config, false)
+    }
+
+    fn new_with_mode(config: DirectCdpConfig, external_only: bool) -> Self {
         use rand::RngCore;
         let mut rng = rand::rng();
         Self {
             inner: Arc::new(PortInner {
                 config,
+                external_only,
                 policy: Arc::new(Mutex::new(ScreenBrowserPolicy {
                     generation: 0,
                     agent_access: true,
@@ -137,6 +143,19 @@ impl DirectCdpTabPort {
                 receipts: Mutex::new(Receipts::default()),
             }),
         }
+    }
+
+    /// Wraps an already-constructed `Browser` (for external transports such as Chrome MV3 or tests).
+    /// Marks the port `external_only` so a mid-session disconnect never spawns a local headless browser.
+    pub(crate) async fn from_browser(
+        browser: Arc<Browser>,
+        config: DirectCdpConfig,
+        policy: ScreenBrowserPolicy,
+    ) -> Self {
+        let port = Self::new_with_mode(config, true);
+        *port.inner.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+        *port.inner.browser.lock().await = Some(browser);
+        port
     }
 
     fn executable(&self) -> Option<PathBuf> {
@@ -212,12 +231,25 @@ impl DirectCdpTabPort {
             .and_then(|b| b.pid())
     }
 
-    async fn ensure_browser(&self, deadline: Instant) -> Result<Arc<Browser>, Value> {
+    async fn ensure_browser(
+        &self,
+        deadline: Instant,
+        effecting: bool,
+    ) -> Result<Arc<Browser>, Value> {
         let mut slot = self.inner.browser.lock().await;
         if let Some(browser) = slot.as_ref()
             && !browser.is_closed()
         {
             return Ok(browser.clone());
+        }
+        // External-only ports (Chrome MV3) must NEVER spawn a local headless Chromium process on
+        // mid-session disconnect: fail closed with lost_channel (effecting) or disconnected (read).
+        if self.inner.external_only {
+            return Err(if effecting {
+                outcome::lost_channel()
+            } else {
+                refused("disconnected")
+            });
         }
         if let Some(stale) = slot.take() {
             stale.shutdown().await;
@@ -294,6 +326,19 @@ impl DirectCdpTabPort {
         TabSend::Answered(outcome::to_outcome(result, effecting))
     }
 
+    #[cfg(test)]
+    pub(crate) async fn dispatch_for_test(
+        &self,
+        thread: &str,
+        op: &str,
+        request_id: &str,
+        request: &serde_json::Map<String, Value>,
+        deadline: Instant,
+    ) -> Value {
+        self.dispatch(thread, op, request_id, request, deadline, &[])
+            .await
+    }
+
     async fn dispatch(
         &self,
         thread: &str,
@@ -321,7 +366,10 @@ impl DirectCdpTabPort {
         if !policy.agent_access && op != "close" {
             return refused("blocked_host");
         }
-        let browser = match self.ensure_browser(deadline).await {
+        let browser = match self
+            .ensure_browser(deadline, outcome::is_effecting(op))
+            .await
+        {
             Ok(browser) => browser,
             Err(refusal) => return refusal,
         };
@@ -387,9 +435,9 @@ impl DirectCdpTabPort {
             Err(OpenError::Expired) => return refused("expired"),
             Err(OpenError::Unavailable) => return refused("unavailable"),
         };
-        let Some((session_id, op_lock)) =
-            browser.with_tab(&tab_id, |t| (t.session_id.clone(), t.op_lock.clone()))
-        else {
+        let Some((session_id, external_tab_id, op_lock)) = browser.with_tab(&tab_id, |t| {
+            (t.session_id.clone(), t.external_tab_id, t.op_lock.clone())
+        }) else {
             return refused("disconnected");
         };
         let _guard = op_lock.lock().await;
@@ -397,6 +445,7 @@ impl DirectCdpTabPort {
             browser: browser.clone(),
             tab_id: tab_id.clone(),
             session_id,
+            external_tab_id,
             request_id: request_id.to_owned(),
             deadline,
         };
@@ -438,30 +487,110 @@ impl DirectCdpTabPort {
             match state.tabs.get(tab_id) {
                 Some(tab) if tab.thread_key != thread => Err(refused("not_owner")),
                 Some(tab) if tab.generation != generation => Err(refused("stale_generation")),
-                Some(tab) => Ok((tab.session_id.clone(), tab.op_lock.clone())),
+                Some(tab) => Ok(tab.op_lock.clone()),
                 None => Err(match state.closed_thread(tab_id) {
                     Some(owner) if owner != thread => refused("not_owner"),
                     _ => refused("tab_closed"),
                 }),
             }
         };
-        let (session_id, op_lock) = match lookup {
+        let op_lock = match lookup {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
         let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
-        let Some((controller, unknown_effect, needs_fresh, held)) = browser.with_tab(tab_id, |t| {
-            (
-                t.controller,
-                t.unknown_effect,
-                t.needs_fresh_observe,
-                t.live.active,
-            )
-        }) else {
-            return refused("tab_closed");
+        let (
+            session_id,
+            controller,
+            unknown_effect,
+            needs_fresh,
+            held,
+            external_tab_id,
+            agent_owned,
+            lifecycle_state,
+            must_look_again,
+        ) = loop {
+            let Some((
+                session_id,
+                controller,
+                unknown_effect,
+                needs_fresh,
+                held,
+                external_tab_id,
+                agent_owned,
+                lifecycle_state,
+                must_look_again,
+                changed,
+            )) = browser.with_tab(tab_id, |t| {
+                (
+                    t.session_id.clone(),
+                    t.controller,
+                    t.unknown_effect,
+                    t.needs_fresh_observe,
+                    t.live.active,
+                    t.external_tab_id,
+                    t.agent_owned,
+                    t.lifecycle_state.clone(),
+                    t.must_look_again,
+                    t.changed.clone(),
+                )
+            })
+            else {
+                return refused("tab_closed");
+            };
+            if op != "close"
+                && let super::tab::TabLifecycleState::Reattaching {
+                    deadline: reattach_deadline,
+                    ..
+                } = lifecycle_state
+            {
+                let wait_until = reattach_deadline.min(deadline);
+                if Instant::now() < wait_until {
+                    let notified = changed.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    // Re-check after arming the waiter so a notify between lock release and await is never missed.
+                    let still_reattaching = browser
+                        .with_tab(tab_id, |t| {
+                            matches!(
+                                t.lifecycle_state,
+                                super::tab::TabLifecycleState::Reattaching { .. }
+                            )
+                        })
+                        .unwrap_or(false);
+                    if !still_reattaching {
+                        continue;
+                    }
+                    let _ = tokio::time::timeout_at(wait_until, notified).await;
+                    continue;
+                }
+                return refused("unavailable");
+            }
+            break (
+                session_id,
+                controller,
+                unknown_effect,
+                needs_fresh,
+                held,
+                external_tab_id,
+                agent_owned,
+                lifecycle_state,
+                must_look_again,
+            );
         };
+        if matches!(lifecycle_state, super::tab::TabLifecycleState::DevtoolsOpen) {
+            return refused("devtools_open");
+        }
+        // External Chrome MV3 user yield (`canceled_by_user`, trusted input, Take over, drag-out)
+        // blocks ALL ops (reads, claim, close, mutations) until explicit `HumanResume`.
+        if matches!(
+            lifecycle_state,
+            super::tab::TabLifecycleState::UserInControl { .. }
+        ) {
+            return refused("user_in_control");
+        }
         // While a paired person holds the tab, every agent op waits, the close included
         // (tabActions.ts takeover gate, tabManager.ts close).
         if held && !super::ops_live::allowed_during_takeover(op, request) {
@@ -471,16 +600,19 @@ impl DirectCdpTabPort {
             if controller == Controller::Human {
                 return refused("user_in_control");
             }
-            if !browser.close_tab(tab_id, deadline).await {
-                // Forgotten here, but the browser did not confirm: it may still be open.
-                return outcome::lost_channel();
+            if external_tab_id.is_some() && !agent_owned {
+                return refused("user_owned_tab");
             }
-            return outcome::dispatched_ok(
-                request_id,
-                Some(
-                    json!({"_verification": {"verdict": "confirmed", "evidence": ["observed:tab_closed"]}}),
+            return match browser.close_tab_checked(tab_id, deadline).await {
+                Ok(true) => outcome::dispatched_ok(
+                    request_id,
+                    Some(
+                        json!({"_verification": {"verdict": "confirmed", "evidence": ["observed:tab_closed"]}}),
+                    ),
                 ),
-            );
+                Ok(false) => outcome::lost_channel(),
+                Err(err) => refused(err.wire_code()),
+            };
         }
         let effecting = outcome::is_effecting(op);
         if effecting && op != "claim" && op != "keep" {
@@ -490,7 +622,7 @@ impl DirectCdpTabPort {
             if unknown_effect {
                 return refused("unavailable");
             }
-            if op != "dialog" && needs_fresh {
+            if op != "dialog" && (needs_fresh || must_look_again) {
                 return refused("stale_generation");
             }
         }
@@ -498,10 +630,19 @@ impl DirectCdpTabPort {
             browser: browser.clone(),
             tab_id: tab_id.to_owned(),
             session_id,
+            external_tab_id,
             request_id: request_id.to_owned(),
             deadline,
         };
         let result = super::ops::dispatch(&handle, op, request, upload_roots).await;
+        if matches!(op, "observe" | "screenshot")
+            && result.get("kind").and_then(Value::as_str) == Some("ok")
+        {
+            browser.with_tab(tab_id, |t| {
+                t.must_look_again = false;
+                t.needs_fresh_observe = false;
+            });
+        }
         let result =
             if browser.is_closed() && result.get("kind").and_then(Value::as_str) != Some("ok") {
                 if effecting {

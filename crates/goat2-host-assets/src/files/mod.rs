@@ -13,6 +13,7 @@ pub mod list;
 pub mod paths;
 pub mod policy;
 pub mod search;
+pub mod thread_refs;
 pub mod watch;
 
 #[cfg(test)]

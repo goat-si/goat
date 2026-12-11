@@ -156,6 +156,58 @@ export const SHAPES = {
         "y": "20.5"
       }
     ]
+  },
+  "cat": {
+    "body": "M20.00 13.80 C21.90 13.80 23.70 14.12 25.15 14.70 C26.60 12.60 28.35 10.30 29.75 10.75 C31.05 11.18 31.85 13.95 31.85 17.65 C33.15 19.85 33.85 22.55 33.85 25.45 C33.85 32.85 27.95 38.40 20.00 38.40 C12.05 38.40 6.15 32.85 6.15 25.45 C6.15 22.55 6.85 19.85 8.15 17.65 C8.15 13.95 8.95 11.18 10.25 10.75 C11.65 10.30 13.40 12.60 14.85 14.70 C16.30 14.12 18.10 13.80 20.00 13.80 Z",
+    "eyes": [
+      {
+        "x": "13.8",
+        "y": "22"
+      },
+      {
+        "x": "23",
+        "y": "22"
+      }
+    ]
+  },
+  "star": {
+    "body": "M20.00 9.60 C21.55 9.60 23.25 14.20 24.45 15.10 C25.70 16.05 30.80 16.10 31.65 17.45 C32.50 18.80 29.40 22.85 29.10 24.40 C28.80 25.95 31.10 30.75 30.00 32.00 C28.85 33.25 23.75 31.95 22.25 32.45 C20.80 32.95 21.35 38.40 20.00 38.40 C18.65 38.40 19.20 32.95 17.75 32.45 C16.25 31.95 11.15 33.25 10.00 32.00 C8.90 30.75 11.20 25.95 10.90 24.40 C10.60 22.85 7.50 18.80 8.35 17.45 C9.20 16.10 14.30 16.05 15.55 15.10 C16.75 14.20 18.45 9.60 20.00 9.60 Z",
+    "eyes": [
+      {
+        "x": "14.1",
+        "y": "21"
+      },
+      {
+        "x": "22.7",
+        "y": "21"
+      }
+    ]
+  },
+  "clover": {
+    "body": "M20.00 13.60 C21.55 10.85 25.15 10.35 28.05 12.15 C30.95 13.95 31.95 17.85 30.35 20.65 C33.35 22.15 34.45 25.85 32.85 29.15 C31.25 32.45 27.40 34.15 24.35 32.85 C23.35 36.15 21.85 38.60 20.00 38.60 C18.15 38.60 16.65 36.15 15.65 32.85 C12.60 34.15 8.75 32.45 7.15 29.15 C5.55 25.85 6.65 22.15 9.65 20.65 C8.05 17.85 9.05 13.95 11.95 12.15 C14.85 10.35 18.45 10.85 20.00 13.60 Z",
+    "eyes": [
+      {
+        "x": "14",
+        "y": "21"
+      },
+      {
+        "x": "22.8",
+        "y": "21"
+      }
+    ]
+  },
+  "ghost": {
+    "body": "M20.00 11.20 C27.40 11.20 33.10 16.95 33.10 24.55 L33.10 34.60 C33.10 36.90 30.75 38.30 28.85 37.05 C27.55 36.20 26.25 36.20 24.95 37.15 C23.55 38.15 21.85 38.15 20.45 37.15 C20.15 36.95 19.85 36.95 19.55 37.15 C18.15 38.15 16.45 38.15 15.05 37.15 C13.75 36.20 12.45 36.20 11.15 37.05 C9.25 38.30 6.90 36.90 6.90 34.60 L6.90 24.55 C6.90 16.95 12.60 11.20 20.00 11.20 Z",
+    "eyes": [
+      {
+        "x": "13.8",
+        "y": "20.5"
+      },
+      {
+        "x": "23",
+        "y": "20.5"
+      }
+    ]
   }
 } as const;
 export const COLORS = {
@@ -236,7 +288,32 @@ export function resolveFaceColorKey(color: string): FaceColorKey | null {
   return null;
 }
 
-// goat stays in the wire profile but no face draws horns any more (owner FACE FINAL): every new face is plain.
+/** True when a main bot's stored face color is neutral/legacy default and should follow theme foreground ink. */
+export function isNeutralMainFaceColor(color: string): boolean {
+  const trimmed = color.trim().toLowerCase();
+  return trimmed === "" || trimmed === "zinc" || trimmed === "#0169cc" || trimmed === COLORS.zinc.hex.toLowerCase();
+}
+
+export const BOT_AVATAR_CROPS = ["circle", "rounded", "square"] as const;
+export type BotAvatarCrop = (typeof BOT_AVATAR_CROPS)[number];
+
+/** Strict host-relative path for durable custom bot avatar images. */
+const BOT_AVATAR_PATH_RE = /^\/api\/bots\/avatars\/av_[0-9a-f]{32}\.(?:png|jpg|webp|gif)$/;
+
+/** Validates a host-managed custom bot avatar path; rejects external, script, or traversal URLs. */
+export function sanitizeBotAvatarPath(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return BOT_AVATAR_PATH_RE.test(trimmed) ? trimmed : null;
+}
+
+/** Normalizes a custom bot avatar crop framing token, defaulting to circle. */
+export function normalizeBotAvatarCrop(value: string | null | undefined): BotAvatarCrop {
+  if (value === "rounded" || value === "square" || value === "circle") return value;
+  return "circle";
+}
+
+// goat stays in the wire profile; every new face uses a clean shape or custom avatar image.
 export const DEFAULT_FACE: BotFace = { shape: "squircle", color: "zinc", goat: false };
 /** FNV-1a over UTF-16 gives a stable profile without external state. */
 export function faceFromId(id: string): BotFace {

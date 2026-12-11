@@ -715,6 +715,52 @@ export function withLongBotAnswer(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "bot-file-links" (owner bug 2026-12-11): the Reviewer bot answers with links to a folder and files
+ * outside its workspace, as a bot does after writing notes under the person's documents (e2e/bot-file-links.spec.ts). */
+export const BOT_FILE_LINKS_FOLDER = "/Users/jun/Documents/GEHI084";
+export const BOT_FILE_LINKS_ANSWER = [
+  "정리 끝났어요. 강의 자료는 [📁 GEHI084](" + BOT_FILE_LINKS_FOLDER + ") 폴더에 있고, 목차는 [M↓ INDEX.md](" + BOT_FILE_LINKS_FOLDER + "/INDEX.md)에 정리했어요.",
+  "",
+  "- 요약본: [대운하요약.pdf](" + BOT_FILE_LINKS_FOLDER + "/대운하요약.pdf)",
+  "- 필기: [1강~14강 필기.hwp](<" + BOT_FILE_LINKS_FOLDER + "/1강~14강 필기.hwp>)",
+].join("\n");
+export function withBotFileLinks(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-reviewer"];
+  if (!t) return w;
+  const asked = at(15, 8);
+  const answered = at(15, 9);
+  t.lines.push(
+    line(0, asked, userIn("in-r3", "GEHI084 강의 자료 정리해서 어디 있는지 알려줘.")),
+    line(0, asked, { type: "run.started", runId: "run-r3", inputIds: ["in-r3"], generation: 1, engineRef: null }),
+    line(0, answered, say("t-reviewer", "run-r3", "r3-a", answered, BOT_FILE_LINKS_ANSWER)),
+    line(0, answered, { type: "run.finished", runId: "run-r3", outcome: "completed" }),
+  );
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.card = { ...t.card, appliedSeq: t.lines.length };
+  w.hostFiles = {
+    [BOT_FILE_LINKS_FOLDER + "/INDEX.md"]: [
+      "# GEHI084 강의 노트",
+      "",
+      "14주 강의를 주차별로 정리했습니다.",
+      "",
+      "## 자료",
+      "",
+      "- **1강~14강 필기.hwp**: 손으로 쓴 필기를 옮긴 원본",
+      "- **대운하요약.pdf**: 대운하 단원 한 장 요약",
+      "- notes/: 주차별 Markdown 메모",
+      "",
+      "## 다음 할 일",
+      "",
+      "- [x] 1~7강 정리",
+      "- [ ] 8~14강 예시 보강",
+    ].join("\n"),
+    [BOT_FILE_LINKS_FOLDER + "/notes/week01.md"]: "# 1주차\n\n강의 개요와 평가 방식.\n",
+    [BOT_FILE_LINKS_FOLDER + "/대운하요약.pdf"]: null,
+    [BOT_FILE_LINKS_FOLDER + "/1강~14강 필기.hwp"]: null,
+  };
+  return w;
+}
+
 /**
  * Scene "artifacts" (ART-UX, e2e/artifacts.spec.ts): a finished thread here creates its flicker report (artifact.create,
  * logged as the host logs it: output omitted, outputMeta naming the artifact) and updates it through goat_call (v2), so
@@ -750,3 +796,31 @@ export function withArtifactCalls(w: FakeWorld): FakeWorld {
     ]), 13);
   return w;
 }
+
+/** Verification scene "bot-no-reply" (Codex "no response", goat2_fix-bot-codex-no-response): the Reviewer bot's runs end
+ * with a placeholder instead of an answer. The first is how an older host logged it ("No response." as the final message
+ * and as the result); the second is today's host, which answers the person honestly. The chat shows no placeholder
+ * bubble (e2e/bot-no-reply.spec.ts). */
+export function withBotNoReply(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-reviewer"];
+  if (!t) return w;
+  const notified = (runId: string, text: string, source: "session" | "fixed"): Ev =>
+    ({ type: "user.notified", runId, kind: "result", text, source }) as Ev;
+  t.lines.push(
+    line(0, at(15, 8), userIn("in-nr1", "Did the nightly deploy finish?")),
+    line(0, at(15, 8), { type: "run.started", runId: "run-nr1", inputIds: ["in-nr1"], generation: 1, engineRef: null }),
+    line(0, at(15, 9), say("t-reviewer", "run-nr1", "nr1-a", at(15, 9), "The nightly deploy finished at 03:12 and all 14 checks passed.")),
+    line(0, at(15, 9), say("t-reviewer", "run-nr1", "nr1-b", at(15, 9), "No response.")),
+    line(0, at(15, 9), notified("run-nr1", "No response.", "session")),
+    line(0, at(15, 9), { type: "run.finished", runId: "run-nr1", outcome: "completed" }),
+    line(0, at(15, 10), userIn("in-nr2", "And the staging one?")),
+    line(0, at(15, 10), { type: "run.started", runId: "run-nr2", inputIds: ["in-nr2"], generation: 1, engineRef: null }),
+    line(0, at(15, 11), say("t-reviewer", "run-nr2", "nr2-a", at(15, 11), "NO_REPLY")),
+    line(0, at(15, 11), notified("run-nr2", "I finished without writing a reply. Please ask me again.", "fixed")),
+    line(0, at(15, 11), { type: "run.finished", runId: "run-nr2", outcome: "completed" }),
+  );
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.card = { ...t.card, appliedSeq: t.lines.length };
+  return w;
+}
+

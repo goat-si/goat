@@ -233,26 +233,31 @@ it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accept
   );
   assert.deepEqual(alertReply, [[true, ""]]);
   assert.equal(life.hasOpenDialog("tab-dialog"), false);
-  assert.deepEqual(life.observedDialog("tab-dialog"), { type: "alert", message: "게시물이 삭제되었습니다." });
+  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 1, type: "alert", message: "게시물이 삭제되었습니다." });
+  assert.deepEqual(life.recentAlerts("tab-dialog"), ["게시물이 삭제되었습니다."]);
 
-  // 2. prompt is held open for tab.dialog(), second concurrent dialog is dismissed, and answerJavaScriptDialog resolves it.
+  // 2. prompt is held open for tab.dialog(), second concurrent dialog queues FIFO, and answering promotes it.
   const promptReply: Array<[boolean, string]> = [];
   runDialog(
     { dialogType: "prompt", messageText: "Enter code", defaultPromptText: "123", frame: { origin: "https://example.com" } },
     (ok: boolean, text: string) => promptReply.push([ok, text]),
   );
   assert.equal(life.hasOpenDialog("tab-dialog"), true);
-  assert.deepEqual(life.observedDialog("tab-dialog"), { type: "prompt", message: "Enter code" });
+  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 2, type: "prompt", message: "Enter code" });
 
   const concurrentReply: Array<[boolean, string]> = [];
   runDialog(
     { dialogType: "confirm", messageText: "second", defaultPromptText: "" },
     (ok: boolean, text: string) => concurrentReply.push([ok, text]),
   );
-  assert.deepEqual(concurrentReply, [[false, ""]]);
+  assert.deepEqual(concurrentReply, []);
 
   assert.equal(life.answerJavaScriptDialog("tab-dialog", { accept: true, promptText: "456" }), true);
   assert.deepEqual(promptReply, [[true, "456"]]);
+  assert.equal(life.hasOpenDialog("tab-dialog"), true);
+  assert.deepEqual(life.observedDialog("tab-dialog"), { seq: 3, type: "confirm", message: "second" });
+  assert.equal(life.answerJavaScriptDialog("tab-dialog", { accept: false }), true);
+  assert.deepEqual(concurrentReply, [[false, ""]]);
   assert.equal(life.hasOpenDialog("tab-dialog"), false);
 
   // 3. will-prevent-unload prevents native OS unload modal; held beforeunload is auto-accepted on tab close.

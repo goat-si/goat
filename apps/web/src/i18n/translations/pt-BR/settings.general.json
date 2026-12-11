@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "Oculta por padrão as alterações de linha que só mudam espaços em branco nos painéis de diff e nos diffs de arquivo em linha.",
   "settings.general.diff.whitespaceResetLabel": "ignorar espaços em branco nos diffs",
   "settings.general.diff.whitespaceTitle": "Ignorar espaços em branco nos diffs",
+  "settings.general.finalConfirm.description": "Desativado por padrão: executa de ponta a ponta. Ativado: pausa uma vez para perguntar antes de enviar, publicar, comprar, excluir ou submeter.",
+  "settings.general.finalConfirm.title": "Confirmação final antes de ações externas",
   "settings.general.hostLoading": "Carregando configurações do host…",
   "settings.general.hostUnavailable": "As configurações do host não estão disponíveis nesta conexão.",
   "settings.general.jump.composer": "Campo de mensagem",

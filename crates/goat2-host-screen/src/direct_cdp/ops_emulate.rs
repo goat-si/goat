@@ -286,11 +286,11 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
 async fn restore_media(handle: &TabHandle) -> Result<(), OpError> {
     let emulation = handle.with_tab(|t| t.emulation.clone()).flatten();
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    let target = handle.target();
     handle
         .browser
-        .conn
-        .call(
-            Some(&handle.session_id),
+        .call_target(
+            &target,
             "Emulation.setEmulatedMedia",
             media_params(emulation.as_ref()),
             deadline,

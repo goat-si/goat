@@ -87,8 +87,22 @@ async fn delegated_local_worker_history_predicate_is_strictly_fail_closed() {
     let (normal_prefix, _, _) =
         worker_prefix_with_notes(&host, &main_bot, "export logs", &worker_id);
     assert!(normal_prefix.contains(DELEGATED_LOCAL_HISTORY_RULE));
-    let (restricted_prefix, _) = restricted_worker_prefix(&main_bot, "export logs", &worker_id);
+    let (restricted_prefix, _) =
+        restricted_worker_prefix(&main_bot, "export logs", &worker_id, true);
     assert!(!restricted_prefix.contains(DELEGATED_LOCAL_HISTORY_RULE));
+    assert!(
+        restricted_prefix.contains(goat2_host_ports::bot::prompts::EXTERNAL_PERSONAL_DATA_RULE)
+    );
+    assert!(restricted_prefix.contains(goat2_host_ports::bot::prompts::FINAL_CONFIRM_RULE));
+    // Local worker without personal memory (e.g. exclude_shared_memory) keeps owner rules and
+    // honors bot.final_confirm instead of forcing external_boundary.
+    let (local_restricted_prefix, _) =
+        restricted_worker_prefix(&main_bot, "export logs", &worker_id, false);
+    assert!(!local_restricted_prefix.contains(DELEGATED_LOCAL_HISTORY_RULE));
+    assert!(
+        local_restricted_prefix.contains(goat2_host_ports::bot::prompts::OWNER_PERSONAL_DATA_RULE)
+    );
+    assert!(!local_restricted_prefix.contains(goat2_host_ports::bot::prompts::FINAL_CONFIRM_RULE));
 
     let accept = |tid: &ThreadId,
                   input_id: &str,

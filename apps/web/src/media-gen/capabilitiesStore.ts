@@ -9,6 +9,7 @@ export interface MediaCapabilitiesState {
 }
 
 const listeners = new Set<() => void>();
+const beforeUpdateListeners = new Set<(prev: MediaCapabilitiesResponse) => void>();
 let state: MediaCapabilitiesState = { status: "idle", data: null, error: null };
 let inFlight: Promise<void> | null = null;
 
@@ -16,27 +17,52 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
+function notifyBeforeSnapshotChange(): void {
+  if (state.data) {
+    for (const hook of beforeUpdateListeners) hook(state.data);
+  }
+}
+
+function commitReadyCapabilities(data: MediaCapabilitiesResponse): void {
+  notifyBeforeSnapshotChange();
+  state = { status: "ready", data, error: null };
+  emit();
+}
+
+function commitErrorCapabilities(error: string): void {
+  notifyBeforeSnapshotChange();
+  state = { status: "error", data: null, error };
+  emit();
+}
+
+/** Register a synchronous hook invoked right before an existing ready capabilities snapshot is replaced. */
+export function onBeforeMediaCapabilitiesUpdate(
+  listener: (prev: MediaCapabilitiesResponse) => void,
+): () => void {
+  beforeUpdateListeners.add(listener);
+  return () => {
+    beforeUpdateListeners.delete(listener);
+  };
+}
+
 export function ensureMediaCapabilitiesLoaded(force = false): void {
   if (!force && (state.status === "ready" || inFlight)) return;
   if (!isMediaGenApiAvailable()) {
-    state = { status: "error", data: null, error: "no_host" };
-    emit();
+    commitErrorCapabilities("no_host");
     return;
   }
   state = { ...state, status: "loading", error: null };
   emit();
   inFlight = fetchMediaCapabilities()
     .then((data) => {
-      state = { status: "ready", data, error: null };
-      emit();
+      commitReadyCapabilities(data);
     })
     .catch((err: unknown) => {
       const msg =
         typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
           ? err.message
           : "Failed to load media capabilities.";
-      state = { status: "error", data: null, error: msg };
-      emit();
+      commitErrorCapabilities(msg);
     })
     .finally(() => {
       inFlight = null;
@@ -52,6 +78,10 @@ function subscribe(listener: () => void): () => void {
 
 function getSnapshot(): MediaCapabilitiesState {
   return state;
+}
+
+export function applyMediaCapabilities(data: MediaCapabilitiesResponse): void {
+  commitReadyCapabilities(data);
 }
 
 export function useMediaCapabilities(): MediaCapabilitiesState {

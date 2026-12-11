@@ -145,12 +145,22 @@ pub(super) fn input_request(
                     false,
                 ));
             }
+            let Ok(delta_capable) = parse_bool_opt(args.get("deltaCapable")) else {
+                return Err((
+                    invalid_arg(
+                        "deltaCapable must be a boolean; nothing was sent.",
+                        "Omit deltaCapable or pass true/false.",
+                    ),
+                    false,
+                ));
+            };
             *observe_meta = Some(ObserveMeta {
                 interactive_only: interactive_only.unwrap_or(false),
                 full_page: full_page.unwrap_or(false),
                 scope: scope.as_ref().map(|s| s.as_str().to_owned()),
                 want_diff,
                 base_observation_id,
+                delta_capable: delta_capable.unwrap_or(false),
             });
             ScreenTabRequest::Observe {
                 tab_ref: tab_ref.clone(),

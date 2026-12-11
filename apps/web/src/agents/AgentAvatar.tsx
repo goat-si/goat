@@ -30,10 +30,13 @@ export function AgentAvatar({ agent, provider = null, bot = null }: {
       <V1BotFaceAt
         shape={bot.face.shape}
         color={bot.face.color}
+        imageUrl={bot.face.imageUrl}
+        imageCrop={bot.face.imageCrop}
         main
         size={16}
         place="list"
         state={avatarState}
+        seed={bot.botId}
       />
     )
   }

@@ -28,6 +28,9 @@ vi.mock("react-native", () => ({
     </span>
   ),
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  Image: ({ source, style }: { source?: { uri?: string }; style?: unknown }) => (
+    <img data-avatar-img src={source?.uri} data-style={JSON.stringify(style ?? null)} alt="" />
+  ),
   StyleSheet: { absoluteFill: {} },
   Easing: { linear: (value: number) => value },
   useAnimatedValue: () => ({ setValue: () => {}, interpolate: () => 0 }),
@@ -122,4 +125,26 @@ it("keeps one emoji at half the circle and shrinks a longer picture to fit insid
     expect(two.lines).toBe("1");
     expect(two.fit).toBe("yes");
   }
+});
+
+it("draws the new cat preset and renders custom avatar images with crop framing", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<GoatBotFaceAvatar state="working" size={48} emoji="cat" />));
+  expect([...container.querySelectorAll("path")].some((path) => path.getAttribute("d") === SHAPES.cat.body)).toBe(true);
+  await act(async () =>
+    root.render(
+      <GoatBotFaceAvatar
+        state="idle"
+        size={48}
+        emoji="cat"
+        imageUri="file:///cache/av_test.png"
+        imageCrop="rounded"
+      />,
+    ),
+  );
+  const img = container.querySelector<HTMLImageElement>("[data-avatar-img]");
+  expect(img?.getAttribute("src")).toBe("file:///cache/av_test.png");
+  expect(img?.dataset.style).toContain('"borderRadius":11');
+  await act(async () => root.unmount());
 });

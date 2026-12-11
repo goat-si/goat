@@ -46,6 +46,7 @@ import {
 } from "./model.ts";
 import { presentConnectionState } from "./presentation.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
+import { supervisorStatesEqual } from "./supervisorState.ts";
 import { sshPreparationFailure } from "./sshFailure.ts";
 import { connectionRouteId, entryWithRoutes, isLearned, mergeLearnedRoutes } from "./routes.ts";
 
@@ -3134,3 +3135,88 @@ it.effect("retains a displayed failure's origin while an uncounted slow-setup re
     ).toBe(3);
   }).pipe(Effect.provide(TestClock.layer())),
 );
+
+describe("idle supervisor wakeups", () => {
+  it.effect("publishes no new state object for wakeups that change nothing", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY).pipe(
+        Effect.provide(harness.dependencies),
+      );
+      const published: Array<SupervisorConnectionState> = [];
+      yield* SubscriptionRef.changes(supervisor.state).pipe(
+        Stream.runForEach((state) => Effect.sync(() => published.push(state))),
+        Effect.forkScoped,
+      );
+      for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow;
+      const before = yield* SubscriptionRef.get(supervisor.state);
+      expect(before.phase).toBe("available");
+      published.length = 0;
+
+      for (const reason of [
+        "application-active-long",
+        "application-active",
+        "network-changed",
+        "application-active-probe",
+      ] as const) {
+        yield* harness.wake(reason);
+        for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow;
+      }
+      // A real change after the wakeups proves the run loop handled them.
+      yield* harness.setNetworkStatus("offline");
+      const changed = yield* awaitState(supervisor.state, (state) => state.network === "unknown");
+
+      expect(published).toEqual([changed]);
+      expect(changed).toEqual({ ...before, network: "unknown" });
+    }),
+  );
+
+  it.effect("still publishes a connect that moves the generation", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY).pipe(
+        Effect.provide(harness.dependencies),
+      );
+      yield* harness.wake("application-active-long");
+      yield* supervisor.connect;
+      const connected = yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      expect(connected.generation).toBe(1);
+    }),
+  );
+
+  it("compares merged states by value, evidence by reference", () => {
+    const base: SupervisorConnectionState = {
+      desired: true,
+      network: "online",
+      phase: "backoff",
+      stage: null,
+      attempt: 2,
+      generation: 3,
+      lastFailure: null,
+      retryAt: 10,
+      refusedRouteIds: ["route-a"],
+    };
+    expect(supervisorStatesEqual(base, { ...base, refusedRouteIds: ["route-a"] })).toBe(true);
+    expect(supervisorStatesEqual(base, { ...base, generation: 4 })).toBe(false);
+    expect(supervisorStatesEqual(base, { ...base, retryAt: 11 })).toBe(false);
+    expect(supervisorStatesEqual(base, { ...base, refusedRouteIds: ["route-b"] })).toBe(false);
+    expect(supervisorStatesEqual(base, { ...base, refusedRouteIds: [] })).toBe(false);
+    const failure = transient();
+    expect(supervisorStatesEqual({ ...base, lastFailure: failure }, { ...base, lastFailure: failure })).toBe(true);
+    expect(
+      supervisorStatesEqual({ ...base, lastFailure: failure }, { ...base, lastFailure: transient() }),
+    ).toBe(false);
+    expect(
+      supervisorStatesEqual(base, {
+        ...base,
+        failureOrigin: { attemptId: 1 } as NonNullable<SupervisorConnectionState["failureOrigin"]>,
+      }),
+    ).toBe(false);
+    expect(
+      supervisorStatesEqual(base, {
+        ...base,
+        sshRuntimeReady: {} as NonNullable<SupervisorConnectionState["sshRuntimeReady"]>,
+      }),
+    ).toBe(false);
+  });
+});

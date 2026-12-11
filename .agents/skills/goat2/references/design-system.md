@@ -15,10 +15,10 @@ derive from the specification; never invent local colors, radii, layouts or inte
    behavior and host calls intact.
 2. **Tokens, not literals.** Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*`,
    `--composer-float`, `--bottom-merge`). Zero raw hex, rgb or arbitrary pixel literals in view code.
-3. **Pure carbon Light and OLED deep black Dark.**
+3. **Pure carbon Light and soft slate-charcoal Dark.**
    - Light: Shell `#F5F5F5` -> Sidebar `#FAFAFA` -> Main Well `#FFFFFF`, Code Well `#F7F7F8`, Bottom Merge `#FAFAFA`.
-   - Dark: Shell `#0B0B0C` -> Sidebar `#070708` -> Main Well `#020203`, Code Well `#0A0A0B`, Composer `#0E0E10` +
-     `--composer-float`, Bottom Merge `#020203`.
+   - Dark: Shell `#090C11` -> Sidebar `#090D13` -> Main Well `#0D1117`, Code Well `#161B22`, Composer `#161B22` +
+     `--composer-float`, Bottom Merge `#0D1117`.
 4. **Pane geometry and depth budget.**
    - Sidebar and Main Well both use dual `14px` left arcs: `border-top-left-radius: 14px;
      border-bottom-left-radius: 14px; border-top: 1px solid var(--well-rim); border-left: 1px solid var(--well-rim);`,

@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "Masque par défaut les modifications de lignes qui ne portent que sur les espaces dans les panneaux de diff et les diffs de fichiers en ligne.",
   "settings.general.diff.whitespaceResetLabel": "ignorer les espaces dans les diffs",
   "settings.general.diff.whitespaceTitle": "Ignorer les espaces dans les diffs",
+  "settings.general.finalConfirm.description": "Désactivé par défaut : exécute de bout en bout. Activé : marque une pause pour demander avant d’envoyer, publier, acheter, supprimer ou soumettre.",
+  "settings.general.finalConfirm.title": "Confirmation finale avant les actions externes",
   "settings.general.hostLoading": "Chargement des paramètres de l’hôte…",
   "settings.general.hostUnavailable": "Les paramètres de l’hôte ne sont pas disponibles sur cette connexion.",
   "settings.general.jump.composer": "Zone de saisie",

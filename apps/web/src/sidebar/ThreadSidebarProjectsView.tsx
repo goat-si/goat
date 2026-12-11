@@ -11,12 +11,13 @@ import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { useWebT } from "../i18n/index.ts";
 import { openCommandPalette } from "../commandPaletteBus.ts";
-import { ProjectMonogram } from "../components/ProjectMonogram.tsx";
+import { ProjectFavicon, type ProjectFaviconProject } from "../components/ProjectFavicon.tsx";
 import {
   ChevronRightIcon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   EllipsisIcon,
+  FolderIcon,
   FolderPlusIcon,
   MoonIcon,
   PlusIcon,
@@ -24,7 +25,6 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
-import { deriveProjectIdentity } from "../projectIdentity.ts";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import { useClientSettings } from "../hooks/useSettings.ts";
 import { targetNewThread } from "../newThreadDraft.ts";
@@ -150,6 +150,8 @@ interface ProjectFolderBucket {
   readonly primaryProjectRef: ScopedProjectRef | null;
   readonly primaryProjectId: string | null;
   readonly workspaceRoot: string | null;
+  /** The project a project bucket draws its logo from (ProjectFavicon); folder buckets have none and draw a folder. */
+  readonly project?: ProjectFaviconProject | undefined;
   readonly threads: EnvironmentThreadShell[];
   /** This machine's member project ids (GOAT Artifacts P1-D: the group's artifacts). */
   readonly localProjectIds?: readonly string[];
@@ -436,6 +438,7 @@ export function ThreadSidebarProjectsView({
       primaryProjectRef: primaryRef,
       primaryProjectId,
       workspaceRoot,
+      project: group,
       threads: [],
       localProjectIds: group.memberProjectRefs.filter((ref) => ref.environmentId === GOAT2_ENVIRONMENT_ID).map((ref) => String(ref.projectId)),
     });
@@ -571,7 +574,6 @@ export function ThreadSidebarProjectsView({
   const bucketViews = orderedBuckets.map((bucket) => {
     const expanded = !bucketCollapsed(collapsedKeys, bucket);
     const showAll = expandedAllKeys.has(bucket.key);
-    const identity = deriveProjectIdentity(bucket.displayName);
     const urgentThreads = bucket.threads.filter((thread) => {
       const key = keyOf(thread);
       return isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
@@ -608,7 +610,7 @@ export function ThreadSidebarProjectsView({
     }
     for (const thread of visibleThreads) recordUnread(thread);
     const hiddenCount = expanded ? Math.max(0, bucket.threads.length - visibleThreads.length) : 0;
-    return { bucket, expanded, showAll, identity, urgentThreads, visibleThreads, hiddenCount };
+    return { bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount };
   });
   const unreadStyleCss = unreadRenderedKeys
     .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
@@ -691,7 +693,7 @@ export function ThreadSidebarProjectsView({
         </li>
       ) : null}
 
-      {bucketViews.map(({ bucket, expanded, showAll, identity, urgentThreads, visibleThreads, hiddenCount }) => {
+      {bucketViews.map(({ bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount }) => {
 
         return (
           <li
@@ -713,7 +715,11 @@ export function ThreadSidebarProjectsView({
                     expanded ? "rotate-90" : ""
                   }`}
                 />
-                <ProjectMonogram text={identity.monogram} color={identity.color} className="size-4 shrink-0" />
+                {bucket.project ? (
+                  <ProjectFavicon project={bucket.project} className="size-4 shrink-0" />
+                ) : (
+                  <FolderIcon aria-hidden="true" data-project-icon="folder" className="size-4 shrink-0 text-muted-foreground" />
+                )}
                 <span className="min-w-0 flex-1 truncate">{bucket.displayName}</span>
                 {bucket.pathHint ? (
                   <span data-project-path={bucket.key} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">

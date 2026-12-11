@@ -335,6 +335,8 @@ export function createScopedSteadyShellAtoms<E>(input: {
 
   // Retains the last shown steady snapshot per environment so a peer rotating out of the
   // bounded MAX_LIVE_MACHINES window stays visible without keeping its live shell stream mounted.
+  // Only rows are kept: a null snapshot means "not read yet", never "no threads", so it never
+  // replaces rows shown before.
   const lastShownByEnvironment = new Map<EnvironmentId, OrchestrationV2ShellSnapshot | null>();
   let state = EMPTY_STEADY_SHELLS_STATE;
   const stateAtom = Atom.make((get) => {
@@ -368,7 +370,7 @@ export function createScopedSteadyShellAtoms<E>(input: {
       }
     }
     for (const [environmentId, entry] of state.shells) {
-      lastShownByEnvironment.set(environmentId, entry.shown);
+      if (entry.shown !== null) lastShownByEnvironment.set(environmentId, entry.shown);
     }
     if (state.releaseAt !== null) {
       const timer = setTimeout(() => get.refreshSelf(), Math.max(0, state.releaseAt - Date.now()));
@@ -386,10 +388,12 @@ export function createScopedSteadyShellAtoms<E>(input: {
   const snapshotAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): OrchestrationV2ShellSnapshot | null => {
       if (get(isLiveEnvironmentAtom(environmentId))) {
-        const steadyEntry = get(stateAtom).shells.get(environmentId);
-        if (steadyEntry !== undefined) {
-          return steadyEntry.shown;
+        const shown = get(stateAtom).shells.get(environmentId)?.shown;
+        if (shown !== undefined && shown !== null) {
+          return shown;
         }
+        // A live shell that has not read anything yet (it just started, restarted, or its cache
+        // read failed) keeps the rows shown before, else the cached ones below.
       }
       // Sleeping peers (machines 4..30) stay strictly isolated from `stateAtom` (no cross-peer
       // invalidations on live ticks) and never mount live `input.snapshotAtom(environmentId)`.

@@ -334,7 +334,7 @@ fn progress_lines() {
             Step::Helper
         ]))
         .unwrap(),
-        "Still on it. So far I've searched the web, looked a few things up and asked a helper to pitch in. I'll reply here when it's done."
+        "Still on it. So far I've searched the web, looked a few things up and started a parallel check. I'll reply here when it's done."
     );
     assert!(
         progress_line(&Progress::Queued)
@@ -445,7 +445,7 @@ fn the_20s_line_says_a_worker_has_the_work_once_it_is_delegated() {
         .expect("a working line");
     assert_eq!(
         line,
-        "Still on it. So far I've searched the web and handed the longer part to a worker. I'll reply here when it reports back."
+        "Still on it. So far I've searched the web and started the deeper work in the background. I'll reply here once it's ready."
     );
     for raw in ["task.create", "thread.start", "goat_", "mcp__", "path"] {
         assert!(!line.contains(raw), "{raw:?} leaked into {line:?}");
@@ -623,4 +623,93 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
     assert!(nudge_text.contains("owed edit or lookup now"));
     assert!(!nudge_text.contains("pull_request.watch"));
     host.shutdown().await;
+}
+
+/// Review P1 (goat2_fix-bot-codex-no-response): a worker's wake whose final message only repeats
+/// the ack and then says nothing ("Checking. NO_REPLY") is no answer, so the worker's own report
+/// still goes out (its child fallback stays).
+#[test]
+fn a_placeholder_after_the_ack_keeps_the_child_report() {
+    let (_dir, host) = test_host();
+    let input = InputId::new("wake");
+    let run = RunId::new("run");
+    insert_test_report(&host, &input, &run);
+    host.bot_services()
+        .guards
+        .lock()
+        .unwrap()
+        .runs
+        .entry(run.clone())
+        .or_default()
+        .ack = Some("Checking.".into());
+    run_finished(
+        &host,
+        &ThreadId::new("thread"),
+        &run,
+        &RunOutcome::Completed,
+        "Checking. NO_REPLY",
+    );
+    assert!(
+        host.bot_services()
+            .guards
+            .lock()
+            .unwrap()
+            .child_reports
+            .contains_key(&input)
+    );
+}
+
+/// Review P1 (goat2_fix-bot-codex-no-response): a child that has not ended but does no work (no
+/// run, idle card) is no work handed on, so it never holds back the honest no-reply line.
+#[tokio::test]
+async fn an_idle_child_is_no_work_handed_on() {
+    let (_dir, host) = test_host();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let thread = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .unwrap()
+        .session_thread_id;
+    let by_item = goat2_contracts::ItemId::new("call-1");
+    let engine = host.store().card(&thread).unwrap().engine;
+    let worker = crate::core::commands::create_thread(
+        &host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: goat2_contracts::ThreadKind::Worker,
+            title: "idle worker".into(),
+            bot_id: None,
+            parent: Some(goat2_contracts::ParentRef {
+                thread_id: thread.clone(),
+                by_item_id: by_item.clone(),
+                wake_policy: Default::default(),
+            }),
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine,
+        },
+    )
+    .unwrap();
+    host.append(
+        &thread,
+        vec![LogEvent::ChildStarted(goat2_contracts::ChildStarted {
+            child_thread_id: worker.id.clone(),
+            task: "look into it".into(),
+            by_item_id: by_item,
+        })],
+    )
+    .unwrap();
+    assert_eq!(
+        host.store().fold(&thread).unwrap().running_child_ids,
+        vec![worker.id.clone()]
+    );
+    assert_eq!(
+        host.store().card(&worker.id).unwrap().status,
+        goat2_contracts::ThreadStatus::Idle
+    );
+    assert!(!work_handed_on(&host, &thread));
 }

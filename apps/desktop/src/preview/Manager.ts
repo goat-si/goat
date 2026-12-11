@@ -86,7 +86,8 @@ export * from "./ManagerErrors.ts";
 export type PreviewManager = ReturnType<typeof createPreviewManager>;
 
 /** How long full accessibility mode stays on after an observe, so the next observe reuses the tree. */
-const ACCESSIBILITY_WARM_MS = 2_000;
+/** How long a tab's AX tree stays warm between observe calls before disabling Accessibility (reduces SPA thrash). */
+const ACCESSIBILITY_WARM_MS = 30_000;
 
 export const createPreviewManager = (
   port: PreviewPort,
@@ -354,6 +355,10 @@ export const createPreviewManager = (
       isDestroyed: () => found.wc.isDestroyed(),
       isDevToolsOpened: () => found.wc.isDevToolsOpened(),
       send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
+      sendMain: (method, params) => found.session.debugger.sendCommand(method, params),
+      onMessage: (listener) => flattened.on("message", listener),
+      offMessage: (listener) => flattened.off("message", listener),
+      runAsAgentInput: (opts, fn) => input.withAgentInputInjection(tabId, fn, opts),
     };
   };
   const domHelpers = createAutomationDomHelpers(domSession);
@@ -368,7 +373,7 @@ export const createPreviewManager = (
         const stored = store.get().get(tabId);
         if (stored) return stored;
         const popup = tabs.getPopup(tabId);
-        return popup ? syntheticPopupTabState(popup) : null;
+        return popup ? syntheticPopupTabState(popup, input.isHumanControlling(tabId) ? "human" : "agent") : null;
       },
       listPopups: tabs.listPopups,
       ...(options?.browserPartitions ? {
@@ -399,7 +404,18 @@ export const createPreviewManager = (
       } : {}),
       getPopup: tabs.getPopup,
       adoptPopup: tabs.adoptPopup,
-      subscribe: (listener) => store.subscribe(listener),
+      subscribe: (listener) => {
+        const unsubStore = store.subscribe(listener);
+        const unsubPopup = input.subscribePopupController((popupTabId, controller) => {
+          const popup = tabs.getPopup(popupTabId);
+          const state = popup ? syntheticPopupTabState(popup, controller === "human" ? "human" : "none") : null;
+          if (state) listener(popupTabId, state);
+        });
+        return () => {
+          unsubPopup();
+          unsubStore();
+        };
+      },
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
       withAgentInputInjection: async (tabId, run, opts) => {
         const releaseHold = acquireAgentThrottlingHold("agent-input");
@@ -426,6 +442,7 @@ export const createPreviewManager = (
       hasOpenDialog: (tabId) => tabs.hasOpenDialog(tabId),
       waitForDialogOpen: (tabId) => tabs.waitForDialogOpen(tabId),
       observedDialog: (tabId) => tabs.observedDialog(tabId),
+      recentAlerts: (tabId) => tabs.recentAlerts(tabId),
       readCookies: async (tabId) => {
         const webContentsId = store.get().get(tabId)?.webContentsId;
         const wc = webContentsId != null ? port.fromId(webContentsId) : tabs.getPopup(tabId)?.webContents;
@@ -585,12 +602,29 @@ export const createPreviewManager = (
           const nodeCount = metrics.metrics?.find((metric) => metric.name === "Nodes")?.value ?? 0;
           if (nodeCount > MAX_OBSERVE_NODES) return "unavailable";
           const topUrl = wc.getURL();
-          const [snapshot, ax, frames, topCookies] = await Promise.all([
-            send("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
+          const [snapshot, ax, frames, topCookies, layoutMetrics] = await Promise.all([
+            send("DOMSnapshot.captureSnapshot", {
+              computedStyles: [...SNAPSHOT_STYLES],
+              includePaintOrder: true,
+              includeDOMRects: true,
+            }),
             send("Accessibility.getFullAXTree"),
             send("Page.getFrameTree"),
             readObservationCookies(send, topUrl),
+            send("Page.getLayoutMetrics").catch(() => null),
           ]);
+          const cssVp = (layoutMetrics as {
+            cssLayoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
+            layoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
+          } | null);
+          const vpObj = cssVp?.cssLayoutViewport ?? cssVp?.layoutViewport;
+          const viewport =
+            typeof vpObj?.clientWidth === "number" &&
+            typeof vpObj?.clientHeight === "number" &&
+            vpObj.clientWidth > 0 &&
+            vpObj.clientHeight > 0
+              ? { width: vpObj.clientWidth, height: vpObj.clientHeight }
+              : undefined;
           const frameTree = (frames as { frameTree?: FrameTreeNode } | null)?.frameTree;
           const rootFrameId = frameTree?.frame?.id;
           const mainAxNodes: AxNode[] = (((ax as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((node) =>
@@ -615,6 +649,7 @@ export const createPreviewManager = (
             cookies: mergedCookies,
             cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
+            ...(viewport !== undefined ? { viewport } : {}),
             ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree) } : {}),
           } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;
         } catch {
@@ -815,7 +850,7 @@ export const createPreviewManager = (
       if (popup) {
         if (popup.hidden) return true;
         const opener = popup.openerTabId;
-        if (input.isExplicitHumanTakeover(opener) || store.get().get(opener)?.controller === "human") return false;
+        if (input.isHumanControlling(popup.tabId) || input.isExplicitHumanTakeover(opener) || store.get().get(opener)?.controller === "human") return false;
         if (automation.isAgentTab(popup.tabId) || automation.isAgentTab(opener) || store.get().get(opener)?.controller === "agent") return true;
       }
       return false;

@@ -573,15 +573,395 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
 });
 
-// Read-only DOM chain evaluator for semantic locators (CSS filter/nth/count/text and cap-truncated getByRole fallback).
+const __REGEX_ALLOWED_METHODS = new Set(['getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'filter', 'waitFor', 'verify']);
+const __regExpSourceGet = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get;
+const __regExpFlagGetters = [
+  ['g', Object.getOwnPropertyDescriptor(RegExp.prototype, 'global')?.get],
+  ['i', Object.getOwnPropertyDescriptor(RegExp.prototype, 'ignoreCase')?.get],
+  ['m', Object.getOwnPropertyDescriptor(RegExp.prototype, 'multiline')?.get],
+  ['s', Object.getOwnPropertyDescriptor(RegExp.prototype, 'dotAll')?.get],
+  ['u', Object.getOwnPropertyDescriptor(RegExp.prototype, 'unicode')?.get],
+  ['y', Object.getOwnPropertyDescriptor(RegExp.prototype, 'sticky')?.get],
+  ['d', Object.getOwnPropertyDescriptor(RegExp.prototype, 'hasIndices')?.get],
+  ['v', Object.getOwnPropertyDescriptor(RegExp.prototype, 'unicodeSets')?.get],
+];
+const __readRegExpFlags = (re) => {
+  let flags = '';
+  for (let idx = 0; idx < __regExpFlagGetters.length; idx += 1) {
+    const entry = __regExpFlagGetters[idx];
+    if (entry[1] && entry[1].call(re) === true) flags += entry[0];
+  }
+  return flags;
+};
+const __compileLinearRegex = (pat, flags) => {
+  if (typeof pat !== 'string' || pat.length === 0 || pat.length > 256 || !/^[imsu]*$/.test(flags)) return null;
+  try { new RegExp(pat, flags); } catch { return null; }
+  const ignoreCase = flags.includes('i');
+  const multiline = flags.includes('m');
+  const dotAll = flags.includes('s');
+  const unicode = flags.includes('u');
+  let pos = 0;
+  const chAt = (idx) => (idx >= 0 && idx < pat.length ? pat.charAt(idx) : '');
+  const parseEsc = () => {
+    const start = pos;
+    pos += 1;
+    const ch = chAt(pos);
+    if (!ch || (ch >= '1' && ch <= '9') || ch === 'k') return null;
+    pos += 1;
+    if (ch === 'x') { if (pos + 2 > pat.length) return null; pos += 2; }
+    else if (ch === 'u') {
+      if (chAt(pos) === '{') { const cl = pat.indexOf('}', pos + 1); if (cl === -1) return null; pos = cl + 1; }
+      else { if (pos + 4 > pat.length) return null; pos += 4; }
+    } else if (ch === 'p' || ch === 'P') {
+      if (chAt(pos) !== '{') return null;
+      const cl = pat.indexOf('}', pos + 1);
+      if (cl === -1) return null;
+      pos = cl + 1;
+    } else if (ch === 'c') { if (pos >= pat.length) return null; pos += 1; }
+    return pat.slice(start, pos);
+  };
+  const parseCls = () => {
+    const start = pos;
+    pos += 1;
+    while (pos < pat.length) {
+      const ch = chAt(pos);
+      if (ch === '\\') { if (pos + 1 >= pat.length) return null; pos += 2; continue; }
+      if (ch === ']') { pos += 1; return pat.slice(start, pos); }
+      pos += 1;
+    }
+    return null;
+  };
+  const parseAtom = () => {
+    const ch = chAt(pos);
+    if (!ch || ch === '|' || ch === ')' || ch === '*' || ch === '+' || ch === '?') return null;
+    if (ch === '^' || ch === '$') { pos += 1; return { k: 'a', op: ch }; }
+    if (ch === '(') {
+      pos += 1;
+      if (chAt(pos) === '?') {
+        const n = chAt(pos + 1);
+        if (n === ':') pos += 2;
+        else if (n === '<' && chAt(pos + 2) !== '=' && chAt(pos + 2) !== '!') {
+          const ca = pat.indexOf('>', pos + 2);
+          if (ca === -1 || ca === pos + 2 || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(pat.slice(pos + 2, ca))) return null;
+          pos = ca + 1;
+        } else return null;
+      }
+      const inner = parseAlt();
+      if (!inner || chAt(pos) !== ')') return null;
+      pos += 1;
+      return inner;
+    }
+    if (ch === '[') { const cls = parseCls(); return cls ? { k: 'c', src: cls } : null; }
+    if (ch === '\\') {
+      const n = chAt(pos + 1);
+      if (n === 'b' || n === 'B') { pos += 2; return { k: 'a', op: n }; }
+      const esc = parseEsc();
+      return esc ? { k: 'c', src: esc } : null;
+    }
+    const code = pat.charCodeAt(pos);
+    if (unicode && code >= 0xd800 && code <= 0xdbff && pos + 1 < pat.length) {
+      const low = pat.charCodeAt(pos + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const pair = pat.slice(pos, pos + 2);
+        pos += 2;
+        return { k: 'c', src: pair };
+      }
+    }
+    pos += 1;
+    return { k: 'c', src: ch };
+  };
+  const parseFactor = () => {
+    const atom = parseAtom();
+    if (!atom) return null;
+    const ch = chAt(pos);
+    let min = -1;
+    let max = -1;
+    if (ch === '*') { min = 0; max = Infinity; pos += 1; }
+    else if (ch === '+') { min = 1; max = Infinity; pos += 1; }
+    else if (ch === '?') { min = 0; max = 1; pos += 1; }
+    else if (ch === '{') {
+      const cl = pat.indexOf('}', pos + 1);
+      if (cl > pos + 1) {
+        const m = /^(\d+)(?:,(\d*))?$/.exec(pat.slice(pos + 1, cl));
+        if (m) {
+          const [, g1, g2] = m;
+          min = Number(g1);
+          max = g2 === undefined ? min : g2 === '' ? Infinity : Number(g2);
+          if (min > 64 || (Number.isFinite(max) && max > 64) || max < min) return null;
+          pos = cl + 1;
+        }
+      }
+    }
+    if (min === -1) return atom;
+    if (atom.k === 'a') return null;
+    if (chAt(pos) === '?') pos += 1;
+    const after = chAt(pos);
+    if (after === '*' || after === '+' || after === '?') return null;
+    return { k: 'r', child: atom, min, max };
+  };
+  const parseSeq = () => {
+    const items = [];
+    while (pos < pat.length && chAt(pos) !== '|' && chAt(pos) !== ')') {
+      const f = parseFactor();
+      if (!f) return null;
+      items.push(f);
+    }
+    return items.length === 0 ? { k: 'e' } : items.length === 1 ? items.at(0) : { k: 's', items };
+  };
+  const parseAlt = () => {
+    const branches = [];
+    const first = parseSeq();
+    if (!first) return null;
+    branches.push(first);
+    while (chAt(pos) === '|') {
+      pos += 1;
+      const nxt = parseSeq();
+      if (!nxt) return null;
+      branches.push(nxt);
+    }
+    return branches.length === 1 ? branches.at(0) : { k: 'l', branches };
+  };
+  const ast = parseAlt();
+  if (!ast || pos !== pat.length) return null;
+  const charFlags = (ignoreCase ? 'i' : '') + (dotAll ? 's' : '') + (unicode ? 'u' : '');
+  const states = [];
+  let overflow = false;
+  let emitSteps = 0;
+  const pushSt = (st) => { if (states.length >= 1024) { overflow = true; return -1; } states.push(st); return states.length - 1; };
+  const charTest = (src) => {
+    if (src === '.') return dotAll ? () => true : (ch) => ch !== '\n' && ch !== '\r' && ch !== '\u2028' && ch !== '\u2029';
+    if (src.length === 1 && !ignoreCase) return (ch) => ch === src;
+    const r = new RegExp('^(?:' + src + ')$', charFlags);
+    return (ch) => r.test(ch);
+  };
+  const emit = (astN, outNext) => {
+    emitSteps += 1;
+    if (overflow || emitSteps > 4096) { overflow = true; return -1; }
+    if (astN.k === 'e') return outNext;
+    if (astN.k === 'c') return pushSt({ k: 'c', test: charTest(astN.src), o1: outNext });
+    if (astN.k === 'a') return pushSt({ k: 'a', op: astN.op, o1: outNext });
+    if (astN.k === 's') {
+      let acc = outNext;
+      for (let i = astN.items.length - 1; i >= 0; i -= 1) { acc = emit(astN.items.at(i), acc); if (overflow) return -1; }
+      return acc;
+    }
+    if (astN.k === 'l') {
+      let acc = emit(astN.branches.at(-1), outNext);
+      for (let i = astN.branches.length - 2; i >= 0; i -= 1) {
+        const left = emit(astN.branches.at(i), outNext);
+        acc = pushSt({ k: 'p', o1: left, o2: acc });
+        if (overflow) return -1;
+      }
+      return acc;
+    }
+    if (astN.max === 0 || astN.child.k === 'e') return outNext;
+    let acc = outNext;
+    if (astN.max === Infinity) {
+      const sp = pushSt({ k: 'p', o1: -1, o2: acc });
+      if (overflow) return -1;
+      const body = emit(astN.child, sp);
+      if (overflow) return -1;
+      states.at(sp).o1 = body;
+      acc = sp;
+    } else {
+      for (let i = 0; i < astN.max - astN.min; i += 1) {
+        const br = emit(astN.child, acc);
+        acc = pushSt({ k: 'p', o1: br, o2: acc });
+        if (overflow) return -1;
+      }
+    }
+    for (let i = 0; i < astN.min; i += 1) { acc = emit(astN.child, acc); if (overflow) return -1; }
+    return acc;
+  };
+  const matchId = pushSt({ k: 'm' });
+  const startId = emit(ast, matchId);
+  if (overflow || startId < 0) return null;
+  const isWord = (ch) => ch !== undefined && /^[A-Za-z0-9_]$/.test(ch);
+  const visited = new Map();
+  let gen = 0;
+  return (rawText) => {
+    const full = String(rawText ?? '');
+    const truncated = full.length > 1024;
+    const clipped = truncated ? full.slice(0, 1024) : full;
+    const chars = unicode ? Array.from(clipped) : clipped.split('');
+    const len = chars.length;
+    const anchorOk = (op, p) => {
+      if (op === '^') return p === 0 || (multiline && (chars.at(p - 1) === '\n' || chars.at(p - 1) === '\r'));
+      if (op === '$') return (p === len && !truncated) || (multiline && (chars.at(p) === '\n' || chars.at(p) === '\r'));
+      const b = isWord(p > 0 ? chars.at(p - 1) : undefined);
+      const a = isWord(p < len ? chars.at(p) : undefined);
+      return op === 'b' ? b !== a : b === a;
+    };
+    let actSet = [];
+    let nxtSet = [];
+    const addCl = (id, list, p, stamp) => {
+      const wl = [id];
+      while (wl.length > 0) {
+        const sid = wl.pop();
+        if (sid < 0 || visited.get(sid) === stamp) continue;
+        visited.set(sid, stamp);
+        const nodeSt = states.at(sid);
+        if (!nodeSt) continue;
+        if (nodeSt.k === 'm') return true;
+        if (nodeSt.k === 'p') wl.push(nodeSt.o2, nodeSt.o1);
+        else if (nodeSt.k === 'a') { if (anchorOk(nodeSt.op, p)) wl.push(nodeSt.o1); }
+        else list.push(sid);
+      }
+      return false;
+    };
+    gen += 1;
+    if (addCl(startId, actSet, 0, gen)) return true;
+    for (let p = 0; p < len; p += 1) {
+      const ch = chars.at(p);
+      nxtSet.length = 0;
+      gen += 1;
+      for (let i = 0; i < actSet.length; i += 1) {
+        const nodeSt = states.at(actSet.at(i));
+        if (nodeSt && nodeSt.k === 'c' && nodeSt.test(ch)) {
+          if (addCl(nodeSt.o1, nxtSet, p + 1, gen)) return true;
+        }
+      }
+      if (addCl(startId, nxtSet, p + 1, gen)) return true;
+      const tmp = actSet; actSet = nxtSet; nxtSet = tmp;
+    }
+    return false;
+  };
+};
+const __isRegExpObject = (value) => {
+  if (value === null || typeof value !== 'object') return false;
+  if (value === RegExp.prototype || value === __guestRegExpPrototype) return false;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== RegExp.prototype && proto !== __guestRegExpPrototype) return false;
+  const keys = Reflect.ownKeys(value);
+  if (keys.some((k) => k !== 'lastIndex')) return false;
+  try {
+    return typeof __regExpSourceGet.call(value) === 'string' && typeof __readRegExpFlags(value) === 'string';
+  } catch {
+    return false;
+  }
+};
+const __serializeRegExp = (re) => {
+  const source = __regExpSourceGet.call(re);
+  const rawFlags = __readRegExpFlags(re);
+  if (typeof source !== 'string' || source.length === 0 || source.length > 256)
+    throw new ScreenError('invalid_argument', 'RegExp pattern must be 1 to 256 characters; nothing was sent.', true);
+  if (!/^[gimsu]*$/.test(rawFlags))
+    throw new ScreenError('invalid_argument', 'RegExp flags may only use i, m, s, u (and g); nothing was sent.', true);
+  const flags = Array.from(new Set(rawFlags.replace(/g/g, '').split(''))).sort().join('');
+  if (!__compileLinearRegex(source, flags))
+    throw new ScreenError('invalid_argument', 'RegExp pattern is not supported in linear-time mode (lookarounds, backreferences, and excessive repetition bounds are not allowed); nothing was sent.', true);
+  const out = Object.create(null);
+  Object.defineProperty(out, '__goatRegex', { value: true, enumerable: true, writable: true, configurable: true });
+  Object.defineProperty(out, 'source', { value: source, enumerable: true, writable: true, configurable: true });
+  Object.defineProperty(out, 'flags', { value: flags, enumerable: true, writable: true, configurable: true });
+  return out;
+};
+const __normalizeRegexValue = (value, depth = 0) => {
+  if (depth > 8) throw new ScreenError('invalid_argument', 'Arguments are nested too deeply; nothing was sent.', true);
+  if (value === null || typeof value !== 'object') return value;
+  if (__handles.has(value)) return value;
+  if (__isRegExpObject(value)) return __serializeRegExp(value);
+  if (Array.isArray(value)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Array.prototype && proto !== __guestArrayPrototype && proto !== null) return value;
+    const lenDesc = Object.getOwnPropertyDescriptor(value, 'length');
+    const len = lenDesc && 'value' in lenDesc ? lenDesc.value : -1;
+    if (!Number.isInteger(len) || len < 0 || len > 1024) return value;
+    const keys = Reflect.ownKeys(value);
+    if (keys.length !== len + 1) return value;
+    const out = [];
+    for (let i = 0; i < len; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(value, String(i));
+      if (!desc || !('value' in desc) || !desc.enumerable) return value;
+      Object.defineProperty(out, i, { value: __normalizeRegexValue(desc.value, depth + 1), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== __guestObjectPrototype && proto !== null) return value;
+  const out = Object.create(null);
+  for (const k of Reflect.ownKeys(value)) {
+    if (typeof k === 'symbol') return value;
+    if (k === '__goatRegex')
+      throw new ScreenError('invalid_argument', 'Pass a RegExp literal or string, not an internal marker; nothing was sent.', true);
+    const desc = Object.getOwnPropertyDescriptor(value, k);
+    if (!desc || !('value' in desc) || !desc.enumerable) return value;
+    Object.defineProperty(out, k, { value: __normalizeRegexValue(desc.value, depth + 1), enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+};
+const __isRegexSpec = (v) => v !== null && typeof v === 'object' && v.__goatRegex === true && typeof v.source === 'string' && typeof v.flags === 'string';
+const __normNfc = (s) => String(s ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+const __matchesTextOrRegex = (candidate, wanted, exact) => {
+  const got = __normNfc(candidate);
+  if (__isRegexSpec(wanted)) {
+    const matcher = __compileLinearRegex(wanted.source, wanted.flags);
+    return matcher ? matcher(got) : false;
+  }
+  const needle = __normNfc(wanted);
+  if (exact) return got === needle;
+  return got.toLowerCase().includes(needle.toLowerCase());
+};
+
+// Read-only DOM chain evaluator for semantic locators (CSS filter/nth/count/text, RegExp, state filters, shadow/iframe).
 // The chain starts from [document], and the evaluate guard treats a list holding document as document
 // itself (so a[0].cookie stays refused). Never index into nodes: use slice and destructuring.
 const __buildLocatorEvalExpr = (steps, mode) => {
   const payload = __safeStringify({ steps, mode });
   return `(() => {
     const spec = ${payload};
-    const norm = (s) => String(s ?? '').replace(/\\s+/g, ' ').trim();
+    const norm = (s) => {
+      const raw = String(s ?? '');
+      const nfc = typeof raw.normalize === 'function' ? raw.normalize('NFC') : raw;
+      return nfc.replace(/\\s+/g, ' ').trim();
+    };
     const textOf = (el) => norm(el.innerText ?? el.textContent ?? '');
+    const isRegex = (v) => v !== null && typeof v === 'object' && v.__goatRegex === true && typeof v.source === 'string';
+    const regexCache = new Map();
+    const compileLin = (${__compileLinearRegex.toString()});
+    const matchVal = (candidate, wanted, exact) => {
+      const got = norm(candidate);
+      if (isRegex(wanted)) {
+        const key = wanted.source + '\\u0000' + (wanted.flags || '');
+        let fn = regexCache.get(key);
+        if (fn === undefined) { fn = compileLin(wanted.source, wanted.flags || '') || false; regexCache.set(key, fn); }
+        return typeof fn === 'function' ? fn(got) : false;
+      }
+      const needle = norm(wanted);
+      if (exact) return got === needle;
+      return got.toLowerCase().includes(needle.toLowerCase());
+    };
+    const isVisibleEl = (el) => {
+      if (!el || !el.isConnected) return false;
+      if (el.hasAttribute && el.hasAttribute('hidden')) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+      } catch (_) {}
+      return true;
+    };
+    const collectAll = (root) => {
+      const out = [];
+      const seen = new Set();
+      const stack = [root];
+      while (stack.length > 0 && out.length < 25000) {
+        const cur = stack.pop();
+        if (!cur || seen.has(cur)) continue;
+        seen.add(cur);
+        if (cur.nodeType === 1) out.push(cur);
+        if (cur.nodeType === 1 && cur.shadowRoot) stack.push(cur.shadowRoot);
+        if (cur.nodeType === 1 && cur.tagName === 'IFRAME') {
+          try {
+            if (cur.contentDocument) stack.push(cur.contentDocument);
+          } catch (_) {}
+        }
+        const kids = cur.children;
+        if (kids && kids.length) {
+          for (const child of Array.from(kids).reverse()) stack.push(child);
+        }
+      }
+      return out;
+    };
     const implicitRole = (el) => {
       const explicit = el.getAttribute && el.getAttribute('role');
       if (explicit && explicit.trim()) return explicit.trim().split(/\\s+/)[0].toLowerCase();
@@ -589,7 +969,7 @@ const __buildLocatorEvalExpr = (steps, mode) => {
       if (tag === 'button') return 'button';
       if (tag === 'a' && el.hasAttribute && el.hasAttribute('href')) return 'link';
       if (tag === 'textarea') return 'textbox';
-      if (tag === 'select') return 'combobox';
+      if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
       if (tag === 'li') return 'listitem';
       if (tag === 'tr') return 'row';
       if (tag === 'td') return 'cell';
@@ -598,10 +978,13 @@ const __buildLocatorEvalExpr = (steps, mode) => {
       if (tag === 'nav') return 'navigation';
       if (tag === 'dialog') return 'dialog';
       if (tag === 'img') return 'img';
+      if (tag === 'table') return 'table';
+      if (tag === 'fieldset') return 'group';
+      if (tag === 'figure') return 'figure';
       if (/^h[1-6]$/.test(tag)) return 'heading';
       if (tag === 'input') {
         const t = (el.getAttribute('type') || 'text').toLowerCase();
-        if (t === 'button' || t === 'submit' || t === 'reset') return 'button';
+        if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button';
         if (t === 'checkbox') return 'checkbox';
         if (t === 'radio') return 'radio';
         if (t === 'search') return 'searchbox';
@@ -613,13 +996,21 @@ const __buildLocatorEvalExpr = (steps, mode) => {
       if (ce === '' || ce === 'true') return 'textbox';
       return '';
     };
+    const lookupById = (el, id) => {
+      const root = el.getRootNode ? el.getRootNode() : document;
+      if (root && typeof root.getElementById === 'function') {
+        const found = root.getElementById(id);
+        if (found) return found;
+      }
+      return el.ownerDocument ? el.ownerDocument.getElementById(id) : document.getElementById(id);
+    };
     const accessibleName = (el) => {
       const ariaLabel = el.getAttribute && el.getAttribute('aria-label');
       if (ariaLabel && ariaLabel.trim()) return norm(ariaLabel);
       const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
       if (labelledBy && labelledBy.trim()) {
         const parts = labelledBy.trim().split(/\\s+/).map((id) => {
-          const ref = document.getElementById(id);
+          const ref = lookupById(el, id);
           return ref ? textOf(ref) : '';
         }).filter(Boolean);
         if (parts.length) return norm(parts.join(' '));
@@ -629,8 +1020,28 @@ const __buildLocatorEvalExpr = (steps, mode) => {
         if (parts.length) return norm(parts.join(' '));
       }
       const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'fieldset') {
+        const legend = el.querySelector(':scope > legend');
+        if (legend) { const t = textOf(legend); if (t) return t; }
+      }
+      if (tag === 'table') {
+        const cap = el.querySelector(':scope > caption');
+        if (cap) { const t = textOf(cap); if (t) return t; }
+      }
+      if (tag === 'figure') {
+        const figcap = el.querySelector(':scope > figcaption');
+        if (figcap) { const t = textOf(figcap); if (t) return t; }
+      }
+      if (tag === 'svg') {
+        const svgTitle = el.querySelector(':scope > title');
+        if (svgTitle) { const t = textOf(svgTitle); if (t) return t; }
+      }
       if (tag === 'input') {
         const t = (el.getAttribute('type') || 'text').toLowerCase();
+        if (t === 'image') {
+          const imgAlt = el.getAttribute('alt');
+          if (imgAlt) return norm(imgAlt);
+        }
         if ((t === 'button' || t === 'submit' || t === 'reset') && el.value) return norm(el.value);
         const ph = el.getAttribute('placeholder');
         if (ph) return norm(ph);
@@ -643,10 +1054,58 @@ const __buildLocatorEvalExpr = (steps, mode) => {
       if (alt) return norm(alt);
       const title = el.getAttribute && el.getAttribute('title');
       const txt = textOf(el);
-      return txt || (title ? norm(title) : '');
+      if (txt) return txt;
+      if (title) return norm(title);
+      const describedBy = el.getAttribute && el.getAttribute('aria-describedby');
+      if (describedBy && describedBy.trim()) {
+        const parts = describedBy.trim().split(/\\s+/).map((id) => {
+          const ref = lookupById(el, id);
+          return ref ? textOf(ref) : '';
+        }).filter(Boolean);
+        if (parts.length) return norm(parts.join(' '));
+      }
+      return '';
+    };
+    const headingLevel = (el) => {
+      const aria = el.getAttribute && el.getAttribute('aria-level');
+      if (aria) {
+        const parsed = Number.parseInt(aria, 10);
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 6) return parsed;
+      }
+      const m = /^h([1-6])$/i.exec(el.tagName || '');
+      return m ? Number(m[1]) : null;
+    };
+    const matchesRoleStates = (el, step) => {
+      if (!step.includeHidden && !isVisibleEl(el)) return false;
+      if (step.disabled !== undefined) {
+        const isDis = el.disabled === true || el.getAttribute('aria-disabled') === 'true';
+        if (isDis !== step.disabled) return false;
+      }
+      if (step.checked !== undefined) {
+        const aria = el.getAttribute('aria-checked');
+        const st = el.indeterminate === true || aria === 'mixed' ? 'mixed' : (el.checked === true || aria === 'true');
+        if (st !== step.checked) return false;
+      }
+      if (step.pressed !== undefined) {
+        const aria = el.getAttribute('aria-pressed');
+        const st = aria === 'mixed' ? 'mixed' : aria === 'true';
+        if (st !== step.pressed) return false;
+      }
+      if (step.selected !== undefined) {
+        const isSel = el.selected === true || el.getAttribute('aria-selected') === 'true';
+        if (isSel !== step.selected) return false;
+      }
+      if (step.expanded !== undefined) {
+        const aria = el.getAttribute('aria-expanded');
+        if (step.expanded === true && aria !== 'true' && !(el.tagName === 'DETAILS' && el.open === true)) return false;
+        if (step.expanded === false && aria !== 'false') return false;
+      }
+      if (step.level !== undefined && headingLevel(el) !== step.level) return false;
+      return true;
     };
     const uniqueSelector = (el) => {
       if (!el || el.nodeType !== 1) return null;
+      if (el.ownerDocument !== document) return null;
       if (el === document.documentElement) return 'html';
       const parts = [];
       let cur = el;
@@ -682,19 +1141,15 @@ const __buildLocatorEvalExpr = (steps, mode) => {
         const next = [];
         const seen = new Set();
         for (const root of nodes) {
-          const all = root.querySelectorAll('*');
+          const all = collectAll(root);
           for (const el of all) {
             if (seen.has(el)) continue;
             if (implicitRole(el) !== wantedRole) continue;
+            if (!matchesRoleStates(el, step)) continue;
             if (step.name !== undefined) {
               const label = accessibleName(el);
               const txt = textOf(el);
-              if (step.exact) {
-                if (label !== step.name && txt !== step.name) continue;
-              } else {
-                const needle = step.name.toLowerCase();
-                if (!label.toLowerCase().includes(needle) && !txt.toLowerCase().includes(needle)) continue;
-              }
+              if (!matchVal(label, step.name, step.exact) && !matchVal(txt, step.name, step.exact)) continue;
             }
             seen.add(el);
             next.push(el);
@@ -702,11 +1157,10 @@ const __buildLocatorEvalExpr = (steps, mode) => {
         }
         nodes = next;
       } else if (step.kind === 'text' || step.kind === 'label' || step.kind === 'placeholder' || step.kind === 'testid') {
-        const wanted = step.kind === 'testid' ? '' : norm(step.text);
         const matches = (value) => {
           const got = norm(value);
           if (got.length === 0) return false;
-          return step.exact ? got === wanted : got.toLowerCase().includes(wanted.toLowerCase());
+          return matchVal(got, step.text, step.exact);
         };
         const skipped = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK']);
         const labelsOf = (el) => {
@@ -715,7 +1169,7 @@ const __buildLocatorEvalExpr = (steps, mode) => {
           if (aria) out.push(aria);
           const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
           if (labelledBy) {
-            const joined = labelledBy.trim().split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean).map(textOf).join(' ');
+            const joined = labelledBy.trim().split(/\\s+/).map((id) => lookupById(el, id)).filter(Boolean).map(textOf).join(' ');
             if (joined) out.push(joined);
           }
           if (el.labels) for (const label of Array.from(el.labels)) out.push(textOf(label));
@@ -724,7 +1178,7 @@ const __buildLocatorEvalExpr = (steps, mode) => {
         const next = [];
         const seen = new Set();
         for (const root of nodes) {
-          for (const el of root.querySelectorAll('*')) {
+          for (const el of collectAll(root)) {
             if (seen.has(el) || skipped.has(el.tagName)) continue;
             let ok;
             if (step.kind === 'testid') ok = el.getAttribute('data-testid') === step.id;
@@ -737,8 +1191,7 @@ const __buildLocatorEvalExpr = (steps, mode) => {
         nodes = next;
       } else if (step.kind === 'filter') {
         if (step.hasText !== undefined) {
-          const needle = step.hasText.toLowerCase();
-          nodes = nodes.filter((el) => el !== document && textOf(el).toLowerCase().includes(needle));
+          nodes = nodes.filter((el) => el !== document && matchVal(textOf(el), step.hasText, false));
         }
       } else if (step.kind === 'nth') {
         const idx = step.index < 0 ? nodes.length + step.index : step.index;
@@ -1137,6 +1590,31 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     return implicitRead;
   };
+  const observationHistory = new Map();
+  if (reusedObs && Array.isArray(reusedObs.elements) && typeof reusedObs.observationId === 'string') {
+    observationHistory.set(reusedObs.observationId, reusedObs.elements);
+  }
+  const cacheObservationElements = (obsId, elements) => {
+    if (typeof obsId !== 'string' || !Array.isArray(elements)) return;
+    observationHistory.set(obsId, elements);
+    if (observationHistory.size > 4) {
+      const oldest = observationHistory.keys().next().value;
+      if (oldest !== undefined) observationHistory.delete(oldest);
+    }
+  };
+  const lookupCachedElements = (obsId) => {
+    if (typeof obsId !== 'string' || obsId.length === 0) return undefined;
+    const fromHistory = observationHistory.get(obsId);
+    if (Array.isArray(fromHistory)) return fromHistory;
+    if (seen.observation && seen.observation.observationId === obsId && Array.isArray(seen.observation.elements)) {
+      return seen.observation.elements;
+    }
+    const shared = __sharedObservations.get(observationKey);
+    if (shared && shared.observationId === obsId && Array.isArray(shared.elements)) {
+      return shared.elements;
+    }
+    return undefined;
+  };
   const remember = (observation) => {
     if (observation && observation.targetRef && observation.targetRef.id === ref.id &&
         ['kind', 'environmentId', 'runId', 'turnId'].every((field) => observation.targetRef[field] === ref[field]) &&
@@ -1155,14 +1633,71 @@ const __target = (binding, note, owner, extraProps = {}) => {
         currentWindowId = observation.windowReplaced.toWindowId;
       }
     }
+    let resolved = observation;
     if (observation && Array.isArray(observation.elements)) {
-      seen.observation = observation;
+      if (observation.mode === 'diff' && observation.deltaOnly === true && typeof observation.baseObservationId === 'string') {
+        const baseElements = lookupCachedElements(observation.baseObservationId);
+        if (!baseElements) {
+          seen.observation = undefined;
+          __sharedObservations.delete(observationKey);
+          return observation;
+        }
+        const removed = new Set(Array.isArray(observation.removedIndices) ? observation.removedIndices : []);
+        const deltaByIndex = new Map();
+        for (const item of observation.elements) deltaByIndex.set(item.index, item);
+        const mergedByIndex = new Map();
+        const fallbackOrder = [];
+        for (const item of baseElements) {
+          if (removed.has(item.index)) continue;
+          const updated = deltaByIndex.get(item.index);
+          if (updated) {
+            mergedByIndex.set(item.index, updated);
+            deltaByIndex.delete(item.index);
+          } else {
+            mergedByIndex.set(item.index, {
+              ...item,
+              ref: item.ref ? { ...item.ref, observationId: observation.observationId } : item.ref,
+            });
+          }
+          fallbackOrder.push(item.index);
+        }
+        for (const added of deltaByIndex.values()) {
+          mergedByIndex.set(added.index, added);
+          fallbackOrder.push(added.index);
+        }
+        const merged = [];
+        if (Array.isArray(observation.elementOrder) && observation.elementOrder.length > 0) {
+          const emitted = new Set();
+          for (const idx of observation.elementOrder) {
+            const entry = mergedByIndex.get(idx);
+            if (entry && !emitted.has(idx)) {
+              emitted.add(idx);
+              merged.push(entry);
+            }
+          }
+          for (const idx of fallbackOrder) {
+            const entry = mergedByIndex.get(idx);
+            if (entry && !emitted.has(idx)) {
+              emitted.add(idx);
+              merged.push(entry);
+            }
+          }
+        } else {
+          for (const idx of fallbackOrder) {
+            const entry = mergedByIndex.get(idx);
+            if (entry) merged.push(entry);
+          }
+        }
+        resolved = { ...observation, elements: merged };
+      }
+      seen.observation = resolved;
       observationDirty = false;
-      __currentObservations.set(observationKey, observation.observationId);
-      __sharedObservations.set(observationKey, observation);
+      cacheObservationElements(resolved.observationId, resolved.elements);
+      __currentObservations.set(observationKey, resolved.observationId);
+      __sharedObservations.set(observationKey, resolved);
     }
-    if (observation && observation.image) { seen.image = observation.image; seen.replaced = false; seen.retired = false; }
-    return observation;
+    if (resolved && resolved.image) { seen.image = resolved.image; seen.replaced = false; seen.retired = false; }
+    return resolved;
   };
   const runObserve = async (arg = {}, allowWindowReplace = true) => {
     const isTabModernObserve = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
@@ -1207,8 +1742,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const hasBase = tabQuery === undefined && (explicitBase !== undefined || seen.observation !== undefined);
     const diff = arg.diff !== false && hasBase;
     const page = !tab && (arg.after !== undefined || arg.within !== undefined);
+    const baseId = diff ? (explicitBase ?? seen.observation.observationId) : undefined;
+    const canMergeDelta = tab && baseId !== undefined && lookupCachedElements(baseId) !== undefined;
     const base = diff
-      ? { mode: 'diff', baseObservationId: explicitBase ?? seen.observation.observationId, ...(tab && arg.diff === true ? { diff: true } : {}) }
+      ? { mode: 'diff', baseObservationId: baseId, ...(canMergeDelta ? { deltaCapable: true } : {}), ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
     const options = tab
       ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
@@ -1248,7 +1785,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       catch (raw) { seen.observation = undefined; throw __error(raw); }
     }
-    const { indexedText, elements: _elements, ...rest } = observation;
+    const { indexedText, elements: _elements, deltaOnly: _deltaOnly, removedIndices: _removedIndices, elementOrder: _elementOrder, ...rest } = observation;
     if (Array.isArray(rest.omitted) && previous && previous.targetRef?.id === observation.targetRef?.id && previous.targetGeneration === observation.targetGeneration && Array.isArray(previous.omitted))
       rest.omitted = rest.omitted.map((item) => item.kind === 'frames' && item.detail && previous.omitted.some((old) => old.kind === 'frames' && old.detail === item.detail) ? { kind: 'frames' } : item);
     const shown = { text: indexedText, ...rest, ...(seen.image && arg.screenshot ? { image: seen.image } : {}) };
@@ -1293,7 +1830,16 @@ const __target = (binding, note, owner, extraProps = {}) => {
       // {role, name} waits for an element that may not exist yet, so it names it by role.
       ...(wanted.target !== undefined || wanted.role === undefined
         ? {}
-        : { selector: 'role=' + String(wanted.role) + (wanted.name === undefined ? '' : '[name=' + JSON.stringify(String(wanted.name)) + ' s]') }),
+        : {
+            selector:
+              'role=' +
+              String(wanted.role) +
+              (wanted.name === undefined
+                ? ''
+                : __isRegexSpec(wanted.name)
+                  ? '[name=/' + wanted.name.source + '/' + wanted.name.flags + ']'
+                  : '[name=' + JSON.stringify(String(wanted.name)) + ' s]'),
+          }),
     };
   };
   const wait = async (wanted, timeoutMs) => {
@@ -1535,10 +2081,6 @@ const __target = (binding, note, owner, extraProps = {}) => {
           };
           const source = hasFrom ? resolveEnd(opts.from, 'drag from point') : { cssPoint: path[0] };
           const target = hasTo ? resolveEnd(opts.to, 'drag to point') : { cssPoint: path[path.length - 1] };
-          const sourceIsPoint = Boolean(source.point || source.cssPoint);
-          const targetIsPoint = Boolean(target.point || target.cssPoint);
-          if (sourceIsPoint !== targetIsPoint && !path)
-            throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y] / {x, y}.', true);
           const payload = {
             ...(source.point ? { point: source.point } : source.cssPoint ? { sourcePoint: source.cssPoint } : source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
             ...(target.point ? { toPoint: target.point } : target.cssPoint ? { toPoint: target.cssPoint } : target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
@@ -1562,20 +2104,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
         };
         const source = resolveEnd(from, 'drag from point');
         const target = resolveEnd(to, 'drag to point');
-        const sourceIsPoint = Boolean(source.point || source.cssPoint);
-        const targetIsPoint = Boolean(target.point || target.cssPoint);
-        // A map or canvas drags between two points; an element and a point do not mix.
-        if (sourceIsPoint !== targetIsPoint)
-          throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y] / {x, y}.', true);
-        if (sourceIsPoint && targetIsPoint)
-          return act('drag', 'drag', {
-            ...(source.point ? { point: source.point } : { sourcePoint: source.cssPoint }),
-            ...(target.point ? { toPoint: target.point } : { toPoint: target.cssPoint }),
-            ...(steps !== undefined ? { steps } : {}),
-          }, options.verify === true, options.throwOnRefusal === true);
         return act('drag', 'drag', {
-          ...(source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
-          ...(target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
+          ...(source.point ? { point: source.point } : source.cssPoint ? { sourcePoint: source.cssPoint } : source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
+          ...(target.point ? { toPoint: target.point } : target.cssPoint ? { toPoint: target.cssPoint } : target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
           ...(steps !== undefined ? { steps } : {}),
         }, options.verify === true, options.throwOnRefusal === true);
       }
@@ -1624,35 +2155,57 @@ const __target = (binding, note, owner, extraProps = {}) => {
     pressKey: (arg = {}) => legacyKeyboard('press_key', arg),
     typeText: (arg = {}) => legacyKeyboard('type_text', arg),
   };
+  const parseRoleStep = (role, options = {}) => {
+    if (typeof role !== 'string' || role.trim().length === 0)
+      throw new ScreenError('invalid_argument', 'getByRole requires a nonempty role string; nothing was sent.', true);
+    const opts = __only('getByRole options', options, ['name', 'exact', 'checked', 'disabled', 'expanded', 'selected', 'pressed', 'level', 'includeHidden']);
+    if (opts.name !== undefined && typeof opts.name !== 'string' && !__isRegexSpec(opts.name))
+      throw new ScreenError('invalid_argument', 'getByRole name must be a string or RegExp; nothing was sent.', true);
+    if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
+      throw new ScreenError('invalid_argument', 'getByRole exact must be a boolean; nothing was sent.', true);
+    if (opts.checked !== undefined && typeof opts.checked !== 'boolean' && opts.checked !== 'mixed')
+      throw new ScreenError('invalid_argument', 'getByRole checked must be a boolean or "mixed"; nothing was sent.', true);
+    if (opts.pressed !== undefined && typeof opts.pressed !== 'boolean' && opts.pressed !== 'mixed')
+      throw new ScreenError('invalid_argument', 'getByRole pressed must be a boolean or "mixed"; nothing was sent.', true);
+    for (const flag of ['disabled', 'expanded', 'selected', 'includeHidden']) {
+      if (opts[flag] !== undefined && typeof opts[flag] !== 'boolean')
+        throw new ScreenError('invalid_argument', 'getByRole ' + flag + ' must be a boolean; nothing was sent.', true);
+    }
+    if (opts.level !== undefined && (!Number.isInteger(opts.level) || opts.level < 1 || opts.level > 6))
+      throw new ScreenError('invalid_argument', 'getByRole level must be an integer 1..6; nothing was sent.', true);
+    return {
+      kind: 'role',
+      role: role.trim(),
+      ...(opts.name !== undefined ? { name: opts.name } : {}),
+      exact: opts.exact === true,
+      ...(opts.checked !== undefined ? { checked: opts.checked } : {}),
+      ...(opts.disabled !== undefined ? { disabled: opts.disabled } : {}),
+      ...(opts.expanded !== undefined ? { expanded: opts.expanded } : {}),
+      ...(opts.selected !== undefined ? { selected: opts.selected } : {}),
+      ...(opts.pressed !== undefined ? { pressed: opts.pressed } : {}),
+      ...(opts.level !== undefined ? { level: opts.level } : {}),
+      ...(opts.includeHidden === true ? { includeHidden: true } : {}),
+    };
+  };
+  const parseTextStep = (kind, what, text, options = {}) => {
+    if (!__isRegexSpec(text) && (typeof text !== 'string' || text.trim().length === 0))
+      throw new ScreenError('invalid_argument', what + ' requires a nonempty string or RegExp; nothing was sent.', true);
+    const opts = __only(what + ' options', options, ['exact']);
+    if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
+      throw new ScreenError('invalid_argument', what + ' exact must be a boolean; nothing was sent.', true);
+    return { kind, text, exact: opts.exact === true };
+  };
+  const parseTestIdStep = (id) => {
+    if (typeof id !== 'string' || id.length === 0 || id.length > 256)
+      throw new ScreenError('invalid_argument', 'getByTestId requires a test id string of 1 to 256 characters; nothing was sent.', true);
+    return { kind: 'testid', id };
+  };
+  const parseCssStep = (selector) => {
+    if (typeof selector !== 'string' || selector.trim().length === 0)
+      throw new ScreenError('invalid_argument', 'locator requires a nonempty CSS selector string; nothing was sent.', true);
+    return { kind: 'css', selector: selector.trim() };
+  };
   const makeTabLocator = (steps) => {
-    const parseRoleStep = (role, options = {}) => {
-      if (typeof role !== 'string' || role.trim().length === 0)
-        throw new ScreenError('invalid_argument', 'getByRole requires a nonempty role string; nothing was sent.', true);
-      const opts = __only('getByRole options', options, ['name', 'exact']);
-      if (opts.name !== undefined && typeof opts.name !== 'string')
-        throw new ScreenError('invalid_argument', 'getByRole name must be a string; nothing was sent.', true);
-      if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
-        throw new ScreenError('invalid_argument', 'getByRole exact must be a boolean; nothing was sent.', true);
-      return { kind: 'role', role: role.trim(), ...(opts.name !== undefined ? { name: opts.name } : {}), exact: opts.exact === true };
-    };
-    const parseTextStep = (kind, what, text, options = {}) => {
-      if (typeof text !== 'string' || text.trim().length === 0)
-        throw new ScreenError('invalid_argument', what + ' requires a nonempty text string; nothing was sent.', true);
-      const opts = __only(what + ' options', options, ['exact']);
-      if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
-        throw new ScreenError('invalid_argument', what + ' exact must be a boolean; nothing was sent.', true);
-      return { kind, text, exact: opts.exact === true };
-    };
-    const parseTestIdStep = (id) => {
-      if (typeof id !== 'string' || id.length === 0 || id.length > 256)
-        throw new ScreenError('invalid_argument', 'getByTestId requires a test id string of 1 to 256 characters; nothing was sent.', true);
-      return { kind: 'testid', id };
-    };
-    const parseCssStep = (selector) => {
-      if (typeof selector !== 'string' || selector.trim().length === 0)
-        throw new ScreenError('invalid_argument', 'locator requires a nonempty CSS selector string; nothing was sent.', true);
-      return { kind: 'css', selector: selector.trim() };
-    };
     const describeSteps = () => __safeStringify(steps);
     const combineCss = (cssSteps) =>
       cssSteps.length === 1
@@ -1683,24 +2236,38 @@ const __target = (binding, note, owner, extraProps = {}) => {
       const wantedRole = roleStep.role.toLowerCase();
       let list = (observation && Array.isArray(observation.elements) ? observation.elements : []).filter((item) => {
         if (String(item.role ?? '').toLowerCase() !== wantedRole) return false;
+        const states = Array.isArray(item.states) ? item.states : [];
+        if (roleStep.disabled !== undefined && states.includes('disabled') !== roleStep.disabled) return false;
+        if (roleStep.checked !== undefined) {
+          const isMixed = states.includes('mixed');
+          const isChecked = states.includes('checked') || item.field?.checked === true;
+          const got = isMixed ? 'mixed' : isChecked;
+          if (got !== roleStep.checked) return false;
+        }
+        if (roleStep.pressed !== undefined) {
+          const isMixed = states.includes('mixed');
+          const isPressed = states.includes('pressed');
+          const got = isMixed ? 'mixed' : isPressed;
+          if (got !== roleStep.pressed) return false;
+        }
+        if (roleStep.selected !== undefined && states.includes('selected') !== roleStep.selected) return false;
+        if (roleStep.expanded !== undefined) {
+          if (roleStep.expanded === true && !states.includes('expanded')) return false;
+          if (roleStep.expanded === false && !states.includes('collapsed')) return false;
+        }
+        if (roleStep.level !== undefined && item.level !== roleStep.level) return false;
         if (roleStep.name !== undefined) {
           const nameStr = typeof item.name === 'string' ? item.name : '';
           const textStr = typeof item.text === 'string' ? item.text : '';
-          if (roleStep.exact) {
-            if (nameStr !== roleStep.name && textStr !== roleStep.name) return false;
-          } else {
-            const needle = roleStep.name.toLowerCase();
-            if (!nameStr.toLowerCase().includes(needle) && !textStr.toLowerCase().includes(needle)) return false;
-          }
+          if (!__matchesTextOrRegex(nameStr, roleStep.name, roleStep.exact) && !__matchesTextOrRegex(textStr, roleStep.name, roleStep.exact)) return false;
         }
         return true;
       });
       for (const step of tail) {
         if (step.kind === 'filter' && step.hasText !== undefined) {
-          const needle = step.hasText.toLowerCase();
           list = list.filter((item) =>
-            String(item.name ?? '').toLowerCase().includes(needle) ||
-            String(item.text ?? '').toLowerCase().includes(needle));
+            __matchesTextOrRegex(String(item.name ?? ''), step.hasText, false) ||
+            __matchesTextOrRegex(String(item.text ?? ''), step.hasText, false));
         } else if (step.kind === 'nth') {
           const pos = step.index < 0 ? list.length + step.index : step.index;
           list = pos >= 0 && pos < list.length ? [list[pos]] : [];
@@ -1724,7 +2291,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const resolveTarget = async () => {
       if (isPlainCssChain()) return combineCss(steps);
       const rolePlan = splitObserveRolePlan();
-      if (rolePlan) {
+      if (rolePlan && rolePlan.roleStep.includeHidden !== true) {
         const needFresh = !seen.observation || observationDirty || observationScope !== rolePlan.scope;
         if (needFresh) await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
         let matches = matchObserved(seen.observation, rolePlan.roleStep, rolePlan.tail);
@@ -1750,7 +2317,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     };
     const resolveCount = async () => {
       const rolePlan = splitObserveRolePlan();
-      if (rolePlan) {
+      if (rolePlan && rolePlan.roleStep.includeHidden !== true) {
         const needFresh = !seen.observation || observationDirty || observationScope !== rolePlan.scope;
         if (needFresh) await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
         if (isCapTruncated(seen.observation)) {
@@ -1764,7 +2331,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     };
     const resolveText = async () => {
       const rolePlan = splitObserveRolePlan();
-      if (rolePlan) {
+      if (rolePlan && rolePlan.roleStep.includeHidden !== true) {
         const needFresh = !seen.observation || observationDirty || observationScope !== rolePlan.scope;
         if (needFresh) await observe({ diff: false, ...(rolePlan.scope !== undefined ? { scope: rolePlan.scope } : {}) });
         let matches = matchObserved(seen.observation, rolePlan.roleStep, rolePlan.tail);
@@ -1785,9 +2352,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
       const resolved = await evalDomChain('text');
       return resolved.text;
     };
-    const wrapMethod = (fn) => (...args) => {
-      __checkArgs(args, []);
-      const plain = args.map((arg) => {
+    const wrapMethod = (fn, allowRegex = false) => (...args) => {
+      const normalized = allowRegex ? args.map((arg) => __normalizeRegexValue(arg)) : args;
+      __checkArgs(normalized, []);
+      const plain = normalized.map((arg) => {
         if (arg === null || typeof arg !== 'object') return arg;
         let copy;
         try { copy = __jsonParse(__safeStringify(arg)); }
@@ -1816,15 +2384,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
     });
     loc.filter = wrapMethod((options = {}) => {
       const opts = __only('locator filter options', options, ['hasText']);
-      if (opts.hasText !== undefined && typeof opts.hasText !== 'string')
-        throw new ScreenError('invalid_argument', 'filter({ hasText }) requires a string; nothing was sent.', true);
+      if (opts.hasText !== undefined && typeof opts.hasText !== 'string' && !__isRegexSpec(opts.hasText))
+        throw new ScreenError('invalid_argument', 'filter({ hasText }) requires a string or RegExp; nothing was sent.', true);
       return makeTabLocator([...steps, { kind: 'filter', ...(opts.hasText !== undefined ? { hasText: opts.hasText } : {}) }]);
-    });
+    }, true);
     loc.locator = wrapMethod((selector) => makeTabLocator([...steps, parseCssStep(selector)]));
-    loc.getByRole = wrapMethod((role, options = {}) => makeTabLocator([...steps, parseRoleStep(role, options)]));
-    loc.getByText = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('text', 'getByText', text, options)]));
-    loc.getByLabel = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('label', 'getByLabel', text, options)]));
-    loc.getByPlaceholder = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('placeholder', 'getByPlaceholder', text, options)]));
+    loc.getByRole = wrapMethod((role, options = {}) => makeTabLocator([...steps, parseRoleStep(role, options)]), true);
+    loc.getByText = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('text', 'getByText', text, options)]), true);
+    loc.getByLabel = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('label', 'getByLabel', text, options)]), true);
+    loc.getByPlaceholder = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('placeholder', 'getByPlaceholder', text, options)]), true);
     loc.getByTestId = wrapMethod((id) => makeTabLocator([...steps, parseTestIdStep(id)]));
     loc.click = wrapMethod(async (options = {}) => {
       __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'timeoutMs', 'checked']);
@@ -1876,26 +2444,13 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const surface = tab ? {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
-    getByRole: (role, options = {}) => {
-      if (typeof role !== 'string' || role.trim().length === 0)
-        throw new ScreenError('invalid_argument', 'getByRole requires a nonempty role string; nothing was sent.', true);
-      const opts = __only('getByRole options', options, ['name', 'exact']);
-      if (opts.name !== undefined && typeof opts.name !== 'string')
-        throw new ScreenError('invalid_argument', 'getByRole name must be a string; nothing was sent.', true);
-      if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
-        throw new ScreenError('invalid_argument', 'getByRole exact must be a boolean; nothing was sent.', true);
-      return makeTabLocator([{ kind: 'role', role: role.trim(), ...(opts.name !== undefined ? { name: opts.name } : {}), exact: opts.exact === true }]);
-    },
-    locator: (selector) => {
-      if (typeof selector !== 'string' || selector.trim().length === 0)
-        throw new ScreenError('invalid_argument', 'locator requires a nonempty CSS selector string; nothing was sent.', true);
-      return makeTabLocator([{ kind: 'css', selector: selector.trim() }]);
-    },
+    getByRole: (role, options = {}) => makeTabLocator([parseRoleStep(role, options)]),
+    locator: (selector) => makeTabLocator([parseCssStep(selector)]),
     // Text, label, placeholder and data-testid locators resolve through the same read-only DOM chain.
-    getByText: (text, options = {}) => makeTabLocator([]).getByText(text, options),
-    getByLabel: (text, options = {}) => makeTabLocator([]).getByLabel(text, options),
-    getByPlaceholder: (text, options = {}) => makeTabLocator([]).getByPlaceholder(text, options),
-    getByTestId: (id) => makeTabLocator([]).getByTestId(id),
+    getByText: (text, options = {}) => makeTabLocator([parseTextStep('text', 'getByText', text, options)]),
+    getByLabel: (text, options = {}) => makeTabLocator([parseTextStep('label', 'getByLabel', text, options)]),
+    getByPlaceholder: (text, options = {}) => makeTabLocator([parseTextStep('placeholder', 'getByPlaceholder', text, options)]),
+    getByTestId: (id) => makeTabLocator([parseTestIdStep(id)]),
     // A fresh viewport observation whose screenshot carries numbered boxes: mark n is element [n],
     // so tab.click(n) acts on it. Drawn by GOAT on the redacted capture; the page is not touched.
     annotatedScreenshot: async (...extra) => {
@@ -2009,6 +2564,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
           scrollTargetHandle = desc.value;
           checkedArgs = [rest];
         }
+      }
+      if (tab && __REGEX_ALLOWED_METHODS.has(key)) {
+        checkedArgs = checkedArgs.map((arg, index) => (slots.includes(index) && __handles.has(arg) ? arg : __normalizeRegexValue(arg)));
       }
       __checkArgs(checkedArgs, slots);
       const plain = checkedArgs.map((arg, index) => {
@@ -2625,13 +3183,14 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
   }),
   tab: async (query = {}) =>
     __tab(await __call('select_tab', __tabQuery(query))),
-  openTab: async (arg = {}) => __tab(await __call('open_tab', __only('openTab', arg, ['url', 'profileId', 'incognito']))),
-  listTabs: () => __call('list_tabs', {}),
+  openTab: async (arg = {}) => __tab(await __call('open_tab', __only('openTab', arg, ['url', 'profileId', 'incognito', 'engine', 'profile']))),
+  listTabs: (arg = {}) => __call('list_tabs', __only('listTabs', arg, ['engine', 'profile'])),
+  claimTab: async (arg = {}) => __tab(await __call('claim_external_tab', __only('claimTab', arg, ['engine', 'tabId', 'profile', 'expectedOrigin', 'expectedUrl']))),
   ...Object.fromEntries([
     'list_apps', 'list_windows', 'list_menu_bar_extras', 'bind_app', 'get_window_state',
     'get_accessibility_tree', 'verify_state', 'screenshot', 'click', 'right_click', 'hover',
     'drag', 'scroll', 'type_text', 'press_key', 'set_value', 'bring_to_front', 'launch_app',
-    'end_foreground', 'list_tabs', 'select_tab', 'open_tab', 'claim_tab', 'keep_tab',
+    'end_foreground', 'list_tabs', 'select_tab', 'open_tab', 'claim_tab', 'claim_external_tab', 'keep_tab',
     'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'close_tab', 'observe',
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',

@@ -34,10 +34,13 @@ impl LiveFramesHub {
             state_signal: state_signal.clone(),
             wake: Arc::new(Notify::new()),
             source_wake: Arc::new(Notify::new()),
+            retry_wake: Arc::new(Notify::new()),
             pending_source_cmd: Arc::new(Mutex::new(None)),
             source_idle: tokio::sync::watch::channel(true).0,
             #[cfg(test)]
             capture_idle_waiting: Notify::new(),
+            #[cfg(test)]
+            timer_wakes: std::sync::atomic::AtomicU64::new(0),
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
             frame_tx,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -84,9 +87,10 @@ impl LiveFramesHub {
 
         let runner = Arc::downgrade(&hub);
         let wake = hub.wake.clone();
+        let retry_wake = hub.retry_wake.clone();
         let shutdown = hub.shutdown.clone();
         let handle = tokio::spawn(async move {
-            Self::run_loop(runner, wake, frame_rx, shutdown).await;
+            Self::run_loop(runner, wake, retry_wake, frame_rx, shutdown).await;
         });
         *hub.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         hub
@@ -130,20 +134,36 @@ impl LiveFramesHub {
             .len()
     }
 
+    /// Each timer is armed only while it has work (Perf-R7): the reconcile tick while a viewer
+    /// watches, the retry tick while a failed capture waits. An idle hub sleeps on its channels
+    /// alone; a viewer or a failure wakes it at once through `wake` / `retry_wake`.
     pub(super) async fn run_loop(
         hub_weak: std::sync::Weak<Self>,
         wake: Arc<Notify>,
+        retry_wake: Arc<Notify>,
         mut frame_rx: mpsc::UnboundedReceiver<HelperFrameMessage>,
         shutdown: Arc<AtomicBool>,
     ) {
-        let mut tick = tokio::time::interval(Duration::from_millis(RECONCILE_MS));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut retry_tick = tokio::time::interval(Duration::from_millis(RETRY_MS));
-        retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let reconcile_every = Duration::from_millis(RECONCILE_MS);
+        let retry_every = Duration::from_millis(RETRY_MS);
+        let mut reconcile_at: Option<tokio::time::Instant> = None;
+        let mut retry_at: Option<tokio::time::Instant> = None;
 
         loop {
             if shutdown.load(Ordering::Acquire) {
                 break;
+            }
+            {
+                let Some(hub) = hub_weak.upgrade() else {
+                    break;
+                };
+                let (watched, needs_retry) = {
+                    let st = hub.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    (!st.viewers.is_empty(), st.needs_retry)
+                };
+                let now = tokio::time::Instant::now();
+                reconcile_at = watched.then(|| reconcile_at.unwrap_or(now + reconcile_every));
+                retry_at = needs_retry.then(|| retry_at.unwrap_or(now + retry_every));
             }
             tokio::select! {
                 biased;
@@ -156,15 +176,22 @@ impl LiveFramesHub {
                     let Some(hub) = hub_weak.upgrade() else { break; };
                     hub.deliver(msg).await;
                 }
-                _ = retry_tick.tick() => {
+                _ = retry_wake.notified() => {}
+                _ = sleep_until_armed(retry_at), if retry_at.is_some() => {
+                    retry_at = None;
                     let Some(hub) = hub_weak.upgrade() else { break; };
+                    #[cfg(test)]
+                    hub.timer_wakes.fetch_add(1, Ordering::Relaxed);
                     let needs_retry = hub.state.lock().unwrap_or_else(PoisonError::into_inner).needs_retry;
                     if needs_retry {
                         hub.reconcile().await;
                     }
                 }
-                _ = tick.tick() => {
+                _ = sleep_until_armed(reconcile_at), if reconcile_at.is_some() => {
+                    reconcile_at = None;
                     let Some(hub) = hub_weak.upgrade() else { break; };
+                    #[cfg(test)]
+                    hub.timer_wakes.fetch_add(1, Ordering::Relaxed);
                     if hub.viewer_count() > 0 {
                         hub.reconcile().await;
                     }
@@ -249,6 +276,7 @@ impl LiveFramesHub {
                         st.active_frames_id = st.active_frames_id.saturating_add(1);
                         st.next_frame_at.clear();
                         st.needs_retry = true;
+                        hub.retry_wake.notify_one();
                         let active_keys: Vec<String> =
                             st.active_targets.iter().map(|t| t.key.clone()).collect();
                         for entry in st.viewers.values_mut() {
@@ -281,5 +309,13 @@ impl LiveFramesHub {
         let private_mode = snap.private_mode_enabled;
         let mask = DisplayMaskPolicy::default_security(private_mode);
         (frame_gate(&snap, &mask), private_mode)
+    }
+}
+
+/// Sleeps until an armed deadline; an unarmed one never fires (its select arm is also disabled).
+async fn sleep_until_armed(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }

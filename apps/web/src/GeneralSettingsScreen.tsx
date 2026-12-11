@@ -123,6 +123,25 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
         />}
       />
       <SettingsRow
+        id="final-confirm"
+        title={webT("settings.general.finalConfirm.title")}
+        description={webT("settings.general.finalConfirm.description")}
+        status={
+          host.errors.finalConfirm ??
+          (host.status === "unavailable" ? host.unavailableReason ?? undefined : undefined)
+        }
+        control={
+          <Switch
+            aria-label={webT("settings.general.finalConfirm.title")}
+            checked={host.settings.finalConfirm === true}
+            disabled={host.status !== "live" || host.saving.finalConfirm}
+            onCheckedChange={(checked) =>
+              void host.save("finalConfirm", { finalConfirm: Boolean(checked) })
+            }
+          />
+        }
+      />
+      <SettingsRow
         id="time-format"
         title={webT("settings.general.timeFormat.title")}
         description={webT("settings.general.timeFormat.description")}

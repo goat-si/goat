@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "管理设备",
   "settings.bot.computers.title": "电脑与频道",
   "settings.bot.discard": "放弃",
+  "settings.bot.finalConfirm.description": "默认关闭：端到端直接完成。开启后，在发送、发布、购买、删除或最终提交前暂停询问一次。",
+  "settings.bot.finalConfirm.title": "外部操作前最终确认",
   "settings.bot.identity.color": "颜色",
   "settings.bot.identity.colorAria": "颜色 {color}",
   "settings.bot.identity.description": "此机器人的外观和用途。",

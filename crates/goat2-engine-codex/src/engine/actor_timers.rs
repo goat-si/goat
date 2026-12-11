@@ -47,6 +47,8 @@ impl Actor {
                         accepted_steers: HashMap::new(),
                         consumed_client_ids: HashSet::new(),
                         pending_finish: None,
+                        answered_turn: None,
+                        streamed_text: HashSet::new(),
                     });
                     if started {
                         self.announce();

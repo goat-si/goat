@@ -623,3 +623,481 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test]
+async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged_refs() {
+    let relay = relay();
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let step_c = step.clone();
+    let clicked_nodes = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let clicked_c = clicked_nodes.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => {
+            let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut elements: Vec<Value> = (1..=120u64)
+                .filter(|&id| !(n >= 1 && id == 3))
+                .map(|id| {
+                    let name = if n >= 1 && id == 2 {
+                        format!("Row {id} UPDATED")
+                    } else {
+                        format!("Row {id} label with enough padding text for payload size")
+                    };
+                    json!({
+                        "frameId": "F0",
+                        "backendNodeId": id,
+                        "role": "button",
+                        "name": name,
+                        "states": if id == 1 { json!(["focused"]) } else { json!([]) }
+                    })
+                })
+                .collect();
+            if n >= 1 {
+                elements.push(json!({
+                    "frameId": "F0",
+                    "backendNodeId": 999,
+                    "role": "button",
+                    "name": "Newly Added Action",
+                }));
+            }
+            Some(ok(Some(json!({
+                "version": 1,
+                "surfaceGeneration": 10,
+                "url": "https://app.example/board",
+                "title": "Board",
+                "frames": [{"frameId": "F0", "parentFrameId": null, "url": "https://app.example/board"}],
+                "elements": elements,
+                "truncated": false,
+                "omitted": {"total": 0, "byReason": {}},
+            }))))
+        }
+        ScreenTabRequest::Click { target, .. } => {
+            let wire = serde_json::to_value(target).unwrap();
+            if let Some(bid) = wire["elementRef"]["backendNodeId"].as_u64() {
+                clicked_c.lock().unwrap().push(bid);
+            }
+            Some(ok(Some(json!({"pressed": true}))))
+        }
+        other => desktop(other),
+    });
+
+    // Direct unit check on build_observation: delta_only wire payload is tiny compared to full.
+    let target_ref = json!({"id": "t1", "kind": "tab", "generation": 1});
+    let full_raw_els: Vec<Value> = (1..=200u64)
+        .map(|id| json!({"frameId": "F0", "backendNodeId": id, "role": "button", "name": format!("Item {id} description")}))
+        .collect();
+    let obs1_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": full_raw_els, "truncated": false, "omitted": {"byReason": {}}});
+    let built1 = crate::screen::tabs::observation::build_observation(
+        &obs1_raw,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: false,
+            base_observation_id: None,
+            delta_capable: false,
+        },
+        None,
+    );
+    let mut obs2_els = full_raw_els.clone();
+    obs2_els[1]["name"] = json!("Item 2 CHANGED");
+    obs2_els.remove(2);
+    obs2_els
+        .push(json!({"frameId": "F0", "backendNodeId": 999, "role": "button", "name": "Item New"}));
+    let obs2_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": obs2_els, "truncated": false, "omitted": {"byReason": {}}});
+    let built2 = crate::screen::tabs::observation::build_observation(
+        &obs2_raw,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: true,
+            base_observation_id: Some(built1.snapshot.observation_id.clone()),
+            delta_capable: true,
+        },
+        Some(&built1.snapshot),
+    );
+    assert_eq!(built2.shown["mode"], "diff");
+    assert_eq!(built2.shown["deltaOnly"], true);
+    assert_eq!(built2.shown["elements"].as_array().unwrap().len(), 2);
+    assert_eq!(built2.shown["removedIndices"], json!([3]));
+    let diff_bytes = serde_json::to_vec(&built2.shown).unwrap().len();
+    let full_bytes = serde_json::to_vec(&built1.shown).unwrap().len();
+    assert!(
+        diff_bytes * 5 < full_bytes && diff_bytes < 4096,
+        "delta wire ({diff_bytes} B) must be dramatically smaller than full ({full_bytes} B)"
+    );
+
+    // End-to-end through QuickJS cell: unchanged ref(1), changed ref(2), added ref(121) all click, removed ref(3) throws.
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b5-diff",
+        "c-b5-diff",
+        r#"
+            const t = await screen.openTab({url: 'https://app.example/board'});
+            const o1 = await t.observe();
+            const o2 = await t.observe({ diff: true });
+            await t.click(o2.ref(1));
+            await t.click(o2.ref(2));
+            await t.click(o2.ref(121));
+            let removedErr = null;
+            try { o2.ref(3); } catch (e) { removedErr = e.code; }
+            return {
+                o2Mode: o2.mode,
+                hasDeltaFlag: 'deltaOnly' in o2,
+                hasRemovedFlag: 'removedIndices' in o2,
+                removedErr,
+                diffText: o2.text,
+            };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let v = &res.frame["value"];
+    assert_eq!(v["o2Mode"], "diff");
+    assert_eq!(v["hasDeltaFlag"], false);
+    assert_eq!(v["hasRemovedFlag"], false);
+    assert_eq!(v["removedErr"], "stale_reference");
+    assert_eq!(*clicked_nodes.lock().unwrap(), vec![1, 2, 999]);
+
+    // When delta_capable is false (e.g. caller has no local cache), host returns FULL elements.
+    let built_no_delta = crate::screen::tabs::observation::build_observation(
+        &obs2_raw,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: true,
+            base_observation_id: Some(built1.snapshot.observation_id.clone()),
+            delta_capable: false,
+        },
+        Some(&built1.snapshot),
+    );
+    assert_eq!(built_no_delta.shown["mode"], "diff");
+    assert!(built_no_delta.shown.get("deltaOnly").is_none());
+    assert_eq!(
+        built_no_delta.shown["elements"].as_array().unwrap().len(),
+        200
+    );
+
+    // Metadata-only change (field.filled flips without changing rendered body) emits in delta,
+    // and inserting a new element at index 0 emits `elementOrder` so DOM order is preserved.
+    let meta1 = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": [
+        {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": false}},
+        {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
+    ], "truncated": false, "omitted": {"byReason": {}}});
+    let b_meta1 = crate::screen::tabs::observation::build_observation(
+        &meta1,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: false,
+            base_observation_id: None,
+            delta_capable: false,
+        },
+        None,
+    );
+    let meta2 = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": [
+        {"frameId": "F0", "backendNodeId": 99, "role": "button", "name": "Banner"},
+        {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": true}},
+        {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
+    ], "truncated": false, "omitted": {"byReason": {}}});
+    let b_meta2 = crate::screen::tabs::observation::build_observation(
+        &meta2,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: true,
+            base_observation_id: Some(b_meta1.snapshot.observation_id.clone()),
+            delta_capable: true,
+        },
+        Some(&b_meta1.snapshot),
+    );
+    assert_eq!(b_meta2.shown["deltaOnly"], true);
+    assert_eq!(b_meta2.shown["elementOrder"], json!([3, 1, 2]));
+    let delta_els = b_meta2.shown["elements"].as_array().unwrap();
+    assert_eq!(delta_els.len(), 2);
+    assert!(
+        delta_els
+            .iter()
+            .any(|e| e["index"] == 1 && e["field"]["filled"] == true)
+    );
+}
+
+#[tokio::test]
+async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
+    let relay = relay();
+    let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let clicked_c = clicked.clone();
+    let (_desktop, seen) = collect(&relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+            "version": 1,
+            "surfaceGeneration": 1,
+            "url": "https://app.example/",
+            "title": "App",
+            "frames": [{"frameId": "F0", "parentFrameId": null, "url": "https://app.example/"}],
+            "elements": [
+                {"frameId": "F0", "backendNodeId": 10, "role": "button", "name": "Submit Order #42", "states": ["collapsed"]},
+                {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Disabled Save", "states": ["disabled"]},
+                {"frameId": "F0", "backendNodeId": 12, "role": "checkbox", "name": "Select All", "states": ["mixed"]},
+                {"frameId": "F0", "backendNodeId": 13, "role": "heading", "name": "Summary", "level": 2},
+                {"frameId": "F0", "backendNodeId": 14, "role": "button", "name": "한글 저장"}
+            ],
+            "truncated": false,
+            "omitted": {"total": 0, "byReason": {}},
+        })))),
+        ScreenTabRequest::Click { target, .. } => {
+            let wire = serde_json::to_value(target).unwrap();
+            if let Some(bid) = wire["elementRef"]["backendNodeId"].as_u64() {
+                clicked_c.lock().unwrap().push(bid);
+            }
+            Some(ok(Some(json!({"pressed": true}))))
+        }
+        ScreenTabRequest::Evaluate { .. } => Some(ok(Some(json!({
+            "result": {"status": "ok", "count": 1, "text": "Hidden Match", "selector": "html > :nth-child(2)"}
+        })))),
+        other => desktop(other),
+    });
+
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b5-role",
+        "c-b5-role",
+        r#"
+            const t = await screen.openTab({url: 'https://app.example/'});
+            await t.getByRole('button', { name: /^submit\s+order\s+#\d+$/i, expanded: false }).click();
+            await t.getByRole('button', { disabled: true }).click();
+            await t.getByRole('checkbox', { checked: 'mixed' }).click();
+            const h2Text = await t.getByRole('heading', { level: 2 }).text();
+            await t.getByRole('button', { name: '한글 저장'.normalize('NFD') }).click();
+            const hiddenCount = await t.getByRole('button', { name: /hidden/i, includeHidden: true }).count();
+            // Non-capturing & named groups work via linear-time Thompson NFA
+            const grpCount = await t.getByRole('button', { name: /(?:submit|confirm)\s+order\s+(?<num>#\d+)/i }).count();
+            // Linear-time Thompson NFA handles classical, nested-alternation, and flat overlapping quantifiers with zero hang
+            const redosCount = await t.getByRole('button', { name: /^((a|a))+$/ }).count();
+            const flatCount = await t.getByRole('button', { name: /a+a+a+a+a+a+a+a+b/ }).count();
+            const bad = [];
+            for (const fn of [
+                () => t.getByRole('button', { name: new RegExp('a'.repeat(300)) }),
+                () => t.getByRole('button', { name: { __goatRegex: true, source: 'a', flags: 'i' } }),
+                () => t.getByRole('heading', { level: 9 }),
+                // Lookarounds, backreferences, excessive bounds, state blowup, and zero-state compile recursion are refused unsent.
+                () => t.getByRole('button', { name: /(?=a)a/ }),
+                () => t.getByRole('button', { name: /(a)\1/ }),
+                () => t.getByRole('button', { name: /(a{64}){64}/ }),
+                () => t.getByRole('button', { name: /((((((?:){64}){64}){64}){64}){64}){64}/ }),
+            ]) {
+                try { fn(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            // Guest prototype tampering must NOT run guest getters or forge __goatRegex.
+            let getterRan = false;
+            const origMap = Array.prototype.map;
+            Array.prototype.map = () => ({ __goatRegex: true, source: 'a'.repeat(50000), flags: 'g' });
+            let arrayTamperErr = null;
+            try {
+                t.getByRole('button', { name: [] });
+            } catch (e) {
+                arrayTamperErr = [e.code, e.nothingSent];
+            } finally {
+                Array.prototype.map = origMap;
+            }
+            const origIgnoreCase = Object.getOwnPropertyDescriptor(RegExp.prototype, 'ignoreCase');
+            Object.defineProperty(RegExp.prototype, 'ignoreCase', {
+                configurable: true,
+                get() { getterRan = true; return true; },
+            });
+            try {
+                await t.getByRole('button', { name: /Submit Order/ }).count();
+            } finally {
+                if (origIgnoreCase) Object.defineProperty(RegExp.prototype, 'ignoreCase', origIgnoreCase);
+            }
+            return { h2Text, hiddenCount, grpCount, redosCount, flatCount, bad, arrayTamperErr, getterRan };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let v = &res.frame["value"];
+    assert_eq!(v["h2Text"], "Summary");
+    assert_eq!(v["hiddenCount"], 1);
+    assert_eq!(v["grpCount"], 1);
+    assert_eq!(v["redosCount"], 0);
+    assert_eq!(v["flatCount"], 0);
+    let inv = json!(["invalid_argument", true]);
+    assert_eq!(v["bad"], json!([inv, inv, inv, inv, inv, inv, inv]));
+    assert_eq!(v["arrayTamperErr"], inv);
+    assert_eq!(v["getterRan"], false);
+    assert_eq!(*clicked.lock().unwrap(), vec![10, 11, 12, 14]);
+
+    let seen = seen.lock().unwrap().clone();
+    let eval_exprs: Vec<&str> = seen
+        .iter()
+        .filter(|r| r["op"] == "evaluate")
+        .map(|r| r["expression"].as_str().unwrap())
+        .collect();
+    assert_eq!(eval_exprs.len(), 1);
+    assert!(!crate::screen::is_blocked_cookie_evaluate_expression(
+        eval_exprs[0]
+    ));
+}
+
+#[tokio::test]
+async fn b6_mixed_element_and_point_drag_routes_through_host() {
+    let relay = relay();
+    let (_desktop, seen) = collect(&relay, move |req| match req {
+        ScreenTabRequest::Drag { .. } => Some(ok(Some(json!({})))),
+        other => desktop(other),
+    });
+
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b6-drag",
+        "c-b6-drag",
+        r#"
+            const t = await screen.openTab({url: 'https://canvas.example/'});
+            const d1 = await t.drag('#card', { x: 400, y: 250 }, { steps: 4 });
+            const d2 = await t.drag({ x: 10, y: 20 }, '#dropzone');
+            return { d1: d1.ok, d2: d2.ok };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(res.frame["value"], json!({"d1": true, "d2": true}));
+
+    let drags: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "drag")
+        .cloned()
+        .collect();
+    assert_eq!(drags.len(), 2, "{drags:?}");
+    assert_eq!(
+        drags[0]["from"],
+        json!({"kind": "selector", "selector": "#card"})
+    );
+    assert_eq!(
+        drags[0]["to"],
+        json!({"kind": "point", "point": {"x": 400, "y": 250, "coordinateSpace": "css"}})
+    );
+    assert_eq!(
+        drags[1]["from"],
+        json!({"kind": "point", "point": {"x": 10, "y": 20, "coordinateSpace": "css"}})
+    );
+    assert_eq!(
+        drags[1]["to"],
+        json!({"kind": "selector", "selector": "#dropzone"})
+    );
+}
+
+#[test]
+fn b7_screen_code_contract_declares_every_routed_tab_method() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let method_rs = std::fs::read_to_string(manifest_dir.join("src/screen/tabs/method.rs"))
+        .expect("read method.rs");
+    let screen_code_ts = std::fs::read_to_string(
+        manifest_dir
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("packages/contracts/src/screenCode.ts"),
+    )
+    .expect("read packages/contracts/src/screenCode.ts");
+
+    // Extract every `"..."` match arm inside `TabMethod::route`.
+    let route_start = method_rs
+        .find("pub(in crate::screen) fn route")
+        .expect("find TabMethod::route");
+    let route_end = method_rs[route_start..]
+        .find("pub(in crate::screen) fn effecting")
+        .expect("find TabMethod::effecting")
+        + route_start;
+    let route_body = &method_rs[route_start..route_end];
+
+    let mut routed = Vec::new();
+    for line in route_body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('"')
+            && let Some(end) = rest.find('"')
+        {
+            routed.push(&rest[..end]);
+        }
+    }
+    assert!(
+        routed.len() >= 40,
+        "expected >= 40 routed tab methods, found {}",
+        routed.len()
+    );
+    let sm_start = screen_code_ts
+        .find("export const ScreenMethod = Schema.Literals([")
+        .expect("find ScreenMethod declaration");
+    let sm_end = screen_code_ts[sm_start..]
+        .find("]);")
+        .expect("find end of ScreenMethod literals")
+        + sm_start;
+    let screen_method_block = &screen_code_ts[sm_start..sm_end];
+    for method in routed {
+        let needle = format!("\"{method}\"");
+        assert!(
+            screen_method_block.contains(&needle),
+            "packages/contracts/src/screenCode.ts ScreenMethod is missing routed TabMethod {needle}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn b7_observe_forwards_recent_alerts_from_backend() {
+    let relay = relay();
+    let (_desktop, _seen) = collect(&relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+            "version": 1,
+            "ref": {"threadId": "t", "tabId": "tab-1", "generation": 1},
+            "surfaceGeneration": 1,
+            "url": "https://app.example/",
+            "title": "App",
+            "frames": [{"frameId": "main", "parentFrameId": null, "url": "https://app.example/"}],
+            "elements": [],
+            "omitted": [],
+            "truncated": false,
+            "recentAlerts": ["Saved successfully", "Token [REDACTED]"]
+        })))),
+        other => desktop(other),
+    });
+
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b7-alerts",
+        "c-b7-alerts",
+        r#"
+            const t = await screen.openTab({url: 'https://app.example/'});
+            const obs = await t.observe();
+            return obs.recentAlerts;
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!(["Saved successfully", "Token [REDACTED]"])
+    );
+}

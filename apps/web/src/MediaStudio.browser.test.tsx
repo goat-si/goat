@@ -53,14 +53,31 @@ describe("Media Studio page, light and dark", () => {
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
         const url = String(input);
         const body = url.endsWith("/api/media-gen/capabilities")
-          ? { models: [{ provider: "openai", modelId: "img-1", displayName: "Image One", kind: "image", operations: ["generate_image", "edit_image"], configured: true, maxReferenceImages: 4, supportsTransparentBackground: false, supportsMask: true, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, aspectRatios: ["1:1", "16:9", "9:16", "4:5", "3:2"], resolutions: [], durationsSeconds: [] }] }
+          ? {
+              models: [
+                { provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", kind: "image", operations: ["generate_image", "edit_image"], configured: true, routeKind: "byos_cli", routeDetail: "codex CLI", maxReferenceImages: 4, supportsTransparentBackground: true, supportsMask: false, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, aspectRatios: ["1:1", "16:9", "9:16", "4:5", "3:2"], resolutions: [], durationsSeconds: [] },
+                { provider: "antigravity_cli", modelId: "antigravity-cli-image", displayName: "Nano Banana (Antigravity)", kind: "image", operations: ["generate_image", "edit_image"], configured: true, routeKind: "byos_cli", routeDetail: "agy CLI", maxReferenceImages: 3, supportsTransparentBackground: false, supportsMask: false, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4"], resolutions: [], durationsSeconds: [] },
+                { provider: "grok_cli", modelId: "grok-cli-image", displayName: "Grok CLI Image", kind: "image", operations: ["generate_image", "edit_image"], configured: true, routeKind: "byos_cli", routeDetail: "grok CLI", maxReferenceImages: 8, supportsTransparentBackground: false, supportsMask: false, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4"], resolutions: [], durationsSeconds: [] },
+                { provider: "google", modelId: "gemini-nano-banana-3", displayName: "Gemini 3 Image", kind: "image", operations: ["generate_image", "edit_image"], configured: true, routeKind: "byok", routeDetail: "GEMINI_API_KEY", requiredSecretName: "GEMINI_API_KEY", maxReferenceImages: 8, supportsTransparentBackground: true, supportsMask: true, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4"], resolutions: ["1K", "2K"], durationsSeconds: [] },
+                { provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6", kind: "image", operations: ["generate_image", "edit_image"], configured: true, routeKind: "byok", routeDetail: "OPENAI_API_KEY", requiredSecretName: "OPENAI_API_KEY", maxReferenceImages: 4, supportsTransparentBackground: true, supportsMask: true, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, aspectRatios: ["1:1", "16:9", "9:16", "4:5", "3:2"], resolutions: [], durationsSeconds: [] },
+                { provider: "xai", modelId: "grok-imagine-image", displayName: "Grok Imagine", kind: "image", operations: ["generate_image", "edit_image"], configured: false, routeKind: "byok", routeDetail: "XAI_API_KEY", requiredSecretName: "XAI_API_KEY", maxReferenceImages: 1, supportsTransparentBackground: false, supportsMask: false, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, aspectRatios: ["1:1", "16:9"], resolutions: [], durationsSeconds: [] },
+              ],
+              providers: [
+                { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "codex CLI" },
+                { provider: "antigravity_cli", displayName: "Antigravity (Gemini)", routeKind: "byos_cli", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "agy CLI" },
+                { provider: "grok_cli", displayName: "Grok", routeKind: "byos_cli", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "grok CLI" },
+                { provider: "openai", displayName: "OpenAI", routeKind: "byok", detected: true, enabled: true, ready: true, secretName: "OPENAI_API_KEY", hasStoredKey: true, routeDetail: "OPENAI_API_KEY" },
+                { provider: "google", displayName: "Google Gemini", routeKind: "byok", detected: true, enabled: true, ready: true, secretName: "GEMINI_API_KEY", hasStoredKey: false, routeDetail: "GEMINI_API_KEY" },
+                { provider: "xai", displayName: "xAI", routeKind: "byok", detected: false, enabled: true, ready: false, secretName: "XAI_API_KEY", hasStoredKey: false, routeDetail: "XAI_API_KEY" },
+              ],
+            }
           : { items, total: items.length };
         return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
       });
 
       const host = document.createElement("div");
-      host.style.width = "1180px";
-      host.style.height = "780px";
+      host.style.width = "1280px";
+      host.style.height = "820px";
       host.style.display = "flex";
       document.body.append(host);
       const root = createRoot(host);
@@ -69,7 +86,14 @@ describe("Media Studio page, light and dark", () => {
           root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} onConnectKey={() => undefined} />);
         });
         await expect.poll(() => host.querySelectorAll("[data-media-tile]").length).toBe(6);
+        await expect.poll(() => host.querySelector("[data-media-providers-toggle]")).not.toBeNull();
+        await act(async () => {
+          (host.querySelector("[data-media-providers-toggle]") as HTMLElement).click();
+        });
+        await expect.poll(() => host.querySelector("[data-media-providers-panel]")).not.toBeNull();
         expect(host.querySelector("[data-media-prompt-bar]")).not.toBeNull();
+        expect(host.querySelector('[data-media-model="antigravity-cli-image"]')).not.toBeNull();
+        expect(host.querySelector('[data-media-model="grok-imagine-image"]')).toBeNull();
         expect(host.querySelectorAll("[data-media-ratio]").length).toBe(5);
         expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth + 2);
         await page.screenshot({ element: host, path: `../../../.vitest/media-studio-web-${theme}.png` });
