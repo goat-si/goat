@@ -63,7 +63,9 @@ Baseline: origin/goat2 853902ddd3 (2026-12-11).
   object-header regex backtracking, ASCII85 expansion; plus failed-object re-parses, trailers inside strings and
   shared Differences/Widths found in the lane's own sweep), round 6 at fd2dd5f424 (2 P1: shared /Kids, /Contents and
   /Filter arrays walked once per node, page or reference with no charge; parse budgets checked only after an object
-  was built, so offsets into whitespace before one array kept 16.2M values). Each fixed with a failing-first test in
+  was built, so offsets into whitespace before one array kept 16.2M values), round 7 at 0871731854 (1 P1: the outer
+  walk of a /W array shared by many Type0 fonts was uncharged when its width lists were empty or its ranges
+  reversed; each entry now counts before its payload is read). Each fixed with a failing-first test in
   both suites where it applies (apps/desktop/src/screen/PdfTextBounds.test.ts, crates/goat2-host-screen/src/
   direct_cdp/pdf_text_bounds_tests.rs). The owner asked for review until 0 P0/P1, so rounds run past the
   repository's two-round default.

@@ -342,6 +342,12 @@ pub(super) fn make_widths(
         if let Some(Pv::Arr(w)) = doc.resolve(cid.get("W")) {
             let mut i = 0;
             'scan: while i < w.len() {
+                // Every entry is work before its payload is read, so empty lists and reversed ranges in a /W array
+                // shared by many fonts cannot multiply the walk.
+                *work += 1;
+                if *work > limit {
+                    break;
+                }
                 let Some(first) = num(w.get(i)).and_then(as_cid) else {
                     break;
                 };

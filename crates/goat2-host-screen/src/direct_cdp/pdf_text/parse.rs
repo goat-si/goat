@@ -51,6 +51,7 @@ impl Dict {
     pub(super) fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
+    #[cfg(test)]
     pub(super) fn values(&self) -> impl Iterator<Item = &Pv> {
         self.0.values()
     }

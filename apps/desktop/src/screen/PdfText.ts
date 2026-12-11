@@ -53,6 +53,9 @@ function makeWidths(doc: PdfDoc, font: PdfDict | null, composite: boolean): ((co
     };
     if (Array.isArray(w)) {
       scan: for (let i = 0; i < w.length; ) {
+        // Every entry is work before its payload is read, so empty lists and reversed ranges in a /W array shared by
+        // many fonts cannot multiply the walk.
+        if (!charge()) break;
         const first = doc.resolve(w[i]);
         const second = doc.resolve(w[i + 1]);
         if (!isCid(first)) break;
