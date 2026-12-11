@@ -215,9 +215,111 @@ test("tab.read() of a page that only embeds a PDF keeps the page's own text", as
 
 
 test("the tab.pdf() secret scan reads Chrome-printed (CID) text and streams no page uses", () => {
-  const scanned = scanPdfText(fixture("chrome-report.pdf"));
+  const scanned = scanPdfText(fixture("chrome-report.pdf")).text;
   assert.match(scanned, /Revenue grew 12% to \$4\.2 million/);
   const orphan = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 31 >>\nstream\nBT (Token Bearer abc.def.ghi) Tj ET\nendstream\nendobj\n%%EOF", "latin1");
-  assert.match(scanPdfText(orphan), /Token Bearer abc\.def\.ghi/);
+  assert.match(scanPdfText(orphan).text, /Token Bearer abc\.def\.ghi/);
+});
+
+
+// ---- Review round 1: bounded work on hostile PDFs, split magic bytes, refusals that must pass through ----
+
+function pdfWith(objects: Array<[number, string | Buffer]>, root = 1): Buffer {
+  const parts: Buffer[] = [Buffer.from("%PDF-1.4\n", "latin1")];
+  for (const [num, body] of objects) parts.push(Buffer.from(num + " 0 obj\n", "latin1"), typeof body === "string" ? Buffer.from(body, "latin1") : body, Buffer.from("\nendobj\n", "latin1"));
+  parts.push(Buffer.from("trailer\n<< /Root " + root + " 0 R >>\n%%EOF\n", "latin1"));
+  return Buffer.concat(parts);
+}
+
+test("a content array that repeats one large stream stops at the decoded-bytes budget", () => {
+  // A 1 MB comment: no text and no operators, so only the decoded-bytes budget can stop 200 reads of it.
+  const big = "%" + "x".repeat(1_000_000);
+  const refs = Array.from({ length: 200 }, () => "5 0 R").join(" ");
+  const pdf = pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Contents [" + refs + "] >>"],
+    [5, "<< /Length " + big.length + " >>\nstream\n" + big + "\nendstream"],
+  ]);
+  const started = performance.now();
+  const result = extractPdfText(pdf);
+  assert.ok(performance.now() - started < 2_000, "bounded time");
+  assert.equal(result.truncated, true);
+});
+
+test("ToUnicode ranges that overwrite the same codes stop at the mapping budget", () => {
+  const ranges = Array.from({ length: 1_000 }, () => "<0000> <FFFF> <0041>").join("\n");
+  const cmap = "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1000 beginbfrange\n" + ranges + "\nendbfrange\nendcmap";
+  const pdf = pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>"],
+    [4, "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>"],
+    [5, "<< /Length " + cmap.length + " >>\nstream\n" + cmap + "\nendstream"],
+    [6, "<< /Length 30 >>\nstream\nBT /F1 12 Tf <0001> Tj ET\nendstream"],
+  ]);
+  const started = performance.now();
+  const result = extractPdfText(pdf);
+  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+  assert.equal(result.truncated, true);
+});
+
+/** A body whose "%PDF-" arrives split across two reads, served as a download. */
+function splitPdfResponse(pdf: Buffer): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(pdf.subarray(0, 3)));
+      controller.enqueue(new Uint8Array(pdf.subarray(3)));
+      controller.close();
+    },
+  });
+  return new Response(body, { headers: { "content-type": "application/octet-stream" } });
+}
+
+test("the desktop page fetch recognises a PDF whose magic bytes are split across reads", async () => {
+  const pdf = fixture("structured.pdf");
+  const helpers = createAutomationDomHelpers(async () => ({
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method: string, params?: Record<string, unknown>) => {
+      if (method !== "Runtime.evaluate") return {};
+      const run = new Function("window", "fetch", "return " + String(params?.["expression"]));
+      return { result: { value: await run({ location: { href: "https://docs.example.test/" } }, async () => splitPdfResponse(pdf)) } };
+    },
+  }));
+  const fetched = await helpers.fetchInTab("tab-1", "https://docs.example.test/download?id=8", { format: "text", timeoutMs: 5_000 });
+  assert.ok(fetched !== null && typeof fetched === "object" && fetched.kind === "ok");
+  assert.ok(Buffer.from(fetched.text, "latin1").equals(pdf), "the PDF bytes arrive intact");
+});
+
+test("the direct backend's page fetch recognises a PDF whose magic bytes are split across reads", async () => {
+  const source = readFileSync(new URL("../../../../crates/goat2-host-screen/src/direct_cdp/js/tab_fetch.js", import.meta.url), "utf8").trim().replace(/;$/, "");
+  const pdf = fixture("structured.pdf");
+  const run = new Function("location", "fetch", "return (" + source + ")(\"https://docs.example.test/download?id=9\", 262144, 5000, \"text\", 4194304);");
+  const answer = (await run({ href: "https://docs.example.test/" }, async () => splitPdfResponse(pdf))) as { bodyBase64?: string; text: string };
+  assert.ok(typeof answer.bodyBase64 === "string", "handed over as base64, not as text: " + JSON.stringify(answer).slice(0, 120));
+  assert.ok(Buffer.from(answer.bodyBase64, "base64").equals(pdf));
+});
+
+test("tab.read() of a PDF tab refuses when the PDF fetch's masking lost its history", async () => {
+  const { serveReadPageOp } = await import("./ScreenTabExtras.ts");
+  const tabRef = { threadId: THREAD, tabId: "t1", generation: 1 } as AgentTabRef;
+  const port = {
+    observe: async () => ({ url: "https://docs.example.test/r.pdf", title: "r.pdf", contentType: "application/pdf", surfaceGeneration: 1, truncated: false, omitted: { cap: 0, sensitive: 0 }, elements: [], frames: [] }),
+    fetchInTab: async () => ({ kind: "refused", reason: "redaction_history_lost", message: "lost" }),
+  } as unknown as Parameters<typeof serveReadPageOp>[0]["port"];
+  const out = await serveReadPageOp({ port, id: reqId(30), tabRef, request: { format: "text" }, deadline: 60_000, now: () => 0, maxReplyBytes: 1_000_000 });
+  assert.deepEqual(out, { kind: "refused", reason: "redaction_history_lost" });
+});
+
+test("the tab.pdf() secret scan is incomplete when a content stream cannot be decoded", () => {
+  const pdf = pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"],
+    [4, "<< /Filter /LZWDecode /Length 8 >>\nstream\n\x80\x0b\x60\x50\x22\x0c\x0c\x85\nendstream"],
+  ]);
+  assert.equal(scanPdfText(pdf).complete, false);
+  assert.equal(scanPdfText(fixture("chrome-report.pdf")).complete, true);
 });
 

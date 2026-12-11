@@ -116,3 +116,70 @@ fn output_is_capped_on_a_char_boundary() {
     assert!(out.truncated);
     assert!(out.text.encode_utf16().count() <= super::MAX_TEXT_CHARS);
 }
+
+fn pdf_with(objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    for (num, body) in objects {
+        out.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    out.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    out
+}
+
+fn stream(body: &[u8]) -> Vec<u8> {
+    let mut out = format!("<< /Length {} >>\nstream\n", body.len()).into_bytes();
+    out.extend_from_slice(body);
+    out.extend_from_slice(b"\nendstream");
+    out
+}
+
+#[test]
+fn a_content_array_that_repeats_one_large_stream_stops_at_the_decoded_bytes_budget() {
+    // A 1 MB comment: no text and no operators, so only the decoded-bytes budget can stop 200 reads of it.
+    let mut big = b"%".to_vec();
+    big.extend(std::iter::repeat_n(b'x', 1_000_000));
+    let refs = vec!["5 0 R"; 200].join(" ");
+    let pdf = pdf_with(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /Contents [{refs}] >>").into_bytes(),
+        ),
+        (5, stream(&big)),
+    ]);
+    let started = Instant::now();
+    let out = extract(&pdf, false);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(out.truncated);
+}
+
+#[test]
+fn to_unicode_ranges_that_overwrite_the_same_codes_stop_at_the_mapping_budget() {
+    let ranges = vec!["<0000> <FFFF> <0041>"; 1_000].join("\n");
+    let cmap = format!(
+        "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1000 beginbfrange\n{ranges}\nendbfrange\nendcmap"
+    );
+    let pdf = pdf_with(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (3, b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>".to_vec()),
+        (4, b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>".to_vec()),
+        (5, stream(cmap.as_bytes())),
+        (6, stream(b"BT /F1 12 Tf <0001> Tj ET")),
+    ]);
+    let started = Instant::now();
+    let out = extract(&pdf, false);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(out.truncated);
+}
