@@ -121,3 +121,37 @@ describe("TerminalPredictiveEcho (Perf-R6c)", () => {
     expect(echo.predicted).toBe("");
   });
 });
+
+describe("TerminalPredictiveEcho trust (Perf-R6c review)", () => {
+  it("never trusts output that only contains a typed key, such as a prompt that arrives after keys were typed ahead", () => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "sudo ls", 0, 150);
+    echo.noteInput("\r", now);
+    // The person types the password before the prompt shows; the prompt holds the same characters.
+    echo.noteInput("P", now + 10);
+    echo.noteInput("a", now + 20);
+    echo.noteOutput("\r\n[sudo] Password for a: ", now + 150);
+    expect(echo.predicted).toBe("");
+    for (const char of "ss") {
+      echo.noteInput(char, now + 200);
+      expect(echo.predicted).toBe("");
+    }
+    echo.noteOutput("a and more", now + 300);
+    expect(echo.predicted).toBe("");
+  });
+
+  it("confirms only an echo that is exactly the next typed keys", () => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "abc", 0, 150);
+    echo.noteInput("x", now);
+    echo.noteInput("y", now + 1);
+    // Cursor moves and colors alone neither confirm nor drop.
+    echo.noteOutput("\x1b[K\x1b[0m", now + 2);
+    expect(echo.predicted).toBe("xy");
+    echo.noteOutput("x", now + 150);
+    expect(echo.predicted).toBe("y");
+    // A line editor that redraws the whole line prints more than the next key: predictions stop.
+    echo.noteOutput("\rabcxy", now + 160);
+    expect(echo.predicted).toBe("");
+  });
+});

@@ -10,6 +10,7 @@ const palettes = {
 } as const;
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+// discipline-allow: test-fixed-sleep the wait is the simulated echo round trip under test, not a wait on another process
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 for (const scheme of ["light", "dark"] as const) {

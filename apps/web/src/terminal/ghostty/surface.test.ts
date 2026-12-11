@@ -660,6 +660,37 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(plain.prediction).toBeNull();
   });
 
+
+  it("ends the predicted echo on a paste, an encoded write and an ASCII composition commit", async () => {
+    const { surface, prediction } = await slowEchoSurface();
+    typeChar(surface, "x");
+    expect(prediction.textContent).toBe("x");
+    paste(surface, "y\n");
+    expect(prediction.hidden).toBe(true);
+    typeChar(surface, "z");
+    expect(prediction.hidden).toBe(true);
+    vi.advanceTimersByTime(150);
+    surface.write("xy\r\nz");
+    // Trusted again only after a key's own echo; an encoded write (a chat code block) ends it once more.
+    typeChar(surface, "a");
+    vi.advanceTimersByTime(150);
+    surface.write("a");
+    typeChar(surface, "b");
+    expect(prediction.textContent).toBe("b");
+    expect(surface.sendEncodedInput("echo hi\r")).toBe(true);
+    expect(prediction.hidden).toBe(true);
+    typeChar(surface, "c");
+    expect(prediction.hidden).toBe(true);
+    vi.advanceTimersByTime(150);
+    surface.write("c");
+    // An IME in alphanumeric mode can commit plain ASCII: still never predicted, and it ends the line of trust.
+    compose(surface, "compositionstart", "");
+    surface.input.value = "q";
+    compose(surface, "compositionend", "q");
+    expect(prediction.hidden).toBe(true);
+    typeChar(surface, "r");
+    expect(prediction.hidden).toBe(true);
+  });
   function paste(surface: GhosttyTerminalSurface, text: string) {
     surface.input.dispatchEvent(
       Object.assign(new Event("paste", { cancelable: true }), {

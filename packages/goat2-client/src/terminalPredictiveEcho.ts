@@ -11,8 +11,11 @@
 // - Only plain printable ASCII typed one character at a time is predicted. Anything else (Enter, Backspace, arrows,
 //   control and escape sequences, pastes, non-ASCII text and IME commits) ends the epoch and drops what is drawn; the
 //   caller also resets the predictor while an IME composes and while the alternate screen is up.
-// - Output that does not echo the oldest pending character (the program printed something else, or the line editor
-//   redrew) drops every prediction and the epoch's trust. A character not echoed within its deadline does the same.
+// - Output confirms keys only when its printable text is exactly the next pending keys and nothing else. Any other
+//   printed text (a prompt that arrived after keys were typed ahead, program output, a line editor that redraws the
+//   whole line) drops every prediction and the epoch's trust, so text that merely contains a typed character can never
+//   make a no-echo line trusted. A key not echoed within its deadline does the same. Output with no printable text
+//   (cursor moves, colors) confirms nothing and drops nothing.
 
 /** Round trip above which predictions turn on (ms). */
 export const PREDICT_ON_RTT_MS = 60;
@@ -72,17 +75,15 @@ export class TerminalPredictiveEcho {
   noteOutput(data: string, now: number): void {
     if (this.pending.length === 0) return;
     const text = printableText(data);
-    let from = 0;
-    for (let oldest = this.pending[0]; oldest !== undefined; oldest = this.pending[0]) {
-      const at = text.indexOf(oldest.char, from);
-      if (at < 0) break;
-      from = at + 1;
-      this.pending.shift();
-      this.trusted = true;
-      this.sample(now - oldest.sentAt);
+    if (text.length === 0) return;
+    const echoed = this.pending.slice(0, text.length);
+    if (echoed.length !== text.length || echoed.some((entry, index) => entry.char !== text[index])) {
+      this.dropPredictions();
+      return;
     }
-    // Output arrived and echoed nothing of the oldest pending character: it was not (yet) an echo of our typing.
-    if (from === 0) this.dropPredictions();
+    this.pending = this.pending.slice(text.length);
+    for (const entry of echoed) this.sample(now - entry.sentAt);
+    this.trusted = true;
   }
 
   /** Ends predictions whose echo is overdue; true when it dropped something. */

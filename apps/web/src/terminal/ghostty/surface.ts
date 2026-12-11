@@ -856,6 +856,8 @@ export class GhosttyTerminalSurface {
 
   private sendPaste(text: string, skipEmpty = false): Promise<void> | void {
     if (this.inputBlocked) return;
+    // A paste can hold Enter and reach a prompt that does not echo: it ends the predicted echo's line of trust.
+    this.resetPrediction();
     if (text.length <= PASTE_CHUNK_BYTES && GhosttyTerminalSurface.pasteChunkEnd(text, 0) === text.length) {
       const encoded = this.core.encodePaste(text);
       if (!skipEmpty || encoded.length > 0) return this.orderInput(() => this.options.onData(encoded));
@@ -912,6 +914,13 @@ export class GhosttyTerminalSurface {
     this.pendingInput === null ? send() : this.queueInput(send);
 
   private sendInput(data: string): void {
+    // Anything but a typed key (a composition commit, a focus, mouse or wheel report) ends the predicted echo's line of
+    // trust (Perf-R6c): the next key waits for its own echo again.
+    this.resetPrediction();
+    this.writeInput(data);
+  }
+
+  private writeInput(data: string): void {
     if (this.inputBlocked) return;
     reportInputFailure(this.orderInput(() => this.options.onData(data)));
   }
@@ -922,7 +931,13 @@ export class GhosttyTerminalSurface {
       this.predictor.noteInput(data, Date.now());
       this.renderPrediction();
     }
-    this.sendInput(data);
+    this.writeInput(data);
+  }
+
+  private resetPrediction(): void {
+    if (!this.predictor) return;
+    this.predictor.reset();
+    this.renderPrediction();
   }
 
   /**
@@ -987,6 +1002,7 @@ export class GhosttyTerminalSurface {
   sendEncodedInput(data: string, requireBracketedPaste = false): boolean {
     if (this.disposed || this.inputBlocked || data.length === 0) return false;
     if (requireBracketedPaste && !this.core.isBracketedPaste()) return false;
+    this.resetPrediction();
     reportInputFailure(this.orderInput(() => {
       if (requireBracketedPaste && !this.core.isBracketedPaste()) return;
       return this.options.onData(data);
@@ -1386,8 +1402,7 @@ export class GhosttyTerminalSurface {
     this.clearCompositionInputSuppression();
     this.composing = true;
     // An IME composition owns the cursor cell: no predicted echo while it composes, and none carried past it.
-    this.predictor?.reset();
-    this.renderPrediction();
+    this.resetPrediction();
   };
 
   private readonly onCompositionUpdate = (event: CompositionEvent) => {
@@ -1405,7 +1420,8 @@ export class GhosttyTerminalSurface {
     this.composing = false;
     this.hidePreedit();
     const data = this.input.value || event.data;
-    if (data.length > 0) this.sendTyped(data);
+    // A commit is never predicted, even an ASCII one: sendInput ends the line of trust.
+    if (data.length > 0) this.sendInput(data);
     this.input.value = "";
     this.compositionInputToSuppress = data;
     this.compositionSuppressionTimer = window.setTimeout(() => {
