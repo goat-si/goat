@@ -180,21 +180,18 @@ async fn a_phone_gets_the_hosts_alerts_once_it_sent_presence() {
         ))
         .await
         .unwrap();
-    // set_client_presence has no answer: publish until the forwarder it starts delivers one (bounded).
-    let publisher = {
-        let hub = hub.clone();
-        tokio::spawn(async move {
-            for _ in 0..200 {
-                hub.publish(alert("evt_1"));
-                tokio::task::yield_now().await;
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-    };
+    // set_client_presence has no answer: the forwarder it starts subscribes to the hub; publish once it has.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while hub.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    hub.publish(alert("evt_1"));
     let frame = tokio::time::timeout(Duration::from_secs(10), next_frame(&mut socket))
         .await
         .unwrap();
-    publisher.abort();
     assert_eq!(frame["type"], "phone_alert", "{frame}");
     assert_eq!(frame["eventId"], "evt_1");
     assert_eq!(frame["kind"], "needs_you");

@@ -63,6 +63,11 @@ impl PhoneAlertHub {
         self.tx.subscribe()
     }
 
+    /// How many phone sockets are reading the feed now.
+    pub fn receiver_count(&self) -> usize {
+        self.tx.receiver_count()
+    }
+
     /// No phone listening is not an error: the alert simply reaches no socket.
     pub fn publish(&self, alert: PhoneAlert) {
         let _ = self.tx.send(alert);
