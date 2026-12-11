@@ -472,3 +472,107 @@ func TestVouchInterruptedAfterCommitForgetsRemovedMember(t *testing.T) {
 		})
 	}
 }
+
+// TestVouchPassesNeverOverlapAnInFlightRequest forces the interleaving behind a CI failure: while one pass's vouch is
+// in flight, the member is removed and the daemon's own loop wakes. A second pass must not reconcile around the
+// in-flight request: its early forget lands before the request commits, and once the "sending" entry is gone a
+// sign-out also clears the journal's account, so nothing forgets the committed registration.
+func TestVouchPassesNeverOverlapAnInFlightRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "leader", nil)
+	tok := a.invite(t, time.Minute)
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "member")
+	joined, err := Join(ctx, st, id, tok, "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := joined.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true})
+	eventually(t, 10*time.Second, "member missing", func() bool { a.d.mu.Lock(); defer a.d.mu.Unlock(); return a.d.versions[noiseText(b.id)] != "" })
+	f := loginFake(t)
+	f.RegisterNode(testSub, a.d.view().MeshID, a.id, "leader")
+	until := func(d time.Duration, ok func() bool) bool {
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		end := time.After(d)
+		for !ok() {
+			select {
+			case <-tick.C:
+			case <-end:
+				return ok()
+			}
+		}
+		return true
+	}
+	hook := make(chan error, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/mesh/vouch" {
+			f.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		f.ServeHTTP(rec, r)
+		fail := func(err error) { hook <- err; w.WriteHeader(500) }
+		if rec.Code != http.StatusOK {
+			fail(fmt.Errorf("vouch answered %d", rec.Code))
+			return
+		}
+		var response map[string]any
+		if err := Call(a.st, Request{Op: "revoke", Subject: ident.B64.EncodeToString(id.SignPub)}, &response); err != nil {
+			fail(err)
+			return
+		}
+		select {
+		case <-f.Forgotten():
+		case <-ctx.Done():
+			fail(ctx.Err())
+			return
+		}
+		// Wake the daemon's loop while this request is in flight. Before the fix its pass reconciled at once,
+		// dropping this request's "sending" entry and queuing a forget of the absent member.
+		a.d.vouchViewChanged.Store(true)
+		a.d.pokeVouch()
+		until(2*time.Second, func() bool {
+			a.d.vouchMu.Lock()
+			defer a.d.vouchMu.Unlock()
+			_, ok := a.d.vouchState.Nodes[id.NodeID()]
+			return !ok
+		})
+		// Let every queued forget reach the registry before this request's registration does.
+		if !until(10*time.Second, func() bool { return len(a.d.forgets.pending()) == 0 }) {
+			fail(fmt.Errorf("forgets still queued: %+v", a.d.forgets.pending()))
+			return
+		}
+		f.RegisterNode(testSub, a.d.view().MeshID, id, "member")
+		if _, err := a.d.AccountLogout(); err != nil {
+			fail(err)
+			return
+		}
+		hook <- nil
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}))
+	defer proxy.Close()
+	f.URL = proxy.URL
+	bindTo(t, a, f, f.Key())
+	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"tier":"free","relayAllowed":true}`)) + ".sig"
+	a.d.mu.Lock()
+	a.d.localAcct = &LocalAccountState{AccountID: testSub, LoginURL: f.URL, EntitlementRaw: []byte(token)}
+	a.d.mu.Unlock()
+	a.d.vouchMembers(ctx, false, "")
+	select {
+	case err := <-hook:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("the pass returned without sending its vouch")
+	}
+	eventually(t, 5*time.Second, "committed member not forgotten", func() bool { _, nodes := f.Registry(testSub); return len(nodes) == 1 })
+}
