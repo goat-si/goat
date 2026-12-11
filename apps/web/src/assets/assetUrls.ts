@@ -130,8 +130,8 @@ function resourceCacheKey(
   cwd: string | null,
   revision?: string | null,
 ): string {
-  // Native app icons are machine-global, not scoped to a single thread or workspace folder.
-  if (resource._tag === "native-app-icon") {
+  // Native app icons are machine-global, and a project logo belongs to its workspace, not to the open thread.
+  if (resource._tag === "native-app-icon" || resource._tag === "project-favicon") {
     return JSON.stringify([environmentId, "", "", revision ?? "", resource]);
   }
   return JSON.stringify([environmentId, threadId ?? "", cwd ?? "", revision ?? "", resource]);
@@ -144,7 +144,8 @@ function isSupportedResource(resource: AssetResource): boolean {
     resource._tag === "media-file" ||
     resource._tag === "draft-workspace-file" ||
     resource._tag === "tool-output-image" ||
-    resource._tag === "native-app-icon"
+    resource._tag === "native-app-icon" ||
+    resource._tag === "project-favicon"
   );
 }
 
@@ -164,6 +165,7 @@ function resolveResourceCwd(
   timelineCwd: string | null,
 ): string | null {
   if (resource._tag === "draft-workspace-file" && resource.cwd) return resource.cwd;
+  if (resource._tag === "project-favicon") return resource.cwd;
   // P3-F: v1's file viewer in a Files tab names files by thread and path with no timeline around it; the mounted tab
   // registers its thread's folder (seam/goat2/files/hostFiles.ts).
   const threadId = "threadId" in resource && typeof resource.threadId === "string" ? resource.threadId : null;

@@ -3,6 +3,22 @@ import type { ContextMenuItem, ContextMenuSource } from "@goat2/contracts";
 import { CONTEXT_MENU_ICONS } from "./components/solar/nodes";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+// GOAT 2 (owner 2026-12-11): 14px monochrome glyphs on the 28px rows, and one icon column per menu level: a row without a
+// glyph its siblings have keeps an empty slot, so every label starts at the same x.
+const ICON_CLASS = "size-4 shrink-0 sm:size-3.5";
+
+function hasKnownIcon(item: { readonly icon?: string | undefined; readonly checked?: boolean | undefined }): boolean {
+  return typeof item.checked === "boolean" || (typeof item.icon === "string" && CONTEXT_MENU_ICONS[item.icon] !== undefined);
+}
+
+function createIconSpacer(): HTMLSpanElement {
+  const spacer = document.createElement("span");
+  spacer.className = ICON_CLASS;
+  spacer.style.cssText = "display:inline-block;width:0.875rem;height:0.875rem;flex-shrink:0;";
+  spacer.setAttribute("aria-hidden", "true");
+  spacer.dataset.contextMenuIconSlot = "true";
+  return spacer;
+}
 
 function createIconElement(name: string, tone: "neutral" | "destructive"): SVGSVGElement | null {
   const paths = CONTEXT_MENU_ICONS[name];
@@ -17,10 +33,9 @@ function createIconElement(name: string, tone: "neutral" | "destructive"): SVGSV
   svg.setAttribute("stroke", "currentColor");
   svg.setAttribute(
     "class",
-    tone === "destructive"
-      ? "size-4.5 shrink-0 sm:size-4"
-      : "size-4.5 shrink-0 text-muted-foreground sm:size-4",
+    tone === "destructive" ? ICON_CLASS : `${ICON_CLASS} text-muted-foreground`,
   );
+  svg.style.cssText = "width:0.875rem;height:0.875rem;flex-shrink:0;";
   for (const [tag, attrs] of paths) {
     const child = document.createElementNS(SVG_NS, tag);
     for (const [key, value] of Object.entries(attrs)) {
@@ -240,6 +255,7 @@ export function showContextMenuFallback<T extends string>(
       inner.style.cssText =
         "max-height:calc(100vh - 0.5rem);min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
 
+      const reserveIconSlot = entries.some((entry) => entry.header !== true && hasKnownIcon(entry));
       for (const item of entries) {
         if (item.separatorBefore === true && inner.children.length > 0) {
           const separator = document.createElement("div");
@@ -292,19 +308,16 @@ export function showContextMenuFallback<T extends string>(
           button.setAttribute("role", "menuitemradio");
           button.setAttribute("aria-checked", item.checked ? "true" : "false");
           const check = item.checked ? createIconElement("check", "neutral") : null;
-          if (check) {
-            button.appendChild(check);
-          } else {
-            const spacer = document.createElement("span");
-            spacer.className = "size-4.5 shrink-0 sm:size-4";
-            spacer.style.cssText = "display:inline-block;width:1rem;height:1rem;flex-shrink:0;";
-            spacer.setAttribute("aria-hidden", "true");
-            button.appendChild(spacer);
-          }
-        } else if (typeof item.icon === "string") {
-          const icon = createIconElement(item.icon, isLeafDestructive ? "destructive" : "neutral");
+          button.appendChild(check ?? createIconSpacer());
+        } else {
+          const icon =
+            typeof item.icon === "string"
+              ? createIconElement(item.icon, isLeafDestructive ? "destructive" : "neutral")
+              : null;
           if (icon) {
             button.appendChild(icon);
+          } else if (reserveIconSlot) {
+            button.appendChild(createIconSpacer());
           }
         }
 
@@ -331,7 +344,7 @@ export function showContextMenuFallback<T extends string>(
           if (chevron) {
             chevron.setAttribute(
               "class",
-              "-me-0.5 ms-auto size-4.5 shrink-0 text-muted-foreground opacity-80 sm:size-4",
+              `-me-0.5 ms-auto ${ICON_CLASS} text-muted-foreground opacity-80`,
             );
             chevron.setAttribute("aria-hidden", "true");
             chevron.dataset.contextMenuChevron = "true";

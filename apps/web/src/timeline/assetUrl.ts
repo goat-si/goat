@@ -14,6 +14,7 @@ import { fetchHostedAssetBlobUrl, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { findThreadCard, threadKeyParts } from "../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { resolveToolOutputImageSource } from "./hostItems.ts";
+import { mintProjectLogoUrl } from "../assets/projectLogo.ts";
 export { hostHttpBase } from "../host/hostHttpBase.ts";
 
 export interface MintedAssetDimensions {
@@ -359,6 +360,10 @@ export async function mintAssetResourceUrl(
     const ref = normalizeNativeAppIconRef(resource.app);
     if (!ref) return null;
     return mintNativeAppIconUrl(client, ref);
+  }
+  if (resource._tag === "project-favicon") {
+    // The project's repository logo, found and read by assets/projectLogo.ts; null draws the row's folder icon.
+    return mintProjectLogoUrl(client, resource.cwd, resource.path ?? null, (path) => mintWorkspaceAssetUrl(client, resource.cwd, path));
   }
   return null;
 }
