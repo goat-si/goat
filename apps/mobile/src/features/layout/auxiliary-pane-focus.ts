@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import type { WorkspaceAuxiliaryPaneRole } from "../../lib/layout";
 
 /** Which side pane the workspace shows when the route alone would pick another one. */
@@ -20,4 +22,30 @@ export function auxiliaryPaneFocusAfterLayout(
 ): AuxiliaryPaneFocus | null {
   if (focus === null || focus.owned || focus.usesSplitView === usesSplitView) return focus;
   return null;
+}
+
+/** Focus after a command or sheet shows `role`; a screen that already owns that role keeps it. */
+export function showAuxiliaryPaneFocus(
+  focus: AuxiliaryPaneFocus | null,
+  role: WorkspaceAuxiliaryPaneRole,
+  usesSplitView: boolean,
+): AuxiliaryPaneFocus {
+  if (focus?.owned && focus.role === role) return focus;
+  return { role, owned: false, usesSplitView };
+}
+
+/** The workspace's side-pane focus, dropped as described in `auxiliaryPaneFocusAfterLayout`. */
+export function useAuxiliaryPaneFocus(usesSplitView: boolean) {
+  const [focus, setFocus] = useState<AuxiliaryPaneFocus | null>(null);
+  const settled = auxiliaryPaneFocusAfterLayout(focus, usesSplitView);
+  if (settled !== focus) setFocus(settled);
+  const focusAuxiliaryPane = (role: WorkspaceAuxiliaryPaneRole | null, owned: boolean) =>
+    setFocus((current) =>
+      role === null
+        ? null
+        : owned
+          ? { role, owned, usesSplitView }
+          : showAuxiliaryPaneFocus(current, role, usesSplitView),
+    );
+  return { focusedAuxiliaryPaneRole: settled?.role ?? null, focusAuxiliaryPane };
 }
