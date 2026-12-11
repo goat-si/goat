@@ -100,8 +100,19 @@ func TestOfflineOpensTheHostsDownlinkAndGrant(t *testing.T) {
 	if d.Kind() != OfflineKindMessage || d.RequestID() != "msg-interop" || d.Sequence() != 1 || string(d.Payload()) != "hello from host" {
 		t.Fatalf("opened %d %q %d %q", d.Kind(), d.RequestID(), d.Sequence(), d.Payload())
 	}
+	// not applied yet (say processing failed): the host's redelivery opens again
+	again, err := o.OpenDownlink(offUnhex(t, offHostMessage), offT0+2)
+	if err != nil || string(again.Payload()) != "hello from host" {
+		t.Fatalf("redelivery before commit: %v", err)
+	}
+	if err := o.CommitDownlink(again.Sequence()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := o.OpenDownlink(offUnhex(t, offHostMessage), offT0+2); !errors.Is(err, ErrOfflineReplay) {
-		t.Fatalf("replay: %v", err)
+		t.Fatalf("replay after commit: %v", err)
+	}
+	if err := o.CommitDownlink(again.Sequence()); err != nil {
+		t.Fatalf("second commit: %v", err)
 	}
 	g, err := o.OpenDownlink(offUnhex(t, offHostGrant), offT0+3)
 	if err != nil || g.Kind() != OfflineKindUplinkKeyGrant || g.Payload() != nil || o.UplinkEpoch() != 1 {
@@ -293,7 +304,10 @@ func TestOfflineSealedStateNeedsItsKey(t *testing.T) {
 	if back.PendingCount() != 1 || back.UplinkEpoch() != 1 {
 		t.Fatalf("restored %d entries, epoch %d", back.PendingCount(), back.UplinkEpoch())
 	}
-	// first reply wins across the restart; the host's grant stays a replay
+	// first reply wins across the restart; the applied grant stays a replay, an uncommitted message does not
+	if _, err := back.OpenDownlink(offUnhex(t, offHostMessage), offT0+2); err != nil {
+		t.Fatalf("uncommitted message after restore: %v", err)
+	}
 	if _, err := back.EnqueueApproval("req-1", []byte("deny"), offHour, offT0+1); !errors.Is(err, ErrOfflineAlreadyAnswered) {
 		t.Fatalf("answer after restore: %v", err)
 	}

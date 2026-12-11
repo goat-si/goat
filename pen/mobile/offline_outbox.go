@@ -438,7 +438,11 @@ func (o *OfflineOutbox) recordDownLocked(seq uint64) {
 }
 
 // OpenDownlink verifies and decrypts a host-to-phone envelope. A key grant installs the uplink key
-// (newer epochs only). A sequence opened before is ErrOfflineReplay: ack it, do not apply it again.
+// (newer epochs only) and counts as applied at once. A message counts as applied only after
+// CommitDownlink: until then the host's redelivery opens again, so a message whose processing failed
+// is never lost. A sequence already applied is ErrOfflineReplay: ack it, do not apply it again.
+// Order for a message: apply it idempotently, persist the result, CommitDownlink, ExportSealedState,
+// then ack the host.
 func (o *OfflineOutbox) OpenDownlink(envelope []byte, nowMs int64) (*OfflineDownlink, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -475,11 +479,28 @@ func (o *OfflineOutbox) OpenDownlink(envelope []byte, nowMs int64) (*OfflineDown
 		o.st.UplinkEpoch = h.epoch
 		// approvals sealed under the old key would be refused by the host: drop them
 		o.st.Entries = slicesDeleteFunc(o.st.Entries, func(e offlineEntry) bool { return e.Epoch != h.epoch })
+		o.recordDownLocked(h.seq)
 	} else {
 		d.payload = pt
 	}
-	o.recordDownLocked(h.seq)
 	return d, nil
+}
+
+// CommitDownlink records a message sequence as applied (after the caller applied and persisted it);
+// later deliveries of it are ErrOfflineReplay. Committing twice is a no-op.
+func (o *OfflineOutbox) CommitDownlink(seq int64) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := o.activeLocked(); err != nil {
+		return err
+	}
+	if seq <= 0 {
+		return fmt.Errorf("%w: sequence", ErrOfflineEnvelopeInvalid)
+	}
+	if !o.seenDownLocked(uint64(seq)) {
+		o.recordDownLocked(uint64(seq))
+	}
+	return nil
 }
 
 func slicesDeleteFunc(s []offlineEntry, del func(offlineEntry) bool) []offlineEntry {

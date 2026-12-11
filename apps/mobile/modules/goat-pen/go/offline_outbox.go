@@ -134,6 +134,10 @@ func (o *OfflineOutbox) OpenDownlinkJSON(envelopeB64 string, nowMs int64) (strin
 	return string(raw), err
 }
 
+// CommitDownlink records a message as applied after the app applied and persisted it (then export
+// the sealed state and ack the host); its redelivery is then ERR_OFFLINE_REPLAY.
+func (o *OfflineOutbox) CommitDownlink(seq int64) error { return offlineErr(o.box.CommitDownlink(seq)) }
+
 // EnqueueApproval seals and queues an approval; the first answer for a request wins.
 func (o *OfflineOutbox) EnqueueApproval(requestID string, payload []byte, ttlMs, nowMs int64) (int64, error) {
 	seq, err := o.box.EnqueueApproval(requestID, payload, ttlMs, nowMs)
