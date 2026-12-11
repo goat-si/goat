@@ -52,6 +52,11 @@ Inferred from code at the baseline:
   exactly with only a trailing `/` removed (no line suffix, no punctuation), and a bare path counts only when it is
   the last thing on its line. Delimited links, `<...>`, code and quotes still carry paths with spaces. Cost: a
   bare path mid-sentence or followed by a dot or `:12` no longer authorizes a download (fail closed).
+- Review round 4 on 5a7a54f073: APPROVE, 0 P0 / 0 P1; both round-3 scenarios confirmed closed. One P2 fixed forward:
+  overlapping references (`(/a(/a…` with no closing mark, a long line of bare paths) rescanned the rest of the text per
+  reference. Each lookahead is now remembered and only moves forward (linear), a reference is at most 4096 bytes, and
+  at most 1024 are kept per text. `overlapping_references_are_read_once` hit a 60 s timeout on the round-3 parser and
+  passes in under a second now.
 - Web: `bot-home/botPanelFileOpens.ts` subscribes to the bot thread's panel and swaps the thread's panel in for a file or
   Files open; the existing Back bar returns to the overview. Markdown outside the workspace opens in the rendered
   Preview mode: host files are read-only, so the editable WYSIWYG mode is not offered there.

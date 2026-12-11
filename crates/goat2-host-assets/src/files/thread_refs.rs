@@ -122,11 +122,36 @@ fn trim_reference(span: &str) -> &str {
     span.trim_end_matches('/')
 }
 
-/// Whether a bare path that stopped at whitespace is the last thing on its line. Any word after
-/// it could be more of its name (`/a/Reports 2026`), so only a line-final bare path is a reference
-/// (fail closed; a link, `<...>`, code or quotes delimit a path with spaces).
-fn ends_its_line(after: &str) -> bool {
-    after.split('\n').next().unwrap_or("").trim().is_empty()
+/// The longest reference kept (a host path limit); a longer span is not a path reference.
+const MAX_REFERENCE_BYTES: usize = 4096;
+/// References kept from one text; the rest of it is not read.
+const MAX_REFERENCES_PER_TEXT: usize = 1024;
+
+/// The next index at or after a position where a character test holds (the text's length when
+/// none does), remembered so a forward scan reads each stretch of text once however many
+/// references overlap it (`(/a(/a(/a…` stays linear).
+struct NextIndex<F: Fn(char) -> bool> {
+    test: F,
+    cached: Option<usize>,
+}
+
+impl<F: Fn(char) -> bool> NextIndex<F> {
+    fn new(test: F) -> Self {
+        Self { test, cached: None }
+    }
+
+    fn from(&mut self, text: &str, at: usize) -> usize {
+        if let Some(found) = self.cached
+            && found >= at
+        {
+            return found;
+        }
+        let found = text[at..]
+            .find(&self.test)
+            .map_or(text.len(), |offset| at + offset);
+        self.cached = Some(found);
+        found
+    }
 }
 
 /// Every complete path reference in `text` (absolute, `~/`, `file://`), as written and
@@ -134,7 +159,18 @@ fn ends_its_line(after: &str) -> bool {
 /// longer one starts with (`/a/b` in `/a/b.txt`, `/a/b/c` or `(/a/b 2026/c)`) is never one.
 pub fn path_references(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    // One remembered lookahead per mark: each is searched forward only (see NextIndex).
+    let mut newline = NextIndex::new(|c| c == '\n');
+    let mut whitespace = NextIndex::new(char::is_whitespace);
+    // The first character after a bare path that is not a space within its line: a newline or the
+    // end means the path ends its line; anything else could be more of its name.
+    let mut after_spaces = NextIndex::new(|c: char| c == '\n' || !c.is_whitespace());
+    let mut closers =
+        [')', '>', '`', '"', '\''].map(|close| (close, NextIndex::new(move |c| c == close)));
     for (at, _) in text.char_indices() {
+        if out.len() >= MAX_REFERENCES_PER_TEXT {
+            break;
+        }
         let rest = &text[at..];
         if !starts_path(rest) {
             continue;
@@ -147,11 +183,24 @@ pub fn path_references(text: &str) -> Vec<String> {
         }
         let closer = closer_for(opener);
         let end = match closer {
-            Some(close) => rest.find([close, '\n']),
-            None => rest.find(char::is_whitespace),
-        }
-        .unwrap_or(rest.len());
-        if closer.is_none() && !ends_its_line(&rest[end..]) {
+            Some(close) => {
+                let Some((_, next)) = closers.iter_mut().find(|(c, _)| *c == close) else {
+                    continue;
+                };
+                next.from(text, at).min(newline.from(text, at))
+            }
+            None => {
+                let end = whitespace.from(text, at);
+                // Only a line-final bare path is a reference: any word after it could be more of
+                // its name (`/a/Reports 2026`). A link, `<...>`, code or quotes delimit a path with spaces.
+                let next = after_spaces.from(text, end);
+                if next < text.len() && !text[next..].starts_with('\n') {
+                    continue;
+                }
+                end
+            }
+        } - at;
+        if end > MAX_REFERENCE_BYTES {
             continue;
         }
         let span = trim_reference(&rest[..end]);
@@ -353,5 +402,17 @@ mod tests {
         assert_eq!(lexical_absolute("/a/../etc/passwd", home), None);
         assert_eq!(lexical_absolute("a/b", home), None);
         assert_eq!(lexical_absolute("/a/b\u{0}", home), None);
+    }
+
+    #[test]
+    fn overlapping_references_are_read_once() {
+        // Review P2: `(/a(/a(/a…` with no closing mark, and a long line of bare paths, are read in one
+        // pass (each would rescan the rest of a 3 MB string per reference before).
+        let open = "(/a".repeat(1_000_000);
+        assert!(path_references(&open).len() <= MAX_REFERENCES_PER_TEXT);
+        let bare = "/a ".repeat(1_000_000);
+        assert_eq!(path_references(&bare), vec!["/a".to_owned()]);
+        let links = "[x](/a/b) ".repeat(5_000);
+        assert_eq!(path_references(&links).len(), MAX_REFERENCES_PER_TEXT);
     }
 }
