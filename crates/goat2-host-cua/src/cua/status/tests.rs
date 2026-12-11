@@ -578,13 +578,17 @@ async fn helper_probe_skips_host_automation_tcc_probe() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_for_helper = Arc::clone(&calls);
+    // Its own Automation slot: the process-wide one is shared with other tests.
+    let slot = ProbeSlot::new();
     let helper_hello = super::super::driver::HelperHello {
         pid: 4242,
         bundle_id: "si.goat.goat2.dev.computer-use".into(),
         features: vec!["sessions".into(), "overlayAck".into()],
         input_monitoring: None,
     };
-    let finalized_helper = finalize_probe_status(
+    let finalized_helper = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
         status(true, true, 4242),
         Some(helper_hello),
         true,
@@ -604,12 +608,19 @@ async fn helper_probe_skips_host_automation_tcc_probe() {
 
     // Direct mode (no helper) on macOS still runs the host-side Automation TCC probe.
     let calls_for_direct = Arc::clone(&calls);
-    let finalized_direct =
-        finalize_probe_status(status(true, true, 500), None, false, "macos", move || {
+    let finalized_direct = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, true, 500),
+        None,
+        false,
+        "macos",
+        move || {
             calls_for_direct.fetch_add(1, Ordering::SeqCst);
             super::super::permissions::AutomationDiagnostics::default()
-        })
-        .await;
+        },
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(finalized_direct.automation.is_some());
 }
@@ -621,21 +632,322 @@ async fn automation_probe_does_not_block_status_when_slow() {
     let mut initial = status(true, true, 500);
     initial.input_monitoring = Some(false);
     let task = tokio::spawn(finalize_probe_status(
-        initial, None, false, "macos", move || {
+        initial,
+        None,
+        false,
+        "macos",
+        move || {
             let _ = started_tx.send(());
             let _ = release_rx.recv();
             super::super::permissions::AutomationDiagnostics::default()
         },
     ));
     started_rx.await.expect("probe started");
-    let bounded = tokio::spawn(async move {
-        tokio::time::timeout(std::time::Duration::from_secs(5), task).await
-    });
+    let bounded =
+        tokio::spawn(
+            async move { tokio::time::timeout(std::time::Duration::from_secs(5), task).await },
+        );
     tokio::task::yield_now().await;
     tokio::time::advance(std::time::Duration::from_secs(5)).await;
     let result = bounded.await.expect("timeout task");
     release_tx.send(()).expect("release probe");
-    assert!(result.is_ok(), "slow automation probe blocked the status answer");
+    assert!(
+        result.is_ok(),
+        "slow automation probe blocked the status answer"
+    );
+}
+
+/// Blocking fake Automation check: says it started, then answers `answer` once released. It makes
+/// no OS permission call.
+fn held_automation_check(
+    answer: super::super::permissions::AutomationGrantStatus,
+) -> (
+    impl FnOnce() -> super::super::permissions::AutomationDiagnostics + Send + 'static,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let check = move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv();
+        super::super::permissions::AutomationDiagnostics::from_targets(vec![
+            super::super::permissions::AutomationTargetStatus {
+                bundle_id: "com.example.target".into(),
+                status: answer,
+            },
+        ])
+    };
+    (check, started_rx, release_tx)
+}
+
+/// Runs one direct-mode macOS finalize on `slot` with a held check and returns its Automation
+/// answer once the soft deadline passed. The check proves it started before time moves.
+async fn automation_answer_after_soft_deadline(
+    slot: &ProbeSlot<super::super::permissions::AutomationDiagnostics>,
+    check: impl FnOnce() -> super::super::permissions::AutomationDiagnostics + Send + 'static,
+    started: tokio::sync::oneshot::Receiver<()>,
+) -> super::super::permissions::AutomationDiagnostics {
+    let slot = slot.clone();
+    let task = tokio::spawn(async move {
+        finalize_probe_status_in(
+            &slot,
+            AUTOMATION_DEADLINES,
+            status(true, true, 500),
+            None,
+            false,
+            "macos",
+            check,
+        )
+        .await
+    });
+    started.await.expect("the automation check started");
+    tokio::time::advance(AUTOMATION_DEADLINES.soft).await;
+    task.await
+        .expect("finalize task")
+        .automation
+        .expect("an automation answer")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_automation_check_answers_pending_at_the_soft_deadline_never_granted() {
+    use super::super::permissions::AutomationGrantStatus;
+    let slot = ProbeSlot::new();
+    let (check, started, release) = held_automation_check(AutomationGrantStatus::Granted);
+    let answer = automation_answer_after_soft_deadline(&slot, check, started).await;
+    assert_eq!(answer.status, AutomationGrantStatus::Pending);
+    assert_eq!(answer.waited_ms, Some(2_000));
+    let note = answer
+        .diagnostic_note("GOAT 2")
+        .expect("pending is surfaced");
+    assert!(note.contains("still running after 2s"), "{note}");
+    let wire_status = serde_json::to_value(&answer).unwrap();
+    assert_eq!(wire_status["status"], "pending");
+    release.send(()).expect("release the check");
+}
+
+#[tokio::test(start_paused = true)]
+async fn past_the_hard_deadline_the_automation_check_times_out_and_is_not_started_again() {
+    use super::super::permissions::AutomationGrantStatus;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let slot = ProbeSlot::new();
+    let (check, started, release) = held_automation_check(AutomationGrantStatus::Granted);
+    let first = automation_answer_after_soft_deadline(&slot, check, started).await;
+    assert_eq!(first.status, AutomationGrantStatus::Pending);
+    tokio::time::advance(AUTOMATION_DEADLINES.hard).await;
+    let second_checks = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&second_checks);
+    let second = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, true, 500),
+        None,
+        false,
+        "macos",
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            super::super::permissions::AutomationDiagnostics::from_targets(vec![
+                super::super::permissions::AutomationTargetStatus {
+                    bundle_id: "com.example.target".into(),
+                    status: AutomationGrantStatus::Granted,
+                },
+            ])
+        },
+    )
+    .await
+    .automation
+    .expect("an automation answer");
+    assert_eq!(second.status, AutomationGrantStatus::TimedOut);
+    assert_ne!(second.status, AutomationGrantStatus::Granted);
+    assert!(
+        second
+            .diagnostic_note("GOAT 2")
+            .is_some_and(|note| note.contains("did not answer within")),
+        "{second:?}"
+    );
+    assert_eq!(
+        second_checks.load(Ordering::SeqCst),
+        0,
+        "a stuck check is reused, never joined by a second one"
+    );
+    assert_eq!(slot.started_probes(), 1);
+    release.send(()).expect("release the check");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_automation_answer_is_the_next_checks_answer() {
+    use super::super::permissions::AutomationGrantStatus;
+    let slot = ProbeSlot::new();
+    let (check, started, release) = held_automation_check(AutomationGrantStatus::Denied);
+    let first = automation_answer_after_soft_deadline(&slot, check, started).await;
+    assert_eq!(first.status, AutomationGrantStatus::Pending);
+    release.send(()).expect("release the check");
+    slot.settled().await;
+    let next = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, true, 500),
+        None,
+        false,
+        "macos",
+        || panic!("the recorded late answer is used; no new check starts"),
+    )
+    .await
+    .automation
+    .expect("an automation answer");
+    assert_eq!(next.status, AutomationGrantStatus::Denied);
+    assert_eq!(slot.started_probes(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fast_automation_check_answers_as_before() {
+    use super::super::permissions::AutomationGrantStatus;
+    let slot = ProbeSlot::new();
+    for _ in 0..2 {
+        let answer = finalize_probe_status_in(
+            &slot,
+            AUTOMATION_DEADLINES,
+            status(true, true, 500),
+            None,
+            false,
+            "macos",
+            || {
+                super::super::permissions::AutomationDiagnostics::from_targets(vec![
+                    super::super::permissions::AutomationTargetStatus {
+                        bundle_id: "com.example.target".into(),
+                        status: AutomationGrantStatus::Granted,
+                    },
+                ])
+            },
+        )
+        .await
+        .automation
+        .expect("an automation answer");
+        assert_eq!(answer.status, AutomationGrantStatus::Granted);
+        assert_eq!(answer.waited_ms, None);
+    }
+    assert_eq!(slot.started_probes(), 2, "every check reads again");
+}
+
+/// Through the helper, a check whose Accessibility / Screen Recording reads have not answered by
+/// the soft deadline reads as pending; past the hard deadline as unreachable; neither grants.
+#[tokio::test(start_paused = true)]
+async fn a_slow_helper_check_answers_pending_then_timed_out_never_granted() {
+    let slot = ProbeSlot::new();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (_release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let pending = bounded_driver_probe(
+        &slot,
+        PROBE_DEADLINES,
+        PROBE_SOFT_DEADLINE,
+        true,
+        move || async move {
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            Probe::Answered(status(true, true, 4242))
+        },
+    )
+    .await;
+    started_rx.await.expect("the helper check started");
+    let Probe::Pending {
+        reason,
+        through_helper,
+    } = &pending
+    else {
+        panic!("expected a pending check, got {pending:?}");
+    };
+    assert!(*through_helper);
+    assert_eq!(reason, "permission check still running after 8s");
+    let v = wire(&answer_with_meta_for_os(
+        &pending,
+        &goat("si.goat.goat2.dev"),
+        1,
+        &StatusMeta::default(),
+        "macos",
+    ));
+    assert_eq!(v["state"], "helper_unreachable");
+    assert_eq!(v["accessibility"], "unknown");
+    assert_eq!(v["screenRecording"], "unknown");
+    assert_eq!(v["driverState"], "installed");
+    let next = v["nextStep"].as_str().unwrap();
+    assert!(next.contains("still checking"), "{next}");
+    assert!(
+        !next.contains("Quit and reopen") && !next.contains("System Settings"),
+        "a running check never asks for a relaunch or a re-grant: {next}"
+    );
+    assert_eq!(
+        v["diagnosticReason"],
+        "permission check still running after 8s"
+    );
+
+    tokio::time::advance(PROBE_HARD_DEADLINE).await;
+    let timed_out = bounded_driver_probe(
+        &slot,
+        PROBE_DEADLINES,
+        PROBE_SOFT_DEADLINE,
+        true,
+        || async { panic!("a stuck check is reused, never joined by a second one") },
+    )
+    .await;
+    assert!(
+        matches!(&timed_out, Probe::HelperUnreachable(reason) if reason == "permission check did not answer within 25s"),
+        "{timed_out:?}"
+    );
+    assert_eq!(slot.started_probes(), 1);
+    // Direct mode: the driver itself is what did not answer.
+    let direct = ProbeSlot::new();
+    let (_hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+    let direct_pending = bounded_driver_probe(
+        &direct,
+        PROBE_DEADLINES,
+        PROBE_SOFT_DEADLINE,
+        false,
+        move || async move {
+            let _ = hold_rx.await;
+            Probe::Answered(status(true, true, 500))
+        },
+    )
+    .await;
+    let v = wire(&answer_with_meta_for_os(
+        &direct_pending,
+        &goat("si.goat.goat2.dev"),
+        1,
+        &StatusMeta::default(),
+        "macos",
+    ));
+    assert_eq!(v["state"], "driver_unavailable");
+    assert_eq!(v["accessibility"], "unknown");
+}
+
+/// Computer use readiness waits for the whole check: a check that answers between the soft and
+/// the hard deadline is that caller's answer.
+#[tokio::test(start_paused = true)]
+async fn a_full_wait_takes_an_answer_after_the_soft_deadline() {
+    let slot = ProbeSlot::new();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn({
+        let slot = slot.clone();
+        async move {
+            bounded_driver_probe(
+                &slot,
+                PROBE_DEADLINES,
+                PROBE_DEADLINES.hard,
+                true,
+                move || async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    Probe::Answered(status(true, true, 4242))
+                },
+            )
+            .await
+        }
+    });
+    started_rx.await.expect("the helper check started");
+    tokio::time::advance(PROBE_SOFT_DEADLINE + Duration::from_secs(1)).await;
+    release_tx.send(()).expect("release the check");
+    assert!(matches!(task.await.unwrap(), Probe::Answered(_)));
 }
 
 #[test]

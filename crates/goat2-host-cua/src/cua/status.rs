@@ -10,7 +10,9 @@
 //! both grants read `unknown` (what the driver saw belongs to another process). Pane URLs and
 //! titles target the macOS Privacy & Security System Settings panes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::{
@@ -29,12 +31,41 @@ mod answer;
 #[allow(unused_imports, reason = "the parent re-exports what answer defines")]
 pub use answer::*;
 
+mod bounded;
+use bounded::{Bounded, Deadlines, ProbeSlot};
+
 #[cfg(test)]
 mod tests;
 
 /// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
 /// `driver_unavailable`; the driver is killed when its future is dropped.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The Settings answer waits this long for the check (driver start and its `check_permissions`
+/// answer, which through the helper includes the Accessibility and Screen Recording reads), then
+/// answers that the check is still running ([Probe::Pending]) while it goes on.
+pub const PROBE_SOFT_DEADLINE: Duration = Duration::from_secs(8);
+
+/// The check's own [PROBE_TIMEOUT] plus time to stop its driver: past this it answers timed out.
+const PROBE_HARD_DEADLINE: Duration = Duration::from_secs(PROBE_TIMEOUT.as_secs() + 5);
+
+/// A check that answered after every caller stopped waiting is the next check's answer for this
+/// long; older, the next check reads again.
+const LATE_RESULT_TTL: Duration = Duration::from_secs(30);
+
+const PROBE_DEADLINES: Deadlines = Deadlines {
+    soft: PROBE_SOFT_DEADLINE,
+    hard: PROBE_HARD_DEADLINE,
+    late_result_ttl: LATE_RESULT_TTL,
+};
+
+/// The host's own Automation check (direct mode on macOS) is one OS call that normally answers at
+/// once; it can block while the target app is busy and cannot be cancelled.
+const AUTOMATION_DEADLINES: Deadlines = Deadlines {
+    soft: Duration::from_secs(2),
+    hard: Duration::from_secs(10),
+    late_result_ttl: LATE_RESULT_TTL,
+};
 
 /// The driver's state dir under the host's data dir, apart from the engine's.
 pub const PROBE_DIR: &str = "cua-permissions";
@@ -65,6 +96,12 @@ pub enum Probe {
     HelperUnreachable(String),
     /// The direct driver did not start, did not answer in time, or answered something unreadable.
     Failed,
+    /// The check is still running after the caller's soft deadline: nothing was read yet, so
+    /// every grant reads `unknown`. `through_helper` says which process is being waited on.
+    Pending {
+        reason: String,
+        through_helper: bool,
+    },
     /// The driver's `check_permissions` answer.
     Answered(PermissionStatus),
 }
@@ -100,10 +137,20 @@ pub async fn resolve_launch_for(
     DriverLaunch::resolve_for_host(data_dir, data_dir.join(PROBE_DIR), busy).await
 }
 
-/// Ask the driver (`launch`, see [launch_for]) and the host's own identity, then answer. One check at a time per process, so
-/// a burst of requests never starts a burst of drivers.
+/// Ask the driver (`launch`, see [launch_for]) and the host's own identity, then answer. At most
+/// one check runs per driver launch ([ProbeSlot]), so a burst of requests never starts a burst of
+/// drivers.
 pub async fn read(launch: Option<DriverLaunch>) -> ComputerUsePermissions {
     read_with_meta(launch, true, None).await
+}
+
+/// How long a caller waits for the permission check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeWait {
+    /// Up to [PROBE_SOFT_DEADLINE], then answer that the check is still running (Settings).
+    Soft,
+    /// Until the check answers or reaches its hard deadline (computer use readiness).
+    Full,
 }
 
 /// Live permissions answer paired with the probed Input Monitoring status (when attributed) and
@@ -133,14 +180,32 @@ pub async fn read_with_meta(
 }
 
 /// Like [read_with_meta], also returning the attributed `input_monitoring` grant status read by
-/// the same probe.
+/// the same probe. Waits for the whole check ([ProbeWait::Full]).
 pub async fn read_with_meta_and_input_monitoring(
     launch: Option<DriverLaunch>,
     enabled: bool,
     diagnostic_reason: Option<String>,
 ) -> StatusProbeResult {
-    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _turn = ONE_AT_A_TIME.lock().await;
+    read_waiting(launch, enabled, diagnostic_reason, ProbeWait::Full).await
+}
+
+/// Like [read_with_meta_and_input_monitoring], but waits at most [PROBE_SOFT_DEADLINE] for the
+/// check: the Settings answer never blocks on a stuck permission read.
+pub async fn read_for_settings(
+    launch: Option<DriverLaunch>,
+    enabled: bool,
+    diagnostic_reason: Option<String>,
+) -> StatusProbeResult {
+    read_waiting(launch, enabled, diagnostic_reason, ProbeWait::Soft).await
+}
+
+/// The check for `launch`, waited on as `wait` says.
+pub async fn read_waiting(
+    launch: Option<DriverLaunch>,
+    enabled: bool,
+    diagnostic_reason: Option<String>,
+    wait: ProbeWait,
+) -> StatusProbeResult {
     let host = host_tcc().await;
     let helper = launch.as_ref().and_then(|l| l.helper.clone());
     let driver_exe = launch.as_ref().map(|l| l.executable.clone());
@@ -149,7 +214,22 @@ pub async fn read_with_meta_and_input_monitoring(
         .and_then(|exe| super::driver::enclosing_bundle(&exe));
     let probe = match launch {
         None => Probe::NoDriver,
-        Some(launch) => probe(&launch).await,
+        Some(launch) => {
+            let slot = launch_slot(&launch);
+            let through_helper = launch.helper.is_some();
+            let waited = match wait {
+                ProbeWait::Soft => PROBE_DEADLINES.soft,
+                ProbeWait::Full => PROBE_DEADLINES.hard,
+            };
+            bounded_driver_probe(
+                &slot,
+                PROBE_DEADLINES,
+                waited,
+                through_helper,
+                move || async move { probe(&launch).await },
+            )
+            .await
+        }
     };
     let driver_missing = matches!(probe, Probe::NoDriver)
         .then(|| super::driver_setup::DriverMissingCause::for_this_host(true));
@@ -189,6 +269,57 @@ pub async fn read_with_meta_and_input_monitoring(
         input_monitoring,
         secure_desktop,
         preflight_block,
+    }
+}
+
+/// The one check slot per driver launch (its executable and state dir): checks on the same
+/// launch share one driver, and a check never starts a driver on a state dir another check's
+/// driver still uses.
+fn launch_slot(launch: &DriverLaunch) -> ProbeSlot<Probe> {
+    static SLOTS: LazyLock<Mutex<HashMap<(PathBuf, PathBuf), ProbeSlot<Probe>>>> =
+        LazyLock::new(Default::default);
+    SLOTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry((launch.executable.clone(), launch.state_dir.clone()))
+        .or_default()
+        .clone()
+}
+
+/// Runs (or joins) the check in `slot` and turns a check that has not answered into a typed
+/// [Probe]: [Probe::Pending] before the hard deadline, a failed check past it. Neither reads as a
+/// grant.
+async fn bounded_driver_probe<F, Fut>(
+    slot: &ProbeSlot<Probe>,
+    deadlines: Deadlines,
+    wait: Duration,
+    through_helper: bool,
+    start: F,
+) -> Probe
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Probe> + Send + 'static,
+{
+    match slot.run(deadlines, wait, start).await {
+        Bounded::Ready(probe) => probe,
+        Bounded::Pending { waited } => {
+            tracing::info!(target: "goat2_host::cua::status", "permissions check: still running after {}s", waited.as_secs());
+            Probe::Pending {
+                reason: format!("permission check still running after {}s", waited.as_secs()),
+                through_helper,
+            }
+        }
+        Bounded::TimedOut { after } => {
+            tracing::warn!(target: "goat2_host::cua::status", "permissions check: no answer after {}s", after.as_secs());
+            if through_helper {
+                Probe::HelperUnreachable(format!(
+                    "permission check did not answer within {}s",
+                    deadlines.hard.as_secs()
+                ))
+            } else {
+                Probe::Failed
+            }
+        }
     }
 }
 
@@ -294,6 +425,31 @@ pub(crate) fn should_probe_host_automation_tcc(
 }
 
 async fn finalize_probe_status(
+    status: PermissionStatus,
+    helper: Option<super::driver::HelperHello>,
+    has_helper: bool,
+    os: &str,
+    automation_probe: impl FnOnce() -> super::permissions::AutomationDiagnostics + Send + 'static,
+) -> PermissionStatus {
+    static AUTOMATION: LazyLock<ProbeSlot<super::permissions::AutomationDiagnostics>> =
+        LazyLock::new(ProbeSlot::new);
+    finalize_probe_status_in(
+        &AUTOMATION,
+        AUTOMATION_DEADLINES,
+        status,
+        helper,
+        has_helper,
+        os,
+        automation_probe,
+    )
+    .await
+}
+
+/// [finalize_probe_status] on a given Automation check slot: the check answers within the soft
+/// deadline or reads as pending (past the hard deadline: timed out), never as granted.
+async fn finalize_probe_status_in(
+    slot: &ProbeSlot<super::permissions::AutomationDiagnostics>,
+    deadlines: Deadlines,
     mut status: PermissionStatus,
     helper: Option<super::driver::HelperHello>,
     has_helper: bool,
@@ -302,7 +458,22 @@ async fn finalize_probe_status(
 ) -> PermissionStatus {
     status.helper = helper;
     if should_probe_host_automation_tcc(has_helper, status.automation.is_some(), os) {
-        status.automation = tokio::task::spawn_blocking(automation_probe).await.ok();
+        use super::permissions::AutomationDiagnostics;
+        let answer = slot
+            .run(deadlines, deadlines.soft, move || async move {
+                tokio::task::spawn_blocking(automation_probe)
+                    .await
+                    .unwrap_or_default()
+            })
+            .await;
+        status.automation = Some(match answer {
+            Bounded::Ready(diagnostics) => diagnostics,
+            Bounded::Pending { waited } => AutomationDiagnostics::pending(waited),
+            Bounded::TimedOut { after } => {
+                tracing::warn!(target: "goat2_host::cua::status", "automation check: no answer after {}s", after.as_secs());
+                AutomationDiagnostics::timed_out(after)
+            }
+        });
     }
     // DF-704: Never spawn a redundant 2nd `probe_grants` helper process here; when running
     // without a helper on macOS, read Input Monitoring in-process with zero spawns.
@@ -341,8 +512,8 @@ async fn probe(launch: &DriverLaunch) -> Probe {
     let helper = driver.helper().cloned();
     let reply =
         tokio::time::timeout_at(deadline, driver.call_raw("check_permissions", json!({}))).await;
-    // Stopped here, inside the caller's one-at-a-time turn, also after a late answer, so the next
-    // check never starts a driver on this state dir while this one is still shutting down.
+    // Stopped here, inside the slot's running check, also after a late answer, so the next check
+    // never starts a driver on this state dir while this one is still shutting down.
     driver.shutdown().await;
     let Ok(reply) = reply else {
         return late();

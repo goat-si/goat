@@ -379,9 +379,9 @@ impl Host {
             (a, b) => a.or(b),
         };
         let has_helper = launch.as_ref().is_some_and(|l| l.helper.is_some());
-        let probed =
-            crate::cua::status::read_with_meta_and_input_monitoring(launch, enabled, diagnostic)
-                .await;
+        // Settings never blocks on a stuck permission read: past the soft deadline it answers
+        // that the check is still running, and the next check reuses that same check.
+        let probed = crate::cua::status::read_for_settings(launch, enabled, diagnostic).await;
         if let Some(engine) = self.inner.opts.app_engine.as_ref() {
             engine.update_escape_tap_available(has_helper && probed.input_monitoring == Some(true));
         }
