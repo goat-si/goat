@@ -232,7 +232,18 @@ async fn problem_report_zip_is_the_redacted_bundle_as_an_attachment() {
     use std::io::Read as _;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = router(Arc::new(ProblemReportTestHost));
+    let guard = crate::http_guard::HttpGuard::new(crate::http_guard::HttpGuardConfig::for_server(
+        Some(addr.port()),
+    ));
+    let app = crate::problem_report_zip_http::router(
+        Arc::new(ProblemReportTestHost),
+        "test-ui-secret-token".into(),
+        guard.clone(),
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        guard,
+        crate::http_guard::middleware,
+    ));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -251,6 +262,51 @@ async fn problem_report_zip_is_the_redacted_bundle_as_an_attachment() {
 
     let res = client.post(&url).json(&request).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // The packaged renderer (goat2://app) calls cross-origin: the preflight and every answer carry
+    // its origin; another origin is refused.
+    let renderer = "goat2://app";
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, &url)
+        .header("origin", renderer)
+        .header("access-control-request-method", "POST")
+        .header(
+            "access-control-request-headers",
+            "authorization, content-type",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(preflight.headers()["access-control-allow-origin"], renderer);
+    let refused = client
+        .post(&url)
+        .header("origin", renderer)
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.headers()["access-control-allow-origin"], renderer);
+    let stranger = client
+        .request(reqwest::Method::OPTIONS, &url)
+        .header("origin", "https://evil.example")
+        .header("access-control-request-method", "POST")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stranger.status(), StatusCode::FORBIDDEN);
+    let malformed = client
+        .post(&url)
+        .header("origin", renderer)
+        .bearer_auth("test-ui-secret-token")
+        .json(&json!({ "category": "other", "summary": "x", "clientTranscript": "injected" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(malformed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(malformed.headers()["access-control-allow-origin"], renderer);
+
     let res = client
         .post(&url)
         .bearer_auth("test-ui-secret-token")
@@ -262,12 +318,18 @@ async fn problem_report_zip_is_the_redacted_bundle_as_an_attachment() {
 
     let res = client
         .post(&url)
+        .header("origin", renderer)
         .bearer_auth("test-ui-secret-token")
         .json(&request)
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["access-control-allow-origin"], renderer);
+    assert_eq!(
+        res.headers()["access-control-expose-headers"],
+        "content-disposition"
+    );
     assert_eq!(res.headers()["content-type"], "application/zip");
     assert_eq!(res.headers()["cache-control"], "no-store");
     let disposition = res.headers()["content-disposition"]

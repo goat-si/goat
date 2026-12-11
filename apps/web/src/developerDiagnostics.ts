@@ -404,7 +404,7 @@ export function diagnosticBundleFileName(contentDisposition: string | null, now:
   return `goat-diagnostics-${stamp}.zip`;
 }
 
-/** Asks the authenticated host for the redacted diagnostic bundle as a `.zip`. */
+/** Asks the authenticated host for the redacted diagnostic bundle as a `.zip`. Never rejects. */
 export async function fetchDiagnosticBundle(
   baseUrl: string,
   token: string,
@@ -425,6 +425,12 @@ export async function fetchDiagnosticBundle(
   if (!(res.headers.get("content-type") ?? "").startsWith("application/zip")) {
     return { ok: false, reason: "not_zip" };
   }
-  const blob = await res.blob();
+  let blob: Blob;
+  try {
+    blob = await res.blob();
+  } catch {
+    // The host went away after the headers: nothing was saved.
+    return { ok: false, reason: "unreachable" };
+  }
   return { ok: true, blob, fileName: diagnosticBundleFileName(res.headers.get("content-disposition")) };
 }

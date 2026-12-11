@@ -543,6 +543,10 @@ describe("Settings › Developer diagnostic bundle (.zip)", () => {
       throw new TypeError("Failed to fetch");
     }) as unknown as typeof fetch);
     expect(down).toEqual({ ok: false, reason: "unreachable" });
+    const cutOff = zipResponse(null);
+    vi.spyOn(cutOff, "blob").mockRejectedValue(new TypeError("network error"));
+    const broken = await fetchDiagnosticBundle("http://h", "t", (async () => cutOff) as unknown as typeof fetch);
+    expect(broken).toEqual({ ok: false, reason: "unreachable" });
   });
 
   it("never saves under a name the host did not send as a plain .zip", () => {

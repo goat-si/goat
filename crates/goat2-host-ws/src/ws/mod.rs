@@ -420,12 +420,6 @@ fn router_inner(
             )),
         )
         .route(
-            "/diagnostics/problem-report.zip",
-            post(post_problem_report_zip).layer(DefaultBodyLimit::max(
-                crate::diagnostics::MAX_PROBLEM_REPORT_BODY_BYTES,
-            )),
-        )
-        .route(
             "/help/docs",
             get(get_help_docs).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
         )
@@ -483,71 +477,21 @@ async fn post_problem_report(
     headers: HeaderMap,
     Json(request): Json<crate::diagnostics::ProblemReportRequest>,
 ) -> Response {
-    match authorized_problem_report(&app, &headers, request).await {
-        Ok(bundle) => axum::Json(bundle).into_response(),
-        Err(refused) => refused,
-    }
-}
-
-/// The same host-built, redacted bundle as [post_problem_report], as a `.zip` download
-/// (Settings › Developer).
-async fn post_problem_report_zip(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Json(request): Json<crate::diagnostics::ProblemReportRequest>,
-) -> Response {
-    let bundle = match authorized_problem_report(&app, &headers, request).await {
-        Ok(bundle) => bundle,
-        Err(refused) => return refused,
-    };
-    match crate::diagnostics::build_problem_report_zip(&bundle) {
-        Ok(bytes) => (
-            [
-                (
-                    axum::http::header::CONTENT_TYPE,
-                    crate::diagnostics::PROBLEM_REPORT_ZIP_CONTENT_TYPE.to_owned(),
-                ),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    format!(
-                        "attachment; filename=\"{}\"",
-                        crate::diagnostics::problem_report_zip_file_name(&bundle)
-                    ),
-                ),
-                (axum::http::header::CACHE_CONTROL, "no-store".to_owned()),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            axum::Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-/// Bearer check, request validation and the host-built bundle shared by both problem-report routes.
-async fn authorized_problem_report(
-    app: &App,
-    headers: &HeaderMap,
-    request: crate::diagnostics::ProblemReportRequest,
-) -> Result<crate::diagnostics::ProblemReportBundle, Response> {
     let expected = app.host.ui_token();
-    if !check_ui_bearer(headers, &expected) {
-        return Err(StatusCode::UNAUTHORIZED.into_response());
+    if !check_ui_bearer(&headers, &expected) {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
     if let Err(err) = request.validate() {
-        return Err((
+        return (
             StatusCode::BAD_REQUEST,
             axum::Json(serde_json::json!({ "error": err.to_string() })),
         )
-            .into_response());
+            .into_response();
     }
-    app.host
-        .build_problem_report(request)
-        .await
-        .ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())
+    match app.host.build_problem_report(request).await {
+        Some(bundle) => axum::Json(bundle).into_response(),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 async fn get_help_docs(State(app): State<App>, headers: HeaderMap) -> Response {

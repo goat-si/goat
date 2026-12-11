@@ -168,6 +168,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
   const handleDownloadBundle = async () => {
     if (!bundleHost || !bundleToken || bundleBusy) return;
     setBundleBusy(true);
+    // fetchDiagnosticBundle never rejects: every failure comes back as a reason.
     const result = await fetchDiagnosticBundle(bundleHost, bundleToken, (url, init) => fetch(url, init));
     setBundleBusy(false);
     if (!result.ok) {
