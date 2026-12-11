@@ -41,7 +41,8 @@ chosen items mounted.
 - **Recycling safety on Home.** Rows build from closures the sheet rebuilds each render, so a
   rebuilt entry re-renders its row (as before); drafts, wordings and expanded work already live in
   the sheet. The one row state tied to an item, a task summary's Show more, is now keyed by the
-  summary it opened (`GoatBotTaskRow.tsx`), so a recycled row does not open another task's summary.
+  task card's key (`GoatBotTaskRow.tsx`), so a recycled row does not open another task's summary
+  (review round 1, P2: keying by the summary text leaked between tasks with the same summary).
 - **PR pickers.** Filter Search and Labels register with the native header on iOS
   (`NativeScrollView`, as Reviewers already did through its own marker); memo `SelectionRow` rows,
   56 pt estimate, selection and pending state in `extraData`. Reviewers keeps its marker scroll view
@@ -75,7 +76,15 @@ chosen items mounted.
 ## Verification Proofs
 
 RED first: on the baseline, `pnpm exec vp test run --project unit src/legendListGuard.test.ts`
-(from `apps/mobile`) failed listing the eight files; after the change it passes.
+(from `apps/mobile`) failed listing the eight files; after the change it passes. The parsing
+guard's detection, run over `git archive 44c82674a9 apps/mobile/src`, lists the same eight files
+and lines (for example `features/goat-bot/MobileBotWork.tsx:21,295,939`) and none on the head.
+
+Review round 1 (Codex `gpt-6.1-terra`, high) on `d62bb512ed`: PASS, no P0/P1; two P2s fixed in the
+next commit (guard parsing, summary state keyed by task). The two Bot Home details tests that wait
+for a re-aim run the 100 ms clock with fake timers. After the fixes: mobile `tsc --noEmit` exit 0;
+unit `src/legendListGuard.test.ts src/reactCompilerCoverage.test.ts src/features/goat-bot/` 50 files,
+2,086 tests passed; react `src/features/goat-bot/` 89 files, 946 tests passed.
 
 On the working tree before commit, from `apps/mobile` unless noted:
 
@@ -100,3 +109,7 @@ reordering and of the Memory and PR picker insets. NOT RUN: on-device scroll pro
 1. Simulator evidence for the PR head (`missing_mobile_simulator_screenshot` until uploaded): Bot
    Home with a routine focus, Memory list, the PR label picker and the review comment preview.
 2. Device check of a long drag with auto-scroll in Arrange threads.
+- **The guard parses.** `legendListGuard.test.ts` parses each production file that mentions FlatList
+  with Babel (TypeScript, plus JSX for .tsx/.jsx) and reports `Identifier`/`JSXIdentifier` nodes named
+  FlatList, so comments and strings never count (review round 1, P2: the first version stripped
+  comments with a regex that a `/*` inside a string could fool). Its fixture covers both.

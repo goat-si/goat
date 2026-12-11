@@ -99,6 +99,7 @@ export function GoatBotTaskRow(props: {
         : null}
       {detailed && card.summary ? (
         <GoatBotTaskSummary
+          workKey={card.key}
           summary={card.summary}
           environmentId={target.kind === "thread" ? target.environmentId : null}
           onSelectThread={props.onSelectThread}
@@ -128,15 +129,17 @@ export function GoatBotTaskRow(props: {
 
 /** The row is the task's result, so a long summary opens in place instead of staying cut off. */
 function GoatBotTaskSummary(props: {
+  /** The task card's key: the work this summary belongs to. */
+  readonly workKey: string;
   readonly summary: string;
   readonly environmentId: EnvironmentId | null;
   readonly onSelectThread: (thread: ThreadSelection) => void;
 }) {
   const bodyText = useScaledTextRole("body");
   const metaText = useScaledTextRole("label");
-  // Home's list reuses a row for another task as it scrolls, so the open state names its summary.
-  const [expandedSummary, setExpandedSummary] = useState<string | null>(null);
-  const expanded = expandedSummary === props.summary;
+  // Home's list reuses a row for another task as it scrolls, so the open state names its work.
+  const [expandedWork, setExpandedWork] = useState<string | null>(null);
+  const expanded = expandedWork === props.workKey;
   // Counted from the text: line metrics under numberOfLines differ between iOS and Android.
   const long =
     props.summary.length > SUMMARY_CHARS || props.summary.split("\n").length > SUMMARY_LINES;
@@ -162,7 +165,7 @@ function GoatBotTaskSummary(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
-          onPress={() => setExpandedSummary(expanded ? null : props.summary)}
+          onPress={() => setExpandedWork(expanded ? null : props.workKey)}
           hitSlop={8}
         >
           <Text className="font-medium text-foreground-muted" style={metaText}>

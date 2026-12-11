@@ -1,4 +1,5 @@
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -11,6 +12,16 @@ import { describe, expect, it } from "vite-plus/test";
 
 const SOURCE_ROOT = NodePath.resolve(__dirname);
 const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs)$/;
+
+interface BabelNode {
+  readonly name?: string;
+  readonly loc?: { readonly start: { readonly line: number } } | null;
+}
+type Visit = (path: { readonly node: BabelNode }) => void;
+const babel = NodeModule.createRequire(import.meta.url)("@babel/core") as {
+  parseSync: (code: string, options: Record<string, unknown>) => object | null;
+  traverse: (ast: object, visitors: Record<string, Visit>) => void;
+};
 
 function isTestFile(relativePath: string): boolean {
   return (
@@ -30,35 +41,47 @@ function productionFiles(directory: string): string[] {
   });
 }
 
-/** Comments may name FlatList (for example to say what a LegendList replaced); code may not. */
-function withoutComments(source: string): string {
-  // Block comments keep their line breaks, so the reported lines match the file.
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ""))
-    .replace(/(^|[^:"'\x60])\/\/.*$/gm, "$1");
-}
-
-function flatListUsages(source: string): number[] {
-  return withoutComments(source)
-    .split("\n")
-    .flatMap((line, index) => (/\bFlatList\b/.test(line) ? [index + 1] : []));
+/**
+ * Lines whose code names FlatList: an import, a type, a member or a JSX tag. The file is parsed, so
+ * comments and strings that mention it (for example to say what a LegendList replaced) do not count.
+ */
+function flatListUsages(source: string, filename: string): number[] {
+  if (!source.includes("FlatList")) return [];
+  const ast = babel.parseSync(source, {
+    filename,
+    babelrc: false,
+    configFile: false,
+    parserOpts: {
+      plugins: /\.[jt]sx$/.test(filename) ? ["typescript", "jsx"] : ["typescript"],
+    },
+  });
+  if (ast === null) throw new Error(`could not parse ${filename}`);
+  const lines = new Set<number>();
+  const visit: Visit = ({ node }) => {
+    if (node.name === "FlatList" && node.loc) lines.add(node.loc.start.line);
+  };
+  babel.traverse(ast, { Identifier: visit, JSXIdentifier: visit });
+  return [...lines].sort((a, b) => a - b);
 }
 
 describe("LegendList guard", () => {
-  it("finds FlatList in imports, types and JSX but not in comments", () => {
+  it("finds FlatList in imports, types and JSX but not in comments or strings", () => {
     const source = [
       "// FlatList clones this marker",
-      "/* the FlatList rows did */",
+      'const note = "a /* FlatList */ in a string";',
       'import { FlatList, View } from "react-native";',
       "const ref = useRef<FlatList<Row>>(null);",
-      "return <FlatList data={rows} />;",
+      "export const list = <FlatList data={rows} />;",
+      "const label = `FlatList ${note}`;",
+      "/* the FlatList rows did */",
     ].join("\n");
-    expect(flatListUsages(source)).toEqual([3, 4, 5]);
+    expect(flatListUsages(source, "probe.tsx")).toEqual([3, 4, 5]);
   });
 
   it("leaves no production FlatList in apps/mobile/src", () => {
     const offenders = productionFiles(SOURCE_ROOT).flatMap((file) => {
-      const lines = flatListUsages(NodeFS.readFileSync(NodePath.join(SOURCE_ROOT, file), "utf8"));
+      const source = NodeFS.readFileSync(NodePath.join(SOURCE_ROOT, file), "utf8");
+      const lines = flatListUsages(source, file);
       return lines.length > 0 ? [file + ":" + lines.join(",")] : [];
     });
     expect(offenders).toEqual([]);

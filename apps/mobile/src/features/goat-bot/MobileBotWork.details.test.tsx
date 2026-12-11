@@ -603,8 +603,12 @@ it("does not scroll when returning from a visible row, including Android back", 
   }
 });
 
-// Longer than the home list's wait before it aims a scroll again at an entry that has measured.
-const afterReaim = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
+// The home list aims a scroll again 100 ms after it lands; these tests run that clock by hand.
+const holdReaimClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+const afterReaim = () =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
 
 it("drops a re-aim when the returned task leaves the list", async () => {
   state.rows = Array.from({ length: 6 }, (_, i) =>
@@ -625,6 +629,7 @@ it("drops a re-aim when the returned task leaves the list", async () => {
     await press("Show less");
     // The task's entry is off screen and not measured yet, so the scroll will be aimed again.
     state.hidden = [JSON.stringify(["task", "t5"])];
+    holdReaimClock();
     await press("System back");
     expect(state.scrolled).toEqual([JSON.stringify(["task", "t5"])]);
     state.rows = state.rows.slice(0, 5);
@@ -633,6 +638,7 @@ it("drops a re-aim when the returned task leaves the list", async () => {
     await afterReaim();
     expect(state.scrolled).toHaveLength(1);
   } finally {
+    vi.useRealTimers();
     nativePlatform.OS = "ios";
   }
 });
@@ -653,24 +659,29 @@ it("a routine landing replaces a pending peek return", async () => {
   await press("Task 5");
   await press("Show less");
   state.hidden = [JSON.stringify(["task", "t5"])];
-  await press("Back to home. Task 5");
-  // Once measured, a scroll still pending for the task would be aimed at it again.
-  state.hidden = [];
-  await act(async () =>
-    root?.render(
-      <WorkWithChip
-        visible
-        focus={{ kind: "routine", id: "routine-1", seq: 1 }}
-        onOpenTask={state.openTask}
-        onOpenThread={state.openThread}
-        onDraft={state.draft}
-        workRevision={state.workRevision}
-      />,
-    ),
-  );
-  state.scrolled = [];
-  await afterReaim();
-  expect(state.scrolled).not.toContain(JSON.stringify(["task", "t5"]));
+  holdReaimClock();
+  try {
+    await press("Back to home. Task 5");
+    // Once measured, a scroll still pending for the task would be aimed at it again.
+    state.hidden = [];
+    await act(async () =>
+      root?.render(
+        <WorkWithChip
+          visible
+          focus={{ kind: "routine", id: "routine-1", seq: 1 }}
+          onOpenTask={state.openTask}
+          onOpenThread={state.openThread}
+          onDraft={state.draft}
+          workRevision={state.workRevision}
+        />,
+      ),
+    );
+    state.scrolled = [];
+    await afterReaim();
+    expect(state.scrolled).not.toContain(JSON.stringify(["task", "t5"]));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("shows unsupported work for a member without the members capability", async () => {
