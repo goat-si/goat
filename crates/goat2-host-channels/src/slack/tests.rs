@@ -2459,3 +2459,184 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         SlackOutboxStatus::InFlight
     );
 }
+
+/// The replicated backend on a real control record (three in-process voters).
+mod control_node_backend {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use goat2_control::state::LineageId;
+    use goat2_control::store::{MemLogStore, StateMachineStore};
+    use goat2_control::transport::{ControlTransport, RaftRequest, RaftResponse, TransportError};
+    use goat2_control::{ControlNode, ControlTimings, NodeConfig, NodeId};
+
+    use super::super::control_lease::ControlNodeLeaseBackend;
+    use super::super::lease::{
+        DEFAULT_SLACK_LEASE_TTL_MS, LeaseError, SlackLeaseBackend, SlackLeaseCoordinator,
+    };
+
+    const T0: u64 = 1_800_000_000_000;
+
+    #[derive(Default)]
+    struct Mesh {
+        nodes: Mutex<BTreeMap<NodeId, Arc<ControlNode>>>,
+    }
+
+    impl ControlTransport for Mesh {
+        async fn call(
+            &self,
+            target: NodeId,
+            _addr: &str,
+            request: RaftRequest,
+        ) -> Result<RaftResponse, TransportError> {
+            let node = self
+                .nodes
+                .lock()
+                .unwrap()
+                .get(&target)
+                .cloned()
+                .ok_or_else(|| TransportError::Unreachable(format!("unknown node {target}")))?;
+            Ok(node.handle(request).await)
+        }
+    }
+
+    /// `voters` nodes on one record whose clock is `clock` (milliseconds, moved by the test).
+    async fn record(voters: u64, clock: &Arc<AtomicU64>) -> (Arc<Mesh>, Vec<Arc<ControlNode>>) {
+        let mesh = Arc::new(Mesh::default());
+        let mut nodes = Vec::new();
+        for id in 1..=voters {
+            let clock = clock.clone();
+            let timings = ControlTimings {
+                heartbeat_ms: 80,
+                election_min_ms: 250,
+                election_max_ms: 450,
+            };
+            let node = Arc::new(
+                ControlNode::start(
+                    NodeConfig::voter(id, LineageId::first(), timings),
+                    mesh.clone(),
+                    MemLogStore::default(),
+                    StateMachineStore::default(),
+                    Arc::new(move || clock.load(Ordering::SeqCst)),
+                )
+                .await
+                .expect("start node"),
+            );
+            mesh.nodes.lock().unwrap().insert(id, node.clone());
+            nodes.push(node);
+        }
+        nodes[0]
+            .initialize((1..=voters).map(|id| (id, Default::default())).collect())
+            .await
+            .expect("initialize");
+        (mesh, nodes)
+    }
+
+    /// Retries while the first leader is being elected (the backend answers `Backend` until then).
+    fn until_elected<T>(mut op: impl FnMut() -> Result<T, LeaseError>) -> Result<T, LeaseError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match op() {
+                Err(LeaseError::Backend(_)) if Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
+                done => return done,
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn control_node_backend_fences_one_connection_across_machines() {
+        let clock = Arc::new(AtomicU64::new(T0));
+        let (_mesh, nodes) = record(3, &clock).await;
+        let mac_a =
+            SlackLeaseCoordinator::new(Arc::new(ControlNodeLeaseBackend::new(nodes[0].clone())));
+        let mac_b =
+            SlackLeaseCoordinator::new(Arc::new(ControlNodeLeaseBackend::new(nodes[1].clone())));
+
+        let first = until_elected(|| mac_a.acquire("conn", "mac-a", T0)).expect("mac-a acquires");
+        assert!(first.lease_seq >= 1);
+        // mac-b's machine sees the same holder and fence through its own node.
+        match mac_b.acquire("conn", "mac-b", T0) {
+            Err(LeaseError::HeldByOther {
+                holder,
+                current_fence,
+                ..
+            }) => {
+                assert_eq!(holder, "mac-a");
+                assert_eq!(current_fence, first.lease_seq);
+            }
+            other => panic!("mac-b must be refused while mac-a holds the lease: {other:?}"),
+        }
+        mac_b
+            .verify_fence("conn", "mac-a", first.lease_seq, T0)
+            .expect("mac-a's fence is live on mac-b's replica");
+
+        // Past the ttl on the record's clock, mac-b takes the connection with a higher fence.
+        clock.fetch_add(DEFAULT_SLACK_LEASE_TTL_MS + 1, Ordering::SeqCst);
+        let second = mac_b
+            .acquire("conn", "mac-b", T0)
+            .expect("mac-b acquires after expiry");
+        assert!(second.lease_seq > first.lease_seq);
+
+        // mac-a's old fence is refused on both machines, and it cannot renew it.
+        for coordinator in [&mac_a, &mac_b] {
+            assert!(
+                matches!(
+                    coordinator.verify_fence("conn", "mac-a", first.lease_seq, T0),
+                    Err(LeaseError::StaleFence { .. })
+                ),
+                "a replaced fence is stale everywhere"
+            );
+        }
+        assert!(mac_a.renew("conn", "mac-a", first.lease_seq, T0).is_err());
+        mac_a
+            .verify_fence("conn", "mac-b", second.lease_seq, T0)
+            .expect("the new holder's fence is live on mac-a's replica");
+        for node in &nodes {
+            node.shutdown().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn control_node_backend_fails_closed_without_a_majority() {
+        let clock = Arc::new(AtomicU64::new(T0));
+        let (mesh, nodes) = record(3, &clock).await;
+        let backend = Arc::new(ControlNodeLeaseBackend::with_timeout(
+            nodes[0].clone(),
+            Duration::from_secs(2),
+        ));
+        let mac_a = SlackLeaseCoordinator::new(backend);
+        let lease = until_elected(|| mac_a.acquire("conn", "mac-a", T0)).expect("mac-a acquires");
+
+        // The other two voters are gone: no read or write can be confirmed.
+        for node in &nodes[1..] {
+            mesh.nodes.lock().unwrap().remove(&node.id());
+            node.shutdown().await;
+        }
+        let started = Instant::now();
+        assert!(
+            matches!(
+                mac_a.verify_fence("conn", "mac-a", lease.lease_seq, T0),
+                Err(LeaseError::Backend(_))
+            ),
+            "an unconfirmed fence is never reported live"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        nodes[0].shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn control_node_backend_refuses_a_current_thread_runtime() {
+        let clock = Arc::new(AtomicU64::new(T0));
+        let (_mesh, nodes) = record(1, &clock).await;
+        let backend = ControlNodeLeaseBackend::new(nodes[0].clone());
+        match backend.clock_ms() {
+            Err(LeaseError::Backend(message)) => assert!(message.contains("multi-thread")),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        nodes[0].shutdown().await;
+    }
+}

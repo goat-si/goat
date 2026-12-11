@@ -6,8 +6,8 @@
 //!
 //! [`InMemoryControlLeaseBackend`] provides single-node lease fencing with persisted SQLite
 //! fence-floor continuity across restarts (via [`SlackLeaseBackend::seed_min_fence`]), while the
-//! [`SlackLeaseBackend`] trait is the seam for future replicated `goat2_control::ControlNode`
-//! coordination paired with replicated outbox/dedup storage for multi-node failover.
+//! [`super::control_lease::ControlNodeLeaseBackend`] runs the same commands through a replicated
+//! `goat2_control::ControlNode`, so machines of one mesh share one fence sequence per connection.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -51,8 +51,9 @@ pub enum LeaseError {
 /// Backend abstraction for applying control-record lease commands.
 ///
 /// Works in-process with [`InMemoryControlLeaseBackend`] (`ControlState`) for single-node
-/// fencing with SQLite fence-floor continuity across restarts, and serves as the seam for a
-/// future replicated `goat2_control::ControlNode` backend without changing coordinator callers.
+/// fencing with SQLite fence-floor continuity across restarts, and with
+/// [`super::control_lease::ControlNodeLeaseBackend`] on a replicated `goat2_control::ControlNode`
+/// without changing coordinator callers.
 pub trait SlackLeaseBackend: Send + Sync {
     fn apply_command(&self, now_ms: u64, cmd: Command) -> Result<Response, LeaseError>;
     fn current_lease(&self, key: &str) -> Result<Option<Lease>, LeaseError>;

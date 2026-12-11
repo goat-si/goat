@@ -5,6 +5,7 @@
 pub mod auth;
 pub mod chunk;
 pub mod config_store;
+pub mod control_lease;
 pub mod conversations;
 pub mod dedup;
 #[cfg(test)]
