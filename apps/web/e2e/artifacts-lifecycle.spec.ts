@@ -60,6 +60,16 @@ test("kind chips filter and reset the Studio list", async ({ page }) => {
   await expect(page.locator("[data-artifact-row]")).toHaveCount(4);
 });
 
+test("sort orders artifacts across projects on each machine", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const local = page.locator('[data-artifact-machine-group="local"]');
+  await expect(local.locator("[data-artifact-row]").first()).toContainText("Deploy flow");
+  await page.getByRole("combobox", { name: "Sort by" }).selectOption("title");
+  await expect(local.locator("[data-artifact-row]").first()).toContainText("Deploy flow");
+  await expect(local.locator("[data-artifact-row]").nth(1)).toContainText("Release checklist");
+});
+
 test("viewer saves a new version and confirms workspace overwrite", async ({ page }) => {
   await page.goto("/?fake=artifacts");
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();

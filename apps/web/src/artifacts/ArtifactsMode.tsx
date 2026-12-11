@@ -47,13 +47,14 @@ interface ProjectRows {
 }
 
 function byProject(artifacts: readonly ArtifactRecord[], filters: ArtifactFilters): ProjectRows[] {
-  const groups = new Map<string | null, ArtifactRecord[]>();
+  const groups: { projectId: string | null; artifacts: ArtifactRecord[] }[] = [];
   for (const artifact of filterArtifacts(artifacts, filters)) {
     const key = artifact.projectId ?? null;
-    const list = groups.get(key);
-    if (list) list.push(artifact); else groups.set(key, [artifact]);
+    const previous = groups.at(-1);
+    if (previous?.projectId === key) previous.artifacts.push(artifact);
+    else groups.push({ projectId: key, artifacts: [artifact] });
   }
-  return [...groups.entries()].map(([projectId, list]) => ({ projectId, artifacts: list }));
+  return groups;
 }
 
 interface MachineSectionProps {
@@ -87,8 +88,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
   const locale = useWebLocale();
   const { machine, scope } = props;
   const projects = byProject(scope?.artifacts ?? [], props.filters)
-    .map((p) => ({ ...p, title: p.projectId === null ? null : props.projectTitle(machine, p.projectId) }))
-    .sort((a, b) => (a.projectId === null ? 1 : b.projectId === null ? -1 : (a.title ?? a.projectId).localeCompare(b.title ?? b.projectId)));
+    .map((p) => ({ ...p, title: p.projectId === null ? null : props.projectTitle(machine, p.projectId) }));
   const count = projects.reduce((n, p) => n + p.artifacts.length, 0);
   if (machine !== null && count === 0) return null;
   const status = scope?.status ?? "loading";
@@ -104,7 +104,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
           : status === "unavailable" ? null
           : <div className="artifact-list-state">{props.filters.query || props.filters.kind || props.filters.project || props.filters.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
       ) : projects.map((project) => (
-        <div key={project.projectId ?? ""} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
+        <div key={(project.projectId ?? "") + ":" + project.artifacts[0]!.artifactId} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
           <div className="artifact-list-project-label">{project.projectId === null ? webT("artifacts.list.noProject") : (project.title ?? project.projectId)}</div>
           {project.artifacts.map((artifact) => <div className="artifact-list-select-row" key={artifact.artifactId}>
             {props.selecting ? <input type="checkbox" data-artifact-select="" aria-label={artifact.title} checked={props.selected.has(selectionKey(machine, artifact.artifactId))} onChange={(e) => props.onSelect(selectionKey(machine, artifact.artifactId), e.target.checked)} /> : null}
