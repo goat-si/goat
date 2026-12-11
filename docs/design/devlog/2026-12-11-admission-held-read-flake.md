@@ -29,6 +29,10 @@ monitor's legitimate onset pass, which can join the held read or land after the 
 
 ## Decisions
 
+- An overflow onset asks the monitor for one pass: `publish_pressure` returns whether it woke the
+  monitor (a hard hold began), and `apply_disk_overflow` notifies only when it created the overflow
+  and that publication did not already ask. On a multithreaded runtime the monitor can otherwise
+  wake between the two requests and run twice (review round 1, P2).
 - The monitor drops a stored wake-up when a pass begins (`notified().now_or_never()`): a pass reads
   the volumes as they are when it starts, so every request made before it is served. A request made
   while the pass reads still runs the next pass.
@@ -41,13 +45,21 @@ monitor's legitimate onset pass, which can join the held read or land after the 
 
 - `cargo test -p goat2-host-core --lib overflow_onset_wakes_the_idle_disk_monitor_for_one_pass`:
   failed before the fix (`left: 2, right: 1`), passes after.
-- `cargo test -p goat2-host-core --lib`: 779 passed, 0 failed, 2 ignored.
+- `cargo test -p goat2-host-core --lib`: 779 passed, 0 failed, 2 ignored (after the round 1 P2 fix too).
 - `cargo test -p goat2-host --test admission`: 24 passed.
 - Load stress after the fix (16 busy loops, 4 parallel copies, `RUST_TEST_THREADS=4`): the warm test
-  100/100 passed; all 8 `requeue` tests 100/100 runs passed.
+  100/100 passed; all 8 `requeue` tests 100/100 runs passed, again 100/100 after the P2 fix.
 - `cargo fmt --check` ok; `cargo clippy --locked -p goat2-host -p goat2-host-core --tests --no-deps -- -D warnings` ok.
+
+## Review
+
+Round 1, Codex `gpt-6.1-terra` (reasoning effort high), read-only, on `507f5e588d`: 0 P0 / 0 P1.
+P2 (double wake-up possible on a multithreaded runtime) fixed forward in the next commit. P2 note:
+the exact pass counts assume no timed monitor pass during a test (the first one is at least 60 s
+away). No round 2 (only P0/P1 open one).
 
 NOT RUN: `cargo clippy --locked -p goat2-host --tests -- -D warnings` without `--no-deps` stops on 12
 pre-existing `missing_transmute_annotations` errors in
 `crates/goat2-host-cua/src/cua/desktop/clipboard_owner/linux.rs` (from `612f331088`, #5249), Linux only.
 NOT RUN: macOS and Windows runs of the stress loop.
+
