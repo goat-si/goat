@@ -6,6 +6,9 @@ import { faceFromId } from "@goat2/bot-face";
 import { V1BotFace } from "@v1/surfaces";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
+import { workerThreads } from "../host/cardSelectors.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
 
@@ -20,12 +23,12 @@ export function Face({ bot, size, live = false, place, reading = false }: {
   /** The person's message is the newest: the bot reads it (v1 activity reading). */
   reading?: boolean;
 }) {
-  const threadId = bot.threadId;
-  const workers = useHostSelector((s) => {
-    if (!threadId) return NO_WORKERS;
-    const out = Object.values(s.state.cards).filter((c) => c.parent?.threadId === threadId && !c.archivedAt);
-    return out.length > 0 ? out : NO_WORKERS;
-  });
+  // The bot's workers from the shared per-cards-map index (cardSelectors.ts workerThreads), as its Tasks list and Active
+  // Work pill read them: one index per cards map for every face on the page, never a scan of all cards per store notify.
+  // Same localNodeId as those callers, so they share one index instead of rebuilding it in turn.
+  const ownerKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
+  const localNodeId = useLocalNodeId(ownerKey !== null);
+  const workers = useHostSelector((s) => (ownerKey === null ? NO_WORKERS : workerThreads(s.state, ownerKey, localNodeId)));
   const face = bot.face ?? faceFromId(bot.botId);
   const waitingCount = bot.card ? cardNeedsYouCount(bot.card) : bot.state === "needs-you" ? 1 : 0;
   return (

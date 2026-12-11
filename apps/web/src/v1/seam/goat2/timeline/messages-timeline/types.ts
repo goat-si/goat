@@ -34,7 +34,19 @@ export interface TimelineDurationMessage {
 
 export type MessagesTimelineRow = MessagesTimelineRowContent & {
   readonly continuesWorkLog?: boolean;
+  /** GOAT 2 Bot chat: speaker gap and bubble group decided from the rows in page order (timeline/botChatRhythm.ts),
+   * drawn as data-bot-* attributes on the row so it paints once with its final spacing. */
+  readonly botRhythm?: BotRowRhythm;
 };
+
+export interface BotRowRhythm {
+  /** A message row: "tight" after a message from the same speaker, else "speaker". */
+  readonly gap?: "tight" | "speaker";
+  /** An assistant bubble's place in a run of consecutive bot bubbles. */
+  readonly group?: "single" | "first" | "middle" | "last";
+  /** An answer meta row inside a bubble group (only the group's last meta row shows). */
+  readonly metaHidden?: true;
+}
 
 type MessagesTimelineRowContent =
   | {

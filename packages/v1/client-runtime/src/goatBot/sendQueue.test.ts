@@ -14,8 +14,9 @@ function deferred<T>() {
 }
 
 const bot = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("bot") };
+const otherBot = { ...bot, threadId: ThreadId.make("other") };
 
-function setup(canDispatch: () => boolean = () => true) {
+function setup(canDispatch: (target: typeof bot) => boolean = () => true) {
   const calls: Array<{
     clientKey: string;
     text: string;
@@ -29,7 +30,7 @@ function setup(canDispatch: () => boolean = () => true) {
       calls.push({ ...message, reply });
       return reply.promise;
     },
-    canDispatch: () => canDispatch(),
+    canDispatch,
     onChange: changed,
     makeKey: () => `key-${++key}`,
     now: () => "2026-10-12T12:00:00Z",
@@ -38,6 +39,64 @@ function setup(canDispatch: () => boolean = () => true) {
 }
 
 describe("createGoatBotSendQueue", () => {
+  it("dispatches another bot while the first bot is pending", () => {
+    const { queue, calls } = setup();
+    queue.submit("A1", bot);
+    queue.submit("B1", otherBot);
+    expect(calls.map((call) => call.text)).toEqual(["A1", "B1"]);
+    expect(queue.pendingInputs().map((entry) => entry.state)).toEqual(["sending", "sending"]);
+  });
+
+  it("treats the same thread in different environments as separate conversations", () => {
+    const { queue, calls } = setup();
+    queue.submit("A1", bot);
+    queue.submit("B1", { ...bot, environmentId: EnvironmentId.make("other-env") });
+    expect(calls.map((call) => call.text)).toEqual(["A1", "B1"]);
+  });
+
+  it("places a retry after messages already queued for that bot", async () => {
+    const { queue, calls } = setup();
+    const key = queue.submit("A1", bot);
+    calls[0]!.reply.reject(new Error("offline"));
+    await vi.waitFor(() => expect(queue.pendingInputs()[0]?.state).toBe("failed"));
+    queue.submit("A2", bot);
+    queue.submit("A3", bot);
+    queue.retry(key);
+    calls[1]!.reply.resolve({ requestKey: "a2" });
+    await vi.waitFor(() => expect(calls.map((call) => call.text)).toEqual(["A1", "A2", "A3"]));
+    calls[2]!.reply.resolve({ requestKey: "a3" });
+    await vi.waitFor(() => expect(calls.map((call) => call.text)).toEqual(["A1", "A2", "A3", "A1"]));
+  });
+
+  it("keeps FIFO per bot while another bot sends concurrently", async () => {
+    const { queue, calls } = setup();
+    queue.submit("A1", bot);
+    queue.submit("A2", bot);
+    queue.submit("B1", otherBot);
+    queue.submit("A3", bot);
+    expect(calls.map((call) => call.text)).toEqual(["A1", "B1"]);
+    expect(queue.pendingInputs().map((entry) => entry.text)).toEqual(["A1", "A2", "B1", "A3"]);
+    calls[0]!.reply.resolve({ requestKey: "a1" });
+    await vi.waitFor(() => expect(calls.map((call) => call.text)).toEqual(["A1", "B1", "A2"]));
+    calls[2]!.reply.resolve({ requestKey: "a2" });
+    await vi.waitFor(() =>
+      expect(calls.map((call) => call.text)).toEqual(["A1", "B1", "A2", "A3"]),
+    );
+  });
+
+  it("isolates blocked bots and retries under the same key while another bot is pending", () => {
+    let allowed = false;
+    const { queue, calls } = setup((target) => target.threadId !== bot.threadId || allowed);
+    const key = queue.submit("A1", bot);
+    queue.submit("B1", otherBot);
+    expect(queue.pendingInputs().map((entry) => entry.state)).toEqual(["failed", "sending"]);
+    allowed = true;
+    queue.retry(key);
+    expect(calls.map((call) => [call.text, call.clientKey])).toEqual([
+      ["B1", "key-2"],
+      ["A1", key],
+    ]);
+  });
   it("keeps task and question attribution in the pending row and every retry", async () => {
     const attempt = deferred<{ requestKey: string }>();
     const failed = deferred<void>();

@@ -119,6 +119,8 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "  hideEmptyPlaceholder?: boolean;\n  /** GOAT 2 Bot chat: a short conversation starts from the bottom, right above the composer (LegendList alignItemsAtEnd). */\n  alignItemsAtEnd?: boolean;\n", "  hideEmptyPlaceholder?: boolean;\n");
   s = cut(s, "  hideEmptyPlaceholder = false,\n  alignItemsAtEnd = false,\n", "  hideEmptyPlaceholder = false,\n");
   s = cut(s, "              estimatedItemSize={90}\n              alignItemsAtEnd={alignItemsAtEnd}\n", "              estimatedItemSize={90}\n");
+  // GOAT 2 Bot chat (Bot-Perf-UX-2): speaker gap and bubble group drawn from row data (timeline/botChatRhythm.ts).
+  s = cut(s, '      data-message-role={row.kind === "message" ? row.message.role : undefined}\n      data-bot-gap={row.botRhythm?.gap}\n      data-bot-group={row.botRhythm?.group}\n      data-bot-group-meta={row.botRhythm?.metaHidden ? "hidden" : undefined}\n', '      data-message-role={row.kind === "message" ? row.message.role : undefined}\n');
   s = cut(s, '      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}\n', "");
   // GOAT 2 adaptation: bind useTimelineEndPin to TimelineViewport, guard initialScrollAtEnd with liveFollowEnabled,
   // and expose data-timeline-ready once LegendList readiness settles.
