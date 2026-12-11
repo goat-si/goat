@@ -18,7 +18,7 @@ use goat2_contracts::{
     MemoryExternalSkipCounts, MemoryExternalSourceRef, MemoryExternalSourceState,
     MemoryExternalSourceStatus, MemoryFileKind, MemoryMatchKind, MemorySearchHit,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::MemoryError;
@@ -596,6 +596,9 @@ impl ExternalIndex {
                 report TEXT NOT NULL,
                 indexed_at TEXT NOT NULL,
                 error TEXT
+             );
+             CREATE TABLE IF NOT EXISTS removed_sources (
+                source_id TEXT PRIMARY KEY
              );",
         )?;
         conn.execute(
@@ -612,6 +615,18 @@ impl ExternalIndex {
         &mut self,
         source: &ExternalSource,
         tombstones: &[ForgetTombstone],
+    ) -> Result<ExternalIndexReport, ExternalError> {
+        self.index_source_with_hook(source, tombstones, || {})
+    }
+
+    /// [Self::index_source] with a hook between the walk and the write transaction (tests drive a
+    /// concurrent forget or remove there). Suppression and removal are re-read inside the
+    /// immediate transaction, so whatever commits before it wins.
+    pub(crate) fn index_source_with_hook(
+        &mut self,
+        source: &ExternalSource,
+        tombstones: &[ForgetTombstone],
+        before_write: impl FnOnce(),
     ) -> Result<ExternalIndexReport, ExternalError> {
         if !external_sources_supported() {
             return Err(unsupported());
@@ -634,7 +649,6 @@ impl ExternalIndex {
         }
         let mut skipped = MemoryExternalSkipCounts::default();
         let walked = walk(&root, &mut skipped);
-        let suppressed = self.suppressed_for(&source.id)?;
         let mut existing: BTreeMap<String, (i64, i64, String)> = BTreeMap::new();
         {
             let mut stmt = self.conn.prepare(
@@ -651,7 +665,26 @@ impl ExternalIndex {
         let now = now_rfc3339();
         let mut report = ExternalIndexReport::default();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        let tx = self.conn.transaction()?;
+        before_write();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM removed_sources WHERE source_id = ?1)",
+            params![source.id],
+            |r| r.get(0),
+        )?;
+        if removed {
+            return Err(ExternalError::new(
+                "external_source_unknown",
+                "the folder was removed while it was being indexed",
+            ));
+        }
+        let suppressed: BTreeSet<String> = {
+            let mut stmt = tx.prepare("SELECT rel_path FROM suppressed WHERE source_id = ?1")?;
+            let rows = stmt.query_map(params![source.id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
         for file in walked {
             if suppressed.contains(&file.rel) {
                 skipped.forgotten += 1;
@@ -742,18 +775,6 @@ impl ExternalIndex {
         Ok(())
     }
 
-    fn suppressed_for(&self, source_id: &str) -> Result<BTreeSet<String>, ExternalError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT rel_path FROM suppressed WHERE source_id = ?1")?;
-        let rows = stmt.query_map(params![source_id], |r| r.get::<_, String>(0))?;
-        let mut out = BTreeSet::new();
-        for r in rows {
-            out.insert(r?);
-        }
-        Ok(out)
-    }
-
     /// Status row of one source for the UI.
     pub fn status(
         &self,
@@ -813,6 +834,10 @@ impl ExternalIndex {
     /// Deletes every row of a source (files on disk are untouched). Returns rows removed.
     pub fn remove_source(&mut self, source_id: &str) -> Result<u32, ExternalError> {
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO removed_sources (source_id) VALUES (?1)",
+            params![source_id],
+        )?;
         tx.execute(
             "DELETE FROM files_fts WHERE source_id = ?1",
             params![source_id],
@@ -928,7 +953,11 @@ impl ExternalIndex {
                 "SELECT f.source_id, f.rel_path, f.content, f.sha256, f.indexed_at, bm25(files_fts)
                  FROM files_fts JOIN files AS f
                    ON f.source_id = files_fts.source_id AND f.rel_path = files_fts.rel_path
-                 WHERE files_fts MATCH ?1 ORDER BY bm25(files_fts) ASC LIMIT ?2",
+                 WHERE files_fts MATCH ?1
+                   AND NOT EXISTS (SELECT 1 FROM suppressed s
+                                   WHERE s.source_id = f.source_id AND s.rel_path = f.rel_path)
+                   AND NOT EXISTS (SELECT 1 FROM removed_sources r WHERE r.source_id = f.source_id)
+                 ORDER BY bm25(files_fts) ASC LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![expr, (limit * 8) as i64], |r| {
                 Ok((
@@ -949,8 +978,12 @@ impl ExternalIndex {
         }
         for t in terms.iter().filter(|t| t.chars().count() < 3) {
             let mut stmt = self.conn.prepare(
-                "SELECT source_id, rel_path, content, sha256, indexed_at FROM files
-                 WHERE instr(lower(content), ?1) > 0 LIMIT ?2",
+                "SELECT f.source_id, f.rel_path, f.content, f.sha256, f.indexed_at FROM files AS f
+                 WHERE instr(lower(f.content), ?1) > 0
+                   AND NOT EXISTS (SELECT 1 FROM suppressed s
+                                   WHERE s.source_id = f.source_id AND s.rel_path = f.rel_path)
+                   AND NOT EXISTS (SELECT 1 FROM removed_sources r WHERE r.source_id = f.source_id)
+                 LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![t, (limit * 8) as i64], |r| {
                 Ok((
@@ -1026,7 +1059,11 @@ impl ExternalIndex {
         let row: Option<(String, String, String)> = self
             .conn
             .query_row(
-                "SELECT content, sha256, indexed_at FROM files WHERE source_id = ?1 AND rel_path = ?2",
+                "SELECT f.content, f.sha256, f.indexed_at FROM files AS f
+                 WHERE f.source_id = ?1 AND f.rel_path = ?2
+                   AND NOT EXISTS (SELECT 1 FROM suppressed s
+                                   WHERE s.source_id = f.source_id AND s.rel_path = f.rel_path)
+                   AND NOT EXISTS (SELECT 1 FROM removed_sources r WHERE r.source_id = f.source_id)",
                 params![id, rel],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -1164,14 +1201,94 @@ mod tests {
         );
     }
 
+    fn race_fixture() -> (tempfile::TempDir, PathBuf, ExternalSource) {
+        let base = tempfile::Builder::new()
+            .prefix("memv3-race-")
+            .tempdir()
+            .unwrap();
+        let root = fs::canonicalize(base.path()).unwrap();
+        let vault = root.join("vault");
+        let memory = root.join("memory");
+        fs::create_dir_all(&vault).unwrap();
+        fs::create_dir_all(&memory).unwrap();
+        fs::write(
+            vault.join("people.md"),
+            "Dana Kim prefers morning meetings.\n",
+        )
+        .unwrap();
+        fs::write(
+            vault.join("travel.md"),
+            "Passport renewal needs two photos.\n",
+        )
+        .unwrap();
+        let src = ExternalSource {
+            id: "src-race".to_owned(),
+            path: vault.to_string_lossy().into_owned(),
+            label: "Notes".to_owned(),
+            added_at: "2026-12-12T00:00:00Z".to_owned(),
+        };
+        (base, memory, src)
+    }
+
+    #[test]
+    fn forget_committed_during_a_pass_stays_forgotten() {
+        let (_base, memory, src) = race_fixture();
+        let mut pass = ExternalIndex::open(&memory).unwrap();
+        let mut other = ExternalIndex::open(&memory).unwrap();
+        let sources = vec![(src.id.clone(), src.label.clone())];
+        pass.index_source_with_hook(&src, &[], || {
+            // A forget commits after the pass walked the folder and before it writes.
+            other.suppress_path("external/src-race/people.md").unwrap();
+        })
+        .unwrap();
+        assert!(
+            pass.search("morning meetings", &sources, 10, &[])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            pass.read("external/src-race/people.md", &[src.id.clone()], &[])
+                .unwrap(),
+            None
+        );
+        assert_eq!(pass.search("passport", &sources, 10, &[]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn remove_committed_during_a_pass_leaves_nothing() {
+        let (_base, memory, src) = race_fixture();
+        let mut pass = ExternalIndex::open(&memory).unwrap();
+        let mut other = ExternalIndex::open(&memory).unwrap();
+        let sources = vec![(src.id.clone(), src.label.clone())];
+        let err = pass
+            .index_source_with_hook(&src, &[], || {
+                other.remove_source(&src.id).unwrap();
+            })
+            .unwrap_err();
+        assert_eq!(err.code, "external_source_unknown");
+        assert!(
+            pass.search("passport", &sources, 10, &[])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(pass.status(&src).unwrap().file_count, 0);
+        // A later pass for the removed id cannot bring it back either.
+        assert!(pass.index_source(&src, &[]).is_err());
+        assert!(
+            pass.search("passport", &sources, 10, &[])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn deny_policy_matches_components_anywhere() {
-        assert!(denied_reason(Path::new("/home/u/Library/Keychains/x.md")).is_some());
-        assert!(denied_reason(Path::new("/home/u/notes/.git/x.md")).is_some());
+        assert!(denied_reason(Path::new("/data/u/Library/Keychains/x.md")).is_some());
+        assert!(denied_reason(Path::new("/data/u/notes/.git/x.md")).is_some());
         assert!(denied_reason(Path::new("/etc/hosts")).is_some());
-        assert!(denied_reason(Path::new("/home/u/AppData/Roaming/x.md")).is_some());
-        assert!(denied_reason(Path::new("/home/u/notes/Library/x.md")).is_none());
-        assert!(denied_reason(Path::new("/home/u/notes/daily/x.md")).is_none());
+        assert!(denied_reason(Path::new("/data/u/AppData/Roaming/x.md")).is_some());
+        assert!(denied_reason(Path::new("/data/u/notes/Library/x.md")).is_none());
+        assert!(denied_reason(Path::new("/data/u/notes/daily/x.md")).is_none());
     }
 
     #[test]
@@ -1190,5 +1307,18 @@ mod tests {
         ] {
             assert_eq!(parse_external_path(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(all(test, not(unix)))]
+mod non_unix_tests {
+    use super::*;
+
+    #[test]
+    fn non_unix_hosts_refuse_external_folders() {
+        let dir = std::env::temp_dir();
+        let err = validate_root(&dir.to_string_lossy(), &RootPolicy::default(), &[]).unwrap_err();
+        assert_eq!(err.code, "external_sources_unsupported");
+        assert!(!external_sources_supported());
     }
 }

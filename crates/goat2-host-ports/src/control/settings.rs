@@ -1859,7 +1859,7 @@ mod memory_v3_external_sources_tests {
         let mut p = Map::new();
         p.insert(
             "memoryExternalSources".to_owned(),
-            json!([{ "path": "/Users/sample/Documents/Notes" }]),
+            json!([{ "path": "/data/notes" }]),
         );
         p
     }
@@ -1887,7 +1887,7 @@ mod memory_v3_external_sources_tests {
             "type": "update_settings",
             "reqId": "r",
             "clientRequestId": "c",
-            "memoryExternalSources": [{ "path": "/Users/sample/Documents/Notes" }]
+            "memoryExternalSources": [{ "path": "/data/notes" }]
         }));
         if let Ok(frame) = frame {
             let back = serde_json::to_value(&frame).unwrap();

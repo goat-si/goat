@@ -115,12 +115,11 @@ pub(super) fn enrich_shared_hit(
             frontmatter_observed = Some(obs.to_owned());
         }
 
-        let entity_kind = hit
-            .path
-            .starts_with("entities/")
-            .then(|| fm.kind().map(str::to_owned))
-            .flatten()
-            .filter(|k| k != "entity");
+        let entity_kind = (goat2_memory::taxonomy::TaxonomyCategory::from_path(&hit.path)
+            == Some(goat2_memory::taxonomy::TaxonomyCategory::Entity))
+        .then(|| fm.kind().map(str::to_owned))
+        .flatten()
+        .filter(|k| k != "entity");
         let section_matches =
             find_matching_section_lines(raw, fm.body_start_offset, substantive_terms);
         if !section_matches.is_empty() {

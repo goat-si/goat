@@ -47,12 +47,12 @@ describe("external memory sources", () => {
     const value = { sources: [], supported: true };
     const client: MemoryClientLike = { command: async (body) => { sent.push(body); return ok({ memoryExternalSources: value }); } };
     expect(await memoryExternalSources(client)).toEqual({ ok: true, value });
-    expect(await memoryExternalSourceAdd(client, { path: "/Users/sample/Documents/Notes", label: "Notes" })).toEqual({ ok: true, value });
+    expect(await memoryExternalSourceAdd(client, { path: "/data/notes", label: "Notes" })).toEqual({ ok: true, value });
     expect(await memoryExternalSourceRefresh(client, { sourceId: "src-1" })).toEqual({ ok: true, value });
     expect(await memoryExternalSourceRemove(client, { sourceId: "src-1" })).toEqual({ ok: true, value });
     expect(sent).toEqual([
       { type: "memory_external_sources" },
-      { type: "memory_external_source_add", path: "/Users/sample/Documents/Notes", label: "Notes" },
+      { type: "memory_external_source_add", path: "/data/notes", label: "Notes" },
       { type: "memory_external_source_refresh", sourceId: "src-1" },
       { type: "memory_external_source_remove", sourceId: "src-1" },
     ]);

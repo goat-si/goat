@@ -18,10 +18,14 @@ use goat2_memory::forget::read_tombstones;
 
 use super::MemoryService;
 
-/// Serializes registry changes and tracks running index passes.
+/// Serializes registry changes, and index passes with forgets and removals, and tracks running
+/// index passes.
 #[derive(Debug, Default)]
 pub struct ExternalState {
     registry: Mutex<()>,
+    /// Held for a whole index pass, a path forget, a removal purge and a tombstone scrub, so a
+    /// pass never writes rows a concurrent forget or removal already dropped.
+    passes: Mutex<()>,
     indexing: Mutex<HashSet<String>>,
 }
 
@@ -78,11 +82,23 @@ fn index_one(memory_root: &Path, state: &ExternalState, src: &ExternalSource) {
         }
     }
     let result = (|| -> Result<(), ExternalError> {
+        let _pass = state.passes.lock().map_err(|_| unknown_source())?;
+        // The source may have been removed while this pass waited for the lock.
+        if !external::load_registry(memory_root)?
+            .iter()
+            .any(|s| s.id == src.id)
+        {
+            return Ok(());
+        }
         let tombstones = read_tombstones(memory_root)?;
         let mut idx = ExternalIndex::open(memory_root)?;
         match idx.index_source(src, &tombstones) {
             Ok(_) => Ok(()),
-            Err(e) if e.code == "external_source_missing" => Ok(()),
+            Err(e)
+                if e.code == "external_source_missing" || e.code == "external_source_unknown" =>
+            {
+                Ok(())
+            }
             Err(e) => {
                 let _ = idx.record_error(&src.id, e.code);
                 Err(e)
@@ -186,7 +202,10 @@ impl MemoryService {
                 }
                 external::save_registry(&root, &sources)?;
             }
-            ExternalIndex::open(&root)?.remove_source(&source_id)?;
+            {
+                let _pass = state.passes.lock().map_err(|_| unknown_source())?;
+                ExternalIndex::open(&root)?.remove_source(&source_id)?;
+            }
             status_all(&root, &state)
         })
         .await
@@ -282,15 +301,21 @@ impl MemoryService {
     pub async fn external_forget_path(&self, path: &str) -> Result<bool, ExternalError> {
         let root = self.memory_root.clone();
         let path = path.to_owned();
-        tokio::task::spawn_blocking(move || ExternalIndex::open(&root)?.suppress_path(&path))
-            .await
-            .map_err(join_err)?
+        let state = self.external_state();
+        tokio::task::spawn_blocking(move || {
+            let _pass = state.passes.lock().map_err(|_| unknown_source())?;
+            ExternalIndex::open(&root)?.suppress_path(&path)
+        })
+        .await
+        .map_err(join_err)?
     }
 
     /// Re-applies every tombstone to the external cache (after a sentence forget).
     pub async fn external_apply_tombstones(&self) -> Result<u32, ExternalError> {
         let root = self.memory_root.clone();
+        let state = self.external_state();
         tokio::task::spawn_blocking(move || {
+            let _pass = state.passes.lock().map_err(|_| unknown_source())?;
             if external::load_registry(&root)?.is_empty() {
                 return Ok(0);
             }

@@ -401,8 +401,7 @@ pub async fn recall_for_turn_with_backend(
         };
 
     let mut candidates: Vec<RecalledChunk> = Vec::new();
-    for mut chunk in enriched_shared {
-        proactive::mark_name_match(&mut chunk, &req.current_user_message);
+    for chunk in enriched_shared {
         if passes_absolute_relevance_gate(&chunk, &substantive_terms, &query) {
             candidates.push(chunk);
         }

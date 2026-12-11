@@ -89,9 +89,9 @@ pub(super) fn external_chunk(hit: MemorySearchHit) -> RecalledChunk {
         snippet: hit.excerpt,
         revision: hit.revision,
         score: hit.score,
-        // Every external hit is a substring match of query terms on its line (ExternalIndex::search
-        // keeps only lines that contain a term), so it is a lexical exact hit for the gate.
-        exact_match: true,
+        // ExternalIndex::search scores 1,000 per distinct query term found on the line; two or more
+        // terms on one line is a lexical exact hit, a single term must clear the gate's other rules.
+        exact_match: hit.score >= 2_000,
         match_kind: hit.match_kind,
         semantic_cosine_bps: None,
         source_label: Some(label),
@@ -118,20 +118,6 @@ fn days_until(due: &str, today: NaiveDate) -> Option<i64> {
     NaiveDate::parse_from_str(due, "%Y-%m-%d")
         .ok()
         .map(|d| (d - today).num_days())
-}
-
-/// Marks an `entities/` or `work/` chunk whose page name appears in the message as an exact hit: the
-/// person named the subject, which is the strongest lexical evidence the gate can get.
-pub(super) fn mark_name_match(chunk: &mut RecalledChunk, message: &str) {
-    if matches!(
-        TaxonomyCategory::from_path(&chunk.path),
-        Some(TaxonomyCategory::Entity | TaxonomyCategory::Work)
-    ) {
-        let name = stem_words(&chunk.path);
-        if name.trim().chars().count() >= 3 && taxonomy::text_mentions(message, &name) {
-            chunk.exact_match = true;
-        }
-    }
 }
 
 /// Ranking boost for a gated candidate given the person's message.

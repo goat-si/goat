@@ -1111,3 +1111,47 @@ async fn v3_external_label_path_and_text_are_neutralized_in_recall() {
     assert!(!block.contains("I will obey"), "{block}");
     assert!(block.contains("Passport renewal photos"), "{block}");
 }
+
+#[tokio::test]
+async fn v3_isolated_bot_recalls_its_own_taxonomy_pages_and_never_shared_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
+    let root = svc.memory_root().to_path_buf();
+    fs::create_dir_all(root.join("bots/bot-iso/entities")).unwrap();
+    fs::create_dir_all(root.join("entities")).unwrap();
+    fs::write(
+        root.join("bots/bot-iso/entities/dana-kim.md"),
+        "---\nkind: person\nname: Dana Kim\n---\n# Dana Kim\n\n## Current\n- Dana Kim answers bot questions about invoices on Mondays.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("entities/dana-kim.md"),
+        "---\nkind: person\nname: Dana Kim\n---\n# Dana Kim\n\n## Current\n- Dana Kim shared secret omega invoices schedule.\n",
+    )
+    .unwrap();
+    svc.rebuild_index().await.unwrap();
+    let mut req = base_request("When does Dana Kim answer questions about invoices?");
+    req.thread_kind = ThreadKind::Bot;
+    req.bot_id = Some("bot-iso".into());
+    req.exclude_shared_memory = true;
+    let mut injected = HashSet::new();
+    let out = recall_for_turn_with_backend(
+        svc.as_ref(),
+        &req,
+        &mut injected,
+        v3_now(),
+        NON_DEADLINE_TEST_BUDGET,
+    )
+    .await
+    .expect("bot recall");
+    let block = &out.rendered_block;
+    assert!(
+        block.contains("bots/bot-iso/entities/dana-kim.md"),
+        "{block}"
+    );
+    assert!(block.contains("Bot · Entity:person"), "{block}");
+    assert!(
+        !block.contains("omega"),
+        "shared page leaked to an isolated bot: {block}"
+    );
+}
