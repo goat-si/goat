@@ -34,8 +34,8 @@
       "goat_theme_set"
     ],
     "summary": "Restyle this host's GOAT in one call: colors, light/dark variants, optional CSS and layout slots.",
-    "description": "Set or clear the host environment theme (colors, variants, optional sanitized CSS) and layout slots (composer, toolbar, corners, sidebar, chat width, typography, hideable accessories). Requires enableAgentThemeWrites. Each change opens a 15 second review on every GOAT window and paired phone; unless the person presses Keep, the host restores the previous look. Requires clientRequestId; reconcile with appearance.theme_read.",
-    "guide": "Turn a person's description (or a reference screenshot) into one call that restyles the whole app: colors plus layout and typography together. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout: composerStyle floating|docked|minimal, toolbarDensity compact|default|comfortable, cornerRadius sharp|default|soft, sidebarStyle default|compact, chatWidth narrow|standard|wide, sidebarRowLayout slim (one line per thread)|compact (two lines for active threads, one for settled)|card (three-line cards with branch and model; the person's own row setting wins), composerLayout stacked|inline (input and controls on one row)|compact-bar (controls gathered at the right of a tighter bar; Send, Stop and the access/model labels stay), typography {uiFont system|pretendard|inter|serif|mono, monoFont system|jetbrains|sf-mono|geist-mono, uiFontFamily / monoFontFamily: any font installed on the device by name (letters, digits, spaces, - _ . only, at most 64 characters; never a URL), fontScale 0.90..1.15}, toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to change structure and keep the current colors; send layout {} to restore the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots instead. Returns AGENT_THEME_DISABLED while the person has not allowed agent theme changes (Settings > Appearance > Customize with a prompt turns it on). Tell the person to press Keep in the review bar within 15 seconds if they like it; otherwise it reverts. Reconcile with appearance.theme_read.",
+    "description": "Set or clear the host theme (colors, light/dark variants, sanitized CSS) and layout slots (composer, toolbar, corners, sidebar, chat width, typography, accessories). Requires enableAgentThemeWrites and clientRequestId. Each change opens a 15 second review on every GOAT window and paired phone; unless the person presses Keep, the previous look returns. Reconcile with appearance.theme_read.",
+    "guide": "One call restyles the app from a description or screenshot: colors, layout and typography. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout values are the schema enums; font families must be installed on the device (never a URL). toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to keep the current colors; layout {} restores the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots. Returns AGENT_THEME_DISABLED until the person allows agent theme changes (Settings > Appearance > Customize with a prompt). Tell the person to press Keep within 15 seconds or it reverts.",
     "effect": "write",
     "capability": "settings.write",
     "idempotency": "key",
@@ -94,12 +94,12 @@
         },
         "css": {
           "type": "string",
-          "description": "Optional custom CSS (sanitized and bounded to 20,000 bytes)."
+          "description": "Custom CSS, sanitized, at most 20,000 bytes."
         },
         "layout": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Layout slots; replaces the current layout ({} = default structure). Absent leaves the layout unchanged. Layout alone leaves the colors unchanged.",
+          "description": "Replaces the current layout ({} = default structure); absent keeps it. Layout alone keeps the colors.",
           "properties": {
             "composerStyle": {
               "type": "string",
@@ -140,7 +140,7 @@
                 "standard",
                 "wide"
               ],
-              "description": "Reading width; the person's own Chat width setting wins when they changed it."
+              "description": "Reading width; the person's own setting wins."
             },
             "sidebarRowLayout": {
               "type": "string",
@@ -163,7 +163,7 @@
             "typography": {
               "type": "object",
               "additionalProperties": false,
-              "description": "Fonts installed on the device (never downloaded) and a size scale. The person's own fonts win.",
+              "description": "Installed fonts (never downloaded) and a size scale; the person's own fonts win.",
               "properties": {
                 "uiFont": {
                   "type": "string",
@@ -205,7 +205,7 @@
             "toolbarVisibility": {
               "type": "object",
               "additionalProperties": false,
-              "description": "Composer accessories to show (true) or hide (false). Only these three can be hidden.",
+              "description": "Composer accessories to show (true) or hide (false); only these three can be hidden.",
               "properties": {
                 "attach": {
                   "type": "boolean"
@@ -222,7 +222,7 @@
         },
         "clear": {
           "type": "boolean",
-          "description": "When true, clears the environment theme and the layout (the default look)."
+          "description": "True clears the theme and the layout (the default look)."
         },
         "clientRequestId": {
           "type": "string",
@@ -236,20 +236,7 @@
     },
     "examples": [
       {
-        "title": "Publish a dark environment theme",
-        "args": {
-          "themeId": "studio-night",
-          "label": "Studio Night",
-          "appearance": "dark",
-          "colors": {
-            "canvas": "#16181d",
-            "text": "#eceff4"
-          },
-          "clientRequestId": "theme-set-1"
-        }
-      },
-      {
-        "title": "Warm paper colors with a docked, compact composer in one call",
+        "title": "Warm paper colors with a docked, compact composer",
         "args": {
           "themeId": "warm-paper",
           "label": "Warm Paper",
@@ -260,15 +247,6 @@
             "text": "#2b2620",
             "accent": "#9a4f1c",
             "accentForeground": "#ffffff"
-          },
-          "variants": {
-            "dark": {
-              "canvas": "#1d1a16",
-              "surface": "#24201b",
-              "text": "#efe6d8",
-              "accent": "#d08a4f",
-              "accentForeground": "#1d1a16"
-            }
           },
           "layout": {
             "composerStyle": "docked",
@@ -282,7 +260,7 @@
         }
       },
       {
-        "title": "Restyle the whole app: colors, one-line sidebar, inline docked composer and local fonts",
+        "title": "Colors, one-line sidebar, inline docked composer and local fonts",
         "args": {
           "label": "Night Console",
           "appearance": "dark",
@@ -296,10 +274,8 @@
           "variants": {
             "light": {
               "canvas": "#eef3f1",
-              "surface": "#f8fbfa",
               "text": "#14201b",
-              "accent": "#11704d",
-              "accentForeground": "#ffffff"
+              "accent": "#11704d"
             }
           },
           "layout": {
