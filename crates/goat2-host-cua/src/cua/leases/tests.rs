@@ -21,6 +21,20 @@ fn idle_reclaim_requires_an_uninterrupted_grace_period() {
 }
 
 #[test]
+fn idle_reclaim_deadline_follows_the_tracker_grace() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut tracker = IdleReclaimTracker::new(Duration::from_secs(7));
+    assert_eq!(tracker.deadline(), None);
+    assert!(!tracker.observe(start, 0, 0));
+    assert_eq!(tracker.deadline(), Some(start + Duration::from_secs(7)));
+    assert!(!tracker.observe(start + Duration::from_secs(3), 0, 1));
+    assert_eq!(tracker.deadline(), None, "activity clears the deadline");
+    assert!(!tracker.observe(start + Duration::from_secs(4), 0, 0));
+    assert_eq!(tracker.deadline(), Some(start + Duration::from_secs(11)));
+}
+
+#[test]
 fn input_history_is_pruned_without_human_events() {
     let mut pause = ScreenPause::default();
     for i in 0..10_000 {

@@ -1,6 +1,12 @@
 //! Reclaim a healthy driver after uninterrupted inactivity.
 use super::*;
-use crate::cua::leases::{DEFAULT_IDLE_RECLAIM_GRACE, IdleReclaimTracker};
+use crate::cua::leases::IdleReclaimTracker;
+
+/// How often the idle loop looks again at open app approval prompts. Nothing tells the engine
+/// that a run ended, and a prompt its run left open is never retried, so the loop itself drops
+/// prompts whose thread has no active run; otherwise one forgotten prompt would keep the driver
+/// busy until the host restarts.
+const PENDING_APPROVAL_RECHECK: Duration = Duration::from_secs(30);
 
 pub(super) struct ReclaimActivity {
     calls: std::sync::Mutex<usize>,
@@ -95,6 +101,7 @@ impl CuaAppEngine {
         let inner = self.inner.clone();
         let activity = self.activity_handle();
         let calls = self.idle_reclaim.clone();
+        let desk = self.desk.clone();
         let hub = self.live_frames_hub.clone();
         let control = self.live_control_state.clone();
         let pending = self.pending_approval_count.clone();
@@ -120,7 +127,7 @@ impl CuaAppEngine {
                 }
                 let viewers = hub.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
                     .is_some_and(|hub| hub.viewer_count() > 0);
-                let Ok(guard) = inner.try_lock() else {
+                let Ok(mut guard) = inner.try_lock() else {
                     tracker.reset();
                     tokio::select! {
                         biased;
@@ -129,6 +136,29 @@ impl CuaAppEngine {
                     }
                     continue;
                 };
+                if pending.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                    // Same test call admission uses for a stale app lease (gate.rs): a thread with
+                    // no active run will never answer or retry its prompt.
+                    let mut threads: Vec<ThreadId> = Vec::new();
+                    for (thread, _) in &guard.pending_approvals {
+                        if !threads.contains(thread) {
+                            threads.push(thread.clone());
+                        }
+                    }
+                    let mut ended = Vec::new();
+                    for thread in threads {
+                        if !desk.run_active(&thread).await {
+                            ended.push(thread);
+                        }
+                    }
+                    if !ended.is_empty() {
+                        guard.pending_approvals.retain(|(thread, _)| !ended.contains(thread));
+                        pending.store(
+                            guard.pending_approvals.len(),
+                            std::sync::atomic::Ordering::Release,
+                        );
+                    }
+                }
                 let busy = calls.count() > 0
                     || activity.in_flight_calls.load(std::sync::atomic::Ordering::Acquire) > 0
                     || pending.load(std::sync::atomic::Ordering::Acquire) > 0
@@ -206,12 +236,18 @@ impl CuaAppEngine {
                     continue;
                 }
                 drop(guard);
-                let deadline = tracker.idle_since().map(|since| tokio::time::Instant::from_std(since + DEFAULT_IDLE_RECLAIM_GRACE));
+                let deadline = tracker.deadline().map(tokio::time::Instant::from_std);
                 let next = match (deadline, expiry) {
                     (Some(a), Some(b)) => Some(a.min(b + Duration::from_millis(1))),
                     (a, b) => a.or(b.map(|v| v + Duration::from_millis(1))),
                 };
                 let next = match (next, lease_deadline) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let recheck = (pending.load(std::sync::atomic::Ordering::Acquire) > 0)
+                    .then(|| tokio::time::Instant::now() + PENDING_APPROVAL_RECHECK);
+                let next = match (next, recheck) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 };

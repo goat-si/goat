@@ -57,6 +57,14 @@ fn native(n: &Node) -> bool {
             && matches!(bare(&n.subrole).as_str(), "dialog" | "systemdialog"))
 }
 pub fn is_browser(b: &BoundWindow) -> bool {
+    // A web app shim shows web pages too; it is refused before binding, and if one ever slips
+    // through it gets the browser surface rules as well.
+    if b.bundle_id
+        .as_deref()
+        .is_some_and(super::webapp_shim::is_shim)
+    {
+        return true;
+    }
     let id = b
         .bundle_id
         .as_deref()

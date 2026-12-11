@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn static_detail_text(detail: &str) -> Option<(&'static str, &'static str)> {
     match detail {
         "destructive_shortcut_requires_flag" => Some((
-            "This shortcut can quit an app, log out, lock, restart or shut down the machine, or open system controls; nothing was sent.",
+            "This shortcut can quit or switch apps, log out, lock, restart or shut down the machine, or open system controls; nothing was sent.",
             "Retry with { destructive: true } only if the person asked for that action.",
         )),
         "webapp_shim_unsupported" => Some((
