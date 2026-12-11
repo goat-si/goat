@@ -70,7 +70,11 @@ pub(super) async fn execute_0(
             ..
         } => {
             let (card, internal) = (store.card(&thread_id), host.inner.opts.data_dir.clone());
-            files_reply(files::create_directory_in_thread(card, relative_path, internal).await)
+            Ok(
+                files::create_directory_in_thread(card, relative_path, internal)
+                    .await
+                    .map_err(FilesRefusal::into_error)?,
+            )
         }
         Command::CreateDirectory {
             parent_path, name, ..

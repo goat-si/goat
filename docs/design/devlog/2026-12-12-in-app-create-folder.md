@@ -83,11 +83,22 @@ under the expanded parent with Enter/Esc, an IME composition guard, a refresh of
   exists, a reparse point included, fails the create). Same pattern as host media's verified open. The independent final
   review re-checks the implementation; the Windows path runs in CI's Windows lane (NOT RUN locally).
 
+- Build: `pnpm check:ratchets` refused host-core growth (`host-core-src-lines`, +86). The Files tab's writes (the
+  existing `workspace_write_file` arm included, unchanged in behavior) and Add project's New folder moved to
+  `crates/goat2-host-ports/src/core/workspace_files.rs`; host-core keeps one-call arms and ends below its ceiling.
+- Final review (Terra, REQUEST_CHANGES, 1 P1 + 1 P2), both fixed: (P1) a receipt recorded only after the create left a
+  crash window in which a moved folder could be made again: both frames are now reserved writes
+  (`command_receipts::is_reserved_write`), whose key holds an unknown outcome before the create runs and the answer
+  after it; their refusals are never passing, so no reservation is left behind. (P2) receipts and the dedupe cache keep
+  no folder path; a replay rebuilds it from the retry's own arguments (`without_folder_path` / `with_folder_path`).
+
 - Two frames, not one: the Files panel is confined to a thread's workspace (write rules), the Add project browser is
   any folder the person can already browse (browse rules). Folding them into one frame would either weaken the
   workspace confinement or forbid the Add project case.
-- host-core changes are additive: two execute arms, command classification lists, dedupe path rebuild and the two remote
-  receiver arms. Nested create: intermediate folders made before a refused last step stay (as a save's do).
+- Nested create: intermediate folders made before a refused last step stay (as a save's do).
+- An older remote machine that does not know the frames refuses them; the UI shows that answer in place (no capability
+  bit). The Files header's New folder follows the selection (the selected folder, else the selected file's folder, else
+  the root).
 - No undo; no rename/delete (out of scope).
 
 ## Active Branches/SHAs
@@ -98,9 +109,26 @@ under the expanded parent with Enter/Esc, an IME composition guard, a refresh of
 
 ## Verification Proofs
 
-(pending)
+RED first (observed): 11 of 12 new host-assets tests failed against stubbed entry points; the 5 new web tests failed
+with the web implementation files stashed. Green on this branch (observed; final head and gate list in the PR):
+
+- `cargo test -p goat2-host-assets --lib` 258 passed; `-p goat2-host-ports` 208+, `-p goat2-host-peer` 60,
+  `-p goat2-host-ws` 329 (phone policy test included), `-p goat2-contracts` (new `new_folder_frames`, fixtures).
+- Real host: `workspace_files::new_folders_are_made_once_and_a_late_repeat_never_makes_them_again` (a restart replays
+  the receipt; folders moved away are not made again), `remote_panels::remote_new_folder_is_made_once_in_the_owner_workspace`,
+  `remote_ui_thread_start::remote_add_project_new_folder_is_made_on_the_chosen_machine`, host-core
+  `a_peer_makes_a_new_folder_here_with_its_key_bound_to_that_peer`.
+- Web: AddProjectCard (13), v1CommandPalette (16), V1FilesSurface browser (23, focus on the made folder), Playwright
+  `e2e/new-folder.spec.ts` light and dark (4).
+- `pnpm check:i18n` 0 missing; `pnpm check:ratchets` pass (host-core below its ceiling); `node scripts/check-discipline.ts
+  origin/goat2 HEAD` 0 findings; `python3 scripts/check-layers.py --manifests` ok.
+
+NOT RUN: the Windows handle pin on a Windows host (CI's Windows lane covers compile and tests); full `ci.yml lane=full`.
 
 ## Open Gaps
 
-(pending)
+- P3: the Files tree header is 216px wide; the search field's placeholder, already cut at the baseline ("Search file"),
+  is 24px shorter with the New folder button.
+- P3: an older remote machine answers New folder with its generic refusal; a capability bit could hide the action there.
+- Undo, rename and delete of folders stay out of scope.
 

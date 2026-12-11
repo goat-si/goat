@@ -1,0 +1,8 @@
+{
+  "type": "create_directory",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "parentPath": "~/Developer/",
+  "name": "new-app",
+  "machine": { "nodeId": "cc-07", "name": "cc-07" }
+}

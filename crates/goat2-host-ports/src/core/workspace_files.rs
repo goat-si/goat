@@ -18,6 +18,16 @@ pub enum FilesRefusal {
     Passing(Reason, &'static str),
 }
 
+impl FilesRefusal {
+    /// The refusal as one that is kept for the request key (New folder is a reserved write: its answer is final).
+    pub fn into_error(self) -> CommandError {
+        match self {
+            Self::Error(error) => error,
+            Self::Passing(reason, message) => command_error(reason, message),
+        }
+    }
+}
+
 impl From<CommandError> for FilesRefusal {
     fn from(error: CommandError) -> Self {
         Self::Error(error)
