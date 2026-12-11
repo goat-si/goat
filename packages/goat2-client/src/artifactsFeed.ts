@@ -157,6 +157,12 @@ export class ArtifactsFeedController {
     };
   }
 
+  /** Re-list an existing scope after a failed request without releasing other consumers. */
+  retry(machine: MachineRef | null): void {
+    const scope = this.scopes.get(artifactsScopeKey(machine));
+    if (scope && scope.users > 0) this.start(scope);
+  }
+
   onOpen() {
     this.open = true;
     for (const scope of this.scopes.values()) { scope.subId = null; this.start(scope); }

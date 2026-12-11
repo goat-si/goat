@@ -61,6 +61,9 @@ export abstract class HostClientSettings extends HostClientWatches {
   holdArtifacts(machine: ArtifactsMachineRef | null): () => void {
     return this.artifactsFeed.use(machine);
   }
+  retryArtifacts(machine: ArtifactsMachineRef | null): void {
+    this.artifactsFeed.retry(machine);
+  }
 
   /** Live memory and multi-device sync status (subscribe_memory -> memory_status). */
   watchMemoryStatus(cb: (feed: MemoryStatusFeed) => void): () => void {

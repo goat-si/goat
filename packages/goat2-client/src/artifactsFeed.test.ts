@@ -54,6 +54,15 @@ describe("ArtifactsFeedController", () => {
     expect(artifactsScopeKey(null)).toBe("local");
     expect(artifactsScopeKey(REMOTE)).toBe("m:studio-node");
   });
+  it("retries an unavailable scope without dropping its subscribers", () => {
+    const h = harness([]);
+    h.controller.onOpen(); h.status({ artifacts: true });
+    h.controller.use(null);
+    h.controller.onFrame({ type: "error", subId: subIdOf(h.sent)!, code: "offline", message: "offline" } as unknown as HostFrame);
+    expect(h.feed().scopes.local?.status).toBe("unavailable");
+    h.controller.retry(null);
+    expect(h.sent.filter((frame) => frame.type === "subscribe_artifacts")).toHaveLength(2);
+  });
 
   it("derives pinned-version presence from the count, including old hosts", () => {
     expect(hasPinnedVersions(record("a", 1))).toBe(false);
