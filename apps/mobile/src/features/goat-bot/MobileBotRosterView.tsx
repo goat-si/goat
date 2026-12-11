@@ -347,7 +347,6 @@ export function MobileBotRosterView(props: {
                   className="min-h-[44px] min-w-[44px] items-center justify-center px-3"
                 >
                   <AppText
-                    maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
                     className={
                       props.members.unavailable === undefined
                         ? "font-goat-medium text-primary-text"
