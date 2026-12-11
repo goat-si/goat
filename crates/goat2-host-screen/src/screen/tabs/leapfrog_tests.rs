@@ -1047,11 +1047,19 @@ fn b7_screen_code_contract_declares_every_routed_tab_method() {
         "expected >= 40 routed tab methods, found {}",
         routed.len()
     );
+    let sm_start = screen_code_ts
+        .find("export const ScreenMethod = Schema.Literals([")
+        .expect("find ScreenMethod declaration");
+    let sm_end = screen_code_ts[sm_start..]
+        .find("]);")
+        .expect("find end of ScreenMethod literals")
+        + sm_start;
+    let screen_method_block = &screen_code_ts[sm_start..sm_end];
     for method in routed {
         let needle = format!("\"{method}\"");
         assert!(
-            screen_code_ts.contains(&needle),
-            "packages/contracts/src/screenCode.ts is missing routed TabMethod {needle}"
+            screen_method_block.contains(&needle),
+            "packages/contracts/src/screenCode.ts ScreenMethod is missing routed TabMethod {needle}"
         );
     }
 }

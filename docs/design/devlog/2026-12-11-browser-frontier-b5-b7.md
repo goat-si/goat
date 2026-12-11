@@ -91,9 +91,18 @@ Base: `84349da1bfd` (`origin/goat2`)
   - `crates/goat2-host-screen/src/direct_cdp/{ops.rs,redact.rs}`: implemented `observe({ interactiveOnly, fullPage, scope })` with real DOM + open Shadow DOM containment (`FILTER_IDS_IN_SCOPE_FN`) applied before `finalize_observation` capping, and `read_page({ format: "markdown" | "text", offset, maxChars, scope })` with character-offset pagination (`offset`, `hasMore`, `nextOffset`).
   - `crates/goat2-host-screen/src/direct_cdp/ops_input.rs`: implemented `click({ checked, timeoutMs })` (skip click when already matching, refuse non-checkable/disabled targets with `field_mismatch`, bounded retry on `field_mismatch` only) and `hover({ timeoutMs })`.
 
-### Verification (PR 3 — B7)
-- `node --test apps/desktop/src/preview/automation/BrowserFrontierB7.test.ts apps/desktop/src/preview/{BrowserJavaScriptDialogs,Input,guestPreload,TabLife}.test.ts apps/desktop/src/preview/automation/{Observation,AutomationPortsObserve,AutomationPopupBridge}.test.ts`: 79 passed, 0 failed.
+### Review R1 Fixes (PR 3 — B7)
+- Resolved all 4 P1, 6 P2, and 3 P3 findings:
+  - `AutomationLiveControl.ts`: wrapped `case "wheel"` with `noteRemoteInput(..., { kind: "wheel", x, y })` so paired remote scrolling never self-revokes takeover.
+  - Preload-less managed popup co-driving: captured main-process `before-mouse-event` (`mouseDown`/`mouseWheel`) and `before-input-event` (`keyDown`) in `Input.ts` with `subscribePopupController` wired through `Manager.ts:subscribe`, enforced `state?.controller === "human"` in `AutomationPorts.ts` (`liveWithOwner` + `lease.send`), and passed popup-scoped `isAgentOrBackground` into `jsDialogs.install` in `TabLife.ts`.
+  - Contracts/catalog parity: restored live positional secret-fill signatures in `packages/contracts/src/screenTargetApi.ts` alongside `Observation.dialog`/`recentAlerts`, scoped the `ScreenMethod` CI drift guard strictly to `Schema.Literals([...])`, and synced `crates/goat2-host-mcp-catalog/src/lib.rs` `SCREEN_TARGET_API_TAB` without growing `prompt-budget`.
+  - Direct CDP & dialogs polish: threaded `offset` pagination through `ops_fetch.rs::read_pdf_into`/`apply_pdf_read` with unit test coverage, forwarded redacted `recentAlerts` + `dialog.seq` through `observeOpenDialogFastPath` and `maskPendingDialogForThread`, guarded stale person-dialog presentation `answer()` callbacks and re-evaluated `isAgentOrBackground` at promotion time, coalesced duplicate agent wheel echoes in `Input.ts`, aligned `is_interactive_element` + pre-filter `omittedCap` + `aria-checked="mixed"`/`el.indeterminate` + deadline-clamped retry sleeps in `direct_cdp`.
+
+### Verification (PR 3 — B7, post-R1 fixes)
+- `node --test apps/desktop/src/preview/automation/BrowserFrontierB7.test.ts apps/desktop/src/preview/{BrowserJavaScriptDialogs,Input,guestPreload,TabLife}.test.ts apps/desktop/src/preview/automation/{Observation,AutomationPortsObserve,AutomationPopupBridge}.test.ts apps/desktop/src/screen/ScreenLiveControl.test.ts`: 85 passed, 0 failed.
 - `pnpm --filter @goat2/contracts test`: 150 test files passed.
+- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-mcp-catalog --lib`: 14 passed, 0 failed.
 - `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-skills --lib`: 58 passed, 0 failed.
-- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-screen --lib -- b7_`: 3 passed, 0 failed (real-Chromium B7 E2E + `ScreenMethod` CI drift guard + `recentAlerts` host forwarding).
+- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-screen --lib -- direct_cdp::ops_fetch:: direct_cdp::ops_fetch_pdf_tests:: direct_cdp::ops_input::tests:: screen::tabs::tests::leapfrog:: direct_cdp::redact:: direct_cdp::e1_abstraction_tests::`: 39 passed, 0 failed.
+- `pnpm -r typecheck`, `pnpm check:ratchets` (`prompt-budget` unchanged at `15109 / 15206`, `file-lines-over-1000: 0 / 0`), `cargo fmt --check`, `python3 scripts/check-layers.py --manifests`, `node packages/browser-core/scripts/sync-direct-cdp-js.mjs --check`: all passed.
 - `NOT RUN`: full cross-platform `scripts/ci-full.sh` (deferred to post-merge coordinator wave per repository rules).

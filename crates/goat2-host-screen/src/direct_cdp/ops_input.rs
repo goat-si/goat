@@ -437,8 +437,8 @@ async fn click_at(
 /// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs.
 const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
 
-/// Read-only isolated-world probe for `click({ checked })`: returns `{ checked, disabled }` or `"not_checkable"`.
-const PROBE_CHECKED_BY_ID_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return 'not_found'; var ref = reg.idToEl.get(id); var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; if (!el || !el.isConnected || el.nodeType !== 1) return 'not_found'; var tag = (el.tagName || '').toUpperCase(); var type = tag === 'INPUT' ? (el.type || '').toLowerCase() : ''; var role = (el.getAttribute('role') || '').toLowerCase(); var disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'; if (type === 'checkbox' || type === 'radio') return { checked: Boolean(el.checked), disabled: disabled }; var ac = el.getAttribute('aria-checked'); if (ac === 'true') return { checked: true, disabled: disabled }; if (ac === 'false' || ac === 'mixed') return { checked: false, disabled: disabled }; if (role === 'checkbox' || role === 'radio' || role === 'switch') return { checked: false, disabled: disabled }; return 'not_checkable'; })";
+/// Read-only isolated-world probe for `click({ checked })`: returns `{ checked: boolean | "mixed", disabled }` or `"not_checkable"`.
+const PROBE_CHECKED_BY_ID_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return 'not_found'; var ref = reg.idToEl.get(id); var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; if (!el || !el.isConnected || el.nodeType !== 1) return 'not_found'; var tag = (el.tagName || '').toUpperCase(); var type = tag === 'INPUT' ? (el.type || '').toLowerCase() : ''; var role = (el.getAttribute('role') || '').toLowerCase(); var disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'; if (type === 'checkbox' || type === 'radio') return { checked: el.indeterminate ? 'mixed' : Boolean(el.checked), disabled: disabled }; var ac = el.getAttribute('aria-checked'); if (ac === 'true') return { checked: true, disabled: disabled }; if (ac === 'false') return { checked: false, disabled: disabled }; if (ac === 'mixed') return { checked: 'mixed', disabled: disabled }; if (role === 'checkbox' || role === 'radio' || role === 'switch') return { checked: false, disabled: disabled }; return 'not_checkable'; })";
 
 fn is_field_mismatch(outcome: &Value) -> bool {
     outcome.get("kind").and_then(Value::as_str) == Some("refused")
@@ -721,7 +721,9 @@ pub(crate) async fn run(
                                 && is_field_mismatch(&o)
                                 && Instant::now() < wait_until =>
                         {
-                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            let delay = std::time::Duration::from_millis(50)
+                                .min(wait_until.saturating_duration_since(Instant::now()));
+                            tokio::time::sleep(delay).await;
                         }
                         Err(o) => return o,
                     }
@@ -736,7 +738,10 @@ pub(crate) async fn run(
                     Ok(v) if v.get("checked").and_then(Value::as_bool) == Some(want) => {
                         return dispatched_ok(&handle.request_id, None);
                     }
-                    Ok(v) if v.get("checked").is_some_and(Value::is_boolean) => {
+                    Ok(v)
+                        if v.get("checked").is_some_and(Value::is_boolean)
+                            || v.get("checked").and_then(Value::as_str) == Some("mixed") =>
+                    {
                         if v.get("disabled").and_then(Value::as_bool) == Some(true) {
                             return refused("field_mismatch");
                         }
@@ -755,7 +760,9 @@ pub(crate) async fn run(
                             && is_field_mismatch(&o)
                             && Instant::now() < wait_until =>
                     {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        let delay = std::time::Duration::from_millis(50)
+                            .min(wait_until.saturating_duration_since(Instant::now()));
+                        tokio::time::sleep(delay).await;
                     }
                     Err(o) => return o,
                 }
@@ -795,7 +802,9 @@ pub(crate) async fn run(
                             && is_field_mismatch(&o)
                             && Instant::now() < wait_until =>
                     {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        let delay = std::time::Duration::from_millis(50)
+                            .min(wait_until.saturating_duration_since(Instant::now()));
+                        tokio::time::sleep(delay).await;
                     }
                     Err(o) => return o,
                 }

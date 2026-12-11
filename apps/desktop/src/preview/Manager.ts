@@ -404,7 +404,18 @@ export const createPreviewManager = (
       } : {}),
       getPopup: tabs.getPopup,
       adoptPopup: tabs.adoptPopup,
-      subscribe: (listener) => store.subscribe(listener),
+      subscribe: (listener) => {
+        const unsubStore = store.subscribe(listener);
+        const unsubPopup = input.subscribePopupController((popupTabId, controller) => {
+          const popup = tabs.getPopup(popupTabId);
+          const state = popup ? syntheticPopupTabState(popup, controller === "human" ? "human" : "none") : null;
+          if (state) listener(popupTabId, state);
+        });
+        return () => {
+          unsubPopup();
+          unsubStore();
+        };
+      },
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
       withAgentInputInjection: async (tabId, run, opts) => {
         const releaseHold = acquireAgentThrottlingHold("agent-input");

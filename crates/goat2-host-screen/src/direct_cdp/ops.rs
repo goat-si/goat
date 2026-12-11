@@ -166,6 +166,9 @@ async fn observe_value_filtered(
         match race_with_dialog(handle, async { Ok(field_secrets(handle).await) }).await? {
             Some(Some((values, true))) => secrets.extend(values),
             None => interrupted_by_dialog = true,
+            Some(None) if handle.with_tab(|t| t.dialog.is_some()) == Some(true) => {
+                interrupted_by_dialog = true;
+            }
             _ => return Err(OpError::Failed),
         }
         if !interrupted_by_dialog {
@@ -245,7 +248,16 @@ struct ObserveFilters<'a> {
 const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || null; } } return kept; })";
 
 fn is_interactive_element(el: &Value) -> bool {
-    if el.get("field").is_some_and(|f| !f.is_null()) {
+    if el.get("field").is_some_and(|f| !f.is_null())
+        || el.get("sensitive").and_then(Value::as_bool) == Some(true)
+        || el.get("omitted").and_then(Value::as_str) == Some("sensitive")
+    {
+        return true;
+    }
+    if el["states"].as_array().is_some_and(|s| {
+        s.iter()
+            .any(|v| matches!(v.as_str(), Some("pointer" | "focused")))
+    }) {
         return true;
     }
     matches!(
@@ -263,7 +275,11 @@ fn is_interactive_element(el: &Value) -> bool {
                 | "switch"
                 | "tab"
                 | "menuitem"
+                | "menuitemcheckbox"
+                | "menuitemradio"
                 | "option"
+                | "treeitem"
+                | "gridcell"
                 | "dialog"
                 | "canvas"
         )
@@ -316,6 +332,11 @@ async fn apply_observe_filters(
         }
         true
     });
+    // Pre-filter omittedCap reflects elements dropped outside the requested filter; finalize_observation
+    // will still count any post-filter elements exceeding limits.max_elements.
+    if filters.scope.is_some() || filters.interactive_only || filters.viewport_only {
+        raw["omittedCap"] = json!(0);
+    }
     Ok(())
 }
 
@@ -442,7 +463,8 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
                 redact::build_read_page_with_options(&observation, format, offset, max_chars);
             // A PDF tab reads the document's text, not the viewer's chrome.
             if let Some(refusal) =
-                super::ops_fetch::read_pdf_into(handle, &observation, &mut page, max_chars).await
+                super::ops_fetch::read_pdf_into(handle, &observation, &mut page, offset, max_chars)
+                    .await
             {
                 return refusal;
             }

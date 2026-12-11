@@ -51,7 +51,7 @@ interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?:
   rolesPresent?: string[]; // app role-query miss: up to 32 sorted bare roles from this read (filtered if the driver filtered)
   warnings?: string[]; // apps, as on Done
   otherWindows?: { window_id: number; title: string }[]; // apps: the app's other windows on screen, as this cell listed them
-  title?: string; url?: string; image?: Shot } // image: with screenshot: true
+  title?: string; url?: string; dialog?: { seq?: number; type: string; message: string }; recentAlerts?: string[]; image?: Shot } // image: with screenshot: true
 interface TargetBase { kind: "app" | "tab"; identity: string; environment: string; generation: number;
   owner?: string; // tabs: agent, unclaimed or human; profile and privacy too when the host knows them
   capabilities: string[]; note?: string; // note: GOAT's own notes for this app or site
@@ -79,9 +79,9 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>; // moves the pointer over it, showing hover-only controls; a selector matching several hovers the first
   goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>; // close: a tab this agent opened
   read(o?: { format?: "markdown" | "text"; offset?: number; maxChars?: number; scope?: string }): Promise<object>; fetch(url: string, o?: { format?: "markdown" | "text" }): Promise<object>; // fetch runs in the page, so its CORS and CSP apply; a failure's detail is cors, csp, dns or network
-  fillLogin(secretRef: string | { secretRef: string; target?: Target }, t?: Target): Promise<object>; fillCard(secretRef: string | { secretRef: string; target?: Target }, t?: Target): Promise<object>;
-  fillOneTimeCode(secretRef: string | { secretRef: string; target?: Target }, t?: Target): Promise<object>;
-  fillSecret(t: Target | { selector?: string; secretRef?: string; target?: Target }, secretRef?: string): Promise<object>; // observed elements and exact observed names are focused first; any other string is a CSS selector
+  fillLogin(secretRef: string, t?: Target): Promise<object>; fillCard(secretRef: string, t?: Target): Promise<object>;
+  fillOneTimeCode(secretRef: string, t?: Target): Promise<object>;
+  fillSecret(t: Target | { selector: string }, secretRef: string): Promise<object>; // observed elements and exact observed names are focused first; any other string is a CSS selector
   upload(t: Target, files: string[]): Promise<object>;
   dialog(action: "accept" | "dismiss", promptText?: string): Promise<object>;
   evaluate(expression: string): Promise<unknown>;

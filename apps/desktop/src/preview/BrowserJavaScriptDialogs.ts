@@ -249,6 +249,17 @@ export function createBrowserJavaScriptDialogs(deps?: {
       // BR-DIALOG-01: Agent/background tabs auto-accept alert so automation never stalls.
       // Person-owned tabs NEVER auto-accept confirm/prompt/beforeunload, and delegate to dialog UI when wired.
       const autoAccept = type === "alert" && (agentOrBackground || presenter === undefined);
+      if (!autoAccept && openDialogs.has(guestId)) {
+        const existingQueue = queuedDialogs.get(guestId);
+        if (existingQueue && existingQueue.length >= MAX_QUEUED_DIALOGS) {
+          try {
+            callback(false, "");
+          } catch {
+            // Ignore callback errors on closing guests.
+          }
+          return;
+        }
+      }
       nextDialogSeq += 1;
       const record: JavaScriptDialogRecord = {
         seq: nextDialogSeq,
@@ -279,17 +290,19 @@ export function createBrowserJavaScriptDialogs(deps?: {
         dialog: record,
         callback,
         settled: false,
-        ...(!agentOrBackground && presenter
-          ? {
-              present: () =>
-                presenter({
-                  webContentsId: guestId,
-                  ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
-                  dialog: record,
-                  answer: (reply) => settleOpen(guestId, reply.accept, reply.promptText ?? ""),
-                }),
-            }
-          : {}),
+        present: () => {
+          const livePresenter = presentPersonDialog();
+          if (isAgentOrBackground() || !livePresenter) return;
+          livePresenter({
+            webContentsId: guestId,
+            ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
+            dialog: record,
+            answer: (reply) => {
+              if (entry.settled || openDialogs.get(guestId) !== entry) return false;
+              return settleOpen(guestId, reply.accept, reply.promptText ?? "");
+            },
+          });
+        },
       };
       // Concurrent subframe dialogs queue in bounded FIFO order; beyond cap fail closed by dismissing.
       if (openDialogs.has(guestId)) {
@@ -297,14 +310,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
         if (!queue) {
           queue = [];
           queuedDialogs.set(guestId, queue);
-        }
-        if (queue.length >= MAX_QUEUED_DIALOGS) {
-          try {
-            callback(false, "");
-          } catch {
-            // Ignore callback errors on closing guests.
-          }
-          return;
         }
         queue.push(entry);
         return;
@@ -402,6 +407,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
       }
       recentAlerts.delete(guestId);
       dialogHistory.delete(guestId);
+      openWaiters.delete(guestId);
       try {
         events.off?.("-run-dialog", onRunDialog);
         events.off?.("-cancel-dialogs", onCancelDialogs);

@@ -12,6 +12,11 @@ import {
   makeTestHostWebContents,
   makeTestPort,
 } from "../../test-fixtures/previewTestkit.ts";
+import {
+  maskPendingDialogForThread,
+  observeOpenDialogFastPath,
+} from "./AutomationLeaseHelpers.ts";
+import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { createDeliverySessions } from "./DeliverySession.ts";
 import {
@@ -111,7 +116,7 @@ describe("B7: co-driving residual races (wheel, popup input, cleanup)", () => {
       capturing: false,
       updatedAt: store.nowIso(),
     });
-    const input = createGuestInput({ port: kit.port, store });
+    const input = createGuestInput({ port: kit.port, store, wallNow: kit.port.now });
     const host = makeTestHostWebContents();
     const guest = makeListenedWebContents(77);
     Object.assign(guest.webContents, { hostWebContents: host });
@@ -146,23 +151,113 @@ describe("B7: co-driving residual races (wheel, popup input, cleanup)", () => {
     // Real human wheel after idle flips controller to human.
     onHumanInput({}, { kind: "wheel", x: 500, y: 500, sentAt: kit.port.now() });
     assert.equal(store.get().get("tab_wheel")?.controller, "human");
+    kit.clock.advance(HUMAN_INPUT_IDLE_MS + 50);
+
+    // Multi-step agent wheel dispatch at same point coalesces into one echo so a later human wheel is not swallowed.
+    for (let i = 0; i < 5; i += 1) {
+      await input.withAgentInputInjection(
+        "tab_wheel",
+        async () => undefined,
+        { kind: "wheel", echo: { kind: "wheel", x: 120, y: 240 } },
+      );
+    }
+    kit.clock.advance(300);
+    // 1st wheel echo is absorbed by the coalesced agent echo.
+    onHumanInput({}, { kind: "wheel", x: 120, y: 240, sentAt: kit.port.now() });
+    assert.equal(store.get().get("tab_wheel")?.controller, "none");
+    // 2nd real human wheel at same point immediately wins human control.
+    onHumanInput({}, { kind: "wheel", x: 120, y: 240, sentAt: kit.port.now() + 1 });
+    assert.equal(store.get().get("tab_wheel")?.controller, "human");
 
     detach();
   });
 
-  it("tracks human control on managed popups and detaches input in composePopupAttachCleanup", () => {
+  it("notes remote live-view wheel echoes so paired remote scrolling never self-revokes takeover", async () => {
+    const noted: unknown[] = [];
+    let settled: boolean | undefined;
+    const sentCdp: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const liveTab = {
+      threadKey: "t-live",
+      tabId: "tab-live",
+      generation: 1,
+      surfaceGeneration: 1,
+      controller: "human" as const,
+      remoteHumanTakeover: true,
+      closed: false,
+      url: "https://example.com/",
+      lastTouchAt: 0,
+    };
+    const liveState = {
+      tabId: "tab-live",
+      webContentsId: 91,
+      navStatus: { kind: "Success" as const, url: "https://example.com/", title: "Live" },
+      canGoBack: false,
+      canGoForward: false,
+      zoomFactor: 1,
+      pictureInPicture: false,
+      colorScheme: "system" as const,
+      audioMuted: false,
+      audible: false,
+      controller: "human" as const,
+      capturing: false,
+      updatedAt: "2026-12-12T00:00:00.000Z",
+    };
+    const liveControl = createAutomationLiveControl({
+      threadKey: "t-live",
+      isDisposed: () => false,
+      agentTabs: new Map([["tab-live", liveTab as never]]),
+      getSession: async () => ({
+        devtoolsOpen: () => false,
+        send: async (method: string, params?: Record<string, unknown>) => {
+          sentCdp.push({ method, ...(params ? { params } : {}) });
+          return {};
+        },
+        onEvent: () => () => undefined,
+        close: () => undefined,
+      }),
+      tabs: {
+        state: () => liveState,
+        noteRemoteInput: (_tabId: string, echo: unknown) => {
+          noted.push(echo);
+          return (dispatched: boolean) => {
+            settled = dispatched;
+          };
+        },
+      } as never,
+      endLease: () => undefined,
+      emit: () => undefined,
+      onTabControllerChanged: () => undefined,
+      now: () => 10_000,
+    } as never);
+    const res = await liveControl.humanInput(
+      { threadId: "t-live", tabId: "tab-live", generation: 1 },
+      { type: "wheel", x: 150, y: 260, deltaX: 0, deltaY: 120, modifiers: 0 },
+    );
+    assert.ok(!("kind" in res), "wheel input should succeed under remote takeover");
+    assert.deepEqual(noted, [{ kind: "wheel", x: 150, y: 260 }]);
+    assert.equal(settled, true);
+    assert.equal(sentCdp[0]?.method, "Input.dispatchMouseEvent");
+    assert.equal(sentCdp[0]?.params?.["type"], "mouseWheel");
+  });
+
+  it("tracks human control on preload-less managed popups via main-process events and detaches cleanly", () => {
     const kit = makeTestPort("darwin");
     const store = createTabStore(kit.port);
-    const input = createGuestInput({ port: kit.port, store });
+    const input = createGuestInput({ port: kit.port, store, wallNow: kit.port.now });
     const popupWc = makeListenedWebContents(88);
     kit.setFromId(() => popupWc.webContents);
 
     const popupTabId = "tab_main:popup:1";
+    const controllerEvents: Array<[string, "human" | "none"]> = [];
+    const unsubPopup = input.subscribePopupController((id, ctrl) => controllerEvents.push([id, ctrl]));
     const detachInput = input.attach(popupTabId, popupWc.webContents as unknown as Electron.WebContents);
-    const onHumanInput = popupWc.ipcListeners.get(GuestProtocol.HUMAN_INPUT_CHANNEL) as
-      | ((event: unknown, raw?: unknown) => void)
+    const beforeMouse = popupWc.listeners.get("before-mouse-event") as
+      | ((event: unknown, mouse: Record<string, unknown>) => void)
       | undefined;
-    assert.ok(onHumanInput);
+    const beforeInput = popupWc.listeners.get("before-input-event") as
+      | ((event: unknown, inputEvent: Record<string, unknown>) => void)
+      | undefined;
+    assert.ok(beforeMouse && beforeInput, "main-process input listeners must be attached on managed popups");
 
     assert.equal(input.isHumanControlling(popupTabId), false);
     const popupRecord = {
@@ -177,10 +272,23 @@ describe("B7: co-driving residual races (wheel, popup input, cleanup)", () => {
     } as unknown as Parameters<typeof syntheticPopupTabState>[0];
     assert.equal(syntheticPopupTabState(popupRecord, input.isHumanControlling(popupTabId) ? "human" : "agent")?.controller, "agent");
 
-    // Human clicks inside the popup -> isHumanControlling flips true -> syntheticPopupTabState reports "human".
-    onHumanInput({}, { kind: "pointer", x: 10, y: 20, button: 0, sentAt: kit.port.now() });
+    // Preload-less popup receives real main-process mouseDown -> flips to human and notifies popup subscribers.
+    beforeMouse({ preventDefault: () => undefined }, { type: "mouseDown", button: "left", x: 10, y: 20 });
     assert.equal(input.isHumanControlling(popupTabId), true);
+    assert.deepEqual(controllerEvents, [[popupTabId, "human"]]);
     assert.equal(syntheticPopupTabState(popupRecord, input.isHumanControlling(popupTabId) ? "human" : "agent")?.controller, "human");
+
+    // Idle expires -> notifies "none" so AutomationPorts can auto-resume.
+    kit.clock.advance(HUMAN_INPUT_IDLE_MS + 50);
+    assert.equal(input.isHumanControlling(popupTabId), false);
+    assert.deepEqual(controllerEvents, [
+      [popupTabId, "human"],
+      [popupTabId, "none"],
+    ]);
+
+    // Preload-less popup receives keyDown -> flips back to human.
+    beforeInput({ preventDefault: () => undefined }, { type: "keyDown", key: "a", code: "KeyA", isComposing: false, meta: false, control: false, alt: false, shift: false });
+    assert.equal(input.isHumanControlling(popupTabId), true);
 
     // composePopupAttachCleanup runs disposeDialogs, detachInput, and detachControlSession even if one throws.
     const order: string[] = [];
@@ -199,6 +307,7 @@ describe("B7: co-driving residual races (wheel, popup input, cleanup)", () => {
       },
     );
     cleanup();
+    unsubPopup();
     assert.deepEqual(order, ["disposeDialogs", "detachInput", "detachControl"]);
     assert.equal(input.isHumanControlling(popupTabId), false);
   });
@@ -317,6 +426,81 @@ describe("B7: JS dialogs seq, bounded FIFO queue, and recentAlerts secret redact
     assert.ok(slots.some((s) => s.get().includes("Alert 1 plain")));
     const verdict = sessions.admit("t1", slots);
     assert.ok(!("kind" in verdict), "redacted recentAlerts should pass delivery admission");
+
+    // P2-1: observeOpenDialogFastPath forwards redacted recentAlerts + dialog.seq, and maskPendingDialogForThread keeps seq.
+    const maskedPending = maskPendingDialogForThread(sessions, "t1", {
+      seq: 7,
+      type: "confirm",
+      message: "Confirm super-secret-password-99?",
+    });
+    assert.equal(maskedPending.seq, 7);
+    assert.ok(!maskedPending.message.includes("super-secret-password-99"));
+
+    dispose();
+  });
+
+  it("ignores stale person-dialog presentation answer() callbacks after promotion and preserves fast-path recentAlerts", async () => {
+    const { guest, emit } = makeDialogGuest(203, "https://app.example/person");
+    const presented: Array<{ seq: number; answer: (reply: { accept: boolean; promptText?: string }) => boolean }> = [];
+    const dialogs = createBrowserJavaScriptDialogs({
+      now: () => 1_700_000_000_000,
+      onPersonDialog: (p) => presented.push({ seq: p.dialog.seq, answer: p.answer }),
+    });
+    const dispose = dialogs.install(guest, { tabId: "tab-p", isAgentOrBackground: () => false });
+
+    const r1: Array<[boolean, string]> = [];
+    const r2: Array<[boolean, string]> = [];
+    emit("-run-dialog", { dialogType: "confirm", messageText: "First", defaultPromptText: "" }, (ok: boolean, t: string) => r1.push([ok, t]));
+    emit("-run-dialog", { dialogType: "confirm", messageText: "Second", defaultPromptText: "" }, (ok: boolean, t: string) => r2.push([ok, t]));
+    assert.equal(presented.length, 1);
+
+    // Answer #1 via API -> promotes #2.
+    assert.equal(dialogs.answer(203, { accept: true }), true);
+    assert.deepEqual(r1, [[true, ""]]);
+    assert.equal(presented.length, 2);
+
+    // Stale UI callback for #1 MUST return false and NOT settle #2.
+    assert.equal(presented[0]!.answer({ accept: false }), false);
+    assert.deepEqual(r2, []);
+    assert.equal(dialogs.observedDialog(203)?.message, "Second");
+
+    // Current UI callback for #2 succeeds.
+    assert.equal(presented[1]!.answer({ accept: true }), true);
+    assert.deepEqual(r2, [[true, ""]]);
+
+    // observeOpenDialogFastPath surfaces redacted recentAlerts alongside open dialog seq.
+    const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+    sessions.remember("t-fast", ["top-secret-42"], []);
+    const fast = await observeOpenDialogFastPath({
+      ref: { threadId: "t-fast", tabId: "tab-p", generation: 1 },
+      threadKey: "t-fast",
+      surfaceGeneration: 1,
+      isPopup: false,
+      fallbackUrl: "https://app.example/person",
+      state: {
+        tabId: "tab-p",
+        webContentsId: 203,
+        navStatus: { kind: "Success", url: "https://app.example/person", title: "Person" },
+        canGoBack: false,
+        canGoForward: false,
+        zoomFactor: 1,
+        pictureInPicture: false,
+        colorScheme: "system",
+        audioMuted: false,
+        audible: false,
+        controller: "agent",
+        capturing: false,
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+      dialog: { seq: 9, type: "confirm", message: "Proceed?" },
+      recentAlerts: ["Saw top-secret-42"],
+      sessions,
+    });
+    assert.ok(!("kind" in fast));
+    assert.equal(fast.dialog?.seq, 9);
+    assert.equal(fast.recentAlerts?.length, 1);
+    assert.ok(!fast.recentAlerts?.[0]?.includes("top-secret-42"));
+    assert.ok(fast.recentAlerts?.[0]?.includes(MASKED_VALUE));
 
     dispose();
   });
