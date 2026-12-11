@@ -1600,10 +1600,15 @@ async fn dead_ui_connection_does_not_leak_phantom_interest() {
     assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
 }
 
-/// Guardrail regression: a dead/hung peer on `/mesh/host_status` times out strictly within the
-/// per-peer budget and never hangs `host.status`.
-#[tokio::test]
+/// Guardrail regression: a dead/hung peer on `/mesh/host_status` times out strictly at the per-peer
+/// budget and never hangs `host.status`. The budget is a cold dial plus one round trip
+/// (HOST_STATUS_DIAL_TIMEOUT + HOST_STATUS_RPC_TIMEOUT, #5205: a relayed cold dial routinely outlasts
+/// the round trip alone). Paused time makes the deadline exact and the test instant: the clock only
+/// moves when every task waits on a timer, so the answer lands on the deadline that ended it.
+#[tokio::test(start_paused = true)]
 async fn host_status_times_out_strictly_on_hung_peer() {
+    use goat2_host::pen_links::{HOST_STATUS_DIAL_TIMEOUT, HOST_STATUS_RPC_TIMEOUT};
+
     struct HangingTransport;
     impl PeerTransport for HangingTransport {
         fn open(&self, _target: ServiceTarget) -> TransportFuture {
@@ -1627,22 +1632,28 @@ async fn host_status_times_out_strictly_on_hung_peer() {
     *local.pen_links_slot().lock().unwrap() = Some(pen_links.clone());
     pen_links.sync(&[member(REMOTE_PEN_NODE, "Hung Box", true)]);
 
-    let started = std::time::Instant::now();
-    let SurfaceResult::Ok { value, .. } = host_status::execute(
-        &local,
-        HostStatusArgs {
-            host: Some(REMOTE_DEVICE_ID.to_owned()),
-            ..Default::default()
-        },
+    let budget = HOST_STATUS_DIAL_TIMEOUT + HOST_STATUS_RPC_TIMEOUT;
+    let started = tokio::time::Instant::now();
+    let answer = tokio::time::timeout(
+        budget + Duration::from_secs(1),
+        host_status::execute(
+            &local,
+            HostStatusArgs {
+                host: Some(REMOTE_DEVICE_ID.to_owned()),
+                ..Default::default()
+            },
+        ),
     )
-    .await
-    else {
-        panic!("expected ok unreachable entry on timeout");
-    };
+    .await;
     let elapsed = started.elapsed();
+    let Ok(SurfaceResult::Ok { value, .. }) = answer else {
+        panic!(
+            "expected an ok unreachable entry within the per-peer budget, got {answer:?} after {elapsed:?}"
+        );
+    };
     assert!(
-        elapsed < Duration::from_secs(5),
-        "hung peer must hit strict per-peer timeout promptly, took {elapsed:?}"
+        elapsed >= budget && elapsed < budget + Duration::from_millis(100),
+        "hung peer must time out at the per-peer budget {budget:?}, took {elapsed:?}"
     );
     assert_eq!(value["hosts"][0]["reachability"], "unreachable");
 }
