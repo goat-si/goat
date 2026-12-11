@@ -2,8 +2,8 @@
 
 use goat2_contracts::{
     AppearanceThemeReadResult, AppearanceThemeSetInput, AppearanceThemeSetResult,
-    CssSanitizerErrorCode, CssSanitizerRejection, EnvironmentThemeRecord, MachineColorRecord,
-    MachineColorSetInput, MachineColorSetResult,
+    CssSanitizerErrorCode, CssSanitizerRejection, MachineColorRecord, MachineColorSetInput,
+    MachineColorSetResult,
 };
 use serde_json::json;
 
@@ -25,23 +25,6 @@ fn rejection_to_surface(rejection: CssSanitizerRejection) -> SurfaceResult {
     err.into()
 }
 
-/// What a validated `appearance.theme_set` call changes.
-struct ValidatedAppearanceWrite {
-    /// `Some(Some)` publish, `Some(None)` clear, `None` leave the environment theme.
-    theme: Option<Option<ValidatedThemeSet>>,
-    /// `Some` replaces the layout (empty = defaults).
-    layout: Option<goat2_contracts::AppearanceLayoutSlots>,
-}
-
-struct ValidatedThemeSet {
-    id: String,
-    label: String,
-    appearance: String,
-    colors: goat2_contracts::AppearanceThemeColors,
-    variants: Option<goat2_contracts::EnvironmentThemeVariants>,
-    sanitized_css: Option<String>,
-}
-
 struct ValidatedMachineColorSet {
     color: String,
     label: Option<String>,
@@ -51,123 +34,15 @@ struct ValidatedMachineColorSet {
 fn validate_theme_set_args(
     host: &Host,
     args: &AppearanceThemeSetInput,
-) -> Result<ValidatedAppearanceWrite, SurfaceResult> {
+) -> Result<goat2_host_kit::appearance_theme_set::ThemeSetPlan, SurfaceResult> {
     // Policy gate always runs first.
-    if let Err(rej) = sanitizer::ensure_agent_theme_writes_enabled(
+    sanitizer::ensure_agent_theme_writes_enabled(
         host.inner.settings.get().enable_agent_theme_writes,
-    ) {
-        return Err(rejection_to_surface(rej));
-    }
-
-    if args.clear == Some(true) {
-        // Clear is the default look: no environment theme and no layout.
-        return Ok(ValidatedAppearanceWrite {
-            theme: Some(None),
-            layout: Some(goat2_contracts::AppearanceLayoutSlots::default()),
-        });
-    }
-
-    if let Some(layout) = &args.layout
-        && let Err(rej) = goat2_host_kit::appearance_layout::validate_layout(layout)
-    {
-        return Err(rejection_to_surface(rej));
-    }
-    let touches_theme = args.theme_id.is_some()
-        || args.label.is_some()
-        || args.appearance.is_some()
-        || args.colors.is_some()
-        || args.variants.is_some()
-        || args.css.is_some();
-    if !touches_theme && args.layout.is_some() {
-        // Layout only: the colors on screen (whatever palette is active) stay as they are.
-        return Ok(ValidatedAppearanceWrite {
-            theme: None,
-            layout: args.layout.clone(),
-        });
-    }
-    let theme = validate_theme_fields(args)?;
-    Ok(ValidatedAppearanceWrite {
-        theme: Some(Some(theme)),
-        layout: args.layout.clone(),
+    )
+    .and_then(|()| {
+        goat2_host_kit::appearance_theme_set::plan_theme_set(args, &crate::util::now_rfc3339())
     })
-}
-
-// discipline-allow: suppression-reason SurfaceResult is the handler error shape, as for the validators above
-#[allow(clippy::result_large_err)]
-fn validate_theme_fields(
-    args: &AppearanceThemeSetInput,
-) -> Result<ValidatedThemeSet, SurfaceResult> {
-    let raw_id = args.theme_id.as_deref().unwrap_or("environment").trim();
-    if raw_id.is_empty()
-        || raw_id.len() > 128
-        || !raw_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(rejection_to_surface(CssSanitizerRejection::new(
-            CssSanitizerErrorCode::CssParseError,
-            "Invalid themeId.",
-            Some("Use 1..=128 ASCII letters, digits, hyphens, or underscores.".to_owned()),
-        )));
-    }
-
-    let raw_label = args.label.as_deref().unwrap_or(raw_id).trim();
-    if raw_label.is_empty()
-        || raw_label.chars().count() > 128
-        || raw_label.chars().any(char::is_control)
-    {
-        return Err(rejection_to_surface(CssSanitizerRejection::new(
-            CssSanitizerErrorCode::CssParseError,
-            "Invalid theme label.",
-            Some("Provide a non-empty label up to 128 characters.".to_owned()),
-        )));
-    }
-
-    let appearance = args.appearance.as_deref().unwrap_or("dark").trim();
-    if appearance != "light" && appearance != "dark" {
-        return Err(rejection_to_surface(CssSanitizerRejection::new(
-            CssSanitizerErrorCode::CssParseError,
-            "Invalid theme appearance.",
-            Some("appearance must be \"light\" or \"dark\".".to_owned()),
-        )));
-    }
-
-    let colors = args.colors.clone().unwrap_or_default();
-    if !colors.is_empty()
-        && let Err(rej) = sanitizer::validate_theme_colors(&colors)
-    {
-        return Err(rejection_to_surface(rej));
-    }
-
-    if let Some(variants) = &args.variants {
-        if let Some(light) = &variants.light
-            && let Err(rej) = sanitizer::validate_theme_colors(light)
-        {
-            return Err(rejection_to_surface(rej));
-        }
-        if let Some(dark) = &variants.dark
-            && let Err(rej) = sanitizer::validate_theme_colors(dark)
-        {
-            return Err(rejection_to_surface(rej));
-        }
-    }
-
-    let sanitized_css = match args.css.as_deref() {
-        Some(raw_css) if !raw_css.trim().is_empty() => match sanitizer::sanitize_css(raw_css) {
-            Ok(clean) => Some(clean),
-            Err(rej) => return Err(rejection_to_surface(rej)),
-        },
-        _ => None,
-    };
-
-    Ok(ValidatedThemeSet {
-        id: raw_id.to_owned(),
-        label: raw_label.to_owned(),
-        appearance: appearance.to_owned(),
-        colors,
-        variants: args.variants.clone(),
-        sanitized_css,
-    })
+    .map_err(rejection_to_surface)
 }
 
 #[allow(clippy::result_large_err)]
@@ -310,27 +185,7 @@ pub async fn theme_set(
         return rejection_to_surface(rej);
     }
 
-    let now = crate::util::now_rfc3339();
-    let mut sanitized_css = None;
-    let theme = validated.theme.map(|theme| {
-        theme.map(|valid| {
-            sanitized_css = valid.sanitized_css.clone();
-            EnvironmentThemeRecord {
-                id: valid.id,
-                label: valid.label,
-                appearance: valid.appearance,
-                colors: valid.colors,
-                variants: valid.variants,
-                css: valid.sanitized_css,
-                updated_at: now.clone(),
-            }
-        })
-    });
-    let write = goat2_host_kit::appearance_review::AgentAppearanceWrite {
-        theme,
-        layout: validated.layout,
-    };
-    let (saved, review) = match host.inner.appearance.apply_agent_write(write) {
+    let (saved, review) = match host.inner.appearance.apply_agent_write(validated.write) {
         Ok(done) => done,
         Err(err) => {
             return SurfaceResult::err(ErrorCode::Internal, "appearance_write_failed", err, false);
@@ -342,7 +197,7 @@ pub async fn theme_set(
     serialize_result(&AppearanceThemeSetResult {
         applied: true,
         theme: saved.environment_theme,
-        sanitized_css,
+        sanitized_css: validated.sanitized_css,
         layout: saved.layout,
         review: Some(review),
     })

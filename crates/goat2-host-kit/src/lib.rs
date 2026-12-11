@@ -7,6 +7,7 @@ pub mod appearance_sanitizer;
 // Layout slot checks and the agent theme review state machine (pure; the host stores the result).
 pub mod appearance_layout;
 pub mod appearance_review;
+pub mod appearance_theme_set;
 pub mod auth;
 pub mod build_info;
 pub mod chromium;

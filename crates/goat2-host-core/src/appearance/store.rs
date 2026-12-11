@@ -468,42 +468,17 @@ impl AppearanceStore {
         Ok(goat2_host_kit::appearance_review::review_deadline(&saved))
     }
 
-    /// Makes the host revert an open review at its deadline, whether or not any window is open.
-    /// Safe to call many times (settling is idempotent). Outside a Tokio runtime it does nothing;
-    /// [Self::settle_review] at open and before every write still covers a missed deadline.
+    /// Makes the host revert an open review at its deadline, whether or not any window is open (idempotent).
+    /// Outside a Tokio runtime it does nothing; [Self::settle_review] at open still covers a missed deadline.
     pub fn arm_review_timer(self: &std::sync::Arc<Self>) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let Some(mut deadline) =
-            goat2_host_kit::appearance_review::review_deadline(&self.read_client())
-        else {
-            return;
-        };
-        let store = self.clone();
-        runtime.spawn(async move {
-            let mut failures = 0u32;
-            loop {
-                let wait = (deadline - chrono::Utc::now()).to_std().unwrap_or_default();
-                tokio::time::sleep(wait + std::time::Duration::from_millis(20)).await;
-                match store.settle_review() {
-                    Ok(Some(next)) if next > chrono::Utc::now() => deadline = next,
-                    Ok(Some(_)) => {
-                        // Still due (a write raced the deadline): settle again shortly.
-                        deadline = chrono::Utc::now() + chrono::Duration::milliseconds(200);
-                    }
-                    Ok(None) => return,
-                    Err(error) => {
-                        failures += 1;
-                        tracing::warn!(%error, failures, "appearance review could not be reverted yet");
-                        if failures >= 12 {
-                            return;
-                        }
-                        deadline = chrono::Utc::now() + chrono::Duration::seconds(5);
-                    }
-                }
-            }
-        });
+        let deadline = goat2_host_kit::appearance_review::review_deadline(&self.read_client());
+        if let (Some(deadline), Ok(runtime)) = (deadline, tokio::runtime::Handle::try_current()) {
+            let store = self.clone();
+            let settle = move || store.settle_review();
+            runtime.spawn(goat2_host_kit::appearance_review::run_review_timer(
+                deadline, settle,
+            ));
+        }
     }
 
     pub fn set_machine_color(

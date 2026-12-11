@@ -44,46 +44,20 @@ impl AppearanceStore {
         patch: ClientAppearancePatch,
     ) -> Result<ClientAppearanceSettings, AppearanceUpdateError> {
         let patch = checked_client_patch(patch).map_err(AppearanceUpdateError::Invalid)?;
-        let mut refused: Option<String> = None;
+        let mut refused = None;
         let saved = self
             .update_client(|settings| {
-                let mut next = settings.clone();
-                let now = chrono::Utc::now();
-                // A review whose deadline passed is settled before anything else.
-                appearance_review::settle_expired(&mut next, now);
-                if let Some(mode) = patch.theme_mode {
-                    next.theme_mode = mode;
-                }
-                if let Some(theme_id) = patch.theme_id
-                    && next.theme_id != theme_id
-                {
-                    next.theme_id = theme_id;
-                    // The person chose a palette: an open agent review closes, its baseline stays.
-                    appearance_review::close_review_for_person_choice(&mut next);
-                }
-                if let Some(themes) = patch.custom_themes {
-                    next.custom_themes = themes;
-                }
-                if let Some(action) = patch.theme_action {
-                    let new_id = || uuid::Uuid::new_v4().to_string();
-                    if let Err(why) =
-                        appearance_review::apply_person_action(&mut next, action, now, new_id)
-                    {
-                        refused = Some(why.to_string());
-                        return;
-                    }
-                    if next.custom_themes.len() > MAX_CUSTOM_THEMES {
-                        refused = Some(format!("at most {MAX_CUSTOM_THEMES} custom themes"));
-                        return;
-                    }
-                }
-                *settings = next;
+                let new_id = || uuid::Uuid::new_v4().to_string();
+                refused = appearance_review::apply_person_patch(
+                    settings,
+                    patch,
+                    chrono::Utc::now(),
+                    new_id,
+                )
+                .err();
             })
             .map_err(AppearanceUpdateError::NotSaved)?;
-        match refused {
-            Some(why) => Err(AppearanceUpdateError::Invalid(why)),
-            None => Ok(saved),
-        }
+        refused.map_or(Ok(saved), |why| Err(AppearanceUpdateError::Invalid(why)))
     }
 }
 
@@ -107,32 +81,8 @@ pub fn checked_client_patch(
             patch.theme_id = Some(Some(trimmed.to_owned()));
         }
     }
-    if let Some(goat2_contracts::AppearanceThemeAction::Keep {
-        save_as: Some(save_as),
-        ..
-    }) = &mut patch.theme_action
-    {
-        let id = save_as.id.trim();
-        if !valid_theme_id(id) {
-            return Err(invalid_id("themeAction.saveAs.id"));
-        }
-        save_as.id = id.to_owned();
-        let label = save_as.label.trim();
-        if label.is_empty()
-            || label.chars().count() > MAX_THEME_LABEL_CHARS
-            || label.chars().any(char::is_control)
-        {
-            return Err(format!(
-                "themeAction.saveAs.label must be 1 to {MAX_THEME_LABEL_CHARS} printable characters"
-            ));
-        }
-        save_as.label = label.to_owned();
-    }
-    if let Some(goat2_contracts::AppearanceThemeAction::Restore { snapshot_id }) =
-        &patch.theme_action
-        && (snapshot_id.is_empty() || snapshot_id.len() > MAX_THEME_ID_BYTES)
-    {
-        return Err("themeAction.snapshotId must be 1 to 128 bytes".into());
+    if let Some(action) = &mut patch.theme_action {
+        appearance_review::check_theme_action(action)?;
     }
     if let Some(themes) = &mut patch.custom_themes {
         if themes.len() > MAX_CUSTOM_THEMES {

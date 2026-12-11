@@ -629,18 +629,16 @@ function applyFakeThemeAction(next: ClientAppearanceSettings, action: Appearance
     case "revert": {
       if (review?.generation !== action.generation) return null;
       const index = history.findIndex((entry) => entry.id === review.snapshotId);
-      if (index >= 0) {
-        putBack(history[index]!);
-        history.splice(index, 1);
-      }
+      const baseline = index >= 0 ? history.splice(index, 1)[0] : undefined;
+      if (baseline) putBack(baseline);
       next.themeHistory = history;
       delete next.themeReview;
       return null;
     }
     case "restore": {
       const index = history.findIndex((entry) => entry.id === action.snapshotId);
-      if (index < 0) return "themeAction.snapshotId names no saved theme";
-      const target = history.splice(index, 1)[0]!;
+      const target = index < 0 ? undefined : history.splice(index, 1)[0];
+      if (!target) return "themeAction.snapshotId names no saved theme";
       if (!review) history.unshift(look("fake-snap-" + now));
       putBack(target);
       next.themeHistory = history.slice(0, 10);

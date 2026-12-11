@@ -272,6 +272,107 @@ pub fn apply_person_action(
     }
 }
 
+/// Checks the bounds of a person's `themeAction` (a Save preset id and label, a snapshot id) and trims them.
+pub fn check_theme_action(action: &mut AppearanceThemeAction) -> Result<(), String> {
+    match action {
+        AppearanceThemeAction::Keep {
+            save_as: Some(save_as),
+            ..
+        } => {
+            let id = save_as.id.trim();
+            if id.is_empty()
+                || id.len() > 128
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err("themeAction.saveAs.id must be 1 to 128 ASCII letters, digits, hyphens or underscores".into());
+            }
+            let label = save_as.label.trim();
+            if label.is_empty()
+                || label.chars().count() > 128
+                || label.chars().any(char::is_control)
+            {
+                return Err(
+                    "themeAction.saveAs.label must be 1 to 128 printable characters".into(),
+                );
+            }
+            save_as.id = id.to_owned();
+            save_as.label = label.to_owned();
+        }
+        AppearanceThemeAction::Restore { snapshot_id }
+            if snapshot_id.is_empty() || snapshot_id.len() > 128 =>
+        {
+            return Err("themeAction.snapshotId must be 1 to 128 bytes".into());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Applies a person's checked `update_appearance` (mode, palette, imported themes, then any `themeAction`) in one
+/// step: a passed deadline is settled first, a palette choice closes an open review, and a refused action leaves
+/// `settings` exactly as it was.
+pub fn apply_person_patch(
+    settings: &mut ClientAppearanceSettings,
+    patch: goat2_contracts::ClientAppearancePatch,
+    now: DateTime<Utc>,
+    new_id: impl FnOnce() -> String,
+) -> Result<(), String> {
+    let mut next = settings.clone();
+    settle_expired(&mut next, now);
+    if let Some(mode) = patch.theme_mode {
+        next.theme_mode = mode;
+    }
+    if let Some(theme_id) = patch.theme_id
+        && next.theme_id != theme_id
+    {
+        next.theme_id = theme_id;
+        close_review_for_person_choice(&mut next);
+    }
+    if let Some(themes) = patch.custom_themes {
+        next.custom_themes = themes;
+    }
+    if let Some(action) = patch.theme_action {
+        apply_person_action(&mut next, action, now, new_id).map_err(|why| why.to_string())?;
+        if next.custom_themes.len() > goat2_contracts::MAX_CUSTOM_THEMES {
+            return Err(format!(
+                "at most {} custom themes",
+                goat2_contracts::MAX_CUSTOM_THEMES
+            ));
+        }
+    }
+    *settings = next;
+    Ok(())
+}
+
+/// Reverts a review at its deadline: sleeps until `deadline`, then calls `settle` (which reverts what is due and
+/// returns the next open deadline) until no review is open. A failing `settle` is retried every 5 s, 12 times.
+pub async fn run_review_timer(
+    mut deadline: DateTime<Utc>,
+    settle: impl Fn() -> Result<Option<DateTime<Utc>>, String>,
+) {
+    let mut failures = 0u32;
+    loop {
+        let wait = (deadline - Utc::now()).to_std().unwrap_or_default();
+        tokio::time::sleep(wait + std::time::Duration::from_millis(20)).await;
+        match settle() {
+            Ok(Some(next)) if next > Utc::now() => deadline = next,
+            // Still due (a write raced the deadline): settle again shortly.
+            Ok(Some(_)) => deadline = Utc::now() + Duration::milliseconds(200),
+            Ok(None) => return,
+            Err(error) => {
+                failures += 1;
+                tracing::warn!(%error, failures, "appearance review could not be reverted yet");
+                if failures >= 12 {
+                    return;
+                }
+                deadline = Utc::now() + Duration::seconds(5);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "appearance_review_tests.rs"]
 mod tests;

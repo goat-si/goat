@@ -1,0 +1,125 @@
+//! Pure planning of an agent's `appearance.theme_set`: what it changes (environment theme, layout, both, or a
+//! clear) after every check the host runs before asking for approval. The host adds the policy gate, the run fence
+//! and the write. Moved out of goat2-host-core with the layout slots (devlog 2026-12-11 prompt themes).
+
+use goat2_contracts::{
+    AppearanceLayoutSlots, AppearanceThemeSetInput, CssSanitizerErrorCode, CssSanitizerRejection,
+    EnvironmentThemeRecord,
+};
+
+use crate::appearance_review::AgentAppearanceWrite;
+use crate::appearance_sanitizer::{sanitize_css, validate_theme_colors};
+
+/// A checked `appearance.theme_set`: the change and the theme's sanitized CSS (also returned to the agent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeSetPlan {
+    pub write: AgentAppearanceWrite,
+    pub sanitized_css: Option<String>,
+}
+
+fn parse_error(message: &str, detail: &str) -> CssSanitizerRejection {
+    CssSanitizerRejection::new(
+        CssSanitizerErrorCode::CssParseError,
+        message,
+        Some(detail.to_owned()),
+    )
+}
+
+/// Checks the call and says what it changes. `updated_at` stamps a published theme.
+pub fn plan_theme_set(
+    args: &AppearanceThemeSetInput,
+    updated_at: &str,
+) -> Result<ThemeSetPlan, CssSanitizerRejection> {
+    if args.clear == Some(true) {
+        // Clear is the default look: no environment theme and no layout.
+        return Ok(ThemeSetPlan {
+            write: AgentAppearanceWrite {
+                theme: Some(None),
+                layout: Some(AppearanceLayoutSlots::default()),
+            },
+            sanitized_css: None,
+        });
+    }
+    if let Some(layout) = &args.layout {
+        crate::appearance_layout::validate_layout(layout)?;
+    }
+    let touches_theme = args.theme_id.is_some()
+        || args.label.is_some()
+        || args.appearance.is_some()
+        || args.colors.is_some()
+        || args.variants.is_some()
+        || args.css.is_some();
+    if !touches_theme && args.layout.is_some() {
+        // Layout only: the colors on screen (whatever palette is active) stay as they are.
+        return Ok(ThemeSetPlan {
+            write: AgentAppearanceWrite {
+                theme: None,
+                layout: args.layout.clone(),
+            },
+            sanitized_css: None,
+        });
+    }
+    let (theme, sanitized_css) = checked_theme(args, updated_at)?;
+    Ok(ThemeSetPlan {
+        write: AgentAppearanceWrite {
+            theme: Some(Some(theme)),
+            layout: args.layout.clone(),
+        },
+        sanitized_css,
+    })
+}
+
+fn checked_theme(
+    args: &AppearanceThemeSetInput,
+    updated_at: &str,
+) -> Result<(EnvironmentThemeRecord, Option<String>), CssSanitizerRejection> {
+    let id = args.theme_id.as_deref().unwrap_or("environment").trim();
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(parse_error(
+            "Invalid themeId.",
+            "Use 1..=128 ASCII letters, digits, hyphens, or underscores.",
+        ));
+    }
+    let label = args.label.as_deref().unwrap_or(id).trim();
+    if label.is_empty() || label.chars().count() > 128 || label.chars().any(char::is_control) {
+        return Err(parse_error(
+            "Invalid theme label.",
+            "Provide a non-empty label up to 128 characters.",
+        ));
+    }
+    let appearance = args.appearance.as_deref().unwrap_or("dark").trim();
+    if appearance != "light" && appearance != "dark" {
+        return Err(parse_error(
+            "Invalid theme appearance.",
+            "appearance must be \"light\" or \"dark\".",
+        ));
+    }
+    let colors = args.colors.clone().unwrap_or_default();
+    if !colors.is_empty() {
+        validate_theme_colors(&colors)?;
+    }
+    if let Some(variants) = &args.variants {
+        for map in [&variants.light, &variants.dark].into_iter().flatten() {
+            validate_theme_colors(map)?;
+        }
+    }
+    let sanitized_css = match args.css.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(sanitize_css(raw)?),
+        _ => None,
+    };
+    let theme = EnvironmentThemeRecord {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        appearance: appearance.to_owned(),
+        colors,
+        variants: args.variants.clone(),
+        css: sanitized_css.clone(),
+        updated_at: updated_at.to_owned(),
+    };
+    Ok((theme, sanitized_css))
+}
