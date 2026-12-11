@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    MediaGenerateImageArgs, MediaProviderChoice, MediaRouteKind, RuntimeMode, ThreadId,
+    MediaEditImageArgs, MediaGenerateImageArgs, MediaProviderChoice, MediaRouteKind, RuntimeMode,
+    ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
@@ -54,6 +55,7 @@ struct MockCliState {
     agy_write_file: Option<(PathBuf, Vec<u8>)>,
     grok_exec_output: Option<CliCommandOutput>,
     grok_write_rel_file: Option<(String, Vec<u8>)>,
+    grok_require_existing_rel_paths: Vec<String>,
 }
 
 struct MockCliRunner {
@@ -160,14 +162,21 @@ impl ByosCliRunner for MockCliRunner {
             }));
         }
         if spec.program == "grok" {
-            if let (Some(cwd), Some((rel, bytes))) =
-                (spec.cwd.as_deref(), st.grok_write_rel_file.clone())
-            {
-                let dest = cwd.join(rel);
-                if let Some(parent) = dest.parent() {
-                    std::fs::create_dir_all(parent).unwrap();
+            if let Some(cwd) = spec.cwd.as_deref() {
+                for req_rel in &st.grok_require_existing_rel_paths {
+                    assert!(
+                        cwd.join(req_rel).is_file(),
+                        "expected staged reference file '{}' inside grok cwd",
+                        req_rel
+                    );
                 }
-                std::fs::write(&dest, bytes).unwrap();
+                if let Some((rel, bytes)) = st.grok_write_rel_file.clone() {
+                    let dest = cwd.join(rel);
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(&dest, bytes).unwrap();
+                }
             }
             return Ok(st.grok_exec_output.clone().unwrap_or(CliCommandOutput {
                 exit_code: Some(0),
@@ -608,6 +617,64 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
                 "grok must scrub prefix {prefix}"
             );
         }
+    }
+
+    // 2b. Edit image with reference passes actual staged relative path (`inputs/ref_0.png`)
+    //     that exists under `cwd`, and reads nested reported output (`renders/out.png`) directly.
+    let ref_path = data_dir.join("ws").join("source.png");
+    std::fs::write(&ref_path, sample_png(false)).unwrap();
+    {
+        let mut st = runner.state.lock().await;
+        st.grok_require_existing_rel_paths = vec!["inputs/ref_0.png".to_owned()];
+        st.grok_write_rel_file = Some(("renders/out.png".to_owned(), sample_png(false)));
+        st.grok_exec_output = Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: format!(
+                "{}\n",
+                json!({
+                    "type": "tool_call",
+                    "subtype": "completed",
+                    "tool_call": {
+                        "function": {
+                            "name": "image_gen",
+                            "result": { "success": { "path": "renders/out.png" } }
+                        }
+                    }
+                })
+            ),
+            stderr: String::new(),
+        });
+    }
+    let edit_res = svc
+        .edit_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaEditImageArgs {
+                prompt: "Warm studio sunset lighting on the ceramic mug".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
+                reference_images: vec!["source.png".into()],
+                mask_path: None,
+                aspect_ratio: Some("16:9".into()),
+                resolution: None,
+                transparent_background: None,
+                output_format: Some("png".into()),
+                output_path: None,
+                client_request_id: Some("grok-edit-1".into()),
+            },
+        )
+        .await
+        .expect("grok_cli edit with staged ref and nested reported path succeeds");
+    assert_eq!(edit_res.provider, "grok_cli");
+    assert_eq!(edit_res.mime_type, "image/png");
+    {
+        let mut st = runner.state.lock().await;
+        let edit_spec = st.specs.last().expect("grok edit spec recorded");
+        let prompt_arg = edit_spec.args.last().expect("prompt arg");
+        assert!(
+            prompt_arg.contains("inputs/ref_0.png"),
+            "grok edit prompt must pass confined relative staged path inputs/ref_0.png, got: {prompt_arg}"
+        );
+        st.grok_require_existing_rel_paths.clear();
     }
 
     // 3. Upfront rejection of transparentBackground / mask / svg (0 extra exec calls).

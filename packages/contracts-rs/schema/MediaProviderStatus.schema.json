@@ -19,7 +19,7 @@
   "description": "Per-provider detection, Vault key presence, and user ON/OFF toggle state.",
   "properties": {
     "detected": {
-      "description": "True when the CLI is signed in, local OpenCodex is verified, or the API key is configured.",
+      "description": "True when the CLI is signed in or the API key is configured.",
       "type": "boolean"
     },
     "displayName": {
@@ -51,7 +51,7 @@
       "$ref": "#/$defs/MediaRouteKind"
     },
     "secretName": {
-      "description": "Allowlisted vault secret name for BYOK API key providers (absent for BYOS/OpenCodex).",
+      "description": "Allowlisted vault secret name for BYOK API key providers (absent for BYOS CLIs).",
       "type": [
         "string",
         "null"

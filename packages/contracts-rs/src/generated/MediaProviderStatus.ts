@@ -6,7 +6,7 @@ import type { MediaRouteKind } from "./MediaRouteKind.ts";
  */
 export type MediaProviderStatus = { provider: string, displayName: string, routeKind: MediaRouteKind,
 /**
- * True when the CLI is signed in, local OpenCodex is verified, or the API key is configured.
+ * True when the CLI is signed in or the API key is configured.
  */
 detected: boolean,
 /**
@@ -18,7 +18,7 @@ enabled: boolean,
  */
 ready: boolean,
 /**
- * Allowlisted vault secret name for BYOK API key providers (absent for BYOS/OpenCodex).
+ * Allowlisted vault secret name for BYOK API key providers (absent for BYOS CLIs).
  */
 secretName?: string,
 /**

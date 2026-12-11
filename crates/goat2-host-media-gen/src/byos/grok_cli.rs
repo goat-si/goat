@@ -25,8 +25,7 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use crate::byos::{
-    ByosCliRunner, CliCommandSpec, find_and_read_generated_image, is_safe_single_segment,
-    stage_reference_images,
+    ByosCliRunner, CliCommandSpec, find_and_read_generated_image, stage_reference_images,
 };
 use crate::error::MediaGenError;
 use crate::inputs::{AdmittedMediaInput, read_confined_file_under_root, sniff_image_mime};
@@ -149,7 +148,7 @@ pub async fn run_image(
     })?;
     let staged_refs = stage_reference_images(workdir.path(), references)?;
     let started_at = SystemTime::now().checked_sub(Duration::from_secs(2));
-    let prompt = build_grok_prompt(req, &staged_refs);
+    let prompt = build_grok_prompt(workdir.path(), req, &staged_refs);
 
     let spec = CliCommandSpec {
         program: "grok".to_owned(),
@@ -331,6 +330,17 @@ fn extract_error_from_result(result: &serde_json::Map<String, Value>) -> Option<
     None
 }
 
+fn is_safe_output_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 255
+        && seg != "."
+        && seg != ".."
+        && !seg.starts_with('.')
+        && !seg.contains('/')
+        && !seg.contains('\\')
+        && !seg.bytes().any(|b| b == 0 || b < 0x20)
+}
+
 fn read_reported_image_under_workdir(
     workdir: &Path,
     reported_path: &str,
@@ -350,7 +360,7 @@ fn read_reported_image_under_workdir(
         match comp {
             std::path::Component::Normal(seg) => {
                 let s = seg.to_str()?;
-                if !is_safe_single_segment(s) {
+                if !is_safe_output_segment(s) {
                     return None;
                 }
                 segments.push(s.to_owned());
@@ -368,31 +378,50 @@ fn read_reported_image_under_workdir(
     Some((bytes, mime))
 }
 
-fn build_grok_prompt(req: &ValidatedImageRequest, staged_refs: &[std::path::PathBuf]) -> String {
+fn build_grok_prompt(
+    workdir: &Path,
+    req: &ValidatedImageRequest,
+    staged_refs: &[std::path::PathBuf],
+) -> String {
+    let ext = match req.output_format.as_str() {
+        "webp" => "webp",
+        "jpeg" | "jpg" => "jpg",
+        _ => "png",
+    };
+    let fmt_upper = ext.to_ascii_uppercase();
     let mut parts = Vec::new();
     if req.is_edit {
-        parts.push(
-            "Use the built-in GenerateImage tool once to edit the provided reference image(s) and save the output PNG into the current working directory. Do not run shell commands or ask questions.".to_owned(),
-        );
+        parts.push(format!(
+            "Use the built-in GenerateImage tool once to edit the provided reference image(s) and save the output {fmt_upper} into the current working directory. Do not run shell commands or ask questions."
+        ));
     } else {
-        parts.push(
-            "Use the built-in GenerateImage tool once to create one image and save the output PNG into the current working directory. Do not run shell commands or ask questions.".to_owned(),
-        );
+        parts.push(format!(
+            "Use the built-in GenerateImage tool once to create one image and save the output {fmt_upper} into the current working directory. Do not run shell commands or ask questions."
+        ));
     }
     if let Some(ar) = req.aspect_ratio.as_deref() {
         parts.push(format!("Aspect ratio: {ar}."));
     }
     if !staged_refs.is_empty() {
-        let names: Vec<String> = staged_refs
+        let rels: Vec<String> = staged_refs
             .iter()
-            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+            .filter_map(|p| p.strip_prefix(workdir).ok())
+            .map(|rel| {
+                rel.components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .filter(|s| !s.is_empty())
             .collect();
-        parts.push(format!(
-            "Pass these workspace reference images in reference_image_paths: {}.",
-            names.join(", ")
-        ));
+        if !rels.is_empty() {
+            parts.push(format!(
+                "Pass these workspace-relative reference image paths in reference_image_paths: {}.",
+                rels.join(", ")
+            ));
+        }
     }
-    parts.push("Filename: output.png.".to_owned());
+    parts.push(format!("Filename: output.{ext}."));
     parts.push(format!("Image description: {}", req.prompt));
     parts.join("\n")
 }

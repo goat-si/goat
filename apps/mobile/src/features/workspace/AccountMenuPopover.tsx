@@ -1,5 +1,5 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Modal, Platform, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -8,6 +8,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useWorkspaceState } from "../../state/workspace";
+import { useFleetUiState } from "../fleet/fleetModel";
 import { openMobileMediaStudio } from "../media-gen/events";
 import { useMobilePreviewDemoState, setMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
 import { openSettings } from "../settings/settings-navigation";
@@ -93,13 +94,16 @@ export function AccountMenuPopover(props: {
   const insets = useSafeAreaInsets();
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceState();
+  const fleetUi = useFleetUiState();
   const demo = useMobilePreviewDemoState();
+  const [pickingMediaMachine, setPickingMediaMachine] = useState(false);
   const { open, onClose, suppressed = false } = props;
 
   const isOpen = open || demo.accountMenuOpen;
   const shouldDismiss = !isFocused || suppressed;
   useEffect(() => {
     if (!shouldDismiss || !isOpen) return;
+    setPickingMediaMachine(false);
     if (demo.accountMenuOpen) {
       setMobilePreviewDemoState({ accountMenuOpen: false });
     }
@@ -113,11 +117,12 @@ export function AccountMenuPopover(props: {
   const onlineCount = demo.enabled
     ? demo.onlineMachineCount
     : workspace.environments.filter((env) => env.connectionState === "connected").length;
-  const mediaEnvironmentId = demo.enabled
+  const selectedMediaEnvironment = demo.enabled
     ? null
-    : (workspace.environments.find((env) => env.connectionState === "connected")?.environmentId ??
-      workspace.environments[0]?.environmentId ??
+    : (workspace.environments.find((env) => env.environmentId === fleetUi.selectedEnvironmentId) ??
+      (workspace.environments.length === 1 ? workspace.environments[0] : null) ??
       null);
+  const hasMediaMachines = !demo.enabled && workspace.environments.length > 0;
   const displayName = demo.enabled ? demo.accountName : gt("GOAT");
   const machineStatus =
     machineCount === 0
@@ -131,6 +136,7 @@ export function AccountMenuPopover(props: {
   const initial = displayName.trim().charAt(0).toUpperCase() || "G";
 
   const closeAll = () => {
+    setPickingMediaMachine(false);
     if (demo.accountMenuOpen) {
       setMobilePreviewDemoState({ accountMenuOpen: false });
     }
@@ -140,6 +146,18 @@ export function AccountMenuPopover(props: {
   const runAction = (action: () => void) => {
     closeAll();
     action();
+  };
+
+  const handleOpenMediaStudio = () => {
+    if (selectedMediaEnvironment !== null) {
+      runAction(() =>
+        openMobileMediaStudio({ environmentId: selectedMediaEnvironment.environmentId }),
+      );
+      return;
+    }
+    if (workspace.environments.length > 1) {
+      setPickingMediaMachine(true);
+    }
   };
 
   const openSettingsRoot = () => {
@@ -207,54 +225,83 @@ export function AccountMenuPopover(props: {
                 </View>
               </View>
 
-              <View className="border-b border-border py-1">
-                <AccountMenuRow
-                  icon="person.crop.circle"
-                  label={gt("Account")}
-                  onPress={() => runAction(() => openSettings(navigation, "SettingsAccount"))}
-                />
-                <AccountMenuRow
-                  icon="desktopcomputer"
-                  label={gt("Machines & Pairing")}
-                  badge={machineCount > 0 ? machineCount : null}
-                  onPress={() => runAction(() => openSettings(navigation, "SettingsEnvironments"))}
-                />
-                <AccountMenuRow
-                  icon="arrow.triangle.pull"
-                  label={gt("Pull requests")}
-                  badge={prBadge > 0 ? prBadge : null}
-                  onPress={() => runAction(() => navigation.navigate("PullRequests"))}
-                />
-                {mediaEnvironmentId !== null ? (
+              {pickingMediaMachine ? (
+                <View className="py-1" testID="account-menu-media-machine-picker">
                   <AccountMenuRow
-                    icon="photo.on.rectangle"
-                    label={gt("Media Studio")}
-                    onPress={() =>
-                      runAction(() => openMobileMediaStudio({ environmentId: mediaEnvironmentId }))
-                    }
+                    icon="chevron.left"
+                    label={gt("Back")}
+                    onPress={() => setPickingMediaMachine(false)}
                   />
-                ) : null}
-                <AccountMenuRow
-                  icon="chart.bar.xaxis"
-                  label={gt("Usage")}
-                  onPress={() => runAction(() => openSettings(navigation, "SettingsUsage"))}
-                />
-              </View>
+                  {workspace.environments.map((env) => (
+                    <AccountMenuRow
+                      key={env.environmentId}
+                      icon="desktopcomputer"
+                      label={env.environmentLabel || env.environmentId}
+                      onPress={() =>
+                        runAction(() =>
+                          openMobileMediaStudio({ environmentId: env.environmentId }),
+                        )
+                      }
+                    />
+                  ))}
+                </View>
+              ) : (
+                <>
+                  <View className="border-b border-border py-1">
+                    <AccountMenuRow
+                      icon="person.crop.circle"
+                      label={gt("Account")}
+                      onPress={() => runAction(() => openSettings(navigation, "SettingsAccount"))}
+                    />
+                    <AccountMenuRow
+                      icon="desktopcomputer"
+                      label={gt("Machines & Pairing")}
+                      badge={machineCount > 0 ? machineCount : null}
+                      onPress={() =>
+                        runAction(() => openSettings(navigation, "SettingsEnvironments"))
+                      }
+                    />
+                    <AccountMenuRow
+                      icon="arrow.triangle.pull"
+                      label={gt("Pull requests")}
+                      badge={prBadge > 0 ? prBadge : null}
+                      onPress={() => runAction(() => navigation.navigate("PullRequests"))}
+                    />
+                    {hasMediaMachines ? (
+                      <AccountMenuRow
+                        icon="photo.on.rectangle"
+                        label={gt("Media Studio")}
+                        badge={
+                          workspace.environments.length > 1 && selectedMediaEnvironment
+                            ? selectedMediaEnvironment.environmentLabel || null
+                            : null
+                        }
+                        onPress={handleOpenMediaStudio}
+                      />
+                    ) : null}
+                    <AccountMenuRow
+                      icon="chart.bar.xaxis"
+                      label={gt("Usage")}
+                      onPress={() => runAction(() => openSettings(navigation, "SettingsUsage"))}
+                    />
+                  </View>
 
-              <View className="py-1">
-                <AccountMenuRow
-                  icon="gearshape"
-                  label={gt("Settings")}
-                  onPress={() => runAction(openSettingsRoot)}
-                />
-                <AccountMenuRow
-                  icon="qrcode.viewfinder"
-                  label={gt("Pair a machine")}
-                  onPress={() =>
-                    runAction(() => openSettings(navigation, "SettingsEnvironmentNew"))
-                  }
-                />
-              </View>
+                  <View className="py-1">
+                    <AccountMenuRow
+                      icon="gearshape"
+                      label={gt("Settings")}
+                      onPress={() => runAction(openSettingsRoot)}
+                    />
+                    <AccountMenuRow
+                      icon="qrcode.viewfinder"
+                      label={gt("Pair a machine")}
+                      onPress={() =>
+                        runAction(() => openSettings(navigation, "SettingsEnvironmentNew"))
+                      }
+                    />
+                  </View>
+                </>
+              )}
             </GlassSurface>
           </View>
         </View>

@@ -15,8 +15,12 @@ const mocks = vi.hoisted(() => ({
     environments: [] as Array<{
       readonly id?: string;
       readonly environmentId: string;
+      readonly environmentLabel?: string;
       readonly connectionState: string;
     }>,
+  },
+  fleetUi: {
+    selectedEnvironmentId: null as string | null,
   },
   demo: {
     enabled: false,
@@ -131,6 +135,10 @@ vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
 
+vi.mock("../fleet/fleetModel", () => ({
+  useFleetUiState: () => mocks.fleetUi,
+}));
+
 vi.mock("../showcase/mobilePreviewDemo", () => ({
   useMobilePreviewDemoState: () => mocks.demo,
   setMobilePreviewDemoState: mocks.setMobilePreviewDemoState,
@@ -191,6 +199,7 @@ describe("AccountMenuPopover", () => {
     mocks.openMobileMediaStudio.mockReset();
     mocks.setMobilePreviewDemoState.mockReset();
     mocks.workspace.environments = [];
+    mocks.fleetUi.selectedEnvironmentId = null;
     mocks.demo = {
       enabled: false,
       empty: false,
@@ -236,6 +245,7 @@ describe("AccountMenuPopover", () => {
 
   it("renders no-machines-paired state when workspace has zero environments", () => {
     mocks.workspace.environments = [];
+    mocks.fleetUi.selectedEnvironmentId = null;
     const onClose = vi.fn();
     const { host, unmount } = renderPopover({ open: true, onClose });
 
@@ -333,6 +343,59 @@ describe("AccountMenuPopover", () => {
     });
     expect(mocks.openSettings).toHaveBeenCalledWith(mocks.navigation, "SettingsEnvironmentNew");
     expect(onClose).toHaveBeenCalledTimes(6);
+
+    unmount();
+  });
+
+  it("opens Media Studio on the selected fleet machine in multi-host setups", () => {
+    mocks.workspace.environments = [
+      { id: "env-1", environmentId: "env-1", environmentLabel: "Mac Studio", connectionState: "connected" },
+      { id: "env-2", environmentId: "env-2", environmentLabel: "Mac mini", connectionState: "connected" },
+    ];
+    mocks.fleetUi.selectedEnvironmentId = "env-2";
+    const onClose = vi.fn();
+    const { host, unmount } = renderPopover({ open: true, onClose });
+
+    const mediaButton = findButtonByLabelPrefix(host, "Media Studio");
+    expect(mediaButton).not.toBeNull();
+    expect(mediaButton?.textContent).toContain("Mac mini");
+
+    act(() => {
+      mediaButton?.click();
+    });
+    expect(mocks.openMobileMediaStudio).toHaveBeenCalledWith({ environmentId: "env-2" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  it("requires explicit machine selection for Media Studio when multiple machines exist and none is selected", () => {
+    mocks.workspace.environments = [
+      { id: "env-1", environmentId: "env-1", environmentLabel: "Mac Studio", connectionState: "connected" },
+      { id: "env-2", environmentId: "env-2", environmentLabel: "Mac mini", connectionState: "connected" },
+    ];
+    mocks.fleetUi.selectedEnvironmentId = null;
+    const onClose = vi.fn();
+    const { host, unmount } = renderPopover({ open: true, onClose });
+
+    const mediaButton = findButtonByLabelPrefix(host, "Media Studio");
+    expect(mediaButton).not.toBeNull();
+
+    act(() => {
+      mediaButton?.click();
+    });
+    // Must NOT silently open env-1! Shows inline machine chooser instead.
+    expect(mocks.openMobileMediaStudio).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="account-menu-media-machine-picker"]')).not.toBeNull();
+
+    const macMiniButton = findButtonByLabelPrefix(host, "Mac mini");
+    expect(macMiniButton).not.toBeNull();
+    act(() => {
+      macMiniButton?.click();
+    });
+    expect(mocks.openMobileMediaStudio).toHaveBeenCalledWith({ environmentId: "env-2" });
+    expect(onClose).toHaveBeenCalledTimes(1);
 
     unmount();
   });

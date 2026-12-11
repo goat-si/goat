@@ -405,13 +405,13 @@ pub struct MediaProviderStatus {
     pub provider: String,
     pub display_name: String,
     pub route_kind: MediaRouteKind,
-    /// True when the CLI is signed in, local OpenCodex is verified, or the API key is configured.
+    /// True when the CLI is signed in or the API key is configured.
     pub detected: bool,
     /// User-controlled Media Studio ON/OFF switch (defaults to true).
     pub enabled: bool,
     /// Effective readiness (`detected && enabled`).
     pub ready: bool,
-    /// Allowlisted vault secret name for BYOK API key providers (absent for BYOS/OpenCodex).
+    /// Allowlisted vault secret name for BYOK API key providers (absent for BYOS CLIs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub secret_name: Option<String>,
