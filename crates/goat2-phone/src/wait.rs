@@ -417,6 +417,9 @@ where
     let mut clear_frames: u64 = 0;
     let mut still_since = started;
     let mut saw_unresolved_transient_curtain = false;
+    // Frames without explicit clear security flags since the last clear one: a wait that ends on
+    // them never had evidence the screen was readable, so it reports the curtain, not a timeout.
+    let mut saw_unresolved_not_clear = false;
     loop {
         let before = curtain();
         if before.active {
@@ -447,9 +450,11 @@ where
                     prev_fp = None;
                     clear_frames = 0;
                     still_since = now;
+                    saw_unresolved_not_clear = true;
                 }
                 WaitSecurityState::Clear => {
                     saw_unresolved_transient_curtain = false;
+                    saw_unresolved_not_clear = false;
                     let fp = wait_stable_fingerprint(&receipt.detail);
                     if prev_fp.as_ref() == Some(&fp) {
                         clear_frames += 1;
@@ -507,7 +512,7 @@ where
             break;
         }
     }
-    if saw_unresolved_transient_curtain {
+    if saw_unresolved_transient_curtain || saw_unresolved_not_clear {
         return curtain_refusal(method);
     }
     refused(

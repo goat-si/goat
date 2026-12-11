@@ -84,7 +84,11 @@ impl Goat2PhoneAdapter {
             )
             .await;
         }
-        if matches!(command, PhoneCommand::WaitStable { .. }) {
+        if let PhoneCommand::WaitStable {
+            stable_ms,
+            timeout_ms,
+        } = command
+        {
             let method = command.method_name();
             let before = self.privacy_curtain.snapshot(&device_id);
             if before.active {
@@ -101,14 +105,19 @@ impl Goat2PhoneAdapter {
                 };
             }
             let receipt = if self.use_sidecar_for(&device_id).await {
-                match self
-                    .sidecar
-                    .act_with_foreground(&target, &command, None)
-                    .await
-                {
-                    Ok(r) => r,
-                    Err(err) => sidecar_error_receipt(method, &err, false),
-                }
+                // Sampled from observations here, as the text waits above: every frame must carry
+                // explicit clear flags. The daemon's own waitStable reply carries none (the pinned
+                // agent-iphone answers {method, stableMs, timeoutMs}), so it cannot prove the screen
+                // it waited on was unlocked and uncurtained.
+                let curtain = Arc::clone(&self.privacy_curtain);
+                crate::wait::wait_until_stable(
+                    method,
+                    stable_ms,
+                    timeout_ms,
+                    || self.observe(target.clone()),
+                    || curtain.snapshot(&device_id),
+                )
+                .await
             } else {
                 self.engine
                     .execute_one_with_secret_provider(target, command, None)
