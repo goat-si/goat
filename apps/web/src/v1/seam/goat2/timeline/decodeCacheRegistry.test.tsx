@@ -16,7 +16,7 @@ vi.mock("../../../components/chat/MessagesTimeline.tsx", () => ({
 }));
 
 import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
-import { MAX_CACHED_TIMELINES, clearTimelineDecodeCaches, peekTimelineDecodeCache, timelineDecodeCache } from "./decodeCacheRegistry.ts";
+import { MAX_CACHED_TIMELINES, timelineDecodeCache } from "./decodeCacheRegistry.ts";
 import { projectGoat2Lines } from "./projectThread.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -53,12 +53,12 @@ function unmount() {
   root = null;
   container = null;
 }
-const decoded = (threadId: string) => [...(peekTimelineDecodeCache(null, threadId)?.values() ?? [])].map((entry) => entry.value);
+// Timelines here render without a host client: they share the registry's client-less scope (each test uses its own ids).
+const decoded = (threadId: string) => [...timelineDecodeCache(null, threadId).values()].map((entry) => entry.value);
 
 afterEach(() => {
   if (root) unmount();
   capturedEntries.length = 0;
-  clearTimelineDecodeCaches(null);
 });
 
 describe("timeline decode cache shared across remounts", () => {
@@ -91,8 +91,9 @@ describe("timeline decode cache shared across remounts", () => {
       mount("t-" + i, conversation("t-" + i, 2));
       unmount();
     }
-    expect(peekTimelineDecodeCache(null, "t-0")).toBeUndefined();
-    for (let i = 1; i <= MAX_CACHED_TIMELINES; i++) expect(peekTimelineDecodeCache(null, "t-" + i)).toBeDefined();
+    // The newest MAX_CACHED_TIMELINES threads are still held, with their items.
+    for (let i = 1; i <= MAX_CACHED_TIMELINES; i++) expect(timelineDecodeCache(null, "t-" + i).size).toBeGreaterThan(0);
+    // ...which made t-1 .. t-8 the newest again and left t-0 evicted: it comes back empty and decodes once more.
     mount("t-0", a);
     const after = decoded("t-0");
     expect(after).toHaveLength(before.length);
@@ -110,10 +111,10 @@ describe("decodeCacheRegistry", () => {
     // "x" is the oldest; using it again keeps it past the next insertion.
     timelineDecodeCache(client, "x");
     timelineDecodeCache(client, "z");
-    expect(peekTimelineDecodeCache(client, "x")).toBe(first);
-    expect(peekTimelineDecodeCache(client, "y0")).toBeUndefined();
-    clearTimelineDecodeCaches(client);
-    expect(peekTimelineDecodeCache(client, "x")).toBeUndefined();
+    const y0 = timelineDecodeCache(client, "y0");
+    expect(y0.size).toBe(0);
+    // Asking for y0 again (a new cache) pushed out y1, the least recently used; "x" is still held.
+    expect(timelineDecodeCache(client, "x")).toBe(first);
   });
 
   it("a cleared thread empties its cache, so a reset never serves an old item", () => {

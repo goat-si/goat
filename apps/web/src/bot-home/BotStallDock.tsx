@@ -8,7 +8,7 @@
 // host_status.botStallStop): the host stops the worker only if that exact run and quiet stretch is still stalled and
 // still the active run, so a Stop from this line can never end a newer run (review P1). A host without it gets Open task
 // instead (Work Peek), never an unfenced stop_thread from here.
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { BotWorkRow, LogLine, WorkStall } from "@goat2/contracts-rs";
 import { shallowEqual, useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
@@ -76,7 +76,7 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
   const fencedStop = useHostCapability(client, "botStallStop") === true;
   const rows = useHostSelector((s) => s.state.botWork?.[botId], Object.is);
   // Only the named workers' cards: another thread's card change never re-renders the bot chat around this dock.
-  const stalledIds = useMemo(() => stalledThreadIds(lines), [lines]);
+  const stalledIds = stalledThreadIds(lines);
   const cards = useHostSelector((s) => {
     const picked: Record<string, ThreadCard> = {};
     for (const id of stalledIds) {

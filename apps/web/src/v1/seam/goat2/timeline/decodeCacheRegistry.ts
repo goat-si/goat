@@ -44,13 +44,3 @@ export function timelineDecodeCache(client: object | null, threadId: string): De
   }
   return cache;
 }
-
-/** The thread's cache if one is held, without touching its recency (tests, diagnostics). */
-export function peekTimelineDecodeCache(client: object | null, threadId: string): DecodeCache | undefined {
-  return registries.get(client ?? NO_CLIENT)?.get(threadId);
-}
-
-/** Drops the held caches of one client (or of the client-less scope). */
-export function clearTimelineDecodeCaches(client: object | null): void {
-  registries.delete(client ?? NO_CLIENT);
-}

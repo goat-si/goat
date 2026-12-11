@@ -1581,6 +1581,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
+      data-bot-gap={row.botRhythm?.gap}
+      data-bot-group={row.botRhythm?.group}
+      data-bot-group-meta={row.botRhythm?.metaHidden ? "hidden" : undefined}
     >
       {isWorkLogRow ? (
         <WorkLogBlock

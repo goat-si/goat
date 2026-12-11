@@ -133,14 +133,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // commands keep the raw id and name the machine.
   const chatKey = bot.threadId && bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
-  const agentIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const agent of agents.entries) {
-      if (agent.childThreadId) ids.add(agent.childThreadId);
-      if (agent.viewThreadId) ids.add(agent.viewThreadId);
-    }
-    return ids;
-  }, [agents.entries]);
+  const agentIds = new Set<string>();
+  for (const agent of agents.entries) {
+    if (agent.childThreadId) agentIds.add(agent.childThreadId);
+    if (agent.viewThreadId) agentIds.add(agent.viewThreadId);
+  }
   const cards = useHostSelector((s) => s.state.cards, botChatCardsEqual(bot.card?.id ?? bot.threadId, agentIds));
   const activeWork = useBotActiveWork(botAgentThreadKey);
   // As the Active Work pill: a worker another machine launched never counts for this bot's same-id thread.
@@ -636,6 +633,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
+          botGroupBreakIds={polish.groupBreakIds}
           onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
           footer={
             <BotLiveStatusFooter

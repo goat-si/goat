@@ -71,6 +71,7 @@ import {
 } from "./threadContext.ts";
 import { projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { timelineDecodeCache } from "./decodeCacheRegistry.ts";
+import { botChatRhythmFilter } from "./botChatRhythm.ts";
 import { steerOrderSources, useSteerOrderedEntries } from "./steerOrder.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
@@ -125,6 +126,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly pending?: ReadonlyArray<PendingTimelineMessage>;
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
   readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
+  /** Bot variant: assistant message ids that start a new bubble group (the unread divider); keep it a stable reference. */ readonly botGroupBreakIds?: ReadonlySet<string>;
   /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: ((request: LiveVisualFollowUp) => void) | undefined;
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
@@ -199,7 +201,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     starting = false, stopped = false, onRetryWorkspacePreparation,
     onSkipSetup, onApproveSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff, onForkFromRun: onForkFromRunProp, enableTurnFork, enableCheckpointRollback,
-    isGitRepo: isGitRepoProp, onSetComposerDraft, rowsFilter, botResultSeed, firstSeen,
+    isGitRepo: isGitRepoProp, onSetComposerDraft, rowsFilter, botGroupBreakIds, botResultSeed, firstSeen,
     enableFind = false, skills,
     botName,
     locale,
@@ -378,9 +380,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       });
   };
 
-  // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the
-  // streaming items. The cache outlives this mount (decodeCacheRegistry.ts): back on a recently viewed thread, nothing decodes again.
-  const decodeCache = useMemo(() => timelineDecodeCache(client, threadId), [client, threadId]);
+  // Lines project once per new line, decoding only the items it changed (DecodeCache, kept across mounts by decodeCacheRegistry.ts).
+  const decodeCache = timelineDecodeCache(client, threadId);
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
   // Caches keyed on their arguments: React Compiler may cache these calls on the same arguments.
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
@@ -397,10 +398,11 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       if (entry.outbox) outboxById.set(resolvePendingMessageId(entry), entry.outbox);
     }
   }
-  const effectiveRowsFilter = withReplyCaptionRows(
+  const surfaceRowsFilter = withReplyCaptionRows(
     outboxById.size > 0
       ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
       : rowsFilter, replyCaptions);
+  const effectiveRowsFilter = variant === "bot" ? botChatRhythmFilter(surfaceRowsFilter, botGroupBreakIds) : surfaceRowsFilter; // bot chat gaps and groups (botChatRhythm.ts)
   // A new renderer per render, as before (React Compiler flags the refs its resume handler reaches).
   const renderCuaOrHtmlRow = useRenderPhase(() =>
     projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0 || (replyCaptions?.size ?? 0) > 0
