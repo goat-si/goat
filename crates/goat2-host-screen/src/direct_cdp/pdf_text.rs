@@ -525,3 +525,7 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
 #[cfg(test)]
 #[path = "pdf_text_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pdf_text_bounds_tests.rs"]
+mod bounds_tests;
