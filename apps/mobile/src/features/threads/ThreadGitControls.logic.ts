@@ -1,3 +1,5 @@
+import type { SafeGTFn } from "../../i18n/safeGT";
+
 function splitsSurrogatePair(text: string, offset: number): boolean {
   const before = text.charCodeAt(offset - 1);
   const after = text.charCodeAt(offset);
@@ -26,4 +28,21 @@ export function compactMenuBranchLabel(branch: string): string {
  */
 export function usesOneTapTerminalButton(platform: { readonly OS: string; readonly isPad?: boolean }): boolean {
   return platform.OS === "android" || (platform.OS === "ios" && platform.isPad !== true);
+}
+
+export interface TerminalButton {
+  /** The thread's terminals still running or starting. */
+  readonly liveCount: number;
+  readonly onPress: () => void;
+}
+
+/** Filled glyph (selected on Android) while a terminal runs: one monochrome state, no extra chrome. */
+export function terminalButtonActive(button: TerminalButton): boolean {
+  return button.liveCount > 0;
+}
+
+export function terminalButtonLabel(button: TerminalButton, gt: SafeGTFn): string {
+  return button.liveCount > 0
+    ? gt("Open terminal ({count} running)", { count: button.liveCount })
+    : gt("Open terminal");
 }
