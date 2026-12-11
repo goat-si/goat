@@ -844,65 +844,174 @@ async fn inbound_attachments_wired_across_discord_telegram_byob_managed_and_slac
 }
 
 #[tokio::test]
-async fn telegram_deeplink_bound_survives_host_restart_and_preserves_pending_on_commit_error() {
+async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and_manual_complete_across_db_fault_and_restart() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // 1) Fail-closed storage: corrupt file rejects open(), 0o600 mode at open, write/rename failure rejects issue() without mutating memory.
+    let sdir = tempfile::tempdir().unwrap();
+    let corrupt_path = sdir.path().join("corrupt.json");
+    std::fs::write(&corrupt_path, b"{not-valid-json").unwrap();
+    assert!(matches!(PendingChannelOAuthStore::open(corrupt_path), Err(BridgeError::Storage(_))));
+
+    let ok_path = sdir.path().join("ok/pending_oauth.json");
+    let store = PendingChannelOAuthStore::open(ok_path.clone()).unwrap();
+    let issued = store.issue(ChannelPlatform::Telegram, "tg-s1", None, "desktop", false).unwrap();
+    store.attach_bridge_nonce(&issued.state, "nonce-s1").unwrap();
+    #[cfg(unix)]
+    assert_eq!(std::fs::metadata(&ok_path).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // Block atomic rename by placing a non-empty directory at target path -> issue() MUST fail closed and leave len() unchanged.
+    let blocked = sdir.path().join("blocked_target");
+    std::fs::create_dir_all(blocked.join("child")).unwrap();
+    let ro_store = PendingChannelOAuthStore::new(16, 60_000);
+    assert_eq!(ro_store.len(), 0);
+    // Construct a persisted store whose rename target is a directory so rename fails deterministically on all OSes.
+    let bad_path = sdir.path().join("bad_parent_file/pending.json");
+    std::fs::write(sdir.path().join("bad_parent_file"), b"not-a-dir").unwrap();
+    let bad_store = PendingChannelOAuthStore::open(sdir.path().join("clean_dir/pending.json")).unwrap();
+    std::fs::create_dir_all(sdir.path().join("clean_dir/pending.json/nonempty")).unwrap();
+    assert!(matches!(bad_store.issue(ChannelPlatform::Telegram, "tg-fail", None, "desktop", false), Err(BridgeError::Storage(_))));
+    assert_eq!(bad_store.len(), 0);
+    assert!(matches!(PendingChannelOAuthStore::open(bad_path), Err(BridgeError::Storage(_))));
+
+    // 2) Exact same redelivered telegram_deeplink_bound frame across real SQLite DB write fault + real manager restart.
     let dir = tempfile::tempdir().unwrap();
     let persist_path = dir.path().join("channels/pending_oauth.json");
     {
-        let store1 = PendingChannelOAuthStore::open(persist_path.clone());
-        let issued = store1.issue(ChannelPlatform::Telegram, "tg-persist", None, "desktop", false).unwrap();
-        store1.attach_bridge_nonce(&issued.state, "tg-nonce-persist-1");
-        assert_eq!(store1.len(), 1);
+        let st = PendingChannelOAuthStore::open(persist_path.clone()).unwrap();
+        let p = st.issue(ChannelPlatform::Telegram, "tg-persist", None, "desktop", false).unwrap();
+        st.attach_bridge_nonce(&p.state, "tg-nonce-same").unwrap();
     }
-
+    let open_mgr_at = |root: &std::path::Path, base: &str| {
+        let (sd, td) = (root.join("channels/slack"), root.join("channels/telegram"));
+        UnifiedBotChannelsManager::with_parts(
+            Arc::new(SlackChannelManager::open_at(&sd, sd.join("secrets"), Arc::new(InMemoryControlLeaseBackend::new())).unwrap()),
+            Arc::new(SlackOAuthTokenStore::open(sd.join("secrets")).unwrap()),
+            Arc::new(DiscordChannelManager::open_at(root, root.join("channels/discord/secrets"), Arc::new(DiscordRestClient::new().unwrap()), Arc::new(InMemoryDiscordLeaseBackend::new())).unwrap()),
+            Arc::new(TelegramChannelManager::open_at(&td, td.join("secrets"), Arc::new(InMemoryControlLeaseBackend::new())).unwrap()),
+            Arc::new(PendingChannelOAuthStore::open(root.join("channels/pending_oauth.json")).unwrap()),
+            BridgeHttpClient::new(BridgeClientConfig::from_base_url(base).unwrap()).unwrap(),
+            root.to_path_buf(),
+        )
+    };
+    let same_frame = json!({
+        "type": "telegram_deeplink_bound", "deliveryId": "del-same-1",
+        "connectionId": "tg-persist", "nonce": "tg-nonce-same",
+        "chatId": "556677", "telegramUserId": "556677", "chatTitle": "Persisted Chat", "botUsername": "trygoat_ai_bot"
+    }).to_string();
     let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<String>();
-    let app = Router::new().route("/v1/host/connect", get(move |ws: WebSocketUpgrade| {
-        let ack_tx = ack_tx.clone();
-        async move {
-            ws.on_upgrade(move |mut socket| async move {
-                let _ = socket.send(AxumMsg::Text(json!({"type":"connected","expiresAt":9_999_999_999u64}).to_string().into())).await;
-                let _ = socket.send(AxumMsg::Text(json!({
-                    "type": "telegram_deeplink_bound", "deliveryId": "del-bad-1",
-                    "connectionId": "tg-persist", "nonce": "tg-nonce-persist-1", "chatId": ""
-                }).to_string().into())).await;
-                let _ = socket.send(AxumMsg::Text(json!({
-                    "type": "telegram_deeplink_bound", "deliveryId": "del-ok-2",
-                    "connectionId": "tg-persist", "nonce": "tg-nonce-persist-1",
-                    "chatId": "556677", "telegramUserId": "556677", "chatTitle": "Persisted Chat", "botUsername": "trygoat_ai_bot"
-                }).to_string().into())).await;
-                while let Some(Ok(AxumMsg::Text(t))) = socket.next().await {
-                    if let Ok(v) = serde_json::from_str::<Value>(t.as_str())
-                        && v.get("type").and_then(Value::as_str) == Some("delivery_ack")
-                        && let Some(did) = v.get("deliveryId").and_then(Value::as_str)
-                    {
-                        let _ = ack_tx.send(did.to_owned());
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<()>();
+    let ws_app = Router::new().route("/v1/host/connect", get({
+        let (same_frame, ack_tx, sent_tx) = (same_frame.clone(), ack_tx.clone(), sent_tx.clone());
+        move |ws: WebSocketUpgrade| {
+            let (same_frame, ack_tx, sent_tx) = (same_frame.clone(), ack_tx.clone(), sent_tx.clone());
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let _ = socket.send(AxumMsg::Text(json!({"type":"connected","expiresAt":9_999_999_999u64}).to_string().into())).await;
+                    let _ = socket.send(AxumMsg::Text(same_frame.into())).await;
+                    let _ = sent_tx.send(());
+                    while let Some(Ok(AxumMsg::Text(t))) = socket.next().await {
+                        if let Ok(v) = serde_json::from_str::<Value>(t.as_str())
+                            && v.get("type").and_then(Value::as_str) == Some("delivery_ack")
+                            && let Some(did) = v.get("deliveryId").and_then(Value::as_str)
+                        {
+                            let _ = ack_tx.send(did.to_owned());
+                        }
                     }
-                }
-            })
+                })
+            }
         }
     }));
-    let base = spawn_router(app).await;
-    let reopened_store = Arc::new(PendingChannelOAuthStore::open(persist_path.clone()));
-    assert!(reopened_store.peek_by_state_or_nonce("tg-nonce-persist-1", ChannelPlatform::Telegram).is_ok());
+    let ws_base = spawn_router(ws_app).await;
 
-    let (sd, td) = (dir.path().join("channels/slack"), dir.path().join("channels/telegram"));
-    let mgr = UnifiedBotChannelsManager::with_parts(
-        Arc::new(SlackChannelManager::open_at(&sd, sd.join("secrets"), Arc::new(InMemoryControlLeaseBackend::new())).unwrap()),
-        Arc::new(SlackOAuthTokenStore::open(sd.join("secrets")).unwrap()),
-        Arc::new(DiscordChannelManager::open_at(dir.path(), dir.path().join("channels/discord/secrets"), Arc::new(DiscordRestClient::new().unwrap()), Arc::new(InMemoryDiscordLeaseBackend::new())).unwrap()),
-        Arc::new(TelegramChannelManager::open_at(&td, td.join("secrets"), Arc::new(InMemoryControlLeaseBackend::new())).unwrap()),
-        reopened_store,
-        BridgeHttpClient::new(BridgeClientConfig::from_base_url(&base).unwrap()).unwrap(),
-        dir.path().to_path_buf(),
-    );
+    // Trigger a REAL SQLite write fault on telegram state.sqlite before mgr1 receives del-same-1.
+    let mgr1 = open_mgr_at(dir.path(), &ws_base);
+    let tg_db = dir.path().join("channels/telegram/state.sqlite");
+    {
+        let fault_conn = rusqlite::Connection::open(&tg_db).unwrap();
+        fault_conn.execute_batch("CREATE TRIGGER fail_tg_write BEFORE INSERT ON telegram_connections BEGIN SELECT RAISE(ABORT, 'injected_db_fault'); END;").unwrap();
+    }
+    let (sink1, _rx1) = MockSink::new(Some(("jwt-r1".into(), "node-r1".into())));
+    mgr1.start(sink1);
+    tokio::time::timeout(TEST_TIMEOUT, sent_rx.recv()).await.unwrap().unwrap();
+    // Wait briefly for handler to fail on SQLite fault; verify NO delivery_ack arrives and pending survives on disk.
+    assert!(tokio::time::timeout(Duration::from_millis(150), ack_rx.recv()).await.is_err());
+    mgr1.shutdown().await;
+    {
+        let fault_conn = rusqlite::Connection::open(&tg_db).unwrap();
+        fault_conn.execute_batch("DROP TRIGGER fail_tg_write;").unwrap();
+    }
+    assert_eq!(PendingChannelOAuthStore::open(persist_path.clone()).unwrap().len(), 1);
+    assert!(mgr1.telegram().get_connection("tg-persist").unwrap().is_none());
 
-    let (sink, _rx) = MockSink::new(Some(("jwt-restart".into(), "node-restart".into())));
-    mgr.start(sink);
+    // Real manager restart: mgr2 reloads pending_oauth.json from disk and receives the EXACT SAME del-same-1 frame.
+    let mgr2 = open_mgr_at(dir.path(), &ws_base);
+    let (sink2, _rx2) = MockSink::new(Some(("jwt-r2".into(), "node-r2".into())));
+    mgr2.start(sink2);
     let acked = tokio::time::timeout(TEST_TIMEOUT, ack_rx.recv()).await.unwrap().unwrap();
-    assert_eq!(acked, "del-ok-2", "failed commit del-bad-1 must never be acked");
-    let (conn, links) = mgr.telegram().get_connection("tg-persist").unwrap().expect("telegram connection committed");
+    assert_eq!(acked, "del-same-1");
+    let (conn, links) = mgr2.telegram().get_connection("tg-persist").unwrap().expect("committed after restart");
     assert_eq!(conn.external_scope_id.as_deref(), Some("556677"));
     assert_eq!(links.len(), 1);
-    assert_eq!(mgr.pending_oauth().len(), 0);
-    assert_eq!(PendingChannelOAuthStore::open(persist_path).len(), 0);
-    mgr.shutdown().await;
+    assert_eq!(PendingChannelOAuthStore::open(persist_path).unwrap().len(), 0);
+    mgr2.shutdown().await;
+
+    // 3) Manual Telegram CompleteOAuth: bridge 500 preserves correlation -> single-use redeem persists grant -> real DB fault -> host restart replays locally WITHOUT re-redeeming bridge!
+    let mdir = tempfile::tempdir().unwrap();
+    let fail_first_redeem = Arc::new(AtomicBool::new(true));
+    let redeem_calls = Arc::new(AtomicUsize::new(0));
+    let bridge_app = Router::new().fallback(post({
+        let (fail_first, calls) = (fail_first_redeem.clone(), redeem_calls.clone());
+        move |uri: Uri| {
+            let (fail_first, calls) = (fail_first.clone(), calls.clone());
+            async move {
+                match uri.path() {
+                    "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatBot?start=mn1","nonce":"mn1","expiresAt":1_900_000_000u64}))),
+                    "/v1/channels/oauth/redeem" => {
+                        if fail_first.swap(false, Ordering::SeqCst) {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"transient"})));
+                        }
+                        let n = calls.fetch_add(1, Ordering::SeqCst);
+                        if n > 0 {
+                            return (StatusCode::GONE, Json(json!({"error":"handoff_already_spent"})));
+                        }
+                        (StatusCode::OK, Json(json!({"handoff":{"platform":"telegram","connectionId":"tg-manual","chatId":"889900","telegramUserId":"889900","chatTitle":"Manual Chat","botId":"bot1","botUsername":"trygoat_ai_bot"}})))
+                    }
+                    _ => (StatusCode::NOT_FOUND, Json(json!({"error":"nf"}))),
+                }
+            }
+        }
+    }));
+    let b_url = spawn_router(bridge_app).await;
+    let m1 = open_mgr_at(mdir.path(), &b_url);
+    let ctx = test_ctx();
+    let state = start_oauth(&m1, ChannelPlatform::Telegram, Some("tg-manual"), None, None, &ctx).await;
+
+    // Attempt 1: bridge returns 500 -> fails, pending state stays intact on disk.
+    assert!(m1.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state: state.clone(), handoff_code: SecretPlaintext::new("hc-single-use") }, ctx.clone()).await.is_err());
+    assert_eq!(redeem_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(m1.pending_oauth().len(), 1);
+
+    // Attempt 2: bridge succeeds ONCE (consumes single-use handoff), host persists grant, then local SQLite write fails!
+    let mtg_db = mdir.path().join("channels/telegram/state.sqlite");
+    {
+        let fault_conn = rusqlite::Connection::open(&mtg_db).unwrap();
+        fault_conn.execute_batch("CREATE TRIGGER fail_tg_write BEFORE INSERT ON telegram_connections BEGIN SELECT RAISE(ABORT, 'injected_db_fault'); END;").unwrap();
+    }
+    assert!(m1.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state: state.clone(), handoff_code: SecretPlaintext::new("hc-single-use") }, ctx.clone()).await.is_err());
+    assert_eq!(redeem_calls.load(Ordering::SeqCst), 1);
+    {
+        let fault_conn = rusqlite::Connection::open(&mtg_db).unwrap();
+        fault_conn.execute_batch("DROP TRIGGER fail_tg_write;").unwrap();
+    }
+
+    // Attempt 3 (after simulated host restart reopening from disk): reuses persisted grant without calling single-use bridge again!
+    let m2 = open_mgr_at(mdir.path(), &b_url);
+    let res = m2.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state, handoff_code: SecretPlaintext::new("hc-single-use") }, ctx).await.unwrap();
+    let BotChannelResult::Connection { connection, linked_users } = res else { panic!("expected connection") };
+    assert_eq!(connection.external_scope_id.as_deref(), Some("889900"));
+    assert_eq!(linked_users.len(), 1);
+    assert_eq!(redeem_calls.load(Ordering::SeqCst), 1, "must reuse persisted redeemed_grant without re-hitting single-use bridge");
+    assert_eq!(PendingChannelOAuthStore::open(mdir.path().join("channels/pending_oauth.json")).unwrap().len(), 0);
 }

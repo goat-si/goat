@@ -108,7 +108,10 @@ impl UnifiedBotChannelsManager {
             ws_url: "wss://channels.trygoat.ai/v1/host/connect".to_owned(),
         });
         let bridge_http = BridgeHttpClient::new(cfg).map_err(|e| ie("bridge", &e))?;
-        let pending_oauth = Arc::new(PendingChannelOAuthStore::open(data_dir.join("channels/pending_oauth.json")));
+        let pending_oauth = Arc::new(
+            PendingChannelOAuthStore::open(data_dir.join("channels/pending_oauth.json"))
+                .map_err(|e| ie("pending oauth", &e))?,
+        );
         Ok(Self::with_parts(slack, slack_oauth, discord, telegram, pending_oauth, bridge_http, data_dir))
     }
 
@@ -181,19 +184,19 @@ impl UnifiedBotChannelsManager {
         let state = non_empty(state).ok_or_else(|| UnifiedChannelError::InvalidRequest("Missing OAuth state".into()))?;
         let handoff = non_empty(handoff_code).ok_or_else(|| UnifiedChannelError::InvalidRequest("Missing OAuth handoff code".into()))?;
         let pending = match platform_hint.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("slack") => self.pending_oauth.take(state, ChannelPlatform::Slack).map_err(map_bridge_err)?,
-            Some("discord") => self.pending_oauth.take(state, ChannelPlatform::Discord).map_err(map_bridge_err)?,
-            Some("telegram") => self.pending_oauth.take(state, ChannelPlatform::Telegram).map_err(map_bridge_err)?,
+            Some("slack") => self.pending_oauth.peek(state, ChannelPlatform::Slack).map_err(map_bridge_err)?,
+            Some("discord") => self.pending_oauth.peek(state, ChannelPlatform::Discord).map_err(map_bridge_err)?,
+            Some("telegram") => self.pending_oauth.peek_by_state_or_nonce(state, ChannelPlatform::Telegram).map_err(map_bridge_err)?,
             Some(_) => return Err(UnifiedChannelError::InvalidRequest("Unsupported platform".into())),
-            None => self.take_any_platform(state)?,
+            None => self.peek_any_platform(state)?,
         };
         let (cfg, _) = self.complete_pending_oauth(pending, handoff, &ctx).await?;
         Ok(format_callback_label(&cfg))
     }
 
-    fn take_any_platform(&self, state: &str) -> Result<PendingChannelOAuth, UnifiedChannelError> {
+    fn peek_any_platform(&self, state: &str) -> Result<PendingChannelOAuth, UnifiedChannelError> {
         for plat in [ChannelPlatform::Slack, ChannelPlatform::Discord, ChannelPlatform::Telegram] {
-            match self.pending_oauth.take(state, plat) {
+            match self.pending_oauth.peek(state, plat) {
                 Ok(p) => return Ok(p),
                 Err(BridgeError::OAuthPlatformMismatch) => continue,
                 Err(e) => return Err(map_bridge_err(e)),
@@ -245,7 +248,7 @@ impl UnifiedBotChannelsManager {
                 let mut r = self.bridge_http
                     .start_telegram_deeplink(&jwt, &nid, hint, target_bot_id.as_ref().map(|b| b.as_str()))
                     .await.map_err(map_bridge_err)?;
-                self.pending_oauth.attach_bridge_nonce(&p.state, &r.state);
+                self.pending_oauth.attach_bridge_nonce(&p.state, &r.state).map_err(map_bridge_err)?;
                 r.state = p.state;
                 self.supervisor.sync_bridge_runner();
                 r
@@ -259,8 +262,8 @@ impl UnifiedBotChannelsManager {
             return Err(UnifiedChannelError::InvalidRequest("state and handoffCode required".into()));
         };
         let pending = match plat {
-            ChannelPlatform::Telegram => self.pending_oauth.take_by_state_or_nonce(s, plat),
-            _ => self.pending_oauth.take(s, plat),
+            ChannelPlatform::Telegram => self.pending_oauth.peek_by_state_or_nonce(s, plat),
+            _ => self.pending_oauth.peek(s, plat),
         }
         .map_err(map_bridge_err)?;
         let (connection, linked_users) = self.complete_pending_oauth(pending, h, ctx).await?;
@@ -270,14 +273,38 @@ impl UnifiedBotChannelsManager {
     async fn complete_pending_oauth(
         &self, p: PendingChannelOAuth, handoff: &str, ctx: &ChannelOpContext,
     ) -> Result<(ChannelConnectionConfig, Vec<ChannelLinkedUserView>), UnifiedChannelError> {
-        let (jwt, nid) = self.require_bridge_auth(ctx)?;
-        let res = match p.platform {
-            ChannelPlatform::Slack => {
-                let RedeemedOAuthGrant::Slack {
-                    connection_id, team_id, team_name, bot_user_id, bot_token, refresh_token, expires_at_ms, scopes, ..
-                } = self.bridge_http.redeem_oauth(&jwt, &nid, ChannelPlatform::Slack, handoff, &p.state, p.code_verifier.as_deref()).await.map_err(map_bridge_err)? else {
-                    return Err(UnifiedChannelError::Upstream("unexpected grant type".into()));
-                };
+        let grant = if let Some(cached) = p.redeemed_grant.clone() {
+            cached
+        } else {
+            let (jwt, nid) = self.require_bridge_auth(ctx)?;
+            let redeemed = match p.platform {
+                ChannelPlatform::Slack | ChannelPlatform::Discord => self
+                    .bridge_http
+                    .redeem_oauth(&jwt, &nid, p.platform, handoff, &p.state, p.code_verifier.as_deref())
+                    .await
+                    .map_err(map_bridge_err)?,
+                ChannelPlatform::Telegram => {
+                    let bridge_nonce = p
+                        .bridge_nonce
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or(UnifiedChannelError::InvalidState)?;
+                    self.bridge_http
+                        .redeem_oauth(&jwt, &nid, ChannelPlatform::Telegram, handoff, bridge_nonce, None)
+                        .await
+                        .map_err(map_bridge_err)?
+                }
+            };
+            // Persist redeemed grant atomically BEFORE local DB commit so post-redeem faults or host restarts replay idempotently without re-redeeming the single-use bridge handoff.
+            self.pending_oauth.set_redeemed_grant(&p.state, redeemed.clone()).map_err(map_bridge_err)?;
+            redeemed
+        };
+
+        let res = match (p.platform, grant) {
+            (ChannelPlatform::Slack, RedeemedOAuthGrant::Slack {
+                connection_id, team_id, team_name, bot_user_id, bot_token, refresh_token, expires_at_ms, scopes, ..
+            }) => {
                 let cid = choose_oauth_conn_id(&p.connection_id, &connection_id, "slack-oauth", &format!("slack-{team_id}"));
                 let bundle = SlackOAuthTokenBundle {
                     connection_id: cid.clone(), bot_token, refresh_token, expires_at_ms,
@@ -290,30 +317,16 @@ impl UnifiedBotChannelsManager {
                     .map_err(|e| map_slack_err(&self.slack, &cid, e))?;
                 self.slack_connection_with_links(&cid)?
             }
-            ChannelPlatform::Discord => {
-                let RedeemedOAuthGrant::Discord { connection_id, guild_id, guild_name, bot_user_id, .. } =
-                    self.bridge_http.redeem_oauth(&jwt, &nid, ChannelPlatform::Discord, handoff, &p.state, p.code_verifier.as_deref()).await.map_err(map_bridge_err)? else {
-                    return Err(UnifiedChannelError::Upstream("unexpected grant type".into()));
-                };
+            (ChannelPlatform::Discord, RedeemedOAuthGrant::Discord { connection_id, guild_id, guild_name, bot_user_id, .. }) => {
                 let cid = choose_oauth_conn_id(&p.connection_id, &connection_id, "discord-oauth", &format!("discord-{guild_id}"));
                 self.discord.complete_oauth_managed(DiscordCompleteOAuthRequest {
                     connection_id: cid.clone(), guild_id, guild_name, bot_user_id, bot_handle: None, target_bot_id: p.target_bot_id,
                 }).map_err(map_discord_err)?;
                 self.discord.get_connection(&cid).map_err(map_discord_err)?.ok_or(UnifiedChannelError::NotFound(cid))?
             }
-            ChannelPlatform::Telegram => {
-                // Only bridge-verified /start <nonce> webhook bindings can redeem Telegram Managed grants.
-                let bridge_nonce = p
-                    .bridge_nonce
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or(UnifiedChannelError::InvalidState)?;
-                let RedeemedOAuthGrant::Telegram {
-                    connection_id, chat_id, telegram_user_id, chat_title, bot_id, bot_username, ..
-                } = self.bridge_http.redeem_oauth(&jwt, &nid, ChannelPlatform::Telegram, handoff, bridge_nonce, None).await.map_err(map_bridge_err)? else {
-                    return Err(UnifiedChannelError::Upstream("unexpected grant type".into()));
-                };
+            (ChannelPlatform::Telegram, RedeemedOAuthGrant::Telegram {
+                connection_id, chat_id, telegram_user_id, chat_title, bot_id, bot_username, ..
+            }) => {
                 let cid = choose_oauth_conn_id(&p.connection_id, &connection_id, "telegram-managed", &format!("telegram-{chat_id}"));
                 let linked_account = telegram_user_id.as_ref().map(|_| SLACK_OWNER_ACCOUNT_ID.to_owned());
                 let cfg = self.telegram.complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
@@ -322,7 +335,9 @@ impl UnifiedBotChannelsManager {
                 }).map_err(map_telegram_err)?;
                 self.telegram.get_connection(&cfg.connection_id).map_err(map_telegram_err)?.ok_or(UnifiedChannelError::NotFound(cfg.connection_id))?
             }
+            _ => return Err(UnifiedChannelError::Upstream("unexpected grant type".into())),
         };
+        self.pending_oauth.remove_by_state(&p.state).map_err(map_bridge_err)?;
         self.supervisor.sync_connection(p.platform, &res.0.connection_id);
         Ok(res)
     }
@@ -646,6 +661,7 @@ fn map_bridge_err(err: BridgeError) -> UnifiedChannelError {
     match err {
         OAuthStateNotFound | OAuthStateExpired | OAuthPlatformMismatch => UnifiedChannelError::InvalidState,
         InvalidRequest(m) | InvalidConfig(m) => UnifiedChannelError::InvalidRequest(m),
+        Storage(m) => UnifiedChannelError::Internal(m),
         other => UnifiedChannelError::Upstream(other.to_string()),
     }
 }

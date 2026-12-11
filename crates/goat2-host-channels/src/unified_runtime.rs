@@ -643,7 +643,7 @@ async fn handle_bridge_frame(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelIn
                 target_bot_id: pending.target_bot_id, linked_external_user_id: tg_user.clone(),
                 linked_goat_account_id: tg_user.map(|_| SLACK_OWNER_ACCOUNT_ID.to_owned()), now_ms: now_ms(),
             }).map_err(|e| e.to_string())?;
-            deps.pending_oauth.remove_by_state(&pending.state);
+            deps.pending_oauth.remove_by_state(&pending.state).map_err(|e| e.to_string())?;
             Ok(())
         }
         BridgeInboundFrame::DiscordInteraction(v) => {

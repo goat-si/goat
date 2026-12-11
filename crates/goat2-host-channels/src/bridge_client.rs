@@ -1,7 +1,8 @@
 //! Outbound zero-egress channels bridge HTTP + WebSocket client and bounded pending OAuth store.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -53,6 +54,8 @@ pub enum BridgeError {
     InvalidResponse(String),
     #[error("random number generation failed")]
     Rng,
+    #[error("pending OAuth storage failed: {0}")]
+    Storage(String),
 }
 
 fn now_ms() -> u64 {
@@ -107,6 +110,8 @@ pub struct PendingChannelOAuth {
     pub code_verifier: Option<String>,
     pub code_challenge: Option<String>,
     pub bridge_nonce: Option<String>,
+    #[serde(default)]
+    pub redeemed_grant: Option<RedeemedOAuthGrant>,
     pub expires_at_ms: u64,
 }
 impl std::fmt::Debug for PendingChannelOAuth {
@@ -142,45 +147,68 @@ impl PendingChannelOAuthStore {
             ttl_ms,
         }
     }
-    pub fn open(path: PathBuf) -> Self {
+    pub fn open(path: PathBuf) -> Result<Self, BridgeError> {
         let now = now_ms();
-        let mut loaded: VecDeque<PendingChannelOAuth> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let mut loaded: VecDeque<PendingChannelOAuth> = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| BridgeError::Storage(format!("corrupt pending OAuth store: {e}")))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => VecDeque::new(),
+            Err(e) => return Err(BridgeError::Storage(format!("read pending OAuth store: {e}"))),
+        };
+        let orig_len = loaded.len();
         loaded.retain(|v| v.expires_at_ms > now);
         while loaded.len() > MAX_PENDING_CHANNEL_OAUTH {
             loaded.pop_front();
         }
-        Self {
+        if loaded.len() != orig_len {
+            Self::persist_to_path(&path, &loaded)?;
+        }
+        Ok(Self {
             entries: Mutex::new(loaded),
             persist_path: Some(path),
             rng: SystemRandom::new(),
             max_entries: MAX_PENDING_CHANNEL_OAUTH,
             ttl_ms: PENDING_CHANNEL_OAUTH_TTL_MS,
-        }
+        })
     }
-    fn persist_locked(&self, g: &VecDeque<PendingChannelOAuth>) {
-        let Some(path) = self.persist_path.as_ref() else {
-            return;
-        };
+    fn persist_to_path(
+        path: &Path,
+        entries: &VecDeque<PendingChannelOAuth>,
+    ) -> Result<(), BridgeError> {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)
+                .map_err(|e| BridgeError::Storage(format!("create pending OAuth dir: {e}")))?;
         }
-        let Ok(bytes) = serde_json::to_vec(g) else {
-            return;
-        };
+        let bytes = serde_json::to_vec(entries)
+            .map_err(|e| BridgeError::Storage(format!("encode pending OAuth store: {e}")))?;
         let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
-            if std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
         }
+        let mut file = opts
+            .open(&tmp)
+            .map_err(|e| BridgeError::Storage(format!("create temp pending OAuth store: {e}")))?;
+        if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(BridgeError::Storage(format!("write pending OAuth store: {e}")));
+        }
+        drop(file);
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(BridgeError::Storage(format!("rename pending OAuth store: {e}")));
+        }
+        Ok(())
+    }
+    fn persist_locked(&self, g: &VecDeque<PendingChannelOAuth>) -> Result<(), BridgeError> {
+        let Some(path) = self.persist_path.as_ref() else {
+            return Ok(());
+        };
+        Self::persist_to_path(path, g)
     }
     pub fn len(&self) -> usize {
         self.entries.lock().unwrap_or_else(|p| p.into_inner()).len()
@@ -205,38 +233,77 @@ impl PendingChannelOAuthStore {
             code_verifier,
             code_challenge,
             bridge_nonce: None,
+            redeemed_grant: None,
             expires_at_ms: now.saturating_add(self.ttl_ms),
         };
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        g.retain(|v| v.expires_at_ms > now);
-        while g.len() >= self.max_entries {
-            g.pop_front();
+        let mut next = g.clone();
+        next.retain(|v| v.expires_at_ms > now);
+        while next.len() >= self.max_entries {
+            next.pop_front();
         }
-        g.push_back(e.clone());
-        self.persist_locked(&g);
+        next.push_back(e.clone());
+        self.persist_locked(&next)?;
+        *g = next;
         Ok(e)
     }
-    pub fn attach_bridge_nonce(&self, state: &str, bridge_nonce: &str) {
+    pub fn attach_bridge_nonce(&self, state: &str, bridge_nonce: &str) -> Result<(), BridgeError> {
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = g.iter_mut().find(|e| e.state == state) {
-            entry.bridge_nonce = Some(bridge_nonce.to_owned());
-            self.persist_locked(&g);
-        }
+        let mut next = g.clone();
+        let entry = next
+            .iter_mut()
+            .find(|e| e.state == state)
+            .ok_or(BridgeError::OAuthStateNotFound)?;
+        entry.bridge_nonce = Some(bridge_nonce.to_owned());
+        self.persist_locked(&next)?;
+        *g = next;
+        Ok(())
+    }
+    pub fn set_redeemed_grant(
+        &self,
+        state: &str,
+        grant: RedeemedOAuthGrant,
+    ) -> Result<(), BridgeError> {
+        let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = g.clone();
+        let entry = next
+            .iter_mut()
+            .find(|e| e.state == state)
+            .ok_or(BridgeError::OAuthStateNotFound)?;
+        entry.redeemed_grant = Some(grant);
+        self.persist_locked(&next)?;
+        *g = next;
+        Ok(())
+    }
+    pub fn peek(&self, s: &str, exp: ChannelPlatform) -> Result<PendingChannelOAuth, BridgeError> {
+        self.peek_matching(|e| e.state == s, exp)
     }
     pub fn peek_by_state_or_nonce(
         &self,
         key: &str,
         exp: ChannelPlatform,
     ) -> Result<PendingChannelOAuth, BridgeError> {
+        self.peek_matching(
+            |e| e.state == key || e.bridge_nonce.as_deref() == Some(key),
+            exp,
+        )
+    }
+    fn peek_matching(
+        &self,
+        pred: impl Fn(&PendingChannelOAuth) -> bool,
+        exp: ChannelPlatform,
+    ) -> Result<PendingChannelOAuth, BridgeError> {
         let now = now_ms();
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let i = g
             .iter()
-            .position(|e| e.state == key || e.bridge_nonce.as_deref() == Some(key))
+            .position(pred)
             .ok_or(BridgeError::OAuthStateNotFound)?;
         if g[i].expires_at_ms <= now {
-            g.remove(i);
-            self.persist_locked(&g);
+            let mut next = g.clone();
+            next.remove(i);
+            let _ = self.persist_locked(&next);
+            *g = next;
             return Err(BridgeError::OAuthStateExpired);
         }
         if g[i].platform != exp {
@@ -244,12 +311,15 @@ impl PendingChannelOAuthStore {
         }
         Ok(g[i].clone())
     }
-    pub fn remove_by_state(&self, state: &str) {
+    pub fn remove_by_state(&self, state: &str) -> Result<(), BridgeError> {
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(i) = g.iter().position(|e| e.state == state) {
-            g.remove(i);
-            self.persist_locked(&g);
+            let mut next = g.clone();
+            next.remove(i);
+            self.persist_locked(&next)?;
+            *g = next;
         }
+        Ok(())
     }
     pub fn take(&self, s: &str, exp: ChannelPlatform) -> Result<PendingChannelOAuth, BridgeError> {
         self.take_matching(|e| e.state == s, exp)
@@ -276,15 +346,19 @@ impl PendingChannelOAuthStore {
             .position(pred)
             .ok_or(BridgeError::OAuthStateNotFound)?;
         if g[i].expires_at_ms <= now {
-            g.remove(i);
-            self.persist_locked(&g);
+            let mut next = g.clone();
+            next.remove(i);
+            let _ = self.persist_locked(&next);
+            *g = next;
             return Err(BridgeError::OAuthStateExpired);
         }
         if g[i].platform != exp {
             return Err(BridgeError::OAuthPlatformMismatch);
         }
-        let item = g.remove(i).expect("checked");
-        self.persist_locked(&g);
+        let mut next = g.clone();
+        let item = next.remove(i).expect("checked");
+        self.persist_locked(&next)?;
+        *g = next;
         Ok(item)
     }
 }
@@ -337,7 +411,7 @@ impl BridgeClientConfig {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum RedeemedOAuthGrant {
     Slack {
         connection_id: String,
