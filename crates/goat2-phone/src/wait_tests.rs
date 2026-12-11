@@ -666,6 +666,185 @@ async fn release_hid_taint_clears_only_with_an_observation_taken_after_it() {
     assert_eq!(home.verdict, CommandVerdict::Confirmed, "{home:?}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn wait_for_polls_through_explicit_transient_transition_and_fails_closed_on_hard_curtains() {
+    let transient_frame = || {
+        let mut r = observation(json!([]));
+        r.detail["privacyCurtainActive"] = json!(true);
+        r.detail["secureScreenDetected"] = json!(true);
+        r.detail["transientTransition"] = json!(true);
+        r.detail["banners"] = json!(["privacy_curtain_active", "secure_screen_detected"]);
+        r.detail["curtainSignals"] = json!({
+            "platform": { "transient_transition": true, "flag_secure": false }
+        });
+        r
+    };
+
+    // 1) Two transient redraw frames followed by a clear frame with the target text -> Confirmed.
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_for_text(
+        "phone.waitFor",
+        "ready",
+        WaitMode::Appear,
+        3_000,
+        || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            let frame = if n < 2 {
+                transient_frame()
+            } else {
+                observation(labelled("Ready"))
+            };
+            async move { frame }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
+    assert_eq!(out.detail["polls"], json!(3));
+
+    // 2) Persistent transient transition until deadline -> privacy_curtain_active after multiple polls.
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_for_text(
+        "phone.waitFor",
+        "ready",
+        WaitMode::Appear,
+        700,
+        || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let frame = transient_frame();
+            async move { frame }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("privacy_curtain_active"));
+    assert!(
+        calls.load(Ordering::SeqCst) >= 2,
+        "must poll across transient redraws"
+    );
+
+    // 3) Hard security curtains / banners / signals / malformed metadata MUST abort on poll 1.
+    let mut locked_transient = transient_frame();
+    locked_transient.detail["locked"] = json!(true);
+
+    let mut null_lock_transient = transient_frame();
+    null_lock_transient.detail["locked"] = Value::Null;
+
+    let mut flag_secure_banner = transient_frame();
+    flag_secure_banner.detail["banners"] = json!(["flag_secure_window"]);
+
+    let mut pin_keypad_banner = transient_frame();
+    pin_keypad_banner.detail["banners"] = json!(["secure_pin_keypad_detected"]);
+
+    let mut flag_secure_signal = transient_frame();
+    flag_secure_signal.detail["curtainSignals"] = json!({
+        "platform": { "transient_transition": true, "flag_secure": true }
+    });
+
+    let mut biometric_signal = transient_frame();
+    biometric_signal.detail["curtainSignals"] = json!({
+        "platform": { "transient_transition": true, "biometric": true }
+    });
+
+    let mut pw_field_transient = transient_frame();
+    pw_field_transient.detail["hasPasswordField"] = json!(true);
+
+    let mut malformed_banners = transient_frame();
+    malformed_banners.detail["banners"] = json!("not-an-array");
+
+    let mut malformed_signals = transient_frame();
+    malformed_signals.detail["curtainSignals"] = json!({ "platform": "bad" });
+
+    let mut secure_without_curtain = observation(labelled("Ready"));
+    secure_without_curtain.detail["secureScreenDetected"] = json!(true);
+
+    for (name, receipt) in [
+        ("locked_transient", locked_transient),
+        ("null_lock_transient", null_lock_transient),
+        ("flag_secure_banner", flag_secure_banner),
+        ("pin_keypad_banner", pin_keypad_banner),
+        ("flag_secure_signal", flag_secure_signal),
+        ("biometric_signal", biometric_signal),
+        ("pw_field_transient", pw_field_transient),
+        ("malformed_banners", malformed_banners),
+        ("malformed_signals", malformed_signals),
+        ("secure_without_curtain", secure_without_curtain),
+    ] {
+        let gate = curtain();
+        let polls = AtomicUsize::new(0);
+        let out = wait_for_text(
+            "phone.waitFor",
+            "ready",
+            WaitMode::Appear,
+            2_000,
+            || {
+                polls.fetch_add(1, Ordering::SeqCst);
+                let receipt = receipt.clone();
+                async move { receipt }
+            },
+            || gate.snapshot("d1"),
+        )
+        .await;
+        assert_eq!(
+            out.error_code.as_deref(),
+            Some("privacy_curtain_active"),
+            "{name}: {out:?}"
+        );
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            1,
+            "{name} must abort immediately on poll 1"
+        );
+    }
+
+    // 4) WaitFor must NEVER confirm on a locked observation even when matching text is present,
+    //    and a missing-flag poll after a transient curtain must not clear the unresolved curtain.
+    let gate = curtain();
+    let out = wait_for_text(
+        "phone.waitFor",
+        "ready",
+        WaitMode::Appear,
+        600,
+        || async {
+            let mut r = observation(labelled("Ready"));
+            r.detail["locked"] = json!(true);
+            r
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.verdict, CommandVerdict::Refused, "{out:?}");
+
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_for_text(
+        "phone.waitFor",
+        "ready",
+        WaitMode::Appear,
+        600,
+        || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            let frame = if n == 0 {
+                transient_frame()
+            } else {
+                let mut r = observation(labelled("Ready"));
+                r.detail.as_object_mut().unwrap().remove("locked");
+                r
+            };
+            async move { frame }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(
+        out.error_code.as_deref(),
+        Some("privacy_curtain_active"),
+        "missing-flag poll must not confirm or clear unresolved transient curtain: {out:?}"
+    );
+}
+
 /// A release with an unknown outcome on an already tainted session moves the recovery boundary:
 /// neither the snapshot observed between the two failures nor an older one clears it.
 #[tokio::test]

@@ -663,19 +663,31 @@ impl NativeRustIosBackend {
     }
 
     /// Settles when the screen identity (foreground app + AX layout) holds still for
-    /// `stable_ms`, measured from real observations.
+    /// `stable_ms`, measured from real, unlocked, non-curtained observations.
     pub(crate) async fn daemon_wait_stable(
         &self,
         dev_id: &str,
         point_height: f64,
         options: WaitStableOptions,
     ) -> Result<WaitStableResult, PhysicalIosError> {
+        let is_clear = |detail: &Value| {
+            detail.get("locked").and_then(Value::as_bool) == Some(false)
+                && !goat2_phone::wait_stable_receipt_is_curtained(detail)
+        };
         let started = Instant::now();
         let deadline = started + Duration::from_millis(options.timeout_ms);
-        let mut prev = screen_fingerprint(&self.observe_detail(dev_id).await?, point_height, 0.0);
+        let first = self.observe_detail(dev_id).await?;
+        let (mut prev, mut clear_frames) = if is_clear(&first) {
+            (Some(screen_fingerprint(&first, point_height, 0.0)), 1u32)
+        } else {
+            (None, 0u32)
+        };
         let (mut frames, mut last_diff, mut still_since) = (1u32, 0.0, Instant::now());
         loop {
-            if still_since.elapsed() >= Duration::from_millis(options.stable_ms) && frames > 1 {
+            if clear_frames > 1
+                && prev.is_some()
+                && still_since.elapsed() >= Duration::from_millis(options.stable_ms)
+            {
                 break;
             }
             if Instant::now() >= deadline {
@@ -690,12 +702,30 @@ impl NativeRustIosBackend {
                 WAIT_STABLE_POLL.min(deadline.saturating_duration_since(Instant::now())),
             )
             .await;
-            let next = screen_fingerprint(&self.observe_detail(dev_id).await?, point_height, 0.0);
+            let detail = self.observe_detail(dev_id).await?;
             frames += 1;
-            last_diff = fingerprint_diff(&prev, &next);
-            if last_diff > 0.0 {
+            if !is_clear(&detail) {
+                prev = None;
+                clear_frames = 0;
+                last_diff = 1.0;
                 still_since = Instant::now();
-                prev = next;
+                continue;
+            }
+            let next = screen_fingerprint(&detail, point_height, 0.0);
+            if let Some(prev_fp) = &prev {
+                last_diff = fingerprint_diff(prev_fp, &next);
+                if last_diff > 0.0 {
+                    still_since = Instant::now();
+                    prev = Some(next);
+                    clear_frames = 1;
+                } else {
+                    clear_frames += 1;
+                }
+            } else {
+                prev = Some(next);
+                clear_frames = 1;
+                last_diff = 1.0;
+                still_since = Instant::now();
             }
         }
         Ok(WaitStableResult {

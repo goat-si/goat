@@ -70,6 +70,9 @@ where
     let mut polls: u64 = 0;
     // Whether the last poll left the screen state unknown (no complete observation).
     let mut inconclusive: bool;
+    // Whether the wait saw an unresolved retryable transient curtain that has not yet cleared
+    // onto an explicitly security-clear observation.
+    let mut saw_unresolved_transient_curtain = false;
     loop {
         let before = curtain();
         if before.active {
@@ -87,46 +90,56 @@ where
         polls += 1;
         match receipt.verdict {
             CommandVerdict::Confirmed => {
-                if receipt
-                    .detail
-                    .get("privacyCurtainActive")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    return curtain_refusal(method);
-                }
-                let complete = observation_complete(&receipt.detail);
-                let hit = find_text(&receipt.detail, &wanted);
-                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                match (mode, hit) {
-                    (WaitMode::Appear, Some(ref_id)) => {
-                        let mut detail = json!({
-                            "method": method,
-                            "matched": true,
-                            "elapsedMs": elapsed_ms,
-                            "polls": polls,
-                        });
-                        if let Some(ref_id) = ref_id {
-                            detail["refId"] = json!(ref_id);
-                        }
-                        if let Some(snapshot) = &receipt.snapshot_id {
-                            detail["snapshotId"] = json!(snapshot.as_str());
-                        }
-                        return confirmed(receipt.snapshot_id, detail);
+                match classify_wait_security(&receipt.detail) {
+                    WaitSecurityState::HardCurtain => {
+                        return curtain_refusal(method);
                     }
-                    (WaitMode::Gone, None) if complete => {
-                        let mut detail = json!({
-                            "method": method,
-                            "gone": true,
-                            "elapsedMs": elapsed_ms,
-                            "polls": polls,
-                        });
-                        if let Some(snapshot) = &receipt.snapshot_id {
-                            detail["snapshotId"] = json!(snapshot.as_str());
-                        }
-                        return confirmed(receipt.snapshot_id, detail);
+                    WaitSecurityState::RetryableTransientCurtain => {
+                        saw_unresolved_transient_curtain = true;
+                        inconclusive = true;
                     }
-                    _ => inconclusive = !complete,
+                    WaitSecurityState::NotClear => {
+                        // Missing/null flags or locked without curtain: never search or clear a
+                        // prior unresolved transient curtain.
+                        inconclusive = true;
+                    }
+                    WaitSecurityState::Clear => {
+                        saw_unresolved_transient_curtain = false;
+                        let complete = observation_complete(&receipt.detail);
+                        let hit = find_text(&receipt.detail, &wanted);
+                        let elapsed_ms =
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        match (mode, hit) {
+                            (WaitMode::Appear, Some(ref_id)) => {
+                                let mut detail = json!({
+                                    "method": method,
+                                    "matched": true,
+                                    "elapsedMs": elapsed_ms,
+                                    "polls": polls,
+                                });
+                                if let Some(ref_id) = ref_id {
+                                    detail["refId"] = json!(ref_id);
+                                }
+                                if let Some(snapshot) = &receipt.snapshot_id {
+                                    detail["snapshotId"] = json!(snapshot.as_str());
+                                }
+                                return confirmed(receipt.snapshot_id, detail);
+                            }
+                            (WaitMode::Gone, None) if complete => {
+                                let mut detail = json!({
+                                    "method": method,
+                                    "gone": true,
+                                    "elapsedMs": elapsed_ms,
+                                    "polls": polls,
+                                });
+                                if let Some(snapshot) = &receipt.snapshot_id {
+                                    detail["snapshotId"] = json!(snapshot.as_str());
+                                }
+                                return confirmed(receipt.snapshot_id, detail);
+                            }
+                            _ => inconclusive = !complete,
+                        }
+                    }
                 }
             }
             // An observation the device refused (device gone, paused, curtained) will not change by
@@ -153,6 +166,9 @@ where
             break;
         }
     }
+    if saw_unresolved_transient_curtain {
+        return curtain_refusal(method);
+    }
     let code = if inconclusive && mode == WaitMode::Gone {
         "wait_inconclusive"
     } else {
@@ -162,6 +178,201 @@ where
         code,
         json!({ "method": method, "timeoutMs": timeout_ms, "polls": polls }),
     )
+}
+
+const HARD_SECURITY_BANNERS: &[&str] = &[
+    "emergency_stopped",
+    "device_locked",
+    "lock_state_unknown",
+    "wait_auth_pending",
+    "secure_pin_keypad_detected",
+    "security_verification_failed_closed",
+    "media_capture_failed_closed",
+    "flag_secure_window",
+    "biometric_prompt_detected",
+    "hard_denied_app",
+];
+
+const HARD_SECURITY_SIGNAL_KEYS: &[&str] = &[
+    "flag_secure",
+    "flagSecure",
+    "window_flag_secure",
+    "windowFlagSecure",
+    "keyguard",
+    "keyguard_active",
+    "keyguardActive",
+    "biometric",
+    "biometric_window",
+    "biometricWindow",
+    "password",
+    "has_password_field",
+    "hasPasswordField",
+    "blocked_bundle",
+    "blockedBundle",
+    "secure_pin_keypad",
+    "securePinKeypad",
+    "device_locked",
+    "deviceLocked",
+    "hard_security",
+    "hardSecurity",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitSecurityState {
+    Clear,
+    NotClear,
+    RetryableTransientCurtain,
+    HardCurtain,
+}
+
+fn optional_bool_strict(detail: &Value, key: &str) -> Result<Option<bool>, ()> {
+    match detail.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(()),
+    }
+}
+
+fn has_hard_security_banner_strict(detail: &Value) -> Result<bool, ()> {
+    match detail.get("banners") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Array(items)) => {
+            for item in items {
+                let Some(banner) = item.as_str() else {
+                    return Err(());
+                };
+                if HARD_SECURITY_BANNERS
+                    .iter()
+                    .any(|hard| banner.eq_ignore_ascii_case(hard))
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn inspect_curtain_signals_strict(detail: &Value) -> Result<(bool, Option<bool>), ()> {
+    let Some(signals_val) = detail.get("curtainSignals") else {
+        return Ok((false, None));
+    };
+    if signals_val.is_null() {
+        return Ok((false, None));
+    }
+    let Some(signals) = signals_val.as_object() else {
+        return Err(());
+    };
+    let mut hard_signal = false;
+    let check_map = |map: &serde_json::Map<String, Value>| -> Result<bool, ()> {
+        for &key in HARD_SECURITY_SIGNAL_KEYS {
+            if let Some(val) = map.get(key) {
+                match val {
+                    Value::Null => {}
+                    Value::Bool(false) => {}
+                    Value::Bool(true) => return Ok(true),
+                    _ => return Err(()),
+                }
+            }
+        }
+        Ok(false)
+    };
+    if check_map(signals)? {
+        hard_signal = true;
+    }
+    let mut platform_transient = None;
+    if let Some(platform_val) = signals.get("platform")
+        && !platform_val.is_null()
+    {
+        let Some(platform_map) = platform_val.as_object() else {
+            return Err(());
+        };
+        if check_map(platform_map)? {
+            hard_signal = true;
+        }
+        for key in ["transient_transition", "transientTransition"] {
+            if let Some(val) = platform_map.get(key)
+                && !val.is_null()
+            {
+                let Some(b) = val.as_bool() else {
+                    return Err(());
+                };
+                platform_transient = Some(b);
+            }
+        }
+    }
+    Ok((hard_signal, platform_transient))
+}
+
+fn classify_wait_security(detail: &Value) -> WaitSecurityState {
+    let Ok(curtain_flag) = optional_bool_strict(detail, "privacyCurtainActive") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(secure_flag) = optional_bool_strict(detail, "secureScreenDetected") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(locked_flag) = optional_bool_strict(detail, "locked") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(transient_flag) = optional_bool_strict(detail, "transientTransition") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(has_password_flag) = optional_bool_strict(detail, "hasPasswordField") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(hard_banner) = has_hard_security_banner_strict(detail) else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok((hard_signal, platform_transient)) = inspect_curtain_signals_strict(detail) else {
+        return WaitSecurityState::HardCurtain;
+    };
+
+    if hard_banner || hard_signal {
+        return WaitSecurityState::HardCurtain;
+    }
+    if curtain_flag == Some(true) || secure_flag == Some(true) {
+        let retryable = transient_flag == Some(true)
+            && locked_flag == Some(false)
+            && has_password_flag != Some(true)
+            && platform_transient != Some(false);
+        return if retryable {
+            WaitSecurityState::RetryableTransientCurtain
+        } else {
+            WaitSecurityState::HardCurtain
+        };
+    }
+    if locked_flag == Some(false) && secure_flag == Some(false) && curtain_flag == Some(false) {
+        WaitSecurityState::Clear
+    } else {
+        WaitSecurityState::NotClear
+    }
+}
+
+/// Fail-closed check for `phone.waitStable` receipts and observation frames: returns `true` when
+/// the detail reports a privacy curtain, secure screen, locked device, hard security banner or
+/// signal, or malformed security metadata.
+pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
+    let Ok(curtain_flag) = optional_bool_strict(detail, "privacyCurtainActive") else {
+        return true;
+    };
+    let Ok(secure_flag) = optional_bool_strict(detail, "secureScreenDetected") else {
+        return true;
+    };
+    let Ok(locked_flag) = optional_bool_strict(detail, "locked") else {
+        return true;
+    };
+    let Ok(hard_banner) = has_hard_security_banner_strict(detail) else {
+        return true;
+    };
+    let Ok((hard_signal, _)) = inspect_curtain_signals_strict(detail) else {
+        return true;
+    };
+    curtain_flag == Some(true)
+        || secure_flag == Some(true)
+        || locked_flag == Some(true)
+        || hard_banner
+        || hard_signal
 }
 
 /// True when the observation can prove absence: a real, non-empty elements array and an explicit

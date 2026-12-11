@@ -9,6 +9,17 @@ impl Goat2PhoneAdapter {
         command: PhoneCommand,
         secret_override: Option<Arc<dyn SecretProvider>>,
     ) -> CommandReceipt {
+        self.act_with_options(target, command, secret_override, false)
+            .await
+    }
+
+    pub(super) async fn act_with_options(
+        &self,
+        target: CommandTarget,
+        command: PhoneCommand,
+        secret_override: Option<Arc<dyn SecretProvider>>,
+        in_batch: bool,
+    ) -> CommandReceipt {
         if command.is_mutating() && self.is_adapter_tainted(&target.device_id) {
             return CommandReceipt {
                 verdict: CommandVerdict::Refused,
@@ -43,6 +54,56 @@ impl Goat2PhoneAdapter {
                 || curtain.snapshot(&device_id),
             )
             .await;
+        }
+        if matches!(command, PhoneCommand::WaitStable { .. }) {
+            let method = command.method_name();
+            let before = self.privacy_curtain.snapshot(&device_id);
+            if before.active {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("privacy_curtain_active".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": method,
+                        "reason": "privacy curtain active before waitStable",
+                    }),
+                };
+            }
+            let receipt = if self.use_sidecar_for(&device_id).await {
+                match self
+                    .sidecar
+                    .act_with_foreground(&target, &command, None)
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(err) => sidecar_error_receipt(method, &err, false),
+                }
+            } else {
+                self.engine
+                    .execute_one_with_secret_provider(target, command, None)
+                    .await
+            };
+            let after = self.privacy_curtain.snapshot(&device_id);
+            if after.active
+                || after != before
+                || (receipt.verdict == CommandVerdict::Confirmed
+                    && crate::wait::wait_stable_receipt_is_curtained(&receipt.detail))
+            {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("privacy_curtain_active".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": method,
+                        "reason": "privacy curtain, lock screen, or secure screen active during waitStable",
+                    }),
+                };
+            }
+            return receipt;
         }
         let is_observe = matches!(command, PhoneCommand::Observe);
         let is_mutating = command.is_mutating();
@@ -166,9 +227,10 @@ impl Goat2PhoneAdapter {
                         };
                     }
                 };
+                let platform = self.resolve_device_platform(&device_id).await;
                 let scope = SecretAccessScope {
                     device_id: device_id.clone(),
-                    platform: Platform::PhysicalIos,
+                    platform,
                     foreground_bundle: verified_fg.clone(),
                     operation: "fill_secret".to_owned(),
                     target_field: ref_id.clone(),
@@ -274,8 +336,18 @@ impl Goat2PhoneAdapter {
                     PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.as_str()),
                     _ => None,
                 };
+                let allow_unlocked_home_escape = !in_batch
+                    && matches!(
+                        &command,
+                        PhoneCommand::Button { button } if button.trim().eq_ignore_ascii_case("home")
+                    );
                 match self
-                    .verify_sidecar_mutation_foreground(&target, method, open_bundle)
+                    .verify_sidecar_mutation_foreground_inner(
+                        &target,
+                        method,
+                        open_bundle,
+                        allow_unlocked_home_escape,
+                    )
                     .await
                 {
                     Ok(fg) => fg,
@@ -320,6 +392,9 @@ impl Goat2PhoneAdapter {
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
+            if let Some(platform) = guard.platform {
+                self.note_device_platform(&device_id, platform);
+            }
             self.last_observed
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -415,10 +490,11 @@ impl Goat2PhoneAdapter {
             }
             if request.steps.iter().any(is_wait_step) {
                 // sidecar.batch would hand the waits to the daemon unguarded; run the steps here in
-                // order instead, each through act (which polls waits), with the engine's batch rules.
+                // order instead, each through act_with_options(..., in_batch = true) so batch steps
+                // never bypass batch-only restrictions (such as unlocked single-action Home escape).
                 let mut batch =
                     crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
-                        self.act(target.clone(), step)
+                        self.act_with_options(target.clone(), step, None, true)
                     })
                     .await;
                 redact_batch_receipts(&mut batch);

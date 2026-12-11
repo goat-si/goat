@@ -72,6 +72,8 @@ pub struct Goat2PhoneAdapter {
     /// Latest observation summary cached on `observe()` for pre-TouchBegin secure-screen
     /// and endpoint AX hit-test screening.
     last_observed: StdMutex<BTreeMap<String, CachedObservationGuard>>,
+    /// Known device platforms learned from device listings, registration, and observations.
+    known_device_platforms: StdMutex<BTreeMap<String, Platform>>,
     /// Sidecar device IDs observed/listed/claimed through this adapter so `emergency_stop_all`
     /// followed by a per-device `resume` can demote the global curtain onto still-stopped devices.
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
@@ -129,6 +131,7 @@ impl Goat2PhoneAdapter {
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
             last_observed: StdMutex::new(BTreeMap::new()),
+            known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
@@ -188,6 +191,7 @@ impl Goat2PhoneAdapter {
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
             last_observed: StdMutex::new(BTreeMap::new()),
+            known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
@@ -210,6 +214,7 @@ impl Goat2PhoneAdapter {
         descriptor: DeviceDescriptor,
         driver: Arc<dyn PhoneDriver>,
     ) {
+        self.note_device_platform(&descriptor.device_id, descriptor.platform);
         self.engine.register_device_driver(descriptor, driver).await;
     }
 
@@ -240,6 +245,49 @@ impl Goat2PhoneAdapter {
             .insert(device_id.to_owned());
     }
 
+    pub(super) fn note_device_platform(&self, device_id: &str, platform: Platform) {
+        self.known_device_platforms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(device_id.to_owned(), platform);
+    }
+
+    /// Returns the cached [`Platform`] for `device_id` learned from observations, device listings,
+    /// or driver registration, if known.
+    pub fn cached_device_platform(&self, device_id: &str) -> Option<Platform> {
+        if let Some(platform) = self
+            .last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .and_then(|o| o.platform)
+        {
+            return Some(platform);
+        }
+        self.known_device_platforms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .copied()
+    }
+
+    pub(super) async fn resolve_device_platform(&self, device_id: &str) -> Platform {
+        if let Some(platform) = self.cached_device_platform(device_id) {
+            return platform;
+        }
+        if let Some(dev) = self
+            .engine
+            .list_devices()
+            .await
+            .into_iter()
+            .find(|d| d.device_id == device_id)
+        {
+            self.note_device_platform(device_id, dev.platform);
+            return dev.platform;
+        }
+        Platform::PhysicalIos
+    }
+
     /// Discovers connected devices via the `agent-iphone` sidecar (`refresh_devices`), merging
     /// any locally registered drivers.
     pub async fn discover_devices(&self) -> DeviceDiscoveryReport {
@@ -249,6 +297,7 @@ impl Goat2PhoneAdapter {
             Ok(sidecar_devices) => {
                 for dev in sidecar_devices {
                     self.note_sidecar_device(&dev.device_id);
+                    self.note_device_platform(&dev.device_id, dev.platform);
                     if !devices.iter().any(|d| d.device_id == dev.device_id) {
                         devices.push(dev);
                     }
@@ -278,6 +327,7 @@ impl Goat2PhoneAdapter {
         let devices = self.sidecar.list_devices().await?;
         for dev in &devices {
             self.note_sidecar_device(&dev.device_id);
+            self.note_device_platform(&dev.device_id, dev.platform);
         }
         Ok(devices)
     }
@@ -293,6 +343,7 @@ impl Goat2PhoneAdapter {
             Ok(devices) => {
                 for dev in &devices {
                     self.note_sidecar_device(&dev.device_id);
+                    self.note_device_platform(&dev.device_id, dev.platform);
                 }
                 devices
             }
@@ -306,6 +357,10 @@ impl Goat2PhoneAdapter {
             return Ok(id);
         }
         let devices = self.sidecar.list_devices().await?;
+        for dev in &devices {
+            self.note_sidecar_device(&dev.device_id);
+            self.note_device_platform(&dev.device_id, dev.platform);
+        }
         select_preferred_device_id(&devices)
             .ok_or_else(|| PhoneError::DeviceNotFound("no phone devices available".to_owned()))
     }
@@ -608,11 +663,14 @@ mod actions;
 mod input;
 mod state;
 
-/// Wait steps a batch must run through [`Goat2PhoneAdapter::act`] rather than in one sidecar call.
+/// Wait steps a batch must run through [`Goat2PhoneAdapter::act_with_options`] rather than in one
+/// sidecar call.
 fn is_wait_step(step: &PhoneCommand) -> bool {
     matches!(
         step,
-        PhoneCommand::WaitFor { .. } | PhoneCommand::WaitGone { .. }
+        PhoneCommand::WaitFor { .. }
+            | PhoneCommand::WaitGone { .. }
+            | PhoneCommand::WaitStable { .. }
     )
 }
 

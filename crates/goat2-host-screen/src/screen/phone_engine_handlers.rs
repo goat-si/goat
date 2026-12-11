@@ -526,18 +526,32 @@ impl Goat2PhoneEngine {
             .then(|| crate::secrets::SecretRef::new(raw_handle.clone()));
         let handle = SecretHandle::new(raw_handle)
             .map_err(|_| invalid_arg("Invalid secret handle format."))?;
+        let snapshot_id = parse_optional_snapshot_id(args)?;
+        let ref_id = parse_optional_phone_ref_id(args, &["ref", "refId", "ref_id", "target"])?;
         let mode = match args.get("mode").and_then(Value::as_str) {
-            None | Some("keypad") => FillSecretMode::Keypad,
+            Some("keypad") => FillSecretMode::Keypad,
             Some("ax_press") => FillSecretMode::AxPress,
             Some("text") => FillSecretMode::Text,
+            None => {
+                let is_android = matches!(
+                    self.adapter.cached_device_platform(&binding.device_id),
+                    Some(
+                        goat2_phone::Platform::PhysicalAndroid
+                            | goat2_phone::Platform::AndroidEmulator
+                    )
+                );
+                if ref_id.is_some() || is_android {
+                    FillSecretMode::Text
+                } else {
+                    FillSecretMode::Keypad
+                }
+            }
             Some(_) => {
                 return Err(invalid_arg(
                     "fillSecret mode must be 'keypad', 'ax_press', or 'text'.",
                 ));
             }
         };
-        let snapshot_id = parse_optional_snapshot_id(args)?;
-        let ref_id = parse_optional_phone_ref_id(args, &["ref", "refId", "ref_id", "target"])?;
         let command = PhoneCommand::FillSecret {
             handle,
             mode,

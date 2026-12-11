@@ -2965,3 +2965,45 @@ async fn screenshot_lock_state_unknown_banner_with_observation_curtain_returns_l
 
     server.abort();
 }
+
+#[tokio::test]
+async fn native_wait_stable_never_settles_on_curtained_or_locked_empty_frames() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+
+    // Locked consecutive empty frames must never settle as stable.
+    fake.set_observe(|_| Some(true), |_| "locked");
+    let locked_res = backend
+        .wait_stable(
+            NATIVE_UDID,
+            WaitStableOptions {
+                stable_ms: 100,
+                timeout_ms: 450,
+                diff_threshold: 0.0,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        !locked_res.settled,
+        "locked empty frames must never confirm wait_stable: {locked_res:?}"
+    );
+
+    // Unknown lock state consecutive empty frames must never settle either.
+    fake.set_observe(|_| None, |_| "unknown");
+    let unknown_res = backend
+        .wait_stable(
+            NATIVE_UDID,
+            WaitStableOptions {
+                stable_ms: 100,
+                timeout_ms: 450,
+                diff_threshold: 0.0,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        !unknown_res.settled,
+        "unknown-lock frames must never confirm wait_stable: {unknown_res:?}"
+    );
+}

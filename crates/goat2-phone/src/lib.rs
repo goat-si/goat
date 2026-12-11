@@ -72,3 +72,4 @@ pub use sidecar::{
     MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider,
     SidecarTransport, UdsError, UdsRequest, UdsResponse,
 };
+pub use wait::wait_stable_receipt_is_curtained;

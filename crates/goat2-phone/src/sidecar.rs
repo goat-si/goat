@@ -902,17 +902,30 @@ pub(crate) fn observe_capture_from_receipt(
         |detail: &Value, key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
     let explicitly_clear =
         flag_false(&detail, "secureScreenDetected") && flag_false(&detail, "privacyCurtainActive");
-    // Judge the raw element list before redaction rewrites anything: pixels need an array whose
-    // every entry is a well-formed element, none of them secure.
-    let elements_clear = detail
-        .get("elements")
-        .and_then(Value::as_array)
-        .is_some_and(|items| {
-            items.iter().all(|item| {
-                serde_json::from_value::<crate::protocol::ObservedElement>(item.clone())
-                    .is_ok_and(|el| !el.is_secure)
-            })
-        });
+    // Judge the raw element list and password/mask metadata before redaction rewrites anything:
+    // direct capture does not run host pixel redaction, so any secure element, password signal,
+    // masked region, or malformed metadata withholds pixels fail-closed.
+    let elements_malformed = detail
+        .get("elementsMalformed")
+        .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+    let password_signal_active = detail
+        .get("hasPasswordField")
+        .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+    let masked_regions_active = detail
+        .get("maskedRegions")
+        .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
+    let elements_clear = !elements_malformed
+        && !password_signal_active
+        && !masked_regions_active
+        && detail
+            .get("elements")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().all(|item| {
+                    serde_json::from_value::<crate::protocol::ObservedElement>(item.clone())
+                        .is_ok_and(|el| !el.is_secure)
+                })
+            });
     crate::protocol::redact_secure_element_values(&mut detail);
     let lock_state = match detail.get("locked").and_then(Value::as_bool) {
         Some(true) => LockStateReport::Locked,
