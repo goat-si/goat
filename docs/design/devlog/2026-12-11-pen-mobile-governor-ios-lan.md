@@ -50,9 +50,14 @@ Baseline `df1717c909` (2026-12-11). Findings from reading code at that commit:
 - Fallback-relay detection is not in this PR: native `socketPath` reports only `direct` / `relay`, not which relay;
   telling the primary relay from a fallback needs a Go change owned by PR #5180. The probe treats any relay session as
   upgradable, which covers the fallback case (lead).
-- Battery (note relayed from the mbp-hub agent thread, 2026-12-11): LAN browsing runs in 15 s windows opened by a dial,
-  a foreground return or a path change, and pauses on `didEnterBackground`; upgrade probes are jittered and never dial
-  in the background (lead accepted it as in scope).
+- Battery (notes relayed from the mbp-hub agent thread, 2026-12-11): LAN browsing runs in 15 s windows opened by a
+  dial, a foreground return or a path change, and pauses on `didEnterBackground`; upgrade probes are jittered and never
+  dial in the background. Second note: a wifi/cellular network event while the app is in the background no longer
+  reaches the account rooms (`pen/mobile/account_room.go` `UpdateNetworkState` unpauses on any state but offline and
+  background); offline still does. Both accepted as in scope after reading the code.
+- Independent review (Codex gpt-6.1-terra, high, 2026-12-11) on `205bc5d840`: 0 P0/P1, three P2s fixed forward in
+  `746bad93b3`: browse again after a path change once the window ended (not while paused), a
+  ready browser clears a stale "denied", a candidate during an upgrade probes again after 2 s.
 - iOS discovery: resolution tries any family first and retries once over IPv4 when the reached address is one Go would
   not dial (link-local, zoned or global IPv6; IPv4 link-local); `.waiting` waits out the 3 s timeout unless it is
   `.dns(-65570)` (PolicyDenied, reported as permission denied); `-65555` (NoAuth) is not treated as the permission.
@@ -78,8 +83,15 @@ Observed on this branch (2026-12-11), before and after each fix:
   `apps/mobile/modules/goat-pen/tests/swift/main.swift` (PolicyDenied, usable addresses, status, debounced event,
   path change, bounded window, pause; run with `tests/swift/run.sh` and the macOS 26.5 SDK),
   `apps/mobile/src/connection/zeroDirectCause.test.ts`, `apps/mobile/src/features/settings/DirectConnectionView.test.tsx`.
-- `packages/v1/client-runtime`: `vp test run` -> 445 files, 4913 tests passed (after the upgrade probe commit).
-- Gate results for the final head are in the PR description.
+- Final head `881de51095` (origin/goat2 merged in): `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0;
+  `pnpm check:parity` 0 findings; `pnpm check:i18n` 0 missing keys, 0 problems; `node scripts/check-discipline.ts`
+  0 findings; `packages/goat2-client` 199 files / 1935 tests passed; `packages/v1/client-runtime` 442 files / 4887
+  tests passed; `apps/mobile` connection, modules, settings and i18n suites 99 files, 883 passed with the two
+  failures below; Swift `tests/swift/run.sh` ok.
+- Full `apps/mobile` `pnpm test` (before the merge): 923 of 926 files passed. Failing, in files this branch does not
+  touch and failing the same on the merged goat2 tip: `src/lib/threadActivity.test.ts` (image_gen `mediaGen` field)
+  and `src/features/threads/thread-settings-sheet-state.test.ts` (`expo` mock lacks `Platform` for `expo-clipboard`).
+  `src/hermesRuntimeSafety.test.ts` timed out under full-suite load and passes alone.
 
 NOT RUN: Xcode / iOS Simulator build of `GoatPenModule.swift` (this machine has Command Line Tools only, no iOS SDK);
 iOS Simulator screenshot of the Direct connection screen; Android build (no Kotlin change); device test of the
