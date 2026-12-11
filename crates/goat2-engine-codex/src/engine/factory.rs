@@ -56,6 +56,14 @@ impl EngineFactory for CodexEngineFactory {
         start_session(self.options.clone(), spec, Arc::clone(&self.auth.rejected)).await
     }
 
+    /// `thread/fork` on a short-lived app-server of the target instance (src/engine/fork.rs).
+    async fn fork(
+        &self,
+        spec: goat2_engine_api::NativeForkSpec,
+    ) -> Result<goat2_contracts::EngineRef, EngineError> {
+        super::fork::fork_thread(self.options.clone(), spec).await
+    }
+
     /// P0-01.8: Codex sessions take the host's send gate. Memory never goes out at the start:
     /// thread/start and thread/resume carry no developer instructions, and GOAT's instructions
     /// (with any frozen <goat_memory>) stay in the session and go out as turn/start

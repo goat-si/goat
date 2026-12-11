@@ -18,6 +18,8 @@ import {
 export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly markdown: string;
   readonly streaming?: boolean | undefined;
+  /** Reference definitions of the whole reply, when this is one chunk of it. */
+  readonly definitions?: ReadonlyArray<string> | undefined;
   readonly environmentId: EnvironmentId;
   readonly markdownStyles: MarkdownStyleSet;
   readonly linkHandlers: MarkdownLinkHandlers;
@@ -41,6 +43,7 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
     <AssistantMarkdownBlocks
       markdown={liveMarkdown}
       streaming={props.streaming}
+      definitions={props.definitions}
       iconSubtleColor={iconSubtleColor}
       markdownStyles={props.markdownStyles}
       linkHandlers={linkHandlers}

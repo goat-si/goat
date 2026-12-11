@@ -117,7 +117,15 @@ export function makeRemoteMachineScope(
 }
 
 /** How often the live shell writes its baseline (cursor + every card) for a cold start, at most. */
-export const SHELL_BASELINE_PERSIST_EVERY_MS = 2_000;
+export const SHELL_BASELINE_PERSIST_EVERY_MS = 15_000;
+
+// Flushes of every open persist throttle (live shells and threads), so a backgrounding app writes what is pending.
+const livePersistenceThrottles = new Set<() => void>();
+
+/** Writes every pending throttled shell/thread baseline now (mobile calls it when the app leaves the foreground). */
+export function flushGoat2PendingPersistence(): void {
+  for (const flush of livePersistenceThrottles) flush();
+}
 
 /**
  * Runs "write" at once when idle, then at most once per "everyMs" while requests keep coming (the last request
@@ -125,8 +133,23 @@ export const SHELL_BASELINE_PERSIST_EVERY_MS = 2_000;
  * second. Timers only, so it follows the clock the shell's own batching uses.
  */
 export function makePersistThrottle(write: () => void, everyMs: number) {
-  return createPersistThrottle<ReturnType<typeof setTimeout>>(write, everyMs, {
+  const throttle = createPersistThrottle<ReturnType<typeof setTimeout>>(write, everyMs, {
     setTimeout: (callback, ms) => setTimeout(callback, ms),
     clearTimeout: (handle) => clearTimeout(handle),
   });
+  // close() writes a pending request and resets the window; a later request (threads close on a cursor reset and
+  // keep going) writes at once and registers again.
+  const flush = () => throttle.close();
+  livePersistenceThrottles.add(flush);
+  return {
+    request: () => {
+      livePersistenceThrottles.add(flush);
+      throttle.request();
+    },
+    flush,
+    close: () => {
+      livePersistenceThrottles.delete(flush);
+      throttle.close();
+    },
+  };
 }

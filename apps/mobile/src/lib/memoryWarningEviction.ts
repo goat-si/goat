@@ -4,6 +4,7 @@ import { Image } from "expo-image";
 import { plainCache } from "../features/conversation-find/conversationFindMatches";
 import { evictWidgetWebViewsOnMemoryWarning } from "../features/threads/widgetWebViewLru";
 import { readableChipAccents } from "./composerChipPresentation";
+import { runMemoryWarningEvictions } from "./memoryWarningHooks";
 import { clearCachedVideoThumbnails } from "./videoThumbnails";
 
 export interface MemoryWarningEviction {
@@ -24,6 +25,7 @@ export interface MemoryWarningEviction {
 export function evictOnMemoryWarning(): MemoryWarningEviction {
   plainCache.clear();
   readableChipAccents.clear();
+  runMemoryWarningEvictions();
   const threadHistories = trimDefaultGoat2ThreadCursorStore();
   const videoThumbnails = clearCachedVideoThumbnails();
   const webViews = evictWidgetWebViewsOnMemoryWarning();

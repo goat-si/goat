@@ -188,7 +188,6 @@ export function registerAppBackgroundFlushHook(hook: () => void): () => void {
 }
 
 export function flushGoat2CursorPersistenceSync(): void {
-  defaultCoalescedCursorStore.flushSync();
   for (const hook of backgroundFlushHooks) {
     try {
       hook();
@@ -196,6 +195,7 @@ export function flushGoat2CursorPersistenceSync(): void {
       // Best-effort background flush hook.
     }
   }
+  defaultCoalescedCursorStore.flushSync();
 }
 
 export function flushGoat2CursorPersistenceAsync(): Promise<void> {

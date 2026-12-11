@@ -64,7 +64,7 @@ pub async fn dispatch(
     };
     let media_ctx = host.media_caller_context(caller).await;
     let exec_ctx = MediaExecutionContext {
-        thread_id: caller.thread_id.clone(),
+        thread_id: Some(caller.thread_id.clone()),
         workspace_root: media_ctx.as_ref().and_then(|c| c.workspace_root.clone()),
         runtime_mode: media_ctx
             .as_ref()

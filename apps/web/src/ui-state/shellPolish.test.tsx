@@ -360,6 +360,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       { id: "scheduled", shown: false },
       { id: "fleet", shown: false },
       { id: "artifacts", shown: false },
+      { id: "media", shown: true },
     ]);
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
 
@@ -372,6 +373,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       { id: "scheduled", shown: false },
       { id: "fleet", shown: false },
       { id: "artifacts", shown: false },
+      { id: "media", shown: true },
     ]);
     expect(isGoat2RailCustomized(store.get().railPrefs, { pullRequestsSupported: true })).toBe(false);
 
@@ -396,7 +398,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     const legacy = { order: ["activity", "fleet", "decisions"], shown: ["activity"], hidden: ["activity"] };
     const defaults = resolveGoat2RailDestinations(undefined);
     const resolved = resolveGoat2RailDestinations(legacy);
-    expect(resolved.map((d) => d.id)).toEqual(["fleet", "decisions", "usage", "pullRequests", "memory", "scheduled", "artifacts"]);
+    expect(resolved.map((d) => d.id)).toEqual(["fleet", "decisions", "usage", "pullRequests", "memory", "scheduled", "artifacts", "media"]);
     expect(isGoat2RailCustomized(legacy)).toBe(true);
     expect(isGoat2RailCustomized({ order: ["activity"], shown: ["activity"], hidden: [] })).toBe(false);
     expect(resolveGoat2RailDestinations({ order: ["activity"], shown: [], hidden: ["activity"] })).toEqual(defaults);
@@ -418,6 +420,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       "scheduled",
       "fleet",
       "artifacts",
+      "media",
     ]);
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
 
@@ -441,6 +444,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       "memory",
       "scheduled",
       "artifacts",
+      "media",
     ]);
 
     // Persisted reload keeps exact railPrefs
@@ -453,6 +457,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       ["memory", true],
       ["scheduled", false],
       ["artifacts", false],
+      ["media", true],
     ]);
 
     // Reset restores defaults (live + memory shown; Routines & Fleet hidden)
@@ -466,6 +471,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       ["scheduled", false],
       ["fleet", false],
       ["artifacts", false],
+      ["media", true],
     ]);
 
     // Bot pin/unpin helpers

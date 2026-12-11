@@ -4,6 +4,7 @@ import { useWebT } from "../../../i18n/index";
 // Everything else verbatim; relative imports point at the
 // lifted modules. docs/PROVENANCE.md bridge table.
 import { ArtifactsIcon } from "../../../artifacts/ArtifactIcons.tsx";
+import { GalleryIcon } from "../../../media-gen/icons.tsx";
 import type { SourceControlProviderKind } from "@goat/contracts";
 import { pullRequestTabReference } from "../../components/pullRequestTabReference";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
@@ -179,6 +180,8 @@ function SurfaceIcon({
       return <MessagesSquareIcon className="size-3 shrink-0" />;
     case "artifact":
       return <ArtifactsIcon size={12} />;
+    case "media":
+      return <GalleryIcon className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />

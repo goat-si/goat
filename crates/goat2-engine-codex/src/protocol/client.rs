@@ -112,7 +112,23 @@ pub struct ThreadResumeParams {
     pub exclude_turns: bool,
 }
 
-/// `thread/start` and `thread/resume` result (fields GOAT reads).
+/// `thread/fork` params (pinned codex 0.167.0 `ThreadForkParams`; the fields GOAT sets).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadForkParams {
+    pub thread_id: String,
+    /// Fork through this turn, inclusive; None forks the whole thread.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_turn_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Always true: GOAT reads only the new thread's id.
+    pub exclude_turns: bool,
+}
+
+/// `thread/start`, `thread/resume` and `thread/fork` result (fields GOAT reads).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadOpenResponse {

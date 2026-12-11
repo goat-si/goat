@@ -222,6 +222,36 @@ describe("GOAT 2 Pen route", () => {
       expect(error._tag === "ConnectionBlockedError" || error._tag === "ConnectionTransientError").toBe(true);
     }),
   );
+
+  it.effect("reads the session's path through the socket's own penPath method (mobile PenSocket is a class)", () =>
+    Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+      const host = makeHostDouble();
+      // penPath is a prototype method that reads the socket's own state, as apps/mobile PenSocket.penPath does: a
+      // driver that calls it without its socket gets a TypeError, which reads as an unknown path (null).
+      class PathReportingSocket {
+        private readonly inner: typeof host.socket;
+        constructor(inner: typeof host.socket) { this.inner = inner; }
+        get readyState() { return this.inner.readyState; }
+        addEventListener(...args: Parameters<typeof host.socket.addEventListener>) { this.inner.addEventListener(...args); }
+        removeEventListener(...args: Parameters<typeof host.socket.removeEventListener>) { this.inner.removeEventListener(...args); }
+        send(...args: Parameters<typeof host.socket.send>) { this.inner.send(...args); }
+        close(...args: Parameters<typeof host.socket.close>) { this.inner.close(...args); }
+        penPath(): Promise<ClientCapabilities.Goat2PenPath | null> {
+          return Promise.resolve(this.readyState === 1 ? "relay" : null);
+        }
+      }
+      const driver = yield* driverWith(() => Effect.die("v1 resolver must not run")).pipe(
+        Effect.provide(Layer.succeed(ClientCapabilities.Goat2PenSocket, { open: () => new PathReportingSocket(host.socket) })),
+      );
+      yield* Effect.scoped(Effect.gen(function* () {
+        const lease = yield* driver.connect({ target, profile: Option.none(), enabled: true }, () => Effect.void);
+        yield* lease.session.initialConfig;
+        expect(lease.penPath).toBeDefined();
+        expect(yield* lease.penPath!).toBe("relay");
+      }));
+    }),
+  );
 });
 
 describe("a cookie tab whose own server refuses its socket", () => {

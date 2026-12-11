@@ -1,0 +1,295 @@
+// Media Studio: the rail's Media destination (mode "media"). One page holds the whole studio: the sidebar keeps the
+// library filters and the create options, the well is the gallery edge to edge with the prompt bar floating over it,
+// and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { MEDIA_LIBRARY_FILTERS, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
+import { SidebarResizeHandle, useThreadSidebarWidth } from "@v1/surfaces";
+import * as P from "../paper/parts.tsx";
+import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
+import { useWebT } from "../i18n/index.ts";
+import { resolveMediaFileUrl } from "./api.ts";
+import { ensureMediaCapabilitiesLoaded } from "./capabilitiesStore.ts";
+import { GalleryIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "./icons.tsx";
+import { MediaGallery, MediaGalleryEmpty } from "./MediaGallery.tsx";
+import { MediaLightbox } from "./MediaLightbox.tsx";
+import { MediaMaskPainter } from "./MediaMaskPainter.tsx";
+import { MediaPromptBar } from "./MediaPromptBar.tsx";
+import {
+  ChoiceChips,
+  COUNT_OPTIONS,
+  ModelOptions,
+  ModePicker,
+  RatioOptions,
+  ReferenceSlots,
+} from "./MediaStudioOptions.tsx";
+import { mediaStudioStore, takePendingMediaView, useMediaStudioState } from "./studio.ts";
+import { useMediaStudioController } from "./useMediaStudioController.ts";
+import { uploadMediaInputViaApi } from "./api.ts";
+import "./media-studio.css";
+
+export interface MediaStudioModeProps {
+  readonly top: ReactNode;
+  readonly rail: ReactNode;
+  readonly wrapSidebar?: ((content: ReactNode) => ReactNode) | null | undefined;
+  readonly onConnectKey: () => void;
+}
+
+const FILTER_LABEL = {
+  all: "mediaGen.filter.all",
+  images: "mediaGen.filter.images",
+  videos: "mediaGen.filter.videos",
+  saved: "mediaGen.filter.saved",
+} as const;
+
+function FilterIcon({ filter }: { readonly filter: MediaLibraryFilter }) {
+  if (filter === "images") return <MediaImageIcon className="size-3.5" />;
+  if (filter === "videos") return <MediaVideoIcon className="size-3.5" />;
+  if (filter === "saved") return <StarIcon className="size-3.5" />;
+  return <GalleryIcon className="size-3.5" />;
+}
+
+export function MediaStudioMode(props: MediaStudioModeProps) {
+  const t = useWebT();
+  const store = mediaStudioStore();
+  const state = useMediaStudioState();
+  const studio = useMediaStudioController();
+  const { draft, model } = studio;
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
+  const [viewId, setViewId] = useState<string | null>(() => takePendingMediaView());
+  const [picking, setPicking] = useState(false);
+  const [masking, setMasking] = useState(false);
+  const [uploadFailed, setUploadFailed] = useState(false);
+  const fileInput = useRef<HTMLInputElement | null>(null);
+
+  // ratchet-allow react-effect-hooks -- the page loads its library and model list when it opens and mints fresh file links on focus.
+  useEffect(() => {
+    ensureMediaCapabilitiesLoaded();
+    if (store.getState().status === "idle") store.setFilter("all");
+    else store.refreshIfStale();
+    const onFocus = () => store.refreshIfStale();
+    window.addEventListener("focus", onFocus);
+    // File links last an hour; a gallery left open renews them before they lapse.
+    const timer = window.setInterval(onFocus, 60_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [store]);
+
+  const findItem = (id: string) => state.items.find((item) => item.id === id);
+  const itemActions = {
+    onToggleSaved: (item: MediaLibraryItem) => void store.setSaved(item.id, !item.saved),
+    onDelete: (item: MediaLibraryItem) => {
+      if (viewId === item.id) {
+        const index = state.items.findIndex((i) => i.id === item.id);
+        const next = state.items[index + 1] ?? state.items[index - 1];
+        setViewId(next ? next.id : null);
+      }
+      void store.remove(item.id);
+    },
+    onEdit: (item: MediaLibraryItem) => {
+      studio.fromItem(item, "edit");
+      setViewId(null);
+    },
+    onReuse: (item: MediaLibraryItem) => {
+      studio.fromItem(item, "reuse");
+      setViewId(null);
+    },
+    onReference: (item: MediaLibraryItem) => {
+      studio.fromItem(item, "reference");
+      setPicking(false);
+      setViewId(null);
+    },
+  };
+
+  async function onFile(file: File | undefined) {
+    if (!file) return;
+    setUploadFailed(!(await studio.addReferenceFile(file)));
+  }
+
+  const isVideo = draft.mode === "video";
+  const ratio = draft.aspectRatio && studio.ratios.includes(draft.aspectRatio) ? draft.aspectRatio : null;
+  const durations = model?.durationsSeconds ?? [];
+  const resolutions = model?.resolutions ?? [];
+  const maskSource = draft.mode === "edit" && model?.supportsMask ? draft.references[0] : undefined;
+  const maskSrc = maskSource?.previewUrl
+    ? maskSource.previewUrl.startsWith("/api/")
+      ? resolveMediaFileUrl(maskSource.previewUrl)
+      : maskSource.previewUrl
+    : null;
+  const noHost = studio.caps.error === "no_host";
+
+  const sidebarContent = (
+    <P.Sidebar>
+      <nav className="ms-side" aria-label={t("mediaGen.nav")} data-media-sidebar="">
+        <div className="ms-side-title">{t("mediaGen.nav")}</div>
+        <div className="ms-side-section">
+          {MEDIA_LIBRARY_FILTERS.map((filter) => (
+            <button
+              key={filter}
+              type="button"
+              className="ms-row"
+              aria-current={state.filter === filter ? "page" : undefined}
+              data-media-filter={filter}
+              onClick={() => store.setFilter(filter)}
+            >
+              <FilterIcon filter={filter} />
+              <span className="ms-row-label">{t(FILTER_LABEL[filter])}</span>
+              {state.filter === filter && state.status === "ready" ? <span className="ms-row-meta">{state.total}</span> : null}
+            </button>
+          ))}
+        </div>
+        <div className="ms-side-section">
+          <span className="ms-side-label">{t("mediaGen.studio.create")}</span>
+          <ModePicker mode={draft.mode} onChange={studio.setMode} />
+        </div>
+        {studio.models.length > 0 ? (
+          <div className="ms-side-section">
+            <span className="ms-side-label">{t("mediaGen.studio.model")}</span>
+            <ModelOptions models={studio.models} activeId={model?.modelId ?? null} onPick={(m) => studio.patch({ modelId: m.modelId })} />
+            {studio.needsKey ? (
+              <button type="button" className="ms-pill" style={{ alignSelf: "flex-start", marginLeft: 2 }} onClick={props.onConnectKey} data-media-connect-key-side="">
+                {t("mediaGen.studio.connectKey")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {studio.ratios.length > 0 ? (
+          <div className="ms-side-section">
+            <span className="ms-side-label">{t("mediaGen.studio.ratio")}</span>
+            <RatioOptions ratios={studio.ratios} value={ratio} onPick={(r) => studio.patch({ aspectRatio: r })} />
+          </div>
+        ) : null}
+        {resolutions.length > 0 ? (
+          <div className="ms-side-section">
+            <span className="ms-side-label">{t("mediaGen.studio.quality")}</span>
+            <ChoiceChips label={t("mediaGen.studio.quality")} options={resolutions} value={draft.resolution} onPick={(r) => studio.patch({ resolution: r })} />
+          </div>
+        ) : null}
+        <div className="ms-side-section">
+          <span className="ms-side-label">{isVideo ? t("mediaGen.studio.length") : t("mediaGen.studio.count")}</span>
+          {isVideo ? (
+            <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={draft.durationSeconds ?? durations[0] ?? null} format={(s) => `${s}s`} onPick={(s) => studio.patch({ durationSeconds: s })} />
+          ) : (
+            <ChoiceChips label={t("mediaGen.studio.count")} options={COUNT_OPTIONS} value={draft.count} format={(n) => `×${n}`} onPick={(n) => studio.patch({ count: n })} />
+          )}
+        </div>
+        <div className="ms-side-section">
+          <span className="ms-side-label">{draft.mode === "edit" ? t("mediaGen.studio.source") : t("mediaGen.studio.reference")}</span>
+          <div className="ms-side-refs">
+            <ReferenceSlots
+              references={draft.references}
+              max={draft.mode === "edit" ? 1 : Math.max(1, model?.maxReferenceImages ?? 1)}
+              onRemove={studio.removeReference}
+              onAdd={() => fileInput.current?.click()}
+              onMask={maskSrc ? () => setMasking(true) : undefined}
+              hasMask={draft.maskPath !== null}
+            />
+          </div>
+          {uploadFailed ? <span className="ms-hint" role="alert">{t("mediaGen.studio.uploadFailed")}</span> : null}
+        </div>
+      </nav>
+    </P.Sidebar>
+  );
+  const sidebar = props.wrapSidebar ? props.wrapSidebar(sidebarContent) : (
+    <div data-resizable-sidebar="">
+      {sidebarContent}
+      <SidebarResizeHandle width={sidebarWidth.width} minWidth={sidebarWidth.minWidth} maxWidth={sidebarWidth.maxWidth} onCommitWidth={sidebarWidth.setWidth} onReset={sidebarWidth.resetWidth} />
+    </div>
+  );
+
+  const empty = state.status === "ready" && state.items.length === 0 && state.pending.length === 0;
+  let canvas: ReactNode;
+  if (noHost) {
+    canvas = <div className="ms-empty"><p className="ms-empty-title">{t("mediaGen.studio.noHost")}</p></div>;
+  } else if (state.status === "error" && state.items.length === 0) {
+    canvas = (
+      <div className="ms-empty" role="alert">
+        <p className="ms-empty-title">{t("mediaGen.library.loadFailed")}</p>
+        <button type="button" className="ms-pill" onClick={() => void store.refresh()}>{t("mediaGen.action.retry")}</button>
+      </div>
+    );
+  } else if (empty) {
+    canvas = <MediaGalleryEmpty filtered={state.filter !== "all"} onStarter={(prompt) => studio.patch({ prompt })} />;
+  } else if ((state.status === "loading" || state.status === "idle") && state.items.length === 0 && state.pending.length === 0) {
+    canvas = <div className="ms-empty" role="status" aria-label={t("mediaGen.library.loading")} />;
+  } else {
+    canvas = (
+      <MediaGallery
+        items={state.items}
+        pending={state.pending}
+        picking={picking}
+        newestId={state.lastCreatedId}
+        onReachEnd={() => void store.loadMore()}
+        actions={{
+          ...itemActions,
+          onOpen: (item) => setViewId(item.id),
+          onCancel: (id) => store.cancel(id),
+          onRetry: (id) => void store.retry(id),
+          onDismiss: (id) => store.dismiss(id),
+        }}
+      />
+    );
+  }
+
+  const main = (
+    <div className="ms-well" data-media-studio="" data-media-filter-active={state.filter}>
+      <div className="ms-canvas">
+        {picking ? (
+          <div className="ms-canvas-bar">
+            <span className="ms-notice" data-media-picking="">{t("mediaGen.studio.pickReference")}</span>
+            <button type="button" className="ms-pill" onClick={() => setPicking(false)}>
+              <CloseSmallIcon className="size-3" />
+              {t("mediaGen.mask.cancel")}
+            </button>
+          </div>
+        ) : null}
+        {canvas}
+      </div>
+      {noHost ? null : (
+        <MediaPromptBar
+          studio={studio}
+          onConnectKey={props.onConnectKey}
+          onPickFromLibrary={() => setPicking(true)}
+          onAddFile={() => fileInput.current?.click()}
+          onMask={maskSrc ? () => setMasking(true) : undefined}
+        />
+      )}
+      <input
+        ref={fileInput}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        hidden
+        onChange={(e) => {
+          void onFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      {viewId ? (
+        <MediaLightbox
+          items={state.items}
+          activeId={viewId}
+          onNavigate={setViewId}
+          onClose={() => setViewId(null)}
+          findItem={findItem}
+          actions={itemActions}
+        />
+      ) : null}
+      {masking && maskSrc ? (
+        <MediaMaskPainter
+          src={maskSrc}
+          onCancel={() => setMasking(false)}
+          onDone={(blob) => {
+            setMasking(false);
+            void uploadMediaInputViaApi(new File([blob], "mask.png", { type: "image/png" })).then(
+              (uploaded) => studio.patch({ maskPath: uploaded.path }),
+              () => setUploadFailed(true),
+            );
+          }}
+        />
+      ) : null}
+    </div>
+  );
+
+  return <P.Frame top={props.top} rail={props.rail} sidebar={sidebar} main={main} />;
+}

@@ -42,6 +42,14 @@ const REPLACEMENT_OPEN_TIMEOUT = "15 seconds";
 export const PEN_UPGRADE_SCHEDULE_MS = [30_000, 300_000] as const;
 export const PEN_UPGRADE_TRIGGER_DELAY_MS = 2_000;
 /**
+ * Moving to the direct session ends the relay one, and a request still waiting for its reply there fails although the
+ * host may have run it (a command reads as not sent). A probe whose direct session is ready therefore hands over only
+ * while the relay session waits for no reply, checked every PEN_UPGRADE_IDLE_POLL_MS for up to this long; a relay
+ * session still busy then keeps the lease, and the probe runs again at the same schedule step.
+ */
+export const PEN_UPGRADE_IDLE_WAIT_MS = 10_000;
+const PEN_UPGRADE_IDLE_POLL_MS = 100;
+/**
  * Each probe delay moves by up to this share either way, so the leases of several machines (and many phones after one
  * network event) do not dial in step and keep the radio awake longer than one dial needs.
  */
@@ -56,7 +64,7 @@ export interface AdoptableReplacement {
 }
 
 type ResumeRaceOutcome = "kept" | "replaced" | "dead" | "closing";
-type UpgradeOutcome = "upgraded" | "not-better" | "failed";
+type UpgradeOutcome = "upgraded" | "not-better" | "failed" | "busy";
 type ProbeResult = "answered" | "failed" | "silent";
 // Two silent ticks (3.5s–7.0s at the default 5s ping cadence, 7s–14s at a 10s ping cadence,
 // or 31.5s–63s at mobile's 45s cadence) exceed one ping interval, so healthy slow unary RPCs
@@ -265,11 +273,13 @@ export function makeConnectedLeaseMonitor<
   /**
    * One upgrade dial beside the relay session. "upgraded": the new session authenticated on a direct
    * path and is handed over for adoption (the relay session closes with its lease); "not-better" or
-   * "failed": the new session, if any, closed here.
+   * "failed": the new session, if any, closed here; "busy": it was direct, but the relay session kept
+   * waiting for a reply (PEN_UPGRADE_IDLE_WAIT_MS), so it closed here too.
    */
   const upgradeProbe = Effect.fnUntraced(function* (
     openUpgrade: NonNullable<ConnectionDriver.RouteConnection["openUpgrade"]>,
     adopt: NonNullable<typeof adoptReplacement>,
+    awaitingReply: Effect.Effect<boolean> | undefined,
   ) {
     let handedOff = false;
     return yield* Effect.acquireUseRelease(
@@ -284,13 +294,20 @@ export function makeConnectedLeaseMonitor<
           if (Exit.isFailure(opened)) return "failed" as UpgradeOutcome;
           const connection = opened.value;
           if ((yield* readPenPath(connection)) !== "direct") return "not-better" as UpgradeOutcome;
-          yield* Effect.uninterruptible(
-            Effect.suspend(() => {
+          // The idle check and the handover run as one step, so no request starts on the relay session between them.
+          const handOverIfIdle = Effect.uninterruptible(
+            Effect.gen(function* () {
+              if (awaitingReply !== undefined && (yield* awaitingReply)) return false;
               handedOff = true;
-              return adopt({ connection, scope });
+              yield* adopt({ connection, scope });
+              return true;
             }),
           );
-          return "upgraded" as UpgradeOutcome;
+          for (let waited = 0; ; waited += PEN_UPGRADE_IDLE_POLL_MS) {
+            if (yield* handOverIfIdle) return "upgraded" as UpgradeOutcome;
+            if (waited >= PEN_UPGRADE_IDLE_WAIT_MS) return "busy" as UpgradeOutcome;
+            yield* Effect.sleep(Duration.millis(PEN_UPGRADE_IDLE_POLL_MS));
+          }
         }),
       (scope, exit) => (handedOff ? Effect.void : Scope.close(scope, exit)),
     );
@@ -444,6 +461,12 @@ export function makeConnectedLeaseMonitor<
           yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
           continue;
         }
+        if (event.outcome === "busy") {
+          // A direct path answered; only the relay session's pending reply held the handover back: same step again.
+          const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
+          if (delay !== undefined) yield* scheduleUpgrade(delay);
+          continue;
+        }
         upgradeStep += 1;
         const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
         if (delay !== undefined) yield* scheduleUpgrade(delay);
@@ -464,7 +487,7 @@ export function makeConnectedLeaseMonitor<
           yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
           continue;
         }
-        upgrade = yield* Effect.forkChild(upgradeProbe(openUpgrade, adoptReplacement));
+        upgrade = yield* Effect.forkChild(upgradeProbe(openUpgrade, adoptReplacement, lease.session.awaitingReply));
         continue;
       }
       if (event._tag === "ResumeRace") {

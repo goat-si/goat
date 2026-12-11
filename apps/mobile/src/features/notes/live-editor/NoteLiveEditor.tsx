@@ -1,5 +1,4 @@
-import noteEditorAsset from "@goat/mobile-note-editor/note-editor.html";
-import { Asset } from "expo-asset";
+import { useScreenActive } from "../../../lib/screenActivity";
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
@@ -16,24 +15,13 @@ import {
 } from "./note-editor-protocol";
 import { NoteEditorBridge } from "./note-editor-bridge";
 import { useNoteImageResolver } from "../useNoteFiles";
+import { loadEditorUri } from "./note-editor-page-uri";
 import type { EnvironmentId } from "@goat/contracts";
 
 const READY_TIMEOUT_MS = 10_000;
 // How often to ask again for the page's text while React Native's copy may be stale.
 const RESYNC_RETRY_MS = 1_000;
 const SYNC_TIMEOUT_MS = 5_000;
-let editorUri: Promise<string> | null = null;
-/** Copies the bundled editor page to a readable file the first time a note opens. */
-function loadEditorUri() {
-  editorUri ??= Asset.fromModule(noteEditorAsset)
-    .downloadAsync()
-    .then((asset) => asset.localUri ?? asset.uri)
-    .catch((error: unknown) => {
-      editorUri = null;
-      throw error;
-    });
-  return editorUri;
-}
 
 export function useNoteEditorTheme(): NoteEditorTheme {
   const { appearance, themeVariables: theme, themeAppearance } = useAppearancePreferences();
@@ -173,6 +161,7 @@ function NoteEditorPage({
   const webView = useRef<WebView<object>>(null);
   const [ready, setReady] = useState(false);
   const [resyncing, setResyncing] = useState(false);
+  const screenActive = useScreenActive();
   const focused = useRef(false);
   const waiters = useRef<Array<(synced: boolean) => void>>([]);
   const notePending = () => {
@@ -234,18 +223,32 @@ function NoteEditorPage({
     const request = bridge.retry();
     if (request) send(request);
   });
-  // oxlint-disable-next-line goat/react-effect-budget -- a lost snapshot reply must not wait for more typing
+  // Set while a resync waits out a blur or the background, so the return asks at once.
+  const resumeAsk = useRef(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- a lost snapshot reply must not wait for more typing; paused while the note is covered or backgrounded
   useEffect(() => {
-    if (!resyncing) return;
+    if (!resyncing) {
+      resumeAsk.current = false;
+      return;
+    }
+    if (!screenActive) {
+      resumeAsk.current = true;
+      return;
+    }
+    if (resumeAsk.current) {
+      resumeAsk.current = false;
+      askAgain();
+    }
     const timer = setInterval(askAgain, RESYNC_RETRY_MS);
     return () => clearInterval(timer);
-  }, [resyncing]);
+  }, [resyncing, screenActive]);
+  // A page cannot boot while backgrounded, so the wait starts over on return.
   // oxlint-disable-next-line goat/react-effect-budget -- a page that never boots must fall back to source
   useEffect(() => {
-    if (ready) return;
+    if (ready || !screenActive) return;
     const timer = setTimeout(giveUp, READY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [ready]);
+  }, [ready, screenActive]);
   // oxlint-disable-next-line goat/react-effect-budget -- pushes hub updates and theme changes into the WebView
   useEffect(() => {
     if (!ready) return;

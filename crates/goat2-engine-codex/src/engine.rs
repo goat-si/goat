@@ -145,6 +145,7 @@ impl Default for CodexEngineOptions {
 mod diagnostics;
 mod events;
 mod factory;
+mod fork;
 mod session;
 mod start;
 pub(crate) use diagnostics::diagnostic_ref;
