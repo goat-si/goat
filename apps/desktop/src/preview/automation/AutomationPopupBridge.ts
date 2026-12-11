@@ -165,7 +165,10 @@ export function scrubPopupObservationDraft(
 }
 
 /** Synthesizes a minimal live PreviewTabState for an adopted managed popup WebContents. */
-export function syntheticPopupTabState(popup: ManagedPopupTabRecord): DesktopPreviewTabState | null {
+export function syntheticPopupTabState(
+  popup: ManagedPopupTabRecord,
+  controller: "agent" | "human" = "agent",
+): DesktopPreviewTabState | null {
   const wc = popup.webContents;
   if (!wc || wc.isDestroyed()) return null;
   const { url, title } = popupLiveUrlAndTitle(popup);
@@ -181,7 +184,7 @@ export function syntheticPopupTabState(popup: ManagedPopupTabRecord): DesktopPre
     colorScheme: "system",
     audioMuted: false,
     audible: false,
-    controller: "agent",
+    controller,
     capturing: false,
     unresponsive: false,
     downloading: false,

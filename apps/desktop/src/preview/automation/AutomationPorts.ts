@@ -783,9 +783,7 @@ export function createAutomationPorts(deps: {
         }
         let scopeNodeId: number | null | undefined;
         if (options?.scope !== undefined) {
-          if (!deps.tabs.querySelector) {
-            return refusal("unavailable", "Selector lookup is not wired on this desktop build.");
-          }
+          if (!deps.tabs.querySelector) return refusal("unavailable", "Selector lookup is not wired on this desktop build.");
           const queried = await deps.tabs.querySelector(ref.tabId, options.scope);
           if (queried === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
           if (queried === "unavailable") return refusal("unavailable", "Scope lookup failed; try again.");
@@ -819,9 +817,9 @@ export function createAutomationPorts(deps: {
           draft = scrubPopupObservationDraft(draft);
           if (draft.url) recheck.tab.url = draft.url;
         }
-        // Only a dialog that is still open is reported: an alert the tab already accepted cannot be answered.
         const dialog = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null;
-        const baseDraft = dialog !== null ? { ...draft, dialog } : draft;
+        const recentAlerts = deps.tabs.recentAlerts?.(ref.tabId);
+        const baseDraft = { ...draft, ...(dialog !== null ? { dialog } : {}), ...(recentAlerts && recentAlerts.length > 0 ? { recentAlerts } : {}) };
         const filteredDraft =
           scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
             ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
@@ -859,16 +857,7 @@ export function createAutomationPorts(deps: {
             sinceTimestampMs = since.sinceTimestampMs;
           }
         }
-        const logs = finalizeLogs(
-          {
-            ref,
-            entries: collector.entries,
-            dropped: collector.dropped,
-            since: sinceSeq,
-            ...(sinceTimestampMs !== undefined ? { sinceTimestampMs } : {}),
-          },
-          masking,
-        );
+        const logs = finalizeLogs({ ref, entries: collector.entries, dropped: collector.dropped, since: sinceSeq, ...(sinceTimestampMs !== undefined ? { sinceTimestampMs } : {}) }, masking);
         const delivery = sessions.admit(threadKey, logsSlots(logs));
         if ("kind" in delivery) return delivery;
         return { ...logs, delivery };

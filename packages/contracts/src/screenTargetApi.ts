@@ -45,7 +45,7 @@ interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?:
   targetRef: { id: string; kind: "app" | "tab"; generation: number };
   targetGeneration: number; surfaceGeneration: number; // control and document generations; a change retires refs
   scope: string; complete: boolean; truncated: boolean; loading: boolean;
-  omitted?: { kind: "frames" | "virtualized" | "pixels" | "budget"; detail?: string }[]; // absence there proves nothing
+  omitted?: { kind: "frames" | "virtualized" | "pixels" | "budget"; count?: number; detail?: string }[]; // absence there proves nothing
   resetReason?: string; // an unsafe diff, including tab frame refs, came back full, never as "no change"
   incompleteSearch?: boolean; // a query that could not search everything: a miss proves nothing
   rolesPresent?: string[]; // app role-query miss: up to 32 sorted bare roles from this read (filtered if the driver filtered)
@@ -70,17 +70,18 @@ const TAB = `// Tab Condition: { text } | { url } | { load: "load" | "domContent
 // and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
 // url: a substring, or with * a glob of the whole URL (* spans anything, / included). download: one started after this tab's latest input has saved; each wait takes the next.
 // text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
-// Never click a file input: upload() it. Custom dropdown: click, observe(), click the option.
+// Never click a file input: upload() it (button/label triggers are intercepted via Page.fileChooserOpened too). Custom dropdown: click, observe(), click the option.
 // Read typed CJK or autocomplete text back before Enter.
-// A canvas, map or drawing has no elements inside: click [x, y] from tab.screenshot(); other input retires those points (stale_reference: take a new one). scroll may leave the page moving.
+// A canvas, map or drawing has no elements inside: click [x, y] from tab.screenshot() or mix element <-> point in tab.drag(from, to); other input retires screenshot points (stale_reference: take a new one). scroll may leave the page moving.
 // A selector still matching nothing 2 s after its page loaded throws target_missing, nothing sent; waitFor({ target }) waits for one that appears later.
+// tab.getByRole(role, { name?: string | RegExp, exact?, checked?, disabled?, expanded?, selected?, pressed?, level?, includeHidden? }) supports RegExp and state filters.
 interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<object>; // tabs you opened need no claim
   hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>; // moves the pointer over it, showing hover-only controls; a selector matching several hovers the first
   goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>; // close: a tab this agent opened
-  read(): Promise<object>; fetch(url: string, o?: { format?: "markdown" | "text" }): Promise<object>; // fetch runs in the page, so its CORS and CSP apply; a failure's detail is cors, csp, dns or network
-  fillLogin(secretRef: string, t?: Target): Promise<object>; fillCard(secretRef: string, t?: Target): Promise<object>;
-  fillOneTimeCode(secretRef: string, t?: Target): Promise<object>;
-  fillSecret(t: Target | { selector: string }, secretRef: string): Promise<object>; // observed elements and exact observed names are focused first; any other string is a CSS selector
+  read(o?: { format?: "markdown" | "text"; offset?: number; maxChars?: number; scope?: string }): Promise<object>; fetch(url: string, o?: { format?: "markdown" | "text" }): Promise<object>; // fetch runs in the page, so its CORS and CSP apply; a failure's detail is cors, csp, dns or network
+  fillLogin(secretRef: string | { secretRef: string; target?: Target }, t?: Target): Promise<object>; fillCard(secretRef: string | { secretRef: string; target?: Target }, t?: Target): Promise<object>;
+  fillOneTimeCode(secretRef: string | { secretRef: string; target?: Target }, t?: Target): Promise<object>;
+  fillSecret(t: Target | { selector?: string; secretRef?: string; target?: Target }, secretRef?: string): Promise<object>; // observed elements and exact observed names are focused first; any other string is a CSS selector
   upload(t: Target, files: string[]): Promise<object>;
   dialog(action: "accept" | "dismiss", promptText?: string): Promise<object>;
   evaluate(expression: string): Promise<unknown>;

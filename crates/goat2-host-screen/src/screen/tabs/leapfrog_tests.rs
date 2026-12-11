@@ -1007,3 +1007,89 @@ async fn b6_mixed_element_and_point_drag_routes_through_host() {
         json!({"kind": "selector", "selector": "#dropzone"})
     );
 }
+
+#[test]
+fn b7_screen_code_contract_declares_every_routed_tab_method() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let method_rs = std::fs::read_to_string(manifest_dir.join("src/screen/tabs/method.rs"))
+        .expect("read method.rs");
+    let screen_code_ts = std::fs::read_to_string(
+        manifest_dir
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("packages/contracts/src/screenCode.ts"),
+    )
+    .expect("read packages/contracts/src/screenCode.ts");
+
+    // Extract every `"..."` match arm inside `TabMethod::route`.
+    let route_start = method_rs
+        .find("pub(in crate::screen) fn route")
+        .expect("find TabMethod::route");
+    let route_end = method_rs[route_start..]
+        .find("pub(in crate::screen) fn effecting")
+        .expect("find TabMethod::effecting")
+        + route_start;
+    let route_body = &method_rs[route_start..route_end];
+
+    let mut routed = Vec::new();
+    for line in route_body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('"')
+            && let Some(end) = rest.find('"')
+        {
+            routed.push(&rest[..end]);
+        }
+    }
+    assert!(
+        routed.len() >= 40,
+        "expected >= 40 routed tab methods, found {}",
+        routed.len()
+    );
+    for method in routed {
+        let needle = format!("\"{method}\"");
+        assert!(
+            screen_code_ts.contains(&needle),
+            "packages/contracts/src/screenCode.ts is missing routed TabMethod {needle}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn b7_observe_forwards_recent_alerts_from_backend() {
+    let relay = relay();
+    let (_desktop, _seen) = collect(&relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+            "version": 1,
+            "ref": {"threadId": "t", "tabId": "tab-1", "generation": 1},
+            "surfaceGeneration": 1,
+            "url": "https://app.example/",
+            "title": "App",
+            "frames": [{"frameId": "main", "parentFrameId": null, "url": "https://app.example/"}],
+            "elements": [],
+            "omitted": [],
+            "truncated": false,
+            "recentAlerts": ["Saved successfully", "Token [REDACTED]"]
+        })))),
+        other => desktop(other),
+    });
+
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b7-alerts",
+        "c-b7-alerts",
+        r#"
+            const t = await screen.openTab({url: 'https://app.example/'});
+            const obs = await t.observe();
+            return obs.recentAlerts;
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!(["Saved successfully", "Token [REDACTED]"])
+    );
+}

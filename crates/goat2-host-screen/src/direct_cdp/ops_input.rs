@@ -437,6 +437,14 @@ async fn click_at(
 /// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs.
 const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
 
+/// Read-only isolated-world probe for `click({ checked })`: returns `{ checked, disabled }` or `"not_checkable"`.
+const PROBE_CHECKED_BY_ID_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return 'not_found'; var ref = reg.idToEl.get(id); var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; if (!el || !el.isConnected || el.nodeType !== 1) return 'not_found'; var tag = (el.tagName || '').toUpperCase(); var type = tag === 'INPUT' ? (el.type || '').toLowerCase() : ''; var role = (el.getAttribute('role') || '').toLowerCase(); var disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'; if (type === 'checkbox' || type === 'radio') return { checked: Boolean(el.checked), disabled: disabled }; var ac = el.getAttribute('aria-checked'); if (ac === 'true') return { checked: true, disabled: disabled }; if (ac === 'false' || ac === 'mixed') return { checked: false, disabled: disabled }; if (role === 'checkbox' || role === 'radio' || role === 'switch') return { checked: false, disabled: disabled }; return 'not_checkable'; })";
+
+fn is_field_mismatch(outcome: &Value) -> bool {
+    outcome.get("kind").and_then(Value::as_str) == Some("refused")
+        && outcome.get("reason").and_then(Value::as_str) == Some("field_mismatch")
+}
+
 /// Dispatches Unicode NFC-normalized text. Only translates `\n` into real `Enter` and `\t` into
 /// real `Tab` when requested (rich editors vs textareas vs native single-line inputs).
 async fn insert_rich_text(
@@ -672,18 +680,85 @@ pub(crate) async fn run(
             let button = request.get("button").map_or(Some("left"), Value::as_str);
             let count = request.get("count").map_or(Some(1), Value::as_u64);
             let modifiers = parse_modifiers(request.get("modifiers"));
+            let want_checked = match request.get("checked") {
+                None | Some(Value::Null) => Some(None),
+                Some(Value::Bool(b)) => Some(Some(*b)),
+                Some(_) => None,
+            };
+            let timeout_ms = match request.get("timeoutMs") {
+                None | Some(Value::Null) => Some(None),
+                Some(v) => v
+                    .as_u64()
+                    .filter(|&ms| (1..=60_000).contains(&ms))
+                    .map(Some),
+            };
             let (
                 Some(target),
                 Some(button @ ("left" | "right")),
                 Some(count @ 1..=3),
                 Some(modifiers),
-            ) = (target, button, count, modifiers)
+                Some(want_checked),
+                Some(timeout_ms),
+            ) = (target, button, count, modifiers, want_checked, timeout_ms)
             else {
                 return refused("params_not_allowed");
             };
-            let (x, y) = match resolve_point(handle, &target, &mut effect).await {
-                Ok(p) => p,
-                Err(o) => return o,
+            let wait_until = timeout_ms
+                .map(|ms| {
+                    (Instant::now() + std::time::Duration::from_millis(ms)).min(handle.deadline)
+                })
+                .unwrap_or(handle.deadline);
+            // If `checked` is requested, verify checkable state (and skip click if already matching).
+            if let Some(want) = want_checked {
+                if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+                    return refused("params_not_allowed");
+                }
+                let node_id = loop {
+                    match resolve_node(handle, &target).await {
+                        Ok(id) => break id,
+                        Err(o)
+                            if timeout_ms.is_some()
+                                && is_field_mismatch(&o)
+                                && Instant::now() < wait_until =>
+                        {
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        }
+                        Err(o) => return o,
+                    }
+                };
+                if node_id >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
+                    return refused("unsupported_op");
+                }
+                match handle
+                    .call_world(PROBE_CHECKED_BY_ID_FN, &[json!(node_id)])
+                    .await
+                {
+                    Ok(v) if v.get("checked").and_then(Value::as_bool) == Some(want) => {
+                        return dispatched_ok(&handle.request_id, None);
+                    }
+                    Ok(v) if v.get("checked").is_some_and(Value::is_boolean) => {
+                        if v.get("disabled").and_then(Value::as_bool) == Some(true) {
+                            return refused("field_mismatch");
+                        }
+                    }
+                    Ok(_) => return refused("field_mismatch"),
+                    Err(OpError::Expired) => return refused("expired"),
+                    Err(_) => return refused("unavailable"),
+                }
+            }
+            let (x, y) = loop {
+                match resolve_point(handle, &target, &mut effect).await {
+                    Ok(p) => break p,
+                    Err(o)
+                        if timeout_ms.is_some()
+                            && !effect.started
+                            && is_field_mismatch(&o)
+                            && Instant::now() < wait_until =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(o) => return o,
+                }
             };
             if expired(handle) {
                 return effect.fail("expired");
@@ -694,12 +769,36 @@ pub(crate) async fn run(
             }
         }
         "hover" => {
-            let Some(target) = parse_target(request.get("target")) else {
+            let timeout_ms = match request.get("timeoutMs") {
+                None | Some(Value::Null) => Some(None),
+                Some(v) => v
+                    .as_u64()
+                    .filter(|&ms| (1..=60_000).contains(&ms))
+                    .map(Some),
+            };
+            let (Some(target), Some(timeout_ms)) =
+                (parse_target(request.get("target")), timeout_ms)
+            else {
                 return refused("params_not_allowed");
             };
-            let (x, y) = match resolve_point(handle, &target, &mut effect).await {
-                Ok(p) => p,
-                Err(o) => return o,
+            let wait_until = timeout_ms
+                .map(|ms| {
+                    (Instant::now() + std::time::Duration::from_millis(ms)).min(handle.deadline)
+                })
+                .unwrap_or(handle.deadline);
+            let (x, y) = loop {
+                match resolve_point(handle, &target, &mut effect).await {
+                    Ok(p) => break p,
+                    Err(o)
+                        if timeout_ms.is_some()
+                            && !effect.started
+                            && is_field_mismatch(&o)
+                            && Instant::now() < wait_until =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(o) => return o,
+                }
             };
             if expired(handle) {
                 return effect.fail("expired");

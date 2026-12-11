@@ -43,7 +43,7 @@ export const AGENT_INPUT_RELEASE_GRACE_MS = 150;
 export const AGENT_INPUT_ECHO_TTL_MS = 1_000;
 
 /** Broad input kind carried by an agent input injection window. */
-export type AgentInputKind = "pointer" | "key" | "any";
+export type AgentInputKind = "pointer" | "key" | "wheel" | "any";
 
 export interface AgentInputInjectionOptions {
   readonly wc?: Electron.WebContents;
@@ -73,6 +73,12 @@ export const agentInputOptionsForCdp = (
         kind: "pointer",
         echo: { kind: "pointer", x, y, button: mouseButtonToDomButton(params["button"]) },
       };
+    }
+    if (type === "mouseWheel") {
+      if (typeof x === "number" && typeof y === "number") {
+        return { kind: "wheel", echo: { kind: "wheel", x, y } };
+      }
+      return { kind: "wheel" };
     }
     return { kind: "pointer" };
   }
@@ -163,7 +169,8 @@ const decodePageShortcut = (input: unknown): PageShortcut | undefined => {
 /** A paired-person remote live-view input dispatched via CDP that will echo back on HUMAN_INPUT_CHANNEL. */
 export type RemoteInputEcho =
   | { readonly kind: "pointer"; readonly x: number; readonly y: number; readonly button: number }
-  | { readonly kind: "key"; readonly key: string; readonly code: string };
+  | { readonly kind: "key"; readonly key: string; readonly code: string }
+  | { readonly kind: "wheel"; readonly x: number; readonly y: number };
 
 const REMOTE_ECHO_TTL_MS = 250;
 const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
@@ -210,6 +217,20 @@ const matchesInputEcho = (wc: Electron.WebContents | undefined, echo: RemoteInpu
     return (
       (echo.code !== "" && gcode !== "" && echo.code === gcode) ||
       (echo.key !== "" && echo.key.toLowerCase() === gkey)
+    );
+  }
+  if (
+    echo.kind === "wheel" &&
+    value["kind"] === "wheel" &&
+    typeof value["x"] === "number" &&
+    typeof value["y"] === "number"
+  ) {
+    const zoom = wc && !wc.isDestroyed() ? wc.getZoomFactor() || 1 : 1;
+    const gx = value["x"];
+    const gy = value["y"];
+    return (
+      (Math.abs(echo.x - gx) <= 4 && Math.abs(echo.y - gy) <= 4) ||
+      (zoom !== 1 && Math.abs(echo.x / zoom - gx) <= 4 && Math.abs(echo.y / zoom - gy) <= 4)
     );
   }
   return false;
@@ -329,6 +350,7 @@ export const createGuestInput = (deps: {
     if (typeof raw === "object" && raw !== null) {
       const payloadKind = (raw as Record<string, unknown>)["kind"];
       if (grace.kind === "pointer" && payloadKind === "pointer") return true;
+      if (grace.kind === "wheel" && payloadKind === "wheel") return true;
       if (grace.kind === "key" && (payloadKind === "key" || payloadKind === "composition")) return true;
     }
     return false;
@@ -637,6 +659,8 @@ export const createGuestInput = (deps: {
     isIncidentalHumanInput: (tabId: string): boolean =>
       incidentalHumanTabs.has(tabId) && !explicitHumanTakeoverTabs.has(tabId),
     isExplicitHumanTakeover: (tabId: string): boolean => explicitHumanTakeoverTabs.has(tabId),
+    isHumanControlling: (tabId: string): boolean =>
+      explicitHumanTakeoverTabs.has(tabId) || incidentalHumanTabs.has(tabId),
     setExplicitHumanTakeover: (tabId: string, active: boolean): void => {
       const hook = tabControlHooks.get(tabId);
       if (active) {

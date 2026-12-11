@@ -134,7 +134,7 @@ export const createTabLife = (deps: {
   const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
   const isAgentOrBackgroundFor = (tabId: string, wc?: Electron.WebContents): boolean => {
     const tab = store.get().get(tabId);
-    if (input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false;
+    if (input.isHumanControlling?.(tabId) === true || input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false;
     if (deps.isAgentTab?.(tabId) === true || tab?.controller === "agent") return true;
     if (typeof input.isAgentInjectingInput === "function" && input.isAgentInjectingInput(tabId)) return true;
     const win = deps.mainWindow();
@@ -469,7 +469,7 @@ export const createTabLife = (deps: {
         if (!egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
-          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id),
+          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id, input.attach(meta.tabId, popupWc)),
         });
         popups = popupLifecycle;
         popupLifecycles.set(tabId, popupLifecycle);
@@ -986,7 +986,7 @@ export const createTabLife = (deps: {
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.answer(id, answer) : false; },
     hasOpenDialog: (tabId: string): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.hasOpen(id) : false; },
     waitForDialogOpen: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.waitForOpen(id) : { promise: new Promise<never>(() => undefined), cancel: () => undefined }; },
-    observedDialog: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.observedDialog(id) : null; }, dialogState: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.getState(id) : null; },
+    observedDialog: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.observedDialog(id) : null; }, dialogState: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.getState(id) : null; }, recentAlerts: (tabId: string): ReadonlyArray<string> => { const id = dialogWcId(tabId); return id != null ? jsDialogs.recentAlerts(id).map((r) => r.message) : []; },
     openDevTools: async (tabId: string): Promise<void> => { const wc = requireWebContents(tabId); await control.resumeIfFrozen(wc); await control.openDevTools(tabId, wc); },
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => { openLinkListeners.add(listener); return () => { openLinkListeners.delete(listener); }; },
     clearOpenLinkListeners: () => openLinkListeners.clear(),
