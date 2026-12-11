@@ -42,6 +42,7 @@ import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionDriver from "./driver.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 import { makeKnownAddressCheck, unsupportedState } from "./registryPairing.ts";
+import { checkSupervisorNow, type EnvironmentCheckOutcome } from "./checkNow.ts";
 import { makeLeaseLock } from "./registryLeaseLock.ts";
 import { tryPreserveConnectedScope } from "./registryRoutePreservation.ts";
 import { withRoutes } from "./registryRoutes.ts";
@@ -158,6 +159,11 @@ export class EnvironmentRegistry extends Context.Service<
       | PlatformEnvironmentRemovalError
     >;
     readonly retryNow: (environmentId: EnvironmentId) => Effect.Effect<void>;
+    /**
+     * One bounded connection check (pull to refresh): skipped outside active demand, failed
+     * without a running supervisor. Optional for test fakes; callers treat a missing one as skipped.
+     */
+    readonly checkNow?: (environmentId: EnvironmentId) => Effect.Effect<EnvironmentCheckOutcome>;
     /** Starts a new session for an enabled environment, so it reads the saved credential again. */
     readonly reconnect: (environmentId: EnvironmentId) => Effect.Effect<void>;
     readonly setEnabled: (
@@ -1113,6 +1119,17 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
       Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
       Effect.withSpan("EnvironmentRegistry.retryNow"),
     );
+  const checkNow = Effect.fn("EnvironmentRegistry.checkNow")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    // A sleeping machine under bounded demand is not dialed by a pull.
+    if (options.maxConcurrentConnections !== undefined && !(yield* isInActiveDemand(environmentId))) {
+      return "skipped" as const;
+    }
+    const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+    if (lease === undefined) return "failed" as const;
+    return yield* checkSupervisorNow(lease.supervisor);
+  });
   const reconnect = Effect.fn("EnvironmentRegistry.reconnect")(function* (
     environmentId: EnvironmentId,
   ) {
@@ -1346,6 +1363,7 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
     reorderRoutes,
     removeRelayEnvironments,
     retryNow,
+    checkNow,
     reconnect,
     setEnabled,
     setCompatibility,

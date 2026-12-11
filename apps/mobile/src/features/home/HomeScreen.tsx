@@ -51,6 +51,7 @@ import {
 import { EmptyState } from "../../components/ui/EmptyState";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
+import type { PullRefreshBinding } from "../../state/use-environment-pull-refresh";
 import type { SavedRemoteConnection } from "../../lib/connection";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { markInteractive } from "../../lib/startupMetrics";
@@ -138,6 +139,8 @@ interface HomeScreenProps {
   readonly projectSortOrder: HomeProjectSortOrder;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
   readonly projectOptions?: ReturnType<typeof homeProjectFilterOptions>;
+  /** A person's pull on the list checks the connected machines; background sync never shows it. */
+  readonly pullRefresh?: PullRefreshBinding | null;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
@@ -988,6 +991,14 @@ export function HomeScreen(props: HomeScreenProps) {
                 onTouchEnd={(event) => trackListTouches(event, false)}
                 onTouchCancel={(event) => trackListTouches(event, false)}
                 renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
+                {...(props.pullRefresh
+                  ? {
+                      refreshing: props.pullRefresh.refreshing,
+                      onRefresh: props.pullRefresh.onRefresh,
+                      // The top edge must stretch for a pull to start, even when the rows fit on screen.
+                      alwaysBounceVertical: true,
+                    }
+                  : {})}
                 data={threadListV2Items}
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}

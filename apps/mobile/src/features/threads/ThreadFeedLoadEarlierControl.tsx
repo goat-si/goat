@@ -46,6 +46,14 @@ export function shouldResetScrollUpLoadEarlierDwell(input: {
   return input.contentOffsetY + input.anchorTopInset > SCROLL_UP_LOAD_RESET_OFFSET;
 }
 
+/**
+ * The timeline's top edge belongs to Load earlier while earlier history remains or is loading;
+ * only once the conversation's start is on screen does a pull there refresh instead.
+ */
+export function conversationStartLoaded(history: ThreadFeedHistoryControls | undefined): boolean {
+  return history === undefined || (!history.hasMoreHistory && !history.loading);
+}
+
 export interface ThreadFeedHistoryControls {
   readonly cursor?: string | null;
   readonly hasMoreHistory: boolean;
