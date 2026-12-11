@@ -12,11 +12,14 @@
 //! by a broadcast channel; a subscriber that falls behind re-reads from the buffer by position instead
 //! of growing a queue. Credit goes back to the core only after output is in the buffer, so the core
 //! bounds what is in flight.
+//!
+//! Memory (Perf-R2): a terminal nobody watches, or one that ended, compresses its buffer after a
+//! while and decompresses it on the next output or read ([suspend]); no timer runs at rest.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -36,11 +39,13 @@ mod hc_process;
 mod io;
 mod open;
 mod sessions;
+mod suspend;
 
 pub use close::normalize_path_for_match;
 #[cfg(test)]
 pub use close::path_within;
 use hc_process::{ADOPTION_RECHECK, HOLDER_RESTART_WINDOW};
+use suspend::{SuspendPolicy, SuspendState};
 
 pub const LABEL_THREAD: &str = "goat2.thread";
 pub const LABEL_DATA: &str = "goat2.data";
@@ -238,40 +243,67 @@ pub struct Subscription {
     pub attach: AttachHandle,
 }
 
-/// One attach, held by a stream.
+/// One attach, held by a stream. Each subscription's handle (and its clones) counts as one viewer
+/// while it lives; when the last one goes, an unwatched terminal starts its idle time ([suspend]).
 #[derive(Clone)]
-pub struct AttachHandle(Arc<Attached>);
+pub struct AttachHandle(Arc<Viewer>);
+
+/// One live subscription of an attach.
+struct Viewer(Arc<Attached>);
+
+impl Viewer {
+    /// Counts a viewer; the caller holds the state lock.
+    fn new(attached: Arc<Attached>, state: &mut AttachedState) -> Self {
+        state.suspend.viewers += 1;
+        Self(attached)
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.suspend.viewers = state.suspend.viewers.saturating_sub(1);
+        if state.suspend.viewers == 0 {
+            self.0.touch_and_arm(&mut state);
+        }
+    }
+}
 
 impl AttachHandle {
     /// Which attach this is (a kept terminal's new shell is a new attach). Cursors take the epoch of
     /// each read instead: a clear starts a new one within the same attach.
     pub fn id(&self) -> u64 {
-        self.0.id
+        self.0.0.id
     }
 
     /// This attach's buffer from `from` (its retained start when `None` or of another epoch: a reset).
     pub fn read(&self, from: Option<TerminalCursor>, max_bytes: usize) -> TerminalRead {
-        self.0.read(from, max_bytes)
+        self.0.0.read(from, max_bytes)
     }
 
     pub fn exited(&self) -> Option<Value> {
-        self.0.exited()
+        self.0.0.exited()
     }
 
     /// The core reported this terminal's new shell (also when that came before this attach ended).
     pub fn restart_seen(&self) -> bool {
-        self.0.restart_seen.load(Ordering::Acquire)
+        self.0.0.restart_seen.load(Ordering::Acquire)
     }
 
     /// [`Self::restart_seen`], cleared: each `restarted` from the core is acted on once.
     pub fn take_restart_seen(&self) -> bool {
-        self.0.restart_seen.swap(false, Ordering::AcqRel)
+        self.0.0.restart_seen.swap(false, Ordering::AcqRel)
     }
 
     /// The terminal's grid as the core last applied it, `at` the end of the buffer now (after a
     /// lagged subscription missed a [`TerminalEvent::Resized`]).
     pub fn grid(&self) -> GridChange {
         self.0
+            .0
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -294,6 +326,8 @@ struct AttachedState {
     /// Each entry leaves when its frame is written or dropped ([`QueuedResize`]).
     queued: std::collections::VecDeque<(u64, (u16, u16), bool)>,
     next_queued: u64,
+    /// Viewers and the idle timer ([suspend]).
+    suspend: SuspendState,
 }
 
 impl AttachedState {
@@ -406,6 +440,9 @@ impl Drop for QueuedResize {
 
 struct Attached {
     id: u64,
+    /// This attach, for the idle timer it arms ([suspend]).
+    me: Weak<Attached>,
+    suspend_policy: Arc<SuspendPolicy>,
     thread_id: String,
     cwd: String,
     channel: u32,
@@ -432,28 +469,34 @@ impl Attached {
     }
 
     fn read(&self, from: Option<TerminalCursor>, max_bytes: usize) -> TerminalRead {
-        let state = self
+        let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.read_locked(&state, from, max_bytes)
+        self.read_locked(&mut state, from, max_bytes)
     }
 
+    /// A read of a suspended buffer decompresses it; an unwatched or ended terminal then starts its
+    /// idle time again.
     fn read_locked(
         &self,
-        state: &AttachedState,
+        state: &mut AttachedState,
         from: Option<TerminalCursor>,
         max_bytes: usize,
     ) -> TerminalRead {
         let reset = from.is_some_and(|c| c.epoch != state.epoch);
         let position = from.filter(|c| c.epoch == state.epoch).map(|c| c.position);
-        TerminalRead {
+        let woke = state.history.ensure_resident();
+        let finished = state.exited.is_some();
+        let read = TerminalRead {
             epoch: state.epoch,
             reset,
-            read: state
-                .history
-                .read(position, max_bytes, state.exited.is_some()),
+            read: state.history.read(position, max_bytes, finished),
+        };
+        if woke {
+            self.touch_and_arm(state);
         }
+        read
     }
 }
 
@@ -503,6 +546,7 @@ impl Registry {
                 if state.exited.is_none() {
                     state.exited = Some(reason.clone());
                 }
+                attached.touch_and_arm(&mut state);
             }
             let _ = attached.events.send(TerminalEvent::Exited { reason });
             let (client, channel) = (attached.client.clone(), attached.channel);
@@ -742,6 +786,8 @@ pub struct TerminalService {
     /// written under [Self::connection]: at most one such restart per [Self::holder_restart_window].
     holder_restart_at: Mutex<Option<std::time::Instant>>,
     holder_restart_window: Duration,
+    /// When unwatched and ended terminals compress their buffers ([suspend]); shared by every attach.
+    suspend_policy: Arc<SuspendPolicy>,
 }
 
 /// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
@@ -827,7 +873,37 @@ impl TerminalService {
             started: std::time::Instant::now(),
             holder_restart_at: Mutex::new(None),
             holder_restart_window: HOLDER_RESTART_WINDOW,
+            suspend_policy: Arc::new(SuspendPolicy::from_env()),
         }
+    }
+
+    /// Sets how long an unwatched terminal and an ended one wait before compressing their buffers
+    /// (`None`: never), for attaches made from now on (tests; a host reads
+    /// `GOAT2_TERMINAL_IDLE_SUSPEND_SECS`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_history_suspend(&mut self, idle: Option<Duration>, exited: Option<Duration>) {
+        self.suspend_policy = Arc::new(SuspendPolicy::new(idle, exited));
+    }
+
+    /// Whether a terminal's buffer is suspended now, and the heap bytes it holds (tests).
+    #[cfg(test)]
+    pub(super) fn history_suspended(&self, address: &str) -> Option<(bool, usize)> {
+        let attached = self.registered(address)?;
+        let state = attached
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some((state.history.is_suspended(), state.history.resident_bytes()))
+    }
+
+    /// When each compression of this service's terminals finished, in order (tests).
+    #[cfg(test)]
+    pub(super) fn suspensions_finished(&self) -> Vec<std::time::Instant> {
+        self.suspend_policy
+            .finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Sets how long after a restart for a refused holder the next one waits (tests).

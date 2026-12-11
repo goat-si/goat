@@ -20,6 +20,7 @@ layer = 3
 test-support = ["dep:tempfile"]
 
 [dependencies]
+goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-engines.workspace = true
 serde.workspace = true
@@ -29,6 +30,8 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+# Same pin as goat2-host-store, goat2-thread-store and goat2-host-ws: no new crate in Cargo.lock.
+zstd = "0.13"
 tempfile = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
