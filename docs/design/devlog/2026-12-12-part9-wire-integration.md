@@ -85,6 +85,17 @@ key-scoped refusals (red first: the late-refusal test failed, passes now). P1 bo
 as replies and could be dropped: fixed by kind-based classification (red first). P2 widget placed while away
 stays empty: JS gate reverted. P2 Live Activity not reconciled after restart: card adopted at start (red first).
 
+## Review round 2 (2026-12-12)
+
+Same reviewer, head `e1a05b8fad`: CHANGES REQUIRED. Accepted: kind-based bot asks, the widget gate revert and the
+Live Activity reconcile. New P1: an identity read through key A that answered after a re-pairing to B was
+credited to B's record and lifted B's revocation. P2: A's late refusal marked B refused. Fix: identity completion
+and refusal carry the key the answer came through and are checked against the record inside the machine store's
+serialized write; a stale success is discarded (`StalePenMachineAnswerError`, the read stays pending) and a stale
+refusal writes nothing. Red first, observed: the pairing-level late-answer test failed on the round-2 code (old
+`penMachines.ts`/`penPairing.ts` stashed) and passes now; the store-level stale-answer tests failed before too.
+Per the two-round review rule, no third round ran; the fix is proven by these tests.
+
 ## Open Gaps
 
 1. Offline outbox delivery: expose `OfflineOutbox` from the goat-pen Swift/Kotlin modules, add a host method
