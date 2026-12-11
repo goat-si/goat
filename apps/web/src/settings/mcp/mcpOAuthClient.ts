@@ -163,12 +163,15 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       const connections = resp.ok ? parseConnections(await resp.json()) : null;
       if (connections === null) {
         set({ phase: "unavailable" });
+        // A sign-in still waiting for its browser step keeps polling, so it lands once the host answers again.
+        schedulePoll();
         return;
       }
       set({ phase: "ready", connections });
       schedulePoll();
     } catch {
       set({ phase: "unavailable" });
+      schedulePoll();
     }
   }
 
