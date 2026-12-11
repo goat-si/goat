@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
+import { DiscordSettingsPage, buildDiscordInviteUrl } from "./DiscordSettingsPage.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+
+async function mount(node: React.ReactElement) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(node));
+  cleanup = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return host;
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  descriptor?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  setWebLocaleForTest(null);
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+function discordConn(overrides: Partial<ChannelConnectionConfig> = {}): ChannelConnectionConfig {
+  return {
+    connectionId: "discord-srv-1",
+    platform: "discord",
+    mode: "oauthManaged",
+    enabled: true,
+    status: "connected",
+    displayName: "GOAT Labs Server",
+    externalScopeId: "118293847561029384",
+    botHandle: "GOAT#0001",
+    hasAppToken: false,
+    hasBotToken: true,
+    hasUserToken: false,
+    hasSigningSecret: false,
+    hasPublicKey: false,
+    authMode: "linked",
+    unlinkedRuntimeModeCeiling: "full-access",
+    channelScope: "all",
+    allowedScopeIds: [],
+    botBindings: [],
+    attachmentCapability: { inboundDirect: true, outboundDirect: false },
+    ...overrides,
+  };
+}
+
+function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPort {
+  return {
+    load: vi.fn(async () => ({ kind: "ready" as const, connections: [] })),
+    listConnections: vi.fn(async () => []),
+    getConnection: vi.fn(async () => ({
+      connection: discordConn(),
+      linkedUsers: [{ externalUserId: "998877", goatAccountId: "acct_1", linkedAt: "2026-12-10T09:00:00Z", displayName: "jun.dev" }],
+    })),
+    startOAuth: vi.fn(async () => ({
+      authorizeUrl: "https://auth.trygoat.ai/channels/discord/authorize?state=st_disc_1",
+      state: "st_disc_1",
+      expiresAtMs: Date.now() + 300_000,
+      manualHandoffSupported: true,
+    })),
+    completeOAuth: vi.fn(async () => ({
+      connection: discordConn({ connectionId: "discord-srv-2", displayName: "Ops Guild" }),
+      linkedUsers: [],
+    })),
+    configureByob: vi.fn(async () => ({
+      connection: discordConn({ connectionId: "discord-byob-1", mode: "byob", displayName: "Custom Discord Bot", attachmentCapability: { inboundDirect: true, outboundDirect: true } }),
+      linkedUsers: [],
+    })),
+    updateRouting: vi.fn(async ({ botBindings }) => ({
+      connection: discordConn({ botBindings: botBindings ? [...botBindings] : [] }),
+      linkedUsers: [],
+    })),
+    testPing: vi.fn(async () => ({
+      ping: { ok: true, ready: true, status: "connected" as const, message: "Connected", latencyMs: 21 },
+    })),
+    reconnect: vi.fn(async () => ({ connection: discordConn(), linkedUsers: [] })),
+    disconnect: vi.fn(async () => ({ connection: discordConn({ status: "disabled", enabled: false }), linkedUsers: [] })),
+    removeConnection: vi.fn(async (_p, connectionId) => ({ connectionId })),
+    issueLinkCode: vi.fn(async () => ({ code: "DISC-4422", expiresAt: "2026-12-12T12:00:00Z" })),
+    unlinkUser: vi.fn(async () => ({ connection: discordConn(), linkedUsers: [] })),
+    listScopes: vi.fn(async () => [{ id: "120000000000000001", name: "bot-ops", isPrivate: false, isMember: true, kind: "text" }]),
+    ...overrides,
+  };
+}
+
+describe("DiscordSettingsPage", () => {
+  it("builds a least-privilege OAuth2 invite URL only for valid Discord snowflake application IDs", () => {
+    expect(buildDiscordInviteUrl("123456789012345678")).toContain("client_id=123456789012345678");
+    expect(buildDiscordInviteUrl("123456789012345678")).toContain("scope=bot%20applications.commands");
+    expect(buildDiscordInviteUrl("not-a-snowflake")).toBeNull();
+  });
+
+  it("runs 1-Click OAuth2 start, shows zero-egress capability note, and completes manual handoff", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort();
+    const onUpsert = vi.fn();
+    const host = await mount(
+      createElement(DiscordSettingsPage, {
+        port,
+        connections: [],
+        onUpsertConnection: onUpsert,
+        onRemoveConnection: vi.fn(),
+      }),
+    );
+
+    expect(host.querySelector('[data-channel-capability="discord"]')?.textContent).toContain("BYOB Bot Token");
+    expect(host.querySelector('[data-discord-servers-empty]')).not.toBeNull();
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-connect-oauth]')?.click());
+    expect(port.startOAuth).toHaveBeenCalledWith(expect.objectContaining({ platform: "discord" }));
+    expect(host.querySelector('[data-channel-oauth-pending="discord"]')).not.toBeNull();
+
+    const input = host.querySelector<HTMLInputElement>('[data-oauth-handoff-input]');
+    expect(input).not.toBeNull();
+    if (input) await act(async () => setInputValue(input, "handoff_abc_123"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-oauth-handoff-submit]')?.click());
+
+    expect(port.completeOAuth).toHaveBeenCalledWith({ platform: "discord", state: "st_disc_1", handoffCode: "handoff_abc_123" });
+    expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "discord-srv-2" }));
+  });
+
+  it("supports BYOB Bot Token verification, Application ID invite URL, ping, routing, link code, and 2-step remove", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort();
+    const onUpsert = vi.fn();
+    const onRemove = vi.fn();
+    const host = await mount(
+      createElement(DiscordSettingsPage, {
+        port,
+        connections: [discordConn()],
+        availableBots: [{ id: "main", name: "GOAT" }],
+        onUpsertConnection: onUpsert,
+        onRemoveConnection: onRemove,
+      }),
+    );
+
+    // Ping & routing expansion + link code
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-action="ping"]')?.click());
+    expect(host.querySelector('[data-channel-action-feedback]')?.textContent).toContain("21 ms");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-generate-link-code]')?.click());
+    expect(host.querySelector('[data-channel-link-command]')?.textContent).toBe("link DISC-4422");
+
+    // 2-step remove confirmation
+    const removeButtons = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove"]');
+    await act(async () => removeButtons[0]?.click());
+    expect(host.querySelector('[data-channel-remove-confirm="discord-srv-1"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Remove connection"]')?.click());
+    expect(port.removeConnection).toHaveBeenCalledWith("discord", "discord-srv-1");
+    expect(onRemove).toHaveBeenCalledWith("discord-srv-1");
+
+    // Expand BYOB disclosure, enter App ID & Bot Token, Save & Verify
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-disclosure-toggle="discord-byob"]')?.click());
+    const appIdInput = host.querySelector<HTMLInputElement>('[data-discord-app-id]');
+    if (appIdInput) await act(async () => setInputValue(appIdInput, "123456789012345678"));
+    expect(host.querySelector('[data-discord-invite-box]')?.textContent).toContain("client_id=123456789012345678");
+
+    const tokenInput = host.querySelector<HTMLInputElement>('[data-discord-byob-token]');
+    if (tokenInput) await act(async () => setInputValue(tokenInput, "MTIzNDU2.fake.token"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-byob-save]')?.click());
+    expect(port.configureByob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: "discord",
+        enabled: true,
+        credentials: { botToken: "MTIzNDU2.fake.token", clearCredentials: false },
+      }),
+    );
+  });
+});

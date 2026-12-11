@@ -488,7 +488,9 @@ pub(super) async fn bot_channel_command(host: &Host, frame: Command) -> CommandR
     }
     match frame {
         Command::BotChannel {
-            client_request_id, ..
+            client_request_id,
+            request,
+            ..
         } => {
             if client_request_id.is_empty() {
                 return Err(command_error(
@@ -499,10 +501,7 @@ pub(super) async fn bot_channel_command(host: &Host, frame: Command) -> CommandR
             if !host.bot_channels_enabled() {
                 return Err(bot_channels_disabled_error());
             }
-            Err(command_error(
-                Reason::NotAvailable,
-                "multi-platform bot channel runtime is not initialized",
-            ))
+            host.handle_bot_channel_command(request).await
         }
         _ => Err(command_error(Reason::Internal, "not a bot_channel command")),
     }

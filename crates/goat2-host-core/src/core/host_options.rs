@@ -64,8 +64,8 @@ pub struct HostOptions {
     /// races around a launch in flight are still open (S1b review R2), so it stays off until they
     /// close. Off: `host_status.botTools` is false and `update_bot.tools` is refused.
     pub bot_tools_enabled: bool,
-    /// Server-enforced default-off gate for unified multi-platform bot channels (`ClientFrame::BotChannel`).
-    /// Remains `false` in Cycle 2 (`GOAT2_ENABLE_BOT_CHANNELS=1` for targeted tests).
+    /// Server-enforced switch for unified multi-platform bot channels (`ClientFrame::BotChannel`).
+    /// Enabled by default (`GOAT2_ENABLE_BOT_CHANNELS=0` disables for negative gate tests).
     pub bot_channels_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
@@ -402,7 +402,9 @@ impl HostOptions {
             plan_mode_enabled: false,
             bot_watchdog: crate::bot::watchdog::enabled(),
             bot_tools_enabled: std::env::var(crate::bot::tools::SWITCH_ENV).as_deref() == Ok("1"),
-            bot_channels_enabled: std::env::var("GOAT2_ENABLE_BOT_CHANNELS").as_deref() == Ok("1"),
+            bot_channels_enabled: std::env::var("GOAT2_ENABLE_BOT_CHANNELS").ok().is_none_or(|v| {
+                !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+            }),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,

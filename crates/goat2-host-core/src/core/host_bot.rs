@@ -21,6 +21,8 @@ pub struct BotState {
     /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
     /// before start or when its state could not open.
     slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
+    /// Unified multi-platform bot channels manager (Slack, Discord, Telegram), opened at host start.
+    bot_channels: Mutex<Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
     scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
     /// Multi-client surface presence registry (WS UI & paired phones; 0 new Inner fields).
@@ -42,6 +44,7 @@ impl BotState {
             inbox_feed: inbox_feed::InboxFeed::default(),
             reconcile_lock: tokio::sync::Mutex::new(()),
             slack: Mutex::new(None),
+            bot_channels: Mutex::new(None),
             scheduled_tasks,
             presence: Arc::new(goat2_host_kit::presence_registry::PresenceRegistry::new()),
         }
@@ -84,6 +87,10 @@ impl BotState {
         std::sync::MutexGuard<'_, Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
     > {
         self.slack.lock()
+    }
+
+    pub(crate) fn lock_bot_channels(&self) -> std::sync::MutexGuard<'_, Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>> {
+        self.bot_channels.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The scheduled task service.
@@ -136,5 +143,67 @@ impl Host {
     /// The slot of this host's embedded control plane (empty until installed).
     pub fn control_plane_slot(&self) -> &OnceLock<Arc<crate::control_plane::ControlPlaneHandle>> {
         self.inner.mesh.control_plane()
+    }
+
+    pub fn bot_channels(&self) -> Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>> {
+        self.inner.bot.lock_bot_channels().clone()
+    }
+    pub(crate) fn start_bot_channels(&self) {
+        let Some(rt) = crate::channels::slack_runtime::runtime(self) else { return; };
+        match goat2_host_channels::unified_manager::UnifiedBotChannelsManager::open(self.inner.opts.data_dir.clone(), rt.manager().clone()) {
+            Ok(mgr) => { mgr.start(); self.inner.bot.lock_bot_channels().replace(Arc::new(mgr)); }
+            Err(err) => tracing::warn!(%err, "unified bot channels did not open"),
+        }
+    }
+    pub(crate) async fn shutdown_bot_channels(&self) {
+        let taken = self.inner.bot.lock_bot_channels().take();
+        if let Some(mgr) = taken { mgr.shutdown().await; }
+    }
+    pub(crate) async fn pause_for_channel_unlink(&self) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, crate::api::CommandError> {
+        let fence = self.inner.secrets.memory().send_fence_pause().await
+            .ok_or_else(|| crate::api::command_error(crate::api::Reason::NotAvailable, "a policy-protected send is still in progress"))?;
+        self.inner.secrets.memory().invalidate_capability_policy().map_err(|e| crate::api::command_error(crate::api::Reason::Internal, e))?;
+        Ok(fence)
+    }
+    fn bot_channel_ctx(&self) -> goat2_host_channels::unified_manager::ChannelOpContext {
+        let base = self.inner.mcp.mcp_url().get().map(|u| u.trim().trim_end_matches('/').strip_suffix("/mcp").unwrap_or(u.trim().trim_end_matches('/')).to_owned());
+        goat2_host_channels::unified_manager::ChannelOpContext {
+            local_host_base_url: base,
+            holder_machine_id: crate::channels::slack_runtime::runtime(self).map(|r| r.holder().to_owned()),
+            slack_bridge: Some(Arc::new(crate::channels::slack_runtime::HostSlackBridge(self.clone()))),
+            ..Default::default()
+        }
+    }
+    pub(crate) async fn handle_bot_channel_command(&self, request: goat2_contracts::BotChannelOp) -> crate::api::CommandReply {
+        use goat2_host_channels::unified_manager::UnifiedChannelError as E;
+        let Some(mgr) = self.bot_channels() else {
+            return Err(crate::api::command_error(crate::api::Reason::NotAvailable, "multi-platform bot channel runtime is not initialized"));
+        };
+        let is_unlink = matches!(request, goat2_contracts::BotChannelOp::UnlinkUser { .. });
+        let _fence = if is_unlink { Some(self.pause_for_channel_unlink().await?) } else { None };
+        let res = mgr.handle_op(request, self.bot_channel_ctx()).await.map_err(|err| {
+            let r = match err {
+                E::InvalidRequest(_) | E::InvalidState => crate::api::Reason::InvalidRequest,
+                E::NotFound(_) | E::NotAvailable(_) | E::Upstream(_) => crate::api::Reason::NotAvailable,
+                E::NotAllowed(_) => crate::api::Reason::NotAllowed,
+                E::Internal(_) => crate::api::Reason::Internal,
+            };
+            crate::api::command_error(r, err.to_string())
+        })?;
+        if is_unlink { self.withdraw_live_memory(None); }
+        Ok(crate::api::CommandValue { bot_channel: Some(Box::new(res)), ..crate::api::CommandValue::default() })
+    }
+}
+
+#[async_trait::async_trait]
+impl goat2_host_ports::api::ChannelOAuthCallbackApi for Host {
+    fn bot_channels_enabled(&self) -> bool { Host::bot_channels_enabled(self) }
+    async fn complete_loopback_callback(&self, q: goat2_host_ports::api::ChannelOAuthCallbackQuery) -> Result<String, goat2_host_ports::api::ChannelOAuthCallbackError> {
+        use goat2_host_channels::unified_manager::UnifiedChannelError as E;
+        use goat2_host_ports::api::ChannelOAuthCallbackError as Out;
+        if !self.bot_channels_enabled() { return Err(Out::Disabled); }
+        let mgr = self.bot_channels().ok_or_else(|| Out::Upstream("bot channels runtime unavailable".into()))?;
+        mgr.complete_loopback_callback(q.state.as_deref(), q.handoff.as_deref(), q.platform.as_deref(), self.bot_channel_ctx())
+            .await.map_err(|e| match e { E::InvalidState => Out::InvalidState, E::InvalidRequest(m) => Out::InvalidRequest(m), o => Out::Upstream(o.to_string()) })
     }
 }

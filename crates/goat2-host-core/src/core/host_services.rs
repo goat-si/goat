@@ -38,7 +38,7 @@ impl Host {
     }
 
     /// Server-enforced admission gate for unified multi-platform bot channels (`ClientFrame::BotChannel`,
-    /// `host_status.botChannels`). Remains `false` by default in Cycle 2.
+    /// `host_status.botChannels`). Enabled by default (`GOAT2_ENABLE_BOT_CHANNELS=0` disables).
     pub fn bot_channels_enabled(&self) -> bool {
         self.inner.opts.bot_channels_enabled
     }

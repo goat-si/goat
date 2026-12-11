@@ -3,6 +3,13 @@ import { handleFetch, handleScheduled } from "./index.ts";
 import { WS_CLOSE_REVOKED, WS_CLOSE_STALE_REVOCATION } from "./types.ts";
 import { createBridgeTestContext, signEntitlementJws } from "./testing/harness.ts";
 
+async function waitForCondition(predicate: () => boolean, maxTicks = 200): Promise<void> {
+  for (let i = 0; i < maxTicks; i += 1) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
 describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
   it("accepts valid Ed25519 host/uplink JWS across uplink scopes and refreshes unknown kid", async () => {
     const ctx = await createBridgeTestContext();
@@ -398,12 +405,12 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
       exp: ctx.nowSec + 180,
     });
     clientWs?.send(JSON.stringify({ type: "auth_refresh", token: refreshedTok }));
-    await new Promise((r) => setTimeout(r, 15));
+    await waitForCondition(() => Boolean(clientWs?.receivedFrames.some((f) => f.type === "auth_ok")));
     expect(clientWs?.receivedFrames.some((f) => f.type === "auth_ok")).toBe(true);
 
     // Ping succeeds while fresh
     clientWs?.send(JSON.stringify({ type: "ping" }));
-    await new Promise((r) => setTimeout(r, 15));
+    await waitForCondition(() => Boolean(clientWs?.receivedFrames.some((f) => f.type === "pong")));
     expect(clientWs?.receivedFrames.some((f) => f.type === "pong")).toBe(true);
 
     // In-band auth_refresh race: revocation inserted during fence closes WS 4401
@@ -426,7 +433,7 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
       });
     };
     clientWs?.send(JSON.stringify({ type: "auth_refresh", token: racedRefreshTok }));
-    await new Promise((r) => setTimeout(r, 15));
+    await waitForCondition(() => clientWs?.closeCode === WS_CLOSE_REVOKED);
     expect(clientWs?.closeCode).toBe(WS_CLOSE_REVOKED);
 
     // Connect a third socket to verify hard exp enforcement via alarm AND stale ping 4503
@@ -467,7 +474,7 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
     const wsPingStale = ctx.hubs.clientSockets.get("node_ping_stale")?.[0];
     ctx.nowSec += 310;
     wsPingStale?.send(JSON.stringify({ type: "ping" }));
-    await new Promise((r) => setTimeout(r, 15));
+    await waitForCondition(() => wsPingStale?.closeCode === WS_CLOSE_STALE_REVOCATION);
     expect(wsPingStale?.closeCode).toBe(WS_CLOSE_STALE_REVOCATION);
   });
 });

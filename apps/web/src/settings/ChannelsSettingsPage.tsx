@@ -1,65 +1,49 @@
-// Settings › Channels: Slack (built into the host, live when the host serves `slack_channel`) and
-// the external sidecar connectors (Telegram, Discord), which stay read-only until hosts expose them.
-// Opening Slack (`?channel=slack`) mounts the full Slack settings page wired to the host.
+// Settings > Channels: unified Slack, Discord, and Telegram messaging connectors in one 720px stack.
+// Opening a platform (`?channel=slack|discord|telegram`) drills into its dedicated setup & management page.
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { ChannelConnectionConfig, ChannelConnectionStatus, ChannelPlatform } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
+import { ChannelPlatformLogo } from "../bot-home/BotChromeChips.tsx";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { SETTINGS_CHANNELS_PATH } from "./SettingsMode.tsx";
-import { CARD_STYLE, SECONDARY_BUTTON, StatusPill, type PillTone } from "./projects/styles.tsx";
+import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
+import {
+  useBotChannelsHost,
+  type BotChannelHostPort,
+  type UseBotChannelsHostResult,
+} from "./botChannelHostAdapter.ts";
+import {
+  CHANNEL_STATUS_META,
+  ChannelNotice,
+  ChannelPrimaryButton,
+  ChannelStatusPill,
+} from "./ChannelCommonParts.tsx";
+import { DiscordSettingsPage } from "./DiscordSettingsPage.tsx";
+import { SETTINGS_CHANNELS_PATH, parseSettingsChannel } from "./SettingsMode.tsx";
 import { SlackSettingsPage } from "./SlackSettingsPage.tsx";
-import { SlackLogo } from "../bot-home/BotChromeChips.tsx";
-import { createSlackHostPort, type SlackHostPort, type SlackHostSnapshot, type SlackHostState } from "./slackHostAdapter.ts";
-import type { SlackBotOption, SlackChannelOption, SlackConnectionStatus } from "./slackSettingsModel.ts";
+import { TelegramSettingsPage } from "./TelegramSettingsPage.tsx";
+import { CARD_STYLE, SECONDARY_BUTTON, StatusPill } from "./projects/styles.tsx";
+import {
+  createSlackHostPort,
+  type SlackHostPort,
+  type SlackHostSnapshot,
+  type SlackHostState,
+} from "./slackHostAdapter.ts";
+import type { SlackBotOption, SlackChannelOption } from "./slackSettingsModel.ts";
 
 export { SETTINGS_CHANNELS_PATH };
 
-type ChannelId = "slack" | "telegram" | "discord";
-
-const SIDECAR_CHANNELS: ReadonlyArray<{ readonly id: ChannelId; readonly name: string; readonly descriptionKey: WebTranslationKey }> = [
-  { id: "telegram", name: "Telegram", descriptionKey: "settings.channels.telegramDescription" },
-  { id: "discord", name: "Discord", descriptionKey: "settings.channels.discordDescription" },
-];
-
-const STATUS_COPY: Readonly<Record<SlackConnectionStatus, { readonly key: WebTranslationKey; readonly tone: PillTone }>> = {
-  disabled: { key: "settings.channels.status.off", tone: "muted" },
-  connecting: { key: "settings.channels.status.connecting", tone: "info" },
-  connected: { key: "settings.channels.status.connected", tone: "ready" },
-  reconnecting: { key: "settings.channels.status.reconnecting", tone: "warn" },
-  error: { key: "settings.channels.status.error", tone: "danger" },
-};
-
-function ChannelGlyph({ id }: { readonly id: ChannelId }) {
-  // Slack is the one built-in channel, shown with its own logo as in the bot's Channels row and on the phone.
-  if (id === "slack") return <SlackLogo size={18} />;
-  if (id === "telegram") {
-    return (
-      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-        <path
-          d="M21 4.5 3.5 11.2l5.8 2.1 2.2 6.2 3.3-3.5 4.7 3.2L21 4.5Z"
-          fill="none"
-          stroke={INK}
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-      <path
-        d="M5.5 7.5A12 12 0 0 1 18.5 7.5L20 16.5a11 11 0 0 1-5 2l-1-1.7a8 8 0 0 1-4 0L9 18.5a11 11 0 0 1-5-2l1.5-9Z"
-        fill="none"
-        stroke={INK}
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-      <circle cx="9.5" cy="12" r="1" fill={INK} />
-      <circle cx="14.5" cy="12" r="1" fill={INK} />
-    </svg>
-  );
+interface PlatformRowSpec {
+  readonly id: ChannelPlatform;
+  readonly nameKey: WebTranslationKey;
+  readonly descriptionKey: WebTranslationKey;
 }
+
+const PLATFORMS: readonly PlatformRowSpec[] = [
+  { id: "slack", nameKey: "settings.channels.platform.slack", descriptionKey: "settings.channels.slackDescription" },
+  { id: "discord", nameKey: "settings.channels.platform.discord", descriptionKey: "settings.channels.discordDescription" },
+  { id: "telegram", nameKey: "settings.channels.platform.telegram", descriptionKey: "settings.channels.telegramDescription" },
+];
 
 const NO_SUBSCRIBE = () => () => {};
 
@@ -67,10 +51,6 @@ function connectionOf(client: HostClient | null): () => string {
   return () => client?.getSnapshot().connection ?? "closed";
 }
 
-/**
- * Slack settings from the host: loads on mount, when the connection opens and on retry; every
- * action answers with the connection's new state, which replaces the shown one.
- */
 function useSlackHost(override: SlackHostPort | null | undefined): {
   readonly state: SlackHostState | null;
   readonly port: SlackHostPort | null;
@@ -82,10 +62,9 @@ function useSlackHost(override: SlackHostPort | null | undefined): {
   const port = override !== undefined ? override : client ? createSlackHostPort(client) : null;
   const [state, setState] = useState<SlackHostState | null>(null);
   const [attempt, setAttempt] = useState(0);
-  // ratchet-allow react-effect-hooks -- loads Slack settings from the host when the client, its connection or a retry changes
+  // ratchet-allow react-effect-hooks -- loads legacy Socket Mode Slack settings from the host when client, connection or retry changes
   useEffect(() => {
     const loader = override !== undefined ? override : client ? createSlackHostPort(client) : null;
-    // A port passed in answers for itself; the host's port needs an open connection.
     if (!loader || (override === undefined && connection !== "open")) {
       setState({ kind: "disconnected" });
       return;
@@ -106,43 +85,76 @@ function useSlackHost(override: SlackHostPort | null | undefined): {
   };
 }
 
-function Notice({ children, tone = "muted" }: { readonly children: ReactNode; readonly tone?: "muted" | "error" }) {
+function aggregateStatus(connections: readonly ChannelConnectionConfig[]): ChannelConnectionStatus | null {
+  if (connections.length === 0) return null;
+  if (connections.some((c) => c.status === "connected")) return "connected";
+  if (connections.some((c) => c.status === "reconnecting")) return "reconnecting";
+  if (connections.some((c) => c.status === "connecting")) return "connecting";
+  if (connections.some((c) => c.status === "error")) return "error";
+  return "disabled";
+}
+
+function connectionSummaryText(
+  platform: ChannelPlatform,
+  connections: readonly ChannelConnectionConfig[],
+  webT: (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string,
+): string {
+  if (connections.length === 0) return webT("settings.channels.summary.none");
+  const connected = connections.filter((c) => c.status === "connected");
+  const count = connected.length > 0 ? connected.length : connections.length;
+  if (connected.length === 0) return webT("settings.channels.summary.configuredCount", { count });
+  if (platform === "slack") {
+    return count === 1
+      ? webT("settings.channels.summary.slackOne")
+      : webT("settings.channels.summary.slackMany", { count });
+  }
+  if (platform === "discord") {
+    return count === 1
+      ? webT("settings.channels.summary.discordOne")
+      : webT("settings.channels.summary.discordMany", { count });
+  }
+  const handle = connected.find((c) => c.botHandle)?.botHandle;
+  if (handle) {
+    return count === 1
+      ? webT("settings.channels.summary.telegramBotChatOne", { handle })
+      : webT("settings.channels.summary.telegramBotChatMany", { handle, count });
+  }
+  return count === 1
+    ? webT("settings.channels.summary.telegramOne")
+    : webT("settings.channels.summary.telegramMany", { count });
+}
+
+function BackBar({ onBack }: { readonly onBack: () => void }) {
+  const webT = useWebT();
   return (
-    <div
-      role="status"
-      data-slack-host-notice=""
-      style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 10,
-        padding: "10px 14px",
-        ...text(12, tone === "error" ? "var(--goat2-danger, #D83A3A)" : MUTED),
-      }}
-    >
-      {children}
-    </div>
+    <button type="button" data-channels-back="" onClick={onBack} style={{ ...SECONDARY_BUTTON, alignSelf: "flex-start" }}>
+      {webT("settings.channels.back")}
+    </button>
   );
 }
 
 function SlackChannelPage({
   slack,
+  botChannels,
   availableBots,
   availableChannels,
   onBack,
 }: {
   readonly slack: ReturnType<typeof useSlackHost>;
+  readonly botChannels: UseBotChannelsHostResult;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
   readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
   readonly onBack: () => void;
 }) {
   const webT = useWebT();
   const { state, port, apply, retry } = slack;
-  const back = (
-    <button type="button" data-channels-back="" onClick={onBack} style={{ ...SECONDARY_BUTTON, alignSelf: "flex-start" }}>
-      {webT("settings.channels.back")}
-    </button>
-  );
-  if (state === null || port === null || state.kind !== "ready") {
+  const botChannelsReady = botChannels.state?.kind === "ready" && botChannels.port !== null;
+  const slackWorkspaces =
+    botChannels.state?.kind === "ready"
+      ? botChannels.state.connections.filter((c) => c.platform === "slack")
+      : [];
+
+  if (!botChannelsReady && (state === null || port === null || state.kind !== "ready")) {
     const message =
       state === null
         ? webT("settings.channels.slackChecking")
@@ -154,9 +166,15 @@ function SlackChannelPage({
               ? state.message
               : "";
     return (
-      <div data-settings-page="channels" data-channel-detail="slack" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 14, padding: "28px 36px 48px", minWidth: 0 }}>
-        {back}
-        <Notice tone={state?.kind === "error" ? "error" : "muted"}>{message}</Notice>
+      <div
+        data-settings-page="channels"
+        data-channel-detail="slack"
+        style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 14, padding: "28px 36px 48px", minWidth: 0 }}
+      >
+        <BackBar onBack={onBack} />
+        <ChannelNotice tone={state?.kind === "error" ? "error" : "muted"} dataAttr={{ "data-slack-host-notice": "" }}>
+          {message}
+        </ChannelNotice>
         {state !== null && state.kind !== "unavailable" ? (
           <button type="button" onClick={retry} style={{ ...SECONDARY_BUTTON, alignSelf: "flex-start" }}>
             {webT("settings.channels.retry")}
@@ -165,136 +183,308 @@ function SlackChannelPage({
       </div>
     );
   }
+
+  const readyConfig = state?.kind === "ready" ? state.config : null;
+  const readyUsers = state?.kind === "ready" ? state.linkedUsers : [];
+
   return (
     <div data-channel-detail="slack" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-      <div style={{ padding: "16px 36px 0" }}>{back}</div>
+      <div style={{ padding: "16px 36px 0" }}>
+        <BackBar onBack={onBack} />
+      </div>
       <SlackSettingsPage
-        config={state.config}
-        linkedUsers={state.linkedUsers}
+        config={readyConfig}
+        linkedUsers={readyUsers}
         {...(availableBots !== undefined ? { availableBots } : {})}
         {...(availableChannels !== undefined ? { availableChannels } : {})}
-        onListChannels={(connectionId) => port.listChannels(connectionId)}
-        onRetryLoad={retry}
-        onSave={async (payload) => apply(await port.save(payload))}
-        onTestPing={async (connectionId) => {
-          const answer = await port.testPing(connectionId);
-          apply(answer.snapshot);
-          return answer.ping;
-        }}
-        onReconnect={async (connectionId) => apply(await port.reconnect(connectionId))}
-        onDisconnect={async (connectionId) => apply(await port.disconnect(connectionId))}
-        onGenerateLinkCode={async (connectionId) => {
-          const answer = await port.generateLinkCode(connectionId);
-          apply(answer.snapshot);
-          return answer.code;
-        }}
-        onUnlinkUser={async (connectionId, slackUserId) => apply(await port.unlinkUser(connectionId, slackUserId))}
-        onSaveToolOptIns={async (connectionId, optIns) => apply(await port.saveToolOptIns(connectionId, optIns))}
-        onSaveUserToken={async (_connectionId, token) => {
-          if (state.config !== null) apply(await port.saveUserToken(state.config, token));
-        }}
+        {...(botChannelsReady && botChannels.port
+          ? {
+              botChannelPort: botChannels.port,
+              workspaces: slackWorkspaces,
+              onUpsertWorkspace: botChannels.upsertConnection,
+              onRemoveWorkspace: botChannels.removeFromState,
+              onReloadWorkspaces: botChannels.retry,
+            }
+          : {})}
+        {...(port && state?.kind === "ready"
+          ? {
+              onListChannels: (connectionId: string) => port.listChannels(connectionId),
+              onRetryLoad: retry,
+              onSave: async (payload) => apply(await port.save(payload)),
+              onTestPing: async (connectionId: string) => {
+                const answer = await port.testPing(connectionId);
+                apply(answer.snapshot);
+                return answer.ping;
+              },
+              onReconnect: async (connectionId: string) => apply(await port.reconnect(connectionId)),
+              onDisconnect: async (connectionId: string) => apply(await port.disconnect(connectionId)),
+              onGenerateLinkCode: async (connectionId: string) => {
+                const answer = await port.generateLinkCode(connectionId);
+                apply(answer.snapshot);
+                return answer.code;
+              },
+              onUnlinkUser: async (connectionId: string, slackUserId: string) =>
+                apply(await port.unlinkUser(connectionId, slackUserId)),
+              onSaveToolOptIns: async (connectionId: string, optIns) => apply(await port.saveToolOptIns(connectionId, optIns)),
+              onSaveUserToken: async (_connectionId: string, token: string | null) => {
+                if (readyConfig !== null) apply(await port.saveUserToken(readyConfig, token));
+              },
+            }
+          : {})}
       />
     </div>
   );
 }
 
-export interface ChannelsSettingsMainProps {
-  /** `slack` shows the Slack settings page; anything else the overview. */
-  readonly channel?: string | null | undefined;
-  readonly onOpenChannel?: ((channel: "slack" | null) => void) | undefined;
+function PlatformChannelPage({
+  platform,
+  botChannels,
+  availableBots,
+  onBack,
+}: {
+  readonly platform: "discord" | "telegram";
+  readonly botChannels: UseBotChannelsHostResult;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
-  /** Channels for the picker once the host lists them; without, Slack settings take channel IDs by hand. */
+  readonly onBack: () => void;
+}) {
+  const webT = useWebT();
+  const { state, port, upsertConnection, removeFromState, retry } = botChannels;
+
+  if (state === null || port === null || state.kind !== "ready") {
+    const message =
+      state === null
+        ? webT("settings.channels.checking")
+        : state.kind === "unavailable"
+          ? webT("settings.channels.hostUnavailable")
+          : state.kind === "disconnected"
+          ? webT("settings.channels.disconnected")
+          : state.kind === "error"
+            ? state.message
+            : "";
+    return (
+      <div
+        data-settings-page="channels"
+        data-channel-detail={platform}
+        style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 14, padding: "28px 36px 48px", minWidth: 0 }}
+      >
+        <BackBar onBack={onBack} />
+        <ChannelNotice tone={state?.kind === "error" ? "error" : "muted"}>{message}</ChannelNotice>
+        {state !== null && state.kind !== "unavailable" ? (
+          <button type="button" onClick={retry} style={{ ...SECONDARY_BUTTON, alignSelf: "flex-start" }}>
+            {webT("settings.channels.retry")}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
+  const list = state.connections.filter((c) => c.platform === platform);
+
+  return (
+    <div data-channel-detail={platform} style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+      <div style={{ padding: "16px 36px 0" }}>
+        <BackBar onBack={onBack} />
+      </div>
+      {platform === "discord" ? (
+        <DiscordSettingsPage
+          port={port}
+          connections={list}
+          availableBots={availableBots}
+          onUpsertConnection={upsertConnection}
+          onRemoveConnection={removeFromState}
+          onRetryLoad={retry}
+        />
+      ) : (
+        <TelegramSettingsPage
+          port={port}
+          connections={list}
+          availableBots={availableBots}
+          onUpsertConnection={upsertConnection}
+          onRemoveConnection={removeFromState}
+          onRetryLoad={retry}
+        />
+      )}
+    </div>
+  );
+}
+
+export interface ChannelsSettingsMainProps {
+  /** `slack` | `discord` | `telegram` opens that platform's detail page; anything else shows the overview. */
+  readonly channel?: ChannelPlatform | string | null | undefined;
+  readonly onOpenChannel?: ((channel: ChannelPlatform | null) => void) | undefined;
+  readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
+  /** Channels for the Slack picker once the host lists them. */
   readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
-  /** Test seam: a Slack port in place of the host client's ([createSlackHostPort]). */
+  /** Test seam: a legacy Slack port in place of the host client's. */
   readonly slackPort?: SlackHostPort | null | undefined;
-  /** When embedded inside SettingsPageShell (Bots & Channels), omit outer page padding/centering so edges align 1:1. */
+  /** Test seam: a unified bot_channel port in place of the host client's. */
+  readonly botChannelPort?: BotChannelHostPort | null | undefined;
+  /** When embedded inside SettingsPageShell (Bots & Channels), omit outer page padding/centering. */
   readonly embedded?: boolean | undefined;
 }
 
-export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableBots, availableChannels, slackPort, embedded = false }: ChannelsSettingsMainProps) {
+export function ChannelsSettingsMain({
+  channel = null,
+  onOpenChannel,
+  availableBots,
+  availableChannels,
+  slackPort,
+  botChannelPort,
+  embedded = false,
+}: ChannelsSettingsMainProps) {
   const webT = useWebT();
   const slack = useSlackHost(slackPort);
-  const [localChannel, setLocalChannel] = useState<"slack" | null>(null);
-  const open = (next: "slack" | null) => (onOpenChannel ? onOpenChannel(next) : setLocalChannel(next));
-  const shown = onOpenChannel ? channel : localChannel;
+  const botChannels = useBotChannelsHost(botChannelPort);
+  const [localChannel, setLocalChannel] = useState<ChannelPlatform | null>(null);
+  const open = (next: ChannelPlatform | null) => (onOpenChannel ? onOpenChannel(next) : setLocalChannel(next));
+  const shown = parseSettingsChannel(onOpenChannel ? channel : localChannel);
 
   if (shown === "slack") {
-    return <SlackChannelPage slack={slack} availableBots={availableBots} availableChannels={availableChannels} onBack={() => open(null)} />;
+    return (
+      <SlackChannelPage
+        slack={slack}
+        botChannels={botChannels}
+        availableBots={availableBots}
+        availableChannels={availableChannels}
+        onBack={() => open(null)}
+      />
+    );
   }
 
+  if (shown === "discord" || shown === "telegram") {
+    return (
+      <PlatformChannelPage
+        platform={shown}
+        botChannels={botChannels}
+        availableBots={availableBots}
+        onBack={() => open(null)}
+      />
+    );
+  }
+
+  const botState = botChannels.state;
+  const botReady = botState?.kind === "ready";
+  const allConnections = botReady ? botState.connections : [];
   const slackState = slack.state;
-  const slackConfig = slackState?.kind === "ready" ? slackState.config : null;
-  const slackStatus = slackConfig ? STATUS_COPY[slackConfig.status] : null;
-  const slackLine =
-    slackState === null
-      ? webT("settings.channels.slackChecking")
-      : slackState.kind === "unavailable"
-        ? webT("settings.channels.slackUnavailable")
-        : slackState.kind === "disconnected"
-          ? webT("settings.channels.slackDisconnected")
-          : slackState.kind === "error"
-            ? slackState.message
-            : null;
+  const legacySlackConfig = slackState?.kind === "ready" ? slackState.config : null;
 
   const content = (
     <>
-        <header style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.channels.title")}</h1>
-          <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.channels.subtitle")}</p>
-        </header>
+      <header style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.channels.title")}</h1>
+        <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.channels.subtitle")}</p>
+      </header>
 
-        <section aria-labelledby="channels-section-builtin" data-channels-section="builtin" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <h2 id="channels-section-builtin" style={{ ...text(13, INK, 600), margin: 0 }}>
-              {webT("settings.channels.builtInHeading")}
-            </h2>
-            <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.channels.builtInDescription")}</p>
-          </div>
-          <ChannelCard
-            id="slack"
-            name="Slack"
-            description={webT("settings.channels.slackDescription")}
-            pill={
-              slackStatus ? (
-                <StatusPill label={webT(slackStatus.key)} tone={slackStatus.tone} dot />
-              ) : (
-                <StatusPill label={webT("settings.channels.statusNotConnected")} tone="muted" dot />
-              )
-            }
-            footer={
-              slackState?.kind === "ready" ? (
-                <button type="button" data-channel-open="slack" onClick={() => open("slack")} style={SECONDARY_BUTTON}>
-                  {webT(slackConfig ? "settings.channels.slackManage" : "settings.channels.slackSetUp")}
+      <section aria-label={webT("settings.channels.title")} data-channels-section="unified" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {PLATFORMS.map((platform) => {
+          const conns = allConnections.filter((c) => c.platform === platform.id);
+          const isSlack = platform.id === "slack";
+          const unifiedStatus = aggregateStatus(conns);
+
+          // Live status pill
+          let pill: ReactNode;
+          if (botReady && unifiedStatus !== null) {
+            pill = <ChannelStatusPill status={unifiedStatus} />;
+          } else if (isSlack && legacySlackConfig) {
+            const meta = CHANNEL_STATUS_META[legacySlackConfig.status];
+            pill = <StatusPill label={webT(meta.key)} tone={meta.tone} dot />;
+          } else {
+            pill = <StatusPill label={webT("settings.channels.statusNotConnected")} tone="muted" dot />;
+          }
+
+          // Active connection summary or host status note
+          let summary: ReactNode = null;
+          let action: ReactNode = null;
+
+          if (botReady) {
+            const hasConnections = conns.length > 0 || (isSlack && legacySlackConfig !== null);
+            summary = (
+              <span data-channel-summary={platform.id} style={text(12, conns.length > 0 ? MUTED : FAINT)}>
+                {conns.length > 0
+                  ? connectionSummaryText(platform.id, conns, webT)
+                  : isSlack && legacySlackConfig
+                    ? webT("settings.channels.summary.slackOne")
+                    : webT("settings.channels.summary.none")}
+              </span>
+            );
+            action = hasConnections ? (
+              <button
+                type="button"
+                data-channel-open={platform.id}
+                onClick={() => open(platform.id)}
+                style={SECONDARY_BUTTON}
+              >
+                {webT("settings.channels.action.manage")}
+              </button>
+            ) : (
+              <ChannelPrimaryButton
+                onClick={() => open(platform.id)}
+                dataAttr={{ "data-channel-open": platform.id }}
+              >
+                {webT("settings.channels.action.connect")}
+              </ChannelPrimaryButton>
+            );
+          } else if (isSlack) {
+            if (slackState?.kind === "ready") {
+              action = (
+                <button
+                  type="button"
+                  data-channel-open="slack"
+                  onClick={() => open("slack")}
+                  style={SECONDARY_BUTTON}
+                >
+                  {webT(legacySlackConfig ? "settings.channels.slackManage" : "settings.channels.slackSetUp")}
                 </button>
-              ) : (
-                <span data-channel-note="slack" style={text(12, FAINT)}>
-                  {slackLine}
+              );
+              summary = (
+                <span data-channel-summary="slack" style={text(12, legacySlackConfig ? MUTED : FAINT)}>
+                  {legacySlackConfig ? webT("settings.channels.summary.slackOne") : webT("settings.channels.summary.none")}
                 </span>
-              )
+              );
+            } else {
+              const slackNote =
+                slackState === null
+                  ? webT("settings.channels.slackChecking")
+                  : slackState.kind === "unavailable"
+                    ? webT("settings.channels.slackUnavailable")
+                    : slackState.kind === "disconnected"
+                      ? webT("settings.channels.slackDisconnected")
+                      : slackState.message;
+              summary = (
+                <span data-channel-note="slack" style={text(12, FAINT)}>
+                  {slackNote}
+                </span>
+              );
             }
-          />
-        </section>
+          } else {
+            const note =
+              botState === null
+                ? webT("settings.channels.checking")
+                : botState.kind === "unavailable"
+                  ? webT("settings.channels.hostUnavailable")
+                  : botState.kind === "disconnected"
+                    ? webT("settings.channels.disconnected")
+                    : botState.message;
+            summary = (
+              <span data-channel-note={platform.id} style={text(12, FAINT)}>
+                {note}
+              </span>
+            );
+          }
 
-        <section aria-labelledby="channels-section-sidecars" data-channels-section="sidecars" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <h2 id="channels-section-sidecars" style={{ ...text(13, INK, 600), margin: 0 }}>
-              {webT("settings.channels.externalSidecarsHeading")}
-            </h2>
-            <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.channels.externalSidecarsDescription")}</p>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {SIDECAR_CHANNELS.map((sidecar) => (
-              <ChannelCard
-                key={sidecar.id}
-                id={sidecar.id}
-                name={sidecar.name}
-                description={webT(sidecar.descriptionKey)}
-                pill={<StatusPill label={webT("settings.channels.statusNotConnected")} tone="muted" dot />}
-                footer={<span style={text(12, FAINT)}>{webT("settings.channels.hostUnavailable")}</span>}
-              />
-            ))}
-          </div>
-        </section>
+          return (
+            <ChannelRowCard
+              key={platform.id}
+              id={platform.id}
+              name={webT(platform.nameKey)}
+              description={webT(platform.descriptionKey)}
+              pill={pill}
+              summary={summary}
+              action={action}
+            />
+          );
+        })}
+      </section>
     </>
   );
 
@@ -303,13 +493,7 @@ export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableB
       <div
         data-settings-page="channels"
         data-channels-embedded="true"
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 20,
-          minWidth: 0,
-          width: "100%",
-        }}
+        style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0, width: "100%" }}
       >
         {content}
       </div>
@@ -320,7 +504,7 @@ export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableB
     <div
       data-settings-page="channels"
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -345,18 +529,20 @@ export function ChannelsSettingsMain({ channel = null, onOpenChannel, availableB
   );
 }
 
-function ChannelCard({
+function ChannelRowCard({
   id,
   name,
   description,
   pill,
-  footer,
+  summary,
+  action,
 }: {
-  readonly id: ChannelId;
+  readonly id: ChannelPlatform;
   readonly name: string;
   readonly description: string;
   readonly pill: ReactNode;
-  readonly footer: ReactNode;
+  readonly summary: ReactNode;
+  readonly action: ReactNode;
 }) {
   return (
     <article aria-label={name} data-channel-card={id} style={CARD_STYLE}>
@@ -365,7 +551,7 @@ function ChannelCard({
           <div
             style={{
               alignItems: "center",
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+              backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
               borderRadius: 10,
               display: "flex",
               flexShrink: 0,
@@ -374,7 +560,7 @@ function ChannelCard({
               width: 36,
             }}
           >
-            <ChannelGlyph id={id} />
+            <ChannelPlatformLogo platform={id} size={18} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
             <h3 style={{ ...text(14, INK, 600), margin: 0 }}>{name}</h3>
@@ -383,8 +569,20 @@ function ChannelCard({
         </div>
         {pill}
       </div>
-      <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 10 }}>{footer}</div>
+      <div
+        style={{
+          alignItems: "center",
+          borderTop: `1px solid ${LINE}`,
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 12,
+          justifyContent: "space-between",
+          paddingTop: 10,
+        }}
+      >
+        <div style={{ minWidth: 0 }}>{summary}</div>
+        {action}
+      </div>
     </article>
   );
 }
-

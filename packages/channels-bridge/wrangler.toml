@@ -8,7 +8,7 @@ routes = [
 
 [[d1_databases]]
 binding = "DB"
-database_name = "goat2-channels-bridge"
+database_name = "goat2-channels-db"
 migrations_dir = "migrations"
 
 [[durable_objects.bindings]]

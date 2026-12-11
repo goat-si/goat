@@ -2937,8 +2937,12 @@ async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
 
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    // Enabled by default; negative gate test explicitly turns it off.
+    assert!(opts.bot_channels_enabled);
+    opts.bot_channels_enabled = false;
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+        opts,
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript::default())),
         StallRecorder::open(dir.path()).unwrap(),
@@ -2946,7 +2950,7 @@ async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    // Default-off gate in Cycle 2
+    // Explicit disabled gate check
     assert!(!host.bot_channels_enabled());
     assert!(!host.serves_bot_channels());
 
@@ -3006,5 +3010,51 @@ async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
     .unwrap_err();
     assert_eq!(remote_err.reason, "bot_channels_disabled");
 
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_channel_default_enabled_lists_connections_and_bypasses_dedupe() {
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{BotChannelOp, BotChannelResult, ClientFrame};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    assert!(host.bot_channels_enabled());
+    assert!(host.serves_bot_channels());
+    let reply = host
+        .command(ClientFrame::BotChannel {
+            req_id: "r-bot-ok".into(),
+            client_request_id: "cid-bot-list-1".into(),
+            request: BotChannelOp::ListConnections { platform: None },
+            machine: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        reply.bot_channel.as_deref(),
+        Some(BotChannelResult::Connections { connections }) if connections.is_empty()
+    ));
+    assert!(
+        !host
+            .inner
+            .dedupe
+            .lock()
+            .unwrap()
+            .entries
+            .contains_key("cid-bot-list-1")
+    );
     host.shutdown().await;
 }

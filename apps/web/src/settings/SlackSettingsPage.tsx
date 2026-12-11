@@ -1,7 +1,11 @@
 import { HostErrorText } from "../i18n/HostErrorText";
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LINE, MUTED, Section, Toggle, text } from "../providers/ui.tsx";
+import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
+import { ChannelDisclosure } from "./ChannelCommonParts.tsx";
+import { SlackWorkspacesPanel } from "./SlackWorkspacesPanel.tsx";
 import {
   AUTH_MODE_OPTIONS, EMPTY_CREDS, EMPTY_REVEALED, SCOPE_OPTIONS, SLACK_BOT_BINDING_LIMIT, STATUS_META, UNLINKED_MODE_OPTIONS,
   appendBotBinding, baselineFromConfig, buildCredentialsPatch, errorMessageOf, formatSlackConnectionError,
@@ -56,8 +60,6 @@ function SlackLoadingSkeleton() {
         <SkeletonBlock width="70%" height={14} />
         <div style={rowCenter}><SkeletonBlock width={84} height={28} /><SkeletonBlock width={84} height={28} /></div>
       </div>
-      <div style={cardStyle}><SkeletonBlock width={180} height={16} /><SkeletonBlock width="100%" height={56} /><SkeletonBlock width="100%" height={56} /></div>
-      <div style={cardStyle}><SkeletonBlock width={150} height={16} /><SkeletonBlock width="100%" height={34} /><SkeletonBlock width="100%" height={34} /></div>
     </div>
   );
 }
@@ -180,24 +182,19 @@ function AccountLinkingPanel(p: AccountLinkingPanelProps) {
   );
 }
 
+export interface SlackSettingsPageExtendedProps extends SlackSettingsPageProps {
+  readonly botChannelPort?: BotChannelHostPort | null | undefined;
+  readonly workspaces?: readonly ChannelConnectionConfig[] | undefined;
+  readonly onUpsertWorkspace?: ((connection: ChannelConnectionConfig) => void) | undefined;
+  readonly onRemoveWorkspace?: ((connectionId: string) => void) | undefined;
+  readonly onReloadWorkspaces?: (() => void) | undefined;
+}
+
 export function SlackSettingsPage({
-  config,
-  loading = false,
-  loadError = null,
-  availableBots,
-  availableChannels,
-  onListChannels,
-  linkedUsers,
-  onSave,
-  onTestPing,
-  onReconnect,
-  onDisconnect,
-  onGenerateLinkCode,
-  onUnlinkUser,
-  onSaveToolOptIns,
-  onSaveUserToken,
-  onRetryLoad,
-}: SlackSettingsPageProps): ReactNode {
+  config, loading = false, loadError = null, availableBots, availableChannels, onListChannels, linkedUsers,
+  onSave, onTestPing, onReconnect, onDisconnect, onGenerateLinkCode, onUnlinkUser, onSaveToolOptIns, onSaveUserToken, onRetryLoad,
+  botChannelPort, workspaces, onUpsertWorkspace, onRemoveWorkspace, onReloadWorkspaces,
+}: SlackSettingsPageExtendedProps): ReactNode {
   const t = useWebT();
   const idPrefix = useId();
   const [trackedConnectionId, setTrackedConnectionId] = useState<string | null>(config?.connectionId ?? null);
@@ -229,34 +226,24 @@ export function SlackSettingsPage({
   const [setupConnected, setSetupConnected] = useState<boolean>(false);
   const [tokenMoved, setTokenMoved] = useState<string | null>(null);
   const [setupManifestOpen, setSetupManifestOpen] = useState<boolean>(false);
+  const [byobOpen, setByobOpen] = useState<boolean>(() => config !== null && (config.hasAppToken || config.hasBotToken));
 
   const nextConnectionId = config?.connectionId ?? null;
   const nextSettingsKey = settingsKeyFromConfig(config);
 
   if (nextConnectionId !== trackedConnectionId) {
     const nextBase = baselineFromConfig(config);
-    setTrackedConnectionId(nextConnectionId);
-    setTrackedSettingsKey(nextSettingsKey);
-    setSavedBaseline(nextBase);
-    setDraft(nextBase);
-    setCreds(EMPTY_CREDS);
-    setRevealed(EMPTY_REVEALED);
-    setConfirmClear(false);
-    setSaveError(null);
-    setSaveStatus(null);
-    setActionFeedback(null);
-    setLinkCode(null);
-    setLinkCodeError(null);
-    setUnlinkError(null);
-    setTokenMoved(null);
+    setTrackedConnectionId(nextConnectionId); setTrackedSettingsKey(nextSettingsKey);
+    setSavedBaseline(nextBase); setDraft(nextBase); setCreds(EMPTY_CREDS); setRevealed(EMPTY_REVEALED);
+    setConfirmClear(false); setSaveError(null); setSaveStatus(null); setActionFeedback(null);
+    setLinkCode(null); setLinkCodeError(null); setUnlinkError(null); setTokenMoved(null);
     if (slackNeedsSetup(config)) setSetupStep(initialSlackSetupStep(config));
     if (config?.hasSigningSecret) setSigningSecretOpen(true);
     if ((config?.botBindings.length ?? 0) > 0) setBindingsOpen(true);
   } else if (nextSettingsKey !== trackedSettingsKey) {
     const nextBase = baselineFromConfig(config);
     const hadUnsavedDraft = !sameEditableSettings(draft, savedBaseline);
-    setTrackedSettingsKey(nextSettingsKey);
-    setSavedBaseline(nextBase);
+    setTrackedSettingsKey(nextSettingsKey); setSavedBaseline(nextBase);
     if (!hadUnsavedDraft) setDraft(nextBase);
     if (config?.hasSigningSecret) setSigningSecretOpen(true);
     if ((config?.botBindings.length ?? 0) > 0) setBindingsOpen(true);
@@ -404,42 +391,25 @@ export function SlackSettingsPage({
   };
 
   const handleReset = () => {
-    setDraft(savedBaseline);
-    setCreds(EMPTY_CREDS);
-    setRevealed(EMPTY_REVEALED);
-    setChannelInput("");
-    setChannelInputError(null);
-    setBindingChannelInput("");
-    setBindingError(null);
-    setConfirmClear(false);
-    setSaveError(null);
-    setSaveStatus(null);
+    setDraft(savedBaseline); setCreds(EMPTY_CREDS); setRevealed(EMPTY_REVEALED);
+    setChannelInput(""); setChannelInputError(null); setBindingChannelInput("");
+    setBindingError(null); setConfirmClear(false); setSaveError(null); setSaveStatus(null);
   };
 
   const handleGenerateLinkCode = async () => {
     if (!config || !onGenerateLinkCode) return;
-    setGeneratingLinkCode(true);
-    setLinkCodeError(null);
+    setGeneratingLinkCode(true); setLinkCodeError(null);
     await (async () => {
-      try {
-        setLinkCode(await onGenerateLinkCode(config.connectionId));
-      } catch (error) {
-        setLinkCode(null);
-        setLinkCodeError(errorMessageOf(error, t("settings.slack.linking.generateFailed")));
-      }
+      try { setLinkCode(await onGenerateLinkCode(config.connectionId)); }
+      catch (error) { setLinkCode(null); setLinkCodeError(errorMessageOf(error, t("settings.slack.linking.generateFailed"))); }
     })().finally(() => setGeneratingLinkCode(false));
   };
-
   const handleUnlinkUser = async (slackUserId: string) => {
     if (!config || !onUnlinkUser) return;
-    setUnlinkingUserId(slackUserId);
-    setUnlinkError(null);
+    setUnlinkingUserId(slackUserId); setUnlinkError(null);
     await (async () => {
-      try {
-        await onUnlinkUser(config.connectionId, slackUserId);
-      } catch (error) {
-        setUnlinkError(errorMessageOf(error, t("settings.slack.linking.unlinkFailed", { id: slackUserId })));
-      }
+      try { await onUnlinkUser(config.connectionId, slackUserId); }
+      catch (error) { setUnlinkError(errorMessageOf(error, t("settings.slack.linking.unlinkFailed", { id: slackUserId }))); }
     })().finally(() => setUnlinkingUserId(null));
   };
 
@@ -483,61 +453,21 @@ export function SlackSettingsPage({
   };
 
   const customCeilingOption = !isKnownRuntimeMode(draft.unlinkedRuntimeModeCeiling) ? draft.unlinkedRuntimeModeCeiling : null;
-
-  return (
-    <div data-settings-page="slack" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
-      <style>{SCOPED_STYLES}</style>
-      <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
-        <header style={{ ...colGap(4), marginBottom: 18 }}>
-          <h1 style={{ ...text(20, INK, 600), alignItems: "center", display: "flex", gap: 10, margin: 0, textWrap: "balance" }}>
-            <SlackLogo size={22} />
-            <span>Slack</span>
-          </h1>
-          <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
-            {t("settings.slack.description")}
-          </p>
-        </header>
-
-        {loading && config === null ? (
-          <SlackLoadingSkeleton />
-        ) : loadError && config === null ? (
-          <section role="alert" aria-label={t("settings.slack.loadError.aria")} data-slack-load-error="" style={{ ...cardStyle, borderColor: DANGER_BORDER, backgroundColor: SURFACE }}>
-            <div style={text(14, INK, 600)}>{t("settings.slack.loadError.title")}</div>
-            <p style={{ ...text(13, MUTED), margin: 0 }}><HostErrorText message={loadError} /></p>
-            {onRetryLoad ? <div><Button onClick={onRetryLoad} label={t("settings.slack.loadError.retryAria")}>{t("settings.slack.loadError.retry")}</Button></div> : null}
-          </section>
-        ) : (
-          <>
+  const byobContent = (
+    <>
             {showWizard ? (
               <SlackSetupWizard
-                idPrefix={idPrefix}
-                step={setupStep}
-                connected={setupConnected && !needsSetup}
-                config={config}
-                onStep={(next) => { setSaveError(null); setSetupStep(next); }}
-                creds={creds}
-                revealed={revealed}
-                busy={busy}
-                saving={saving}
-                onCred={updateCred}
+                idPrefix={idPrefix} step={setupStep} connected={setupConnected && !needsSetup} config={config}
+                onStep={(next) => { setSaveError(null); setSetupStep(next); }} creds={creds} revealed={revealed}
+                busy={busy} saving={saving} onCred={updateCred}
                 onToggleReveal={(field) => setRevealed((p) => ({ ...p, [field]: !p[field] }))}
-                onSwap={swapToken}
-                tokenMoved={tokenMoved}
-                advancedOpen={signingSecretOpen}
-                onToggleAdvanced={() => setSigningSecretOpen((o) => !o)}
-                connectError={saveError}
-                onConnect={() => void handleSetupConnect()}
-                checks={slackSetupChecks(config)}
-                canCheckAgain={config !== null && onTestPing !== undefined}
-                checking={actionBusy === "ping"}
-                checkFeedback={actionFeedback}
-                onCheckAgain={() => void runAction("ping")}
-                linkCode={linkCode}
-                canGenerateLinkCode={onGenerateLinkCode !== undefined}
-                generatingLinkCode={generatingLinkCode}
-                linkCodeError={linkCodeError}
-                onGenerateLinkCode={() => void handleGenerateLinkCode()}
-                onFinish={finishSetup}
+                onSwap={swapToken} tokenMoved={tokenMoved} advancedOpen={signingSecretOpen}
+                onToggleAdvanced={() => setSigningSecretOpen((o) => !o)} connectError={saveError}
+                onConnect={() => void handleSetupConnect()} checks={slackSetupChecks(config)}
+                canCheckAgain={config !== null && onTestPing !== undefined} checking={actionBusy === "ping"}
+                checkFeedback={actionFeedback} onCheckAgain={() => void runAction("ping")} linkCode={linkCode}
+                canGenerateLinkCode={onGenerateLinkCode !== undefined} generatingLinkCode={generatingLinkCode}
+                linkCodeError={linkCodeError} onGenerateLinkCode={() => void handleGenerateLinkCode()} onFinish={finishSetup}
               />
             ) : null}
 
@@ -980,7 +910,52 @@ export function SlackSettingsPage({
             )}
             </>
             )}
-          </>
+    </>
+  );
+
+  return (
+    <div data-settings-page="slack" data-channel-settings-surface="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+      <style>{SCOPED_STYLES}</style>
+      <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
+        <header style={{ ...colGap(4), marginBottom: 18 }}>
+          <h1 style={{ ...text(20, INK, 600), alignItems: "center", display: "flex", gap: 10, margin: 0, textWrap: "balance" }}>
+            <SlackLogo size={22} />
+            <span>Slack</span>
+          </h1>
+          <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{t("settings.slack.description")}</p>
+        </header>
+
+        {botChannelPort ? (
+          <SlackWorkspacesPanel
+            port={botChannelPort}
+            workspaces={workspaces ?? []}
+            availableBots={availableBots}
+            onUpsertWorkspace={onUpsertWorkspace ?? (() => {})}
+            onRemoveWorkspace={onRemoveWorkspace ?? (() => {})}
+            onReloadWorkspaces={onReloadWorkspaces ?? (() => {})}
+          />
+        ) : null}
+
+        {loading && config === null && !botChannelPort ? (
+          <SlackLoadingSkeleton />
+        ) : loadError && config === null && !botChannelPort ? (
+          <section role="alert" aria-label={t("settings.slack.loadError.aria")} data-slack-load-error="" style={{ ...cardStyle, borderColor: DANGER_BORDER, backgroundColor: SURFACE }}>
+            <div style={text(14, INK, 600)}>{t("settings.slack.loadError.title")}</div>
+            <p style={{ ...text(13, MUTED), margin: 0 }}><HostErrorText message={loadError} /></p>
+            {onRetryLoad ? <div><Button onClick={onRetryLoad} label={t("settings.slack.loadError.retryAria")}>{t("settings.slack.loadError.retry")}</Button></div> : null}
+          </section>
+        ) : botChannelPort ? (
+          <ChannelDisclosure
+            title={t("settings.channels.slack.byobTitle")}
+            hint={t("settings.channels.slack.byobHint")}
+            open={byobOpen}
+            onToggle={() => setByobOpen((o) => !o)}
+            dataAttr="slack-byob"
+          >
+            {byobContent}
+          </ChannelDisclosure>
+        ) : (
+          byobContent
         )}
       </div>
     </div>

@@ -549,7 +549,7 @@ pub fn inbound_auth_notice(
 
 pub use enqueue_planned_slack_replies as enqueue;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // -- preserves explicit Slack outbox enqueue context without bundling unrelated host types
 pub fn enqueue_planned_slack_replies(
     mgr: &SlackChannelManager,
     convs: &SlackConversationStore,

@@ -24,6 +24,7 @@ import {
   SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
+  parseSettingsChannel,
   resolveSettingsRoute,
   withPreservedScope,
   type FleetSettingsTab,
@@ -221,7 +222,7 @@ export function SettingsRouteContent({
       page = (
         <BotsChannelsSettingsMain
           botId={resolvedSearch.botId ?? null}
-          channel={resolvedSearch.channel ?? null}
+          channel={parseSettingsChannel(resolvedSearch.channel)}
           availableBots={rows.map((row) => ({ id: row.botId, name: row.name }))}
           onSelectBot={(id) =>
             setUi((s) => ({

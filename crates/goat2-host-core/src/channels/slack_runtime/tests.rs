@@ -990,3 +990,61 @@ async fn disconnecting_during_the_restart_delay_keeps_slack_off() {
     );
     h.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn legacy_slack_channel_commands_work_with_multiple_workspaces() {
+    let h = harness().await;
+    let rt = runtime(&h.host).unwrap();
+    let mgr = rt.manager();
+    // Seed two OAuth-style multi-workspace Slack rows (neither is slack-default).
+    mgr.upsert_oauth_connection("slack-T_ZETA", "T_ZETA", Some("U_Z"), None, 1_000)
+        .unwrap();
+    mgr.upsert_oauth_connection("slack-T_ALPHA", "T_ALPHA", Some("U_A"), None, 1_000)
+        .unwrap();
+    // Legacy GetSettings (no connection_id) resolves deterministically to lexicographically first ("slack-T_ALPHA").
+    let first = handle_command(&h.host, SlackChannelOp::GetSettings)
+        .await
+        .unwrap();
+    let first_cfg = first.slack_channel.unwrap().config.unwrap();
+    assert_eq!(first_cfg.connection_id, "slack-T_ALPHA");
+    assert_eq!(first_cfg.team_id.as_deref(), Some("T_ALPHA"));
+
+    // Legacy IssueLinkCode targeting the second workspace by explicit connection_id still works.
+    let second = handle_command(
+        &h.host,
+        SlackChannelOp::IssueLinkCode {
+            connection_id: "slack-T_ZETA".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let second_res = second.slack_channel.unwrap();
+    assert_eq!(
+        second_res.config.as_ref().map(|c| c.connection_id.as_str()),
+        Some("slack-T_ZETA")
+    );
+    assert!(second_res.link_code.is_some());
+
+    // Unified BotChannelOp::ListConnections sees both Slack workspaces.
+    let unified = h
+        .host
+        .command(goat2_contracts::ClientFrame::BotChannel {
+            req_id: "r-list".into(),
+            client_request_id: "cid-list-multi".into(),
+            request: goat2_contracts::BotChannelOp::ListConnections {
+                platform: Some(goat2_contracts::ChannelPlatform::Slack),
+            },
+            machine: None,
+        })
+        .await
+        .unwrap();
+    let Some(goat2_contracts::BotChannelResult::Connections { connections }) =
+        unified.bot_channel.as_deref()
+    else {
+        panic!("expected Connections result");
+    };
+    assert_eq!(connections.len(), 2);
+    assert!(connections.iter().any(|c| c.connection_id == "slack-T_ALPHA"));
+    assert!(connections.iter().any(|c| c.connection_id == "slack-T_ZETA"));
+    h.host.shutdown().await;
+}

@@ -1,4 +1,4 @@
-export type SignInReconcileKind = "provider" | "mcpOAuth" | "githubApp";
+export type SignInReconcileKind = "provider" | "mcpOAuth" | "githubApp" | "channelOAuth";
 
 type Reconciler = {
   kind: SignInReconcileKind;

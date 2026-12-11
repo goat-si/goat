@@ -2,7 +2,9 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import type { BotChannelHostPort, BotChannelHostState } from "./botChannelHostAdapter.ts";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import type { SlackChannelList, SlackHostPort, SlackHostSnapshot, SlackHostState } from "./slackHostAdapter.ts";
 import type { SlackConnectionConfig, SlackSettingsSavePayload } from "./slackSettingsModel.ts";
@@ -49,7 +51,32 @@ function config(overrides: Partial<SlackConnectionConfig> = {}): SlackConnection
   };
 }
 
-function port(
+function channelConn(overrides: Partial<ChannelConnectionConfig> = {}): ChannelConnectionConfig {
+  return {
+    connectionId: "slack-ws-1",
+    platform: "slack",
+    mode: "oauthManaged",
+    enabled: true,
+    status: "connected",
+    displayName: "Acme Workspace",
+    externalScopeId: "T01ACME",
+    botHandle: "@goat",
+    hasAppToken: false,
+    hasBotToken: true,
+    hasUserToken: false,
+    hasSigningSecret: false,
+    hasPublicKey: false,
+    authMode: "linked",
+    unlinkedRuntimeModeCeiling: "full-access",
+    channelScope: "all",
+    allowedScopeIds: [],
+    botBindings: [],
+    attachmentCapability: { inboundDirect: true, outboundDirect: true },
+    ...overrides,
+  };
+}
+
+function slackPortMock(
   state: SlackHostState,
   after: SlackHostSnapshot = { config: config(), linkedUsers: [] },
   channels: SlackChannelList = { kind: "unavailable" },
@@ -71,27 +98,128 @@ function port(
   };
 }
 
+function botChannelPortMock(state: BotChannelHostState): BotChannelHostPort {
+  const initial = state.kind === "ready" ? state.connections : [];
+  return {
+    load: vi.fn(async () => state),
+    listConnections: vi.fn(async (platform) => (platform ? initial.filter((c) => c.platform === platform) : initial)),
+    getConnection: vi.fn(async (_p, id) => ({
+      connection: initial.find((c) => c.connectionId === id) ?? channelConn({ connectionId: id }),
+      linkedUsers: [],
+    })),
+    startOAuth: vi.fn(async ({ platform }) => ({
+      authorizeUrl: platform === "telegram" ? "https://t.me/trygoat_ai_bot?start=st1" : `https://auth.trygoat.ai/${platform}?state=st1`,
+      state: "st1",
+      expiresAtMs: Date.now() + 60_000,
+      ...(platform === "telegram" ? { deepLinkBotHandle: "@trygoat_ai_bot" } : {}),
+      manualHandoffSupported: true,
+    })),
+    completeOAuth: vi.fn(async ({ platform }) => ({
+      connection: channelConn({ connectionId: `${platform}-new`, platform, displayName: "New Workspace" }),
+      linkedUsers: [],
+    })),
+    configureByob: vi.fn(async ({ platform }) => ({
+      connection: channelConn({ connectionId: `${platform}-byob`, platform, mode: "byob" }),
+      linkedUsers: [],
+    })),
+    updateRouting: vi.fn(async ({ connectionId, platform }) => ({
+      connection: channelConn({ connectionId, platform }),
+      linkedUsers: [],
+    })),
+    testPing: vi.fn(async () => ({
+      ping: { ok: true, ready: true, status: "connected" as const, message: "Connected", latencyMs: 14 },
+    })),
+    reconnect: vi.fn(async (platform, connectionId) => ({
+      connection: channelConn({ connectionId, platform, status: "connected" }),
+      linkedUsers: [],
+    })),
+    disconnect: vi.fn(async (platform, connectionId) => ({
+      connection: channelConn({ connectionId, platform, status: "disabled", enabled: false }),
+      linkedUsers: [],
+    })),
+    removeConnection: vi.fn(async (_p, connectionId) => ({ connectionId })),
+    issueLinkCode: vi.fn(async () => ({ code: "ABCD-9999", expiresAt: "2026-12-12T10:00:00Z" })),
+    unlinkUser: vi.fn(async (platform, connectionId) => ({
+      connection: channelConn({ connectionId, platform }),
+      linkedUsers: [],
+    })),
+    listScopes: vi.fn(async () => []),
+  };
+}
+
 describe("ChannelsSettingsMain", () => {
-  it("says plainly when the host cannot run Slack and keeps the sidecars read-only", async () => {
+  it("renders unified Slack, Discord, and Telegram cards with live multi-platform summaries and opens each platform", async () => {
     setWebLocaleForTest("en");
-    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: port({ kind: "unavailable" }) }));
+    const botChannelPort = botChannelPortMock({
+      kind: "ready",
+      connections: [
+        channelConn({ connectionId: "slack-1", platform: "slack", displayName: "Acme" }),
+        channelConn({ connectionId: "slack-2", platform: "slack", displayName: "Beta" }),
+        channelConn({ connectionId: "discord-1", platform: "discord", displayName: "Labs Server" }),
+      ],
+    });
+    const host = await mount(
+      createElement(ChannelsSettingsMain, {
+        slackPort: slackPortMock({ kind: "unavailable" }),
+        botChannelPort,
+      }),
+    );
+
+    expect(host.querySelector('[data-channels-section="sidecars"]')).toBeNull();
+    expect(host.querySelector('[data-channels-section="unified"]')).not.toBeNull();
+    expect(host.querySelector('[data-channel-summary="slack"]')?.textContent).toBe("2 workspaces connected");
+    expect(host.querySelector('[data-channel-summary="discord"]')?.textContent).toBe("1 server connected");
+    expect(host.querySelector('[data-channel-summary="telegram"]')?.textContent).toBe("Not connected");
+    expect(host.querySelector('[data-channel-open="slack"]')?.textContent).toBe("Manage");
+    expect(host.querySelector('[data-channel-open="discord"]')?.textContent).toBe("Manage");
+    expect(host.querySelector('[data-channel-open="telegram"]')?.textContent).toBe("Connect");
+
+    // Open Discord detail page
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="discord"]')?.click());
+    expect(host.querySelector('[data-settings-page="discord"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-channels-back]")?.click());
+
+    // Open Telegram detail page
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="telegram"]')?.click());
+    expect(host.querySelector('[data-settings-page="telegram"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-channels-back]")?.click());
+
+    // Open Slack detail page: 1-Click OAuth multi-workspace panel + progressive BYOB disclosure
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    expect(host.querySelector('[data-slack-workspaces-panel]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-channel-connection]')).toHaveLength(2);
+    expect(host.querySelector('[data-channel-disclosure="slack-byob"]')).not.toBeNull();
+  });
+
+  it("says plainly when the host cannot run Slack or unified channels", async () => {
+    setWebLocaleForTest("en");
+    const host = await mount(
+      createElement(ChannelsSettingsMain, {
+        slackPort: slackPortMock({ kind: "unavailable" }),
+        botChannelPort: botChannelPortMock({ kind: "unavailable" }),
+      }),
+    );
 
     const slack = host.querySelector<HTMLElement>('[data-channel-card="slack"]');
     expect(slack?.textContent).toContain("Slack isn't available on this host.");
     expect(host.querySelector('[data-channel-open="slack"]')).toBeNull();
-    const sidecars = host.querySelector<HTMLElement>('[data-channels-section="sidecars"]');
-    expect(sidecars?.querySelector('[data-channel-card="telegram"]')?.textContent).toContain("Host connector not available yet");
-    expect(sidecars?.querySelector('[data-channel-card="discord"]')).not.toBeNull();
+    expect(host.querySelector('[data-channel-card="telegram"]')?.textContent).toContain("Host connector not available yet");
+    expect(host.querySelector('[data-channel-card="discord"]')).not.toBeNull();
     expect(host.querySelectorAll('button[role="switch"]')).toHaveLength(0);
   });
 
-  it("opens the Slack settings page wired to the host: live status, save through the port, back", async () => {
+  it("opens the legacy Slack settings page wired to slackPort when botChannels is unavailable", async () => {
     setWebLocaleForTest("en");
-    const slackPort = port(
+    const slackPort = slackPortMock(
       { kind: "ready", config: config({ status: "reconnecting" }), linkedUsers: [] },
       { config: config({ status: "connected", authMode: "workspace" }), linkedUsers: [] },
     );
-    const host = await mount(createElement(ChannelsSettingsMain, { slackPort }));
+    const host = await mount(
+      createElement(ChannelsSettingsMain, {
+        slackPort,
+        botChannelPort: botChannelPortMock({ kind: "unavailable" }),
+      }),
+    );
 
     const card = host.querySelector<HTMLElement>('[data-channel-card="slack"]');
     expect(card?.textContent).toContain("Reconnecting");
@@ -116,11 +244,16 @@ describe("ChannelsSettingsMain", () => {
 
   it("fills the Slack page's channel picker from the host's list_channels", async () => {
     setWebLocaleForTest("en");
-    const slackPort = port({ kind: "ready", config: config(), linkedUsers: [] }, undefined, {
+    const slackPort = slackPortMock({ kind: "ready", config: config(), linkedUsers: [] }, undefined, {
       kind: "listed",
       channels: [{ id: "C0ENGCORE01", name: "eng-core", isPrivate: false, isMember: true }],
     });
-    const host = await mount(createElement(ChannelsSettingsMain, { slackPort }));
+    const host = await mount(
+      createElement(ChannelsSettingsMain, {
+        slackPort,
+        botChannelPort: botChannelPortMock({ kind: "unavailable" }),
+      }),
+    );
     await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
     await act(async () => { await Promise.resolve(); });
     expect(slackPort.listChannels).toHaveBeenCalledWith("slack-default");
@@ -128,14 +261,18 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector('[data-slack-channel-picker="allowlist"] button[data-slack-channel-option="C0ENGCORE01"]')).not.toBeNull();
   });
 
-  it("offers Set up before the first save and shows the Korean copy", async () => {
+  it("renders Korean localized copy for unified channels and Connect CTA", async () => {
+    await loadWebLocale("ko");
     setWebLocaleForTest("ko");
     const host = await mount(
-      createElement(ChannelsSettingsMain, { slackPort: port({ kind: "ready", config: null, linkedUsers: [] }) }),
+      createElement(ChannelsSettingsMain, {
+        slackPort: slackPortMock({ kind: "ready", config: null, linkedUsers: [] }),
+        botChannelPort: botChannelPortMock({ kind: "ready", connections: [] }),
+      }),
     );
-    expect(host.querySelector('[data-channel-open="slack"]')?.textContent).toBe("설정");
+    expect(host.querySelector('[data-channel-open="slack"]')?.textContent).toBe("연결");
+    expect(host.querySelector('[data-channel-open="discord"]')?.textContent).toBe("연결");
+    expect(host.querySelector('[data-channel-open="telegram"]')?.textContent).toBe("연결");
     expect(host.querySelector('[data-channel-card="slack"]')?.textContent).toContain("연결 안 됨");
-    expect(host.querySelector('[data-channels-section="sidecars"]')?.textContent).toContain("외부 사이드카");
   });
 });
-

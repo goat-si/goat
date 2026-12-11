@@ -756,7 +756,11 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: "/settings/channels",
     pageLabelKey: "settings.section.channels",
     scope: "page",
-    keywords: ["channels", "slack", "telegram", "discord", "messaging", "bot routing", "chat"],
+    keywords: [
+      "channels", "slack", "telegram", "discord", "messaging", "bot routing", "chat",
+      "oauth", "byob", "botfather", "trygoat_ai_bot", "workspace", "workspaces", "server", "guild", "deep link",
+      "채널", "슬랙", "디스코드", "텔레그램", "메신저", "봇 연결",
+    ],
   }),
   defineSettingsSearchEntry({
     id: "page-routines",

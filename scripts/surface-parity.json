@@ -237,8 +237,7 @@
       "client:bot_channel": {
         "desktop": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
         "web": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
-        "hosted": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
-        "mobile": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)"
+        "hosted": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)"
       },
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"

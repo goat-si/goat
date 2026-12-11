@@ -330,7 +330,7 @@ impl BridgeHttpClient {
             message: sanitize(&msg, &[jwt]),
         })
     }
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- OAuth init requires explicit auth, node, platform, connection, state, callback and PKCE fields
     pub async fn init_oauth(
         &self,
         jwt: &str,

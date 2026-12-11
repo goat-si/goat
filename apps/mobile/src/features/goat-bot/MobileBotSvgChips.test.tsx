@@ -99,6 +99,9 @@ import {
   classifyLibraryFileIcon,
   MobileBotMetaChip,
   MobileBotSvgIcon,
+  MobileChannelPlatformLogo,
+  MobileDiscordLogo,
+  MobileTelegramLogo,
 } from "./MobileBotSvgChips";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import { SafeGTContext } from "../../i18n/safeGT";
@@ -256,4 +259,22 @@ it("renders GoatBotReplyExecutionCaption as quiet monochrome micro-chips instead
   const chips = [...(caption?.querySelectorAll('[data-testid^="execution-chip-"]') ?? [])];
   expect(chips.map((node) => node.textContent)).toEqual(["Codex", "n1", "Backup model"]);
   expect(caption?.textContent).not.toContain("·");
+});
+
+it("renders Discord and Telegram SVG brand logos cleanly", async () => {
+  const container = await renderNode(
+    <div>
+      <MobileDiscordLogo size={18} testID="logo-discord" />
+      <MobileTelegramLogo size={18} testID="logo-telegram" />
+      <MobileChannelPlatformLogo platform="discord" size={20} testID="logo-via-switch" />
+    </div>,
+  );
+  const discord = container.querySelector('[data-testid="logo-discord"]');
+  const telegram = container.querySelector('[data-testid="logo-telegram"]');
+  const switched = container.querySelector('[data-testid="logo-via-switch"]');
+  expect(discord?.getAttribute("viewBox")).toBe("0 0 24 24");
+  expect(discord?.querySelector("path")?.getAttribute("fill")).toBe("#5865F2");
+  expect(telegram?.getAttribute("viewBox")).toBe("0 0 24 24");
+  expect(telegram?.querySelectorAll("path")).toHaveLength(2);
+  expect(switched?.getAttribute("width")).toBe("20");
 });
