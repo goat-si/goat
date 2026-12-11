@@ -26,4 +26,8 @@ sha256: string, prompt: string, revisedPrompt?: string, aspectRatio?: string, re
 /**
  * Compact metadata payload mirrored for timeline card promotion.
  */
-mediaGen: CompactMediaGenRef, };
+mediaGen: CompactMediaGenRef,
+/**
+ * Media library item recorded for this output (absent when recording failed).
+ */
+libraryItemId?: string, };

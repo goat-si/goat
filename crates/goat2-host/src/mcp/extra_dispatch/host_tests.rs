@@ -8,7 +8,7 @@ use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadId};
 use serde_json::json;
 
 use crate::api::{ErrorCode, SurfaceResult, WsHost};
-use goat2_host_core::mcp::extra_dispatch::test_support::*;
+use goat2_host_mcp_dispatch::{McpSurface, mcp::extra_dispatch::test_support::*};
 
 #[tokio::test]
 async fn html_preview_registered_route_captures_png_when_browser_configured() {
@@ -26,7 +26,7 @@ async fn html_preview_registered_route_captures_png_when_browser_configured() {
         RuntimeMode::FullAccess,
     )
     .await;
-    let service = crate::mcp::Service::for_test(Arc::new(host.clone()));
+    let service = crate::mcp::Service::for_test(Arc::new(McpSurface(host.clone())));
     let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(
         crate::mcp::circuit_breaker::CircuitBreakerConfig::default(),
     )
@@ -117,7 +117,7 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
     .unwrap();
     assert!(host.is_thread_in_plan_mode(&plan_tid));
 
-    let service = crate::mcp::Service::for_test(Arc::new(host.clone()));
+    let service = crate::mcp::Service::for_test(Arc::new(McpSurface(host.clone())));
     let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(
         crate::mcp::circuit_breaker::CircuitBreakerConfig::default(),
     )
@@ -215,8 +215,9 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
     }
 
     // Defense-in-depth: direct terminal operate authorization also refuses Plan mode.
+    let mcp = McpSurface::of(&host);
     let term_auth =
-        crate::api::McpHost::authorize_terminal_operate(&host, &plan_caller, "terminal.open", None)
+        crate::api::McpHost::authorize_terminal_operate(mcp, &plan_caller, "terminal.open", None)
             .await;
     assert!(
         matches!(

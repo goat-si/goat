@@ -60,7 +60,7 @@ vi.mock("../connection/permissionUpdateNotice", () => ({
 vi.mock("../../native/ProjectChipIconImages", () => ({
   ProjectChipIconRasterizer: () => null,
 }));
-vi.mock("../threads/ThreadArrangementSheet", () => ({
+vi.mock("../threads/ThreadArrangementHost", () => ({
   ThreadArrangementHost: () => null,
 }));
 vi.mock("../../components/ui/Dialog", () => ({
@@ -184,7 +184,7 @@ vi.mock("../../lib/rootNavigation", () => ({
 vi.mock("../threads/new-task-flow-state", () => ({
   pruneNewTaskFlowStates: vi.fn(),
 }));
-vi.mock("../threads/NewTaskDraftRouteScreen", () => ({
+vi.mock("../threads/new-task-branch-checkout-store", () => ({
   pruneNewTaskBranchCheckouts: vi.fn(),
 }));
 

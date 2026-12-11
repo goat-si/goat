@@ -53,7 +53,7 @@ impl RemoteDispatchService {
             legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),
             wake_admission: Mutex::new(HashMap::new()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pauses: Mutex::new(HashMap::new()),
         })
     }
@@ -79,8 +79,8 @@ impl RemoteDispatchService {
 
     /// Tests only: the next pass through `point` signals the returned receiver, then waits until
     /// the returned sender is used or dropped.
-    #[cfg(test)]
-    pub(crate) fn pause_at(&self, point: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pause_at(&self, point: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached_tx, reached_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
         self.pauses
@@ -92,7 +92,7 @@ impl RemoteDispatchService {
 
     /// A point a test can hold with [Self::pause_at]; does nothing outside tests.
     pub(crate) async fn pause_point(&self, point: &str) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let pause = self
                 .pauses
@@ -568,7 +568,7 @@ impl RemoteDispatchService {
         self.persist_locked(&guard.persisted);
     }
 
-    pub(super) fn persist_locked(&self, persisted: &PersistedState) {
+    pub fn persist_locked(&self, persisted: &PersistedState) {
         if let Err(error) = self.persist_checked(persisted) {
             tracing::warn!(%error, "could not persist remote dispatch state");
         }

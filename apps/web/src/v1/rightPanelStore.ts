@@ -30,6 +30,7 @@ const RIGHT_PANEL_KINDS = [
   "side-chat",
   "agents",
   "artifact",
+  "media",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -103,7 +104,25 @@ export type RightPanelSurface =
       version?: number;
       /** When this tab was last opened (openArtifact): opening it again shows the asked version again. */
       openedAt?: number;
+    }
+  /** GOAT 2 (Media Studio): a generated image or video from the chat, with its actions. */
+  | {
+      id: `media:${string}`;
+      kind: "media";
+      threadId: string;
+      attachmentId: string;
+      title: string;
     };
+
+/** GOAT 2 (Media Studio): one generated image or video from the chat, inspected beside it. */
+export interface MediaTab {
+  /** The thread that made it and its attachment id (the library resolves the item from these). */
+  readonly threadId: string;
+  readonly attachmentId: string;
+  readonly title: string;
+}
+
+export const mediaSurfaceId = (attachmentId: string) => `media:${attachmentId}` as const;
 
 /** GOAT 2 (Artifacts P1-D): an artifact's tab, as openArtifact takes it. */
 export interface ArtifactTab {
@@ -169,7 +188,7 @@ interface RightPanelStoreState {
   ) => boolean;
   open: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media">,
   ) => void;
   openAgents: (ref: ScopedThreadRef, selectedAgentKey?: string) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
@@ -231,6 +250,8 @@ interface RightPanelStoreState {
   openSideChat: (ref: ScopedThreadRef, tab: SideChatTab) => void;
   /** GOAT 2 (Artifacts P1-D): shows the artifact's tab (added at the end when new) and makes it active. */
   openArtifact: (ref: ScopedThreadRef, tab: ArtifactTab) => void;
+  /** GOAT 2 (Media Studio): shows a generated media item's tab (added at the end when new) and makes it active. */
+  openMedia: (ref: ScopedThreadRef, tab: MediaTab) => void;
   /**
    * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (in "Side N" number order) gains missing tabs, each
    * placed before the first existing side chat tab that comes later in `live` (else at the end), so tabs read in number
@@ -249,7 +270,7 @@ interface RightPanelStoreState {
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media">,
   ) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
@@ -272,7 +293,7 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
 };
 
 const singletonSurface = (
-  kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request" | "artifact">,
+  kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request" | "artifact" | "media">,
 ): RightPanelSurface => {
   switch (kind) {
     case "agents":
@@ -512,6 +533,11 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         title: raw.title,
                         ...(version !== null ? { version } : {}),
                       }];
+                    }
+                    if (kind === "media") {
+                      const raw = surface as unknown as Record<string, unknown>;
+                      if (typeof raw.threadId !== "string" || typeof raw.attachmentId !== "string" || typeof raw.title !== "string") return [];
+                      return [{ id: mediaSurfaceId(raw.attachmentId), kind: "media", threadId: raw.threadId, attachmentId: raw.attachmentId, title: raw.title }];
                     }
                     if (kind === "agents") {
                       if (surface.id !== "agents") return [];
@@ -1119,6 +1145,16 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               };
             }
             return upsertSurface(current, surface);
+          }),
+        ),
+      openMedia: (ref, tab) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const id = mediaSurfaceId(tab.attachmentId);
+            if (current.surfaces.some((entry) => entry.id === id)) {
+              return { ...current, isOpen: true, activeSurfaceId: id };
+            }
+            return upsertSurface(current, { id, kind: "media", threadId: tab.threadId, attachmentId: tab.attachmentId, title: tab.title });
           }),
         ),
       reconcileSideChatSurfaces: (ref, live, gone) =>

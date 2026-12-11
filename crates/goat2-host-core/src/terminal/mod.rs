@@ -5,7 +5,7 @@
 
 pub use goat2_host_terminal::*;
 
-pub(crate) use goat2_host_ports::terminal::ws;
+pub use goat2_host_ports::terminal::ws;
 
 // Terminal tests that need the facade (a whole `Host`, core, the store, engines or `ws`), split out of
 // `terminal/tests.rs` when the rest moved, and the TUI tests, which drive a whole `Host`.

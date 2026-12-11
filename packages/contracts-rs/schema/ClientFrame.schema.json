@@ -17926,6 +17926,10 @@
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
+        "mergeProof": {
+          "description": "Also return this page's merge hazard report (`PullRequestDiffResult.mergeProof`).",
+          "type": "boolean"
+        },
         "path": {
           "maxLength": 4096,
           "minLength": 1,

@@ -43,8 +43,28 @@ export const makeWsRpcSocketProtocol = Effect.fnUntraced(function* (
   const serialization = yield* RpcSerialization.RpcSerialization;
   const clock = yield* Clock.Clock;
   let generation = 0;
+  // Effect's pinger writes a ping every interval whatever arrives (pingTimeout is Infinity here, so it never acts on a
+  // missing pong). A frame received within the interval already shows the socket is alive, so that ping is skipped:
+  // on a busy stream the radio wakes only for real traffic. Silence still sends pings, whose pongs feed the checks below.
+  const pingIntervalMillis = Duration.toMillis(Duration.fromInputUnsafe(pingInterval ?? "5 seconds"));
+  let lastInboundMillis: number | undefined;
+  let pendingPingFrame: unknown;
   const guardedSocket = {
     ...socket,
+    writer: Effect.map(socket.writer, (writer) => ({
+      ...writer,
+      write: (chunk: Uint8Array | string | Socket.CloseEvent) => {
+        if (pendingPingFrame === undefined || chunk !== pendingPingFrame) return writer.write(chunk);
+        pendingPingFrame = undefined;
+        if (
+          lastInboundMillis !== undefined &&
+          clock.currentTimeMillisUnsafe() - lastInboundMillis < pingIntervalMillis
+        ) {
+          return Effect.void;
+        }
+        return writer.write(chunk);
+      },
+    })),
     reader: Effect.gen(function* () {
       const reader = yield* socket.reader;
       const expired = yield* Deferred.make<never, Socket.SocketError>();
@@ -93,8 +113,14 @@ export const makeWsRpcSocketProtocol = Effect.fnUntraced(function* (
       const parser = serialization.makeUnsafe();
       return {
         ...parser,
+        encode: (message: unknown) => {
+          const data = parser.encode(message);
+          if ((message as { readonly _tag?: unknown } | null)?._tag === "Ping") pendingPingFrame = data;
+          return data;
+        },
         decode: (data: Uint8Array | string) => {
           generation += 1;
+          lastInboundMillis = clock.currentTimeMillisUnsafe();
           return parser.decode(data);
         },
       };

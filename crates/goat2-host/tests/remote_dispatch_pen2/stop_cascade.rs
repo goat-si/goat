@@ -80,6 +80,7 @@ async fn queue_follow_up(host: &Host, tid: &ThreadId, key: &str) {
 
 async fn start_child(host: &Host, caller: &Caller) -> ThreadId {
     let started = host
+        .mcp()
         .thread_start(
             caller,
             goat2_host::api::ThreadStartMcpInput {
@@ -99,29 +100,30 @@ async fn start_child(host: &Host, caller: &Caller) -> ThreadId {
 
 async fn launch_here(host: &Host, coord: &Caller, key: &str) -> ThreadId {
     let launched = unwrap_ok(
-        host.thread_launch(
-            coord,
-            ThreadLaunchArgs {
-                capabilities: None,
-                title: format!("Local {key}"),
-                host: None,
-                project_id: None,
-                cwd: Some("/tmp".into()),
-                scratch: Some(true),
-                generate_title: None,
-                model_selection: None,
-                runtime_mode: None,
-                interaction_mode: None,
-                workspace_strategy: None,
-                message: Some("Work until stopped".into()),
-                notify_on_completion: Some(false),
-                report_delivery: None,
-                client_request_id: Some(key.into()),
-                bot_work_kind: None,
-                attachments: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .thread_launch(
+                coord,
+                ThreadLaunchArgs {
+                    capabilities: None,
+                    title: format!("Local {key}"),
+                    host: None,
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    interaction_mode: None,
+                    workspace_strategy: None,
+                    message: Some("Work until stopped".into()),
+                    notify_on_completion: Some(false),
+                    report_delivery: None,
+                    client_request_id: Some(key.into()),
+                    bot_work_kind: None,
+                    attachments: None,
+                },
+            )
+            .await,
     );
     ThreadId::new(launched["threadId"].as_str().unwrap().to_owned())
 }
@@ -147,6 +149,7 @@ async fn a_local_stop_cascade_stops_the_thread_and_the_threads_it_started() {
 
     let refused = surface_error(
         a.host
+            .mcp()
             .thread_interrupt(
                 &coord,
                 cascade(&launched, None, Some(worker.run_id.clone()), "sc-run"),
@@ -162,6 +165,7 @@ async fn a_local_stop_cascade_stops_the_thread_and_the_threads_it_started() {
     queue_follow_up(&a.host, &launched, "sc-local-after").await;
     let value = unwrap_ok(
         a.host
+            .mcp()
             .thread_interrupt(&coord, cascade(&launched, None, None, "sc-local-1"))
             .await,
     );
@@ -206,6 +210,7 @@ async fn a_remote_stop_cascade_stops_the_thread_and_its_threads_on_the_owning_ma
 
     let refused = surface_error(
         a.host
+            .mcp()
             .thread_interrupt(
                 &coord,
                 cascade(&tid, Some("peer-b"), Some(run.clone()), "sc-r-run"),
@@ -218,6 +223,7 @@ async fn a_remote_stop_cascade_stops_the_thread_and_its_threads_on_the_owning_ma
     queue_follow_up(&b.host, &tid, "sc-remote-after").await;
     let value = unwrap_ok(
         a.host
+            .mcp()
             .thread_interrupt(&coord, cascade(&tid, Some("peer-b"), None, "sc-remote-1"))
             .await,
     );
@@ -318,6 +324,7 @@ async fn an_older_peer_gets_the_plain_interrupt_and_the_answer_says_so() {
     .await;
     let value = unwrap_ok(
         a.host
+            .mcp()
             .thread_interrupt(
                 &coord,
                 cascade(

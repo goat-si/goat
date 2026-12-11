@@ -7,7 +7,7 @@ use super::*;
 /// One request and its answer on an open `PeerRpcClient` by `deadline` (the stream stays open, so
 /// a caller can send several in a row). Post-send failures return `host_unavailable` (uncertain
 /// outcome).
-pub(crate) async fn rpc_round_trip(
+pub async fn rpc_round_trip(
     client: &mut PeerRpcClient,
     body: PeerRpcBody,
     deadline: tokio::time::Instant,

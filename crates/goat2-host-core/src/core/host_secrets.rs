@@ -5,7 +5,7 @@ use super::*;
 /// Secrets, client tokens, approval values and the memory service, held once as `Inner.secrets`
 /// (PART_HOT W4 A2). The fields and their two locks (`memory_warned`, `secret_answers_in_flight`)
 /// are private to this module; the rest of the crate goes through the accessors and methods below.
-pub(crate) struct SecretsState {
+pub struct SecretsState {
     client_tokens: crate::auth::ClientTokenStore,
     approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     /// P0-01.8: live sessions whose memory withdrawal is pending or failed ([memory_withdraw]).
@@ -58,12 +58,12 @@ impl SecretsState {
     }
 
     /// Bearer tokens of paired clients (`<dataDir>`).
-    pub(super) fn client_tokens(&self) -> &crate::auth::ClientTokenStore {
+    pub fn client_tokens(&self) -> &crate::auth::ClientTokenStore {
         &self.client_tokens
     }
 
     /// Approved secret values that every outgoing text is redacted against.
-    pub(crate) fn approval_values(&self) -> &Arc<crate::secrets::approval_values::ApprovalValues> {
+    pub fn approval_values(&self) -> &Arc<crate::secrets::approval_values::ApprovalValues> {
         &self.approval_values
     }
 
@@ -135,7 +135,7 @@ impl SecretsState {
     }
 
     /// The memory store and sync service.
-    pub(crate) fn memory(&self) -> &Arc<crate::memory::MemoryService> {
+    pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
         &self.memory
     }
 }

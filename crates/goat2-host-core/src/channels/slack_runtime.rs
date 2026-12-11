@@ -154,7 +154,7 @@ impl SlackRuntime {
     }
 
     /// The `slack.*` agent tools on this host's connection ([tools]).
-    pub(crate) fn tools(&self) -> tools::SlackToolRuntime<'_> {
+    pub fn tools(&self) -> tools::SlackToolRuntime<'_> {
         let lease_seq = self.running_lease(DEFAULT_CONNECTION_ID);
         let (manager, slot, agent) = (&*self.manager, &*self.slot, &*self.agent);
         let connection_id = DEFAULT_CONNECTION_ID;

@@ -6,7 +6,7 @@ use super::*;
 /// Files state, held once as `Inner.files` (PART_HOT W4 A5). The fields and their one lock
 /// (`artifact_write_order`) are private to this module: only [Self::with_artifact_write_order]
 /// takes it. The rest of the crate goes through the accessors.
-pub(crate) struct FilesState {
+pub struct FilesState {
     /// The private local artifact store when `artifacts_store_enabled` is on and it opened
     /// ([crate::artifacts]).
     artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
@@ -91,7 +91,7 @@ impl FilesState {
     }
 
     /// The terminal service.
-    pub(crate) fn terminals(&self) -> &Arc<crate::terminal::TerminalService> {
+    pub fn terminals(&self) -> &Arc<crate::terminal::TerminalService> {
         &self.terminals
     }
 
@@ -101,17 +101,17 @@ impl FilesState {
     }
 
     /// Thread files and the URLs that serve them.
-    pub(crate) fn assets(&self) -> &Arc<crate::assets::AssetService> {
+    pub fn assets(&self) -> &Arc<crate::assets::AssetService> {
         &self.assets
     }
 
     /// Attachment uploads.
-    pub(crate) fn uploads(&self) -> &Arc<crate::assets::uploads::AttachmentUploads> {
+    pub fn uploads(&self) -> &Arc<crate::assets::uploads::AttachmentUploads> {
         &self.uploads
     }
 
     /// html.render references kept per thread.
-    pub(super) fn html_renders(&self) -> &crate::html_render::recover::Recorded {
+    pub fn html_renders(&self) -> &crate::html_render::recover::Recorded {
         &self.html_renders
     }
 }

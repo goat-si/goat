@@ -26,7 +26,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         return err;
     }
     let title = args.title.trim().to_owned();
-    let outside_client = crate::core::mcp_ops::outside_client_for_caller(caller);
+    let outside_client = goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller);
     let (caller_card, caller_runtime_mode, caller_is_plan) = if let Some(ref client) =
         outside_client
     {

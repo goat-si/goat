@@ -131,7 +131,7 @@ pub(crate) fn parent_thread_id(
 
 /// A worker opened `request`: wake its parent once and route the item to it first. Approvals and
 /// sign-ins go to the person only.
-pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
+pub async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
     if request.kind == RequestKind::UsageLimit {
         return;
     }

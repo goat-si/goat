@@ -19,8 +19,8 @@ pub(super) fn schedule_command_error(
 pub(super) fn validate_ws_schedule(
     schedule: &goat2_contracts::ScheduledTaskSchedule,
 ) -> Result<(), String> {
-    use crate::mcp::schedule::{MIN_INTERVAL_MS, validate_time_of_day};
     use goat2_contracts::ScheduledTaskSchedule;
+    use goat2_host_ports::mcp::schedule::{MIN_INTERVAL_MS, validate_time_of_day};
     match schedule {
         ScheduledTaskSchedule::Interval { every_ms } => {
             if *every_ms < MIN_INTERVAL_MS {
@@ -57,7 +57,7 @@ pub(super) fn validate_ws_schedule(
 }
 
 pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
-    use crate::mcp::schedule::{
+    use goat2_host_ports::mcp::schedule::{
         MAX_ID_UTF16, validate_nonblank_bounded, validate_prompt, validate_title,
     };
     let svc = host.inner.bot.scheduled_tasks();

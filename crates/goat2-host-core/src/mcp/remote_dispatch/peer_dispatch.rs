@@ -5,7 +5,7 @@
 use super::*;
 
 /// One authenticated peer RPC request after its brain fence (if any) was confirmed.
-pub(super) async fn handle_peer_rpc_body(
+pub async fn handle_peer_rpc_body(
     host: &Host,
     peer: &Peer,
     req_id: String,

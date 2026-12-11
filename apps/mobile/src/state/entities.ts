@@ -27,6 +27,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
 import { threadChipTargets } from "../lib/enrichedLinkPresentation";
+import { boundedAtomFamily } from "../lib/boundedAtomFamily";
 import { resolveMobileThreadLink } from "../lib/mobileThreadLinks";
 import { resolveProjectChipIcon } from "../lib/projectIcon";
 import { projectGlyphImageAtom, projectGlyphKey } from "../native/ProjectChipIconImages";
@@ -99,7 +100,11 @@ const decodeThreadChipTargets = Schema.decodeUnknownSync(
   ),
 );
 
-const threadProjectChipIconAtom = Atom.family((key: string) => {
+// Chip icon atoms are keyed by message content; bounded so a long session does not keep one per link set forever.
+export const THREAD_CHIP_ICONS_CACHE_SIZE = 64;
+const PROJECT_CHIP_ICON_CACHE_SIZE = 256;
+
+const threadProjectChipIconAtom = boundedAtomFamily(PROJECT_CHIP_ICON_CACHE_SIZE, (key: string) => {
   const ref = scopeThreadRef(...decodeThreadKey(JSON.parse(key)));
   return Atom.make((get): string | null => {
     const shell = get(environmentThreadShells.threadShellAtom(ref));
@@ -109,7 +114,7 @@ const threadProjectChipIconAtom = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`mobile-thread-project-chip-icon:${key}`));
 });
 
-const projectChipIconAtom = Atom.family((key: string) => {
+const projectChipIconAtom = boundedAtomFamily(PROJECT_CHIP_ICON_CACHE_SIZE, (key: string) => {
   const [environmentId, projectId] = JSON.parse(key) as [EnvironmentId, ProjectId];
   return Atom.make((get): string | null => {
     const project = get(environmentProjects.projectAtom({ environmentId, projectId }));
@@ -139,7 +144,7 @@ const EMPTY_THREAD_CHIP_ICONS_ATOM = Atom.make(EMPTY_THREAD_CHIP_ICONS).pipe(
   Atom.withLabel("mobile-thread-chip-icons:empty"),
 );
 
-const threadChipIconsAtom = Atom.family((key: string) => {
+export const threadChipIconsAtom = boundedAtomFamily(THREAD_CHIP_ICONS_CACHE_SIZE, (key: string) => {
   const { targets: encoded, lookedUp } = JSON.parse(key) as {
     targets: unknown;
     lookedUp: Record<string, ProjectId | null>;

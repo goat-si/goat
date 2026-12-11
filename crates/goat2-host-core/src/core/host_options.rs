@@ -41,6 +41,10 @@ pub(super) fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
+    /// This host's MCP tool surface ([crate::core::peer_tools]): goat2-host-mcp-dispatch's, installed by
+    /// the facade. Without it a peer's thread reads and task starts here and the Remote MCP tunnel are
+    /// refused.
+    pub peer_tools: Option<Arc<dyn super::peer_tools::PeerToolSurface>>,
     /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
     /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
@@ -360,6 +364,7 @@ impl HostOptions {
         rollout: bool,
     ) -> Self {
         Self {
+            peer_tools: None,
             bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,
@@ -451,7 +456,7 @@ impl HostOptions {
         }
     }
 
-    pub(crate) fn child_budget_message(&self) -> String {
+    pub fn child_budget_message(&self) -> String {
         format!(
             "this thread already runs {} children; wait for one to finish",
             self.max_children

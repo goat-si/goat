@@ -12,7 +12,7 @@ pub(crate) type PenLinksSlot = Arc<std::sync::Mutex<Option<Arc<crate::pen_links:
 /// (`fleet_work`, `live_heads`, `pen_links`, `ssh_transport`) are private to this module; the
 /// rest of the crate goes through the accessors. The `pen_links` slot itself is shared with the
 /// Pen service that fills it ([Self::pen_links_slot]).
-pub(crate) struct MeshState {
+pub struct MeshState {
     /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
     /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
     fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
@@ -121,7 +121,7 @@ impl MeshState {
     }
 
     /// This host's embedded control plane, once started.
-    pub(crate) fn control_plane(&self) -> &OnceLock<Arc<crate::control_plane::ControlPlaneHandle>> {
+    pub fn control_plane(&self) -> &OnceLock<Arc<crate::control_plane::ControlPlaneHandle>> {
         &self.control_plane
     }
 
@@ -147,13 +147,13 @@ impl MeshState {
 
     /// The current Pen links, like [Self::pen_links], but panics on a poisoned slot, as the
     /// callers' `.expect("pen links")` did.
-    pub(crate) fn pen_links_expect(&self) -> Option<Arc<crate::pen_links::PenLinks>> {
+    pub fn pen_links_expect(&self) -> Option<Arc<crate::pen_links::PenLinks>> {
         self.pen_links.lock().expect("pen links").clone()
     }
 
     /// Runs `f` on the current Pen links under the slot's lock (a poisoned slot is taken over);
     /// the lock is released when `f` returns.
-    pub(crate) fn with_pen_links<R>(
+    pub fn with_pen_links<R>(
         &self,
         f: impl FnOnce(Option<&Arc<crate::pen_links::PenLinks>>) -> R,
     ) -> R {
@@ -170,9 +170,7 @@ impl MeshState {
     }
 
     /// Remote thread dispatch over Pen 2.
-    pub(crate) fn remote_dispatch(
-        &self,
-    ) -> &Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
+    pub fn remote_dispatch(&self) -> &Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
         &self.remote_dispatch
     }
 
@@ -213,12 +211,12 @@ impl MeshState {
     }
 
     /// This machine's paired phones, once set.
-    pub(crate) fn phones(&self) -> &OnceLock<Arc<crate::phones::Phones>> {
+    pub fn phones(&self) -> &OnceLock<Arc<crate::phones::Phones>> {
         &self.phones
     }
 
     /// Identity alerts (refused mesh hellos).
-    pub(crate) fn identity_alerts(&self) -> &Arc<crate::pen_links::IdentityAlerts> {
+    pub fn identity_alerts(&self) -> &Arc<crate::pen_links::IdentityAlerts> {
         &self.identity_alerts
     }
 

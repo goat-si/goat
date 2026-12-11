@@ -48,6 +48,35 @@ function deferred() {
 }
 
 describe("createDirectReRace", () => {
+  it("runs an urgent change at once, folds the debounced run for it, and keeps urgent runs out of the budget", async () => {
+    const time = fakeTime();
+    const runs: string[] = [];
+    const race = createDirectReRace({ ...time, run: async (signature) => void runs.push(signature) });
+    race.observe("wifi");
+    // A plain observation of the change arms the debounce first; the urgent one for the same change runs at once.
+    race.observe("cellular");
+    race.observe("cellular", { urgent: true });
+    await time.advance(0);
+    expect(runs).toEqual(["cellular"]);
+    await time.advance(DIRECT_RE_RACE_DEBOUNCE_MS * 4);
+    expect(runs).toEqual(["cellular"]);
+    // An urgent observation of an unchanged path (Wi-Fi dropped and came back between two reads) still runs.
+    race.observe("cellular", { urgent: true });
+    await time.advance(0);
+    expect(runs).toEqual(["cellular", "cellular"]);
+    // Urgent runs never wait for the budget window.
+    for (let index = 0; index < DIRECT_RE_RACE_BUDGET.max + 2; index++) {
+      race.observe(index % 2 === 0 ? "wifi" : "cellular", { urgent: true });
+      await time.advance(0);
+    }
+    expect(runs).toHaveLength(2 + DIRECT_RE_RACE_BUDGET.max + 2);
+    // An urgent observation while offline is recorded and never runs.
+    race.observe("none", { offline: true, urgent: true });
+    await time.advance(DIRECT_RE_RACE_DEBOUNCE_MS * 4);
+    expect(runs).toHaveLength(2 + DIRECT_RE_RACE_BUDGET.max + 2);
+    race.dispose();
+  });
+
   it("seeds on the first path, then runs once per settled change after the debounce", async () => {
     const time = fakeTime();
     const runs: string[] = [];

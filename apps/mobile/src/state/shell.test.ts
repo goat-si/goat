@@ -97,6 +97,8 @@ vi.mock("./thread-outbox", () => ({
   },
 }));
 
+import { flushGoat2CursorPersistenceSync } from "../connection/cursor-persistence";
+
 import {
   defaultHotShellKvStore,
   HOT_SHELL_MAX_BYTES,
@@ -198,6 +200,41 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([true, false])("throttles changing triggers during running=%s and flushes on background", (running) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const registry = AtomRegistry.make();
+    const env = EnvironmentId.make("cadence-machine");
+    registry.set(mocks.catalogAtom!, { isReady: true, entries: new Map([[env, {
+      target: new PrimaryConnectionTarget({ environmentId: env, label: "Host", httpBaseUrl: "https://a.example.test", wsBaseUrl: "wss://a.example.test" }),
+      enabled: true, profile: Option.none(),
+    }]]) });
+    setFocusedMachine(registry, env);
+    const shell = environmentShell.stateValueAtom(env) as Atom.Writable<EnvironmentShellState>;
+    const snapshot = makeShellSnapshot(env, 1, false);
+    const update = (n: number) => registry.set(shell, {
+      ...EMPTY_SHELL_STATE, status: "live", snapshot: Option.some({ ...snapshot, threads: [{
+        ...snapshot.threads[0]!, title: `Task ${n}`, status: running ? ("running" as const) : ("idle" as const),
+      }] }),
+    });
+    update(0);
+    const dispose = installHotShellPersistence(registry);
+    try {
+      let writes = 0;
+      let savedAt = readHotShellSnapshotSync()?.savedAt;
+      for (let n = 1; n <= 60; n++) {
+        update(n);
+        vi.advanceTimersByTime(1000);
+        const next = readHotShellSnapshotSync()?.savedAt;
+        if (next !== savedAt) { writes++; savedAt = next; }
+      }
+      expect(writes).toBe(running ? 5 : 13);
+      update(61);
+      flushGoat2CursorPersistenceSync();
+      expect(readHotShellSnapshotSync()?.cards[0]?.title).toBe("Task 61");
+    } finally { dispose(); registry.dispose(); }
   });
 
   it("writes compact L1 hot-shell snapshots via installHotShellPersistence and updates hotShellSnapshotAtom", () => {

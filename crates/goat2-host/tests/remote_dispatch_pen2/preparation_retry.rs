@@ -56,7 +56,7 @@ async fn remote_task_preparation_failure_and_retried_success_both_reach_the_orig
     let mut args = remote_task("Work in a worktree", "remote-prep-retry");
     args.cwd = Some(repo.to_string_lossy().into_owned());
     args.isolation = Some(goat2_contracts::ThreadStartMcpIsolation::Worktree);
-    let task = unwrap_ok(peer_a.host.task_create(&coord_caller, args).await);
+    let task = unwrap_ok(peer_a.host.mcp().task_create(&coord_caller, args).await);
     let task_tid = ThreadId::new(task["threadId"].as_str().unwrap().to_owned());
 
     let start = Instant::now();
@@ -190,7 +190,7 @@ async fn local_preparation_case(restart_during_retry: bool) {
     args.target = None;
     args.cwd = Some(repo.to_string_lossy().into_owned());
     args.isolation = Some(goat2_contracts::ThreadStartMcpIsolation::Worktree);
-    let task = unwrap_ok(peer.host.task_create(&coord_caller, args).await);
+    let task = unwrap_ok(peer.host.mcp().task_create(&coord_caller, args).await);
     let child = ThreadId::new(task["childThreadId"].as_str().unwrap().to_owned());
     // The parent's turn ends, so a wake can reach it.
     peer.fake.finish_turn(&coord_id, "delegated");

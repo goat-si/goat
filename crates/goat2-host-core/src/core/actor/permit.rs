@@ -753,7 +753,7 @@ impl Actor {
                         let _ = tx.send(Msg::OverflowDuringStart { pgen });
                         Err("resource pressure held this start".to_owned())
                     } else {
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-support"))]
                         if frozen_l1.is_some() {
                             crate::core::commands::pause_test_memory(&format!(
                                 "start-memory-pause:{}",

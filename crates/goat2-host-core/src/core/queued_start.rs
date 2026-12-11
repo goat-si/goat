@@ -69,7 +69,7 @@ impl Host {
 
     /// Probe without holding the command lock, caller's run fence, or the target actor.
     /// Admission always checks the current card and provider state again in the actor.
-    pub(super) async fn probe_queued_start_plan(&self, thread_id: &ThreadId) {
+    pub async fn probe_queued_start_plan(&self, thread_id: &ThreadId) {
         if let Some(card) = self.inner.store.card(thread_id)
             && actor::effective_card_plan(self, &card)
         {
@@ -85,7 +85,7 @@ impl Host {
         }
     }
 
-    pub(super) async fn start_queued_input_after_probe(
+    pub async fn start_queued_input_after_probe(
         &self,
         thread_id: &ThreadId,
         input_id: &goat2_contracts::InputId,

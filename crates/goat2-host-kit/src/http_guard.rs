@@ -451,6 +451,9 @@ pub fn log_route_label(path: &str) -> &'static str {
         goat2_contracts::MCP_OAUTH_CALLBACK_PATH => goat2_contracts::MCP_OAUTH_CALLBACK_PATH,
         _ if path == "/ws/speech" || path.starts_with("/ws/speech/") => "/ws/speech/<session>",
         _ if path == "/api/assets" || path.starts_with("/api/assets/") => "/api/assets/<redacted>",
+        _ if path == "/api/media-gen/file" || path.starts_with("/api/media-gen/file/") => {
+            "/api/media-gen/file/<redacted>"
+        }
         _ if path == "/api/attachments/upload" || path.starts_with("/api/attachments/upload/") => {
             "/api/attachments/upload/<redacted>"
         }
@@ -757,7 +760,15 @@ fn is_asset_read_request(method: &Method, path: &str) -> bool {
     if physical_ios_device_action(path) == Some("screenshot") {
         return true;
     }
-    if !(path.starts_with("/api/assets/")
+    let media_file = path
+        .strip_prefix("/api/media-gen/file/")
+        .is_some_and(|token| {
+            token.len() == 64
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+    if !(media_file || path.starts_with("/api/assets/")
         // GOAT Artifacts P1-C: an artifact frame is an iframe navigation with no Origin; its
         // render token is the capability, as an asset URL's.
         || path.starts_with("/api/artifacts/render/")
@@ -1314,6 +1325,42 @@ fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_capability_embeds_are_read_only_and_narrow() {
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(3873), true));
+        let headers = req_headers(&[("host", "127.0.0.1:3873"), ("sec-fetch-site", "cross-site")]);
+        let token = "a".repeat(64);
+        let uri: Uri = format!("/api/media-gen/file/{token}").parse().unwrap();
+        assert_eq!(guard.check_request(&Method::GET, &uri, &headers), Ok(()));
+        assert!(guard.check_request(&Method::POST, &uri, &headers).is_err());
+        for path in [
+            format!("/api/media-gen/file/{token}/extra"),
+            "/api/media-gen/file/short".into(),
+            "/api/media-gen/library".into(),
+        ] {
+            assert!(
+                guard
+                    .check_request(&Method::GET, &path.parse().unwrap(), &headers)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn media_file_route_label_never_includes_capability() {
+        for path in [
+            "/api/media-gen/file",
+            "/api/media-gen/file/secret-token",
+            "/api/media-gen/file/secret-token/extra",
+        ] {
+            assert_eq!(log_route_label(path), "/api/media-gen/file/<redacted>");
+        }
+        assert_eq!(
+            log_route_label("/api/media-gen/files/secret"),
+            "/api/<redacted>"
+        );
+    }
 
     fn req_headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();

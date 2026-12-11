@@ -28,7 +28,7 @@ pub struct Grant {
     nonce: String,
 }
 
-pub(crate) fn grant(digest: &str) -> Grant {
+pub fn grant(digest: &str) -> Grant {
     let nonce = uuid::Uuid::new_v4().to_string();
     GRANTS
         .lock()
@@ -37,7 +37,7 @@ pub(crate) fn grant(digest: &str) -> Grant {
     Grant { nonce }
 }
 
-pub(crate) fn consume_grant(grant: &Grant, digest: &str) -> bool {
+pub fn consume_grant(grant: &Grant, digest: &str) -> bool {
     GRANTS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -55,12 +55,12 @@ impl Drop for Grant {
     }
 }
 
-pub(crate) async fn transaction() -> tokio::sync::MutexGuard<'static, ()> {
+pub async fn transaction() -> tokio::sync::MutexGuard<'static, ()> {
     TRANSACTION.lock().await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Policy {
+pub struct Policy {
     sender_creation: String,
     recipient_creation: String,
     sender_caps: BotSessionCapabilities,
@@ -76,17 +76,17 @@ pub(crate) struct Policy {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
-    pub(crate) sender: ThreadId,
-    pub(crate) run: RunId,
-    pub(crate) recipient: ThreadId,
-    pub(crate) text: String,
-    pub(crate) mode: Option<InputMode>,
-    pub(crate) axes: Vec<String>,
-    pub(crate) digest: String,
+    pub sender: ThreadId,
+    pub run: RunId,
+    pub recipient: ThreadId,
+    pub text: String,
+    pub mode: Option<InputMode>,
+    pub axes: Vec<String>,
+    pub digest: String,
     #[serde(default)]
-    request_id: Option<RequestId>,
-    pub(crate) expires_ms: i64,
-    pub(crate) policy: Policy,
+    pub request_id: Option<RequestId>,
+    pub expires_ms: i64,
+    pub policy: Policy,
 }
 
 impl Pending {
@@ -213,7 +213,7 @@ fn creation_digest(host: &Host, thread: &ThreadId) -> Option<String> {
     )
 }
 
-pub(crate) fn valid_now(host: &Host, pending: &Pending) -> bool {
+pub fn valid_now(host: &Host, pending: &Pending) -> bool {
     pending.expires_ms > crate::thread_actions::now_ms()
         && pending.digest == digest(&pending.run, &pending.recipient, &pending.text)
         && snapshot(host, &pending.sender, &pending.recipient).as_ref() == Some(&pending.policy)
@@ -243,7 +243,7 @@ fn current_verdict(
     ))
 }
 
-pub(crate) fn load(host: &Host, request: &RequestId) -> std::io::Result<Pending> {
+pub fn load(host: &Host, request: &RequestId) -> std::io::Result<Pending> {
     let (digest, _) = request_parts(request).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid request id")
     })?;
@@ -272,7 +272,7 @@ pub(crate) fn remove(host: &Host, request: &RequestId) -> std::io::Result<()> {
     }
 }
 
-pub(crate) fn open(
+pub fn open(
     host: &Host,
     caller: &Caller,
     recipient: &ThreadId,
@@ -542,7 +542,7 @@ pub(crate) fn open(
 }
 
 /// Close expired approvals and remove their durable bodies, including after a host restart.
-pub(crate) async fn sweep(host: &Host) {
+pub async fn sweep(host: &Host) {
     let _transaction = transaction().await;
     let dir = host.options().data_dir.join("bot/pending_escalations");
     let Ok(entries) = std::fs::read_dir(dir) else {

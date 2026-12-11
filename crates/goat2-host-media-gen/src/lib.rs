@@ -7,9 +7,11 @@
 pub mod capabilities;
 pub mod download;
 pub mod error;
+pub mod file_tokens;
 pub mod idempotency;
 pub mod imaging;
 pub mod inputs;
+pub mod library;
 pub mod providers;
 pub mod save_path;
 pub mod service;

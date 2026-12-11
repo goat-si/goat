@@ -4,9 +4,10 @@ import {
   type Goat2HistoryScope,
 } from "@goat2/client/history-search";
 import type { Goat2HistorySearchClient } from "../../connection/goat2RuntimeBridge";
+import { LegendList } from "@legendapp/list/react-native";
 import * as Effect from "effect/Effect";
-import { useEffect, useRef, useState } from "react";
-import { FlatList, Modal, Pressable, Text, TextInput, View } from "react-native";
+import { memo, useEffect, useRef, useState } from "react";
+import { Modal, Pressable, Text, TextInput, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
@@ -15,6 +16,8 @@ import { useSafeGT } from "../../i18n/safeGT";
 /** Wait after a keystroke before asking the host, as the web dialog does. */
 export const HISTORY_SEARCH_DEBOUNCE_MS = 160;
 const SCOPES: ReadonlyArray<Goat2HistoryScope> = ["thread", "subtree", "all"];
+// Title, author line and a three-line snippet with the row's vertical padding.
+const ESTIMATED_HIT_HEIGHT = 76;
 
 interface Outcome {
   readonly status: "idle" | "searching" | "done" | "failed";
@@ -28,6 +31,36 @@ const when = (at: string | null) => {
   const time = Date.parse(at);
   return Number.isNaN(time) ? null : new Date(time).toLocaleString();
 };
+
+const HistoryHitRow = memo(function HistoryHitRow(props: {
+  readonly hit: Goat2HistoryHit;
+  readonly showTitle: boolean;
+  readonly onOpenHit: (hit: Goat2HistoryHit) => void;
+}) {
+  const gt = useSafeGT();
+  const { hit, onOpenHit } = props;
+  const at = when(hit.messageCreatedAt);
+  const who = hit.source === "user" ? gt("You") : hit.source === "assistant" ? gt("Assistant") : gt("Title");
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => onOpenHit(hit)}
+      className="min-h-[44px] gap-0.5 border-b border-border-subtle py-2 active:opacity-70"
+    >
+      {props.showTitle ? (
+        <Text numberOfLines={1} className="text-sm font-semibold text-foreground">
+          {hit.hostName ? `${hit.title} · ${hit.hostName}` : hit.title}
+        </Text>
+      ) : null}
+      <Text numberOfLines={1} className="text-xs text-foreground-muted">
+        {at === null ? who : `${who} · ${at}`}
+      </Text>
+      <Text numberOfLines={3} className="text-sm text-foreground">
+        {hit.snippet}
+      </Text>
+    </Pressable>
+  );
+});
 
 /**
  * W4-1 history search on the phone, opened from the find bar with its words: exact words in past messages of
@@ -86,6 +119,11 @@ export function HistorySearchSheet(props: {
   const scopeLabel = (value: Goat2HistoryScope) =>
     value === "thread" ? props.thisLabel : value === "subtree" ? gt("Subtree") : gt("All chats");
   const trimmed = query.trim();
+  const openHit = (hit: Goat2HistoryHit) => props.onOpenHit(hit, trimmed);
+  // This thread's hits all belong to it, so only the other tabs name each hit's thread.
+  const showTitle = scope !== "thread";
+  // Recycled containers re-render a row only when its data or extraData changes.
+  const listExtraData = { openHit, showTitle };
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onClose}>
       <View testID="history-search-sheet" className="flex-1 gap-3 bg-sheet px-4 pt-4">
@@ -147,33 +185,17 @@ export function HistorySearchSheet(props: {
         ) : outcome.status === "done" && outcome.hits.length === 0 ? (
           <Text className="text-sm text-foreground-muted">{gt("No results")}</Text>
         ) : null}
-        <FlatList
+        <LegendList
+          className="flex-1"
           data={outcome.hits}
+          extraData={listExtraData}
           keyExtractor={(hit, index) => `${hit.threadId}:${hit.messageId ?? "title"}:${index}`}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => {
-            const at = when(item.messageCreatedAt);
-            const who = item.source === "user" ? gt("You") : item.source === "assistant" ? gt("Assistant") : gt("Title");
-            return (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => props.onOpenHit(item, trimmed)}
-                className="min-h-[44px] gap-0.5 border-b border-border-subtle py-2 active:opacity-70"
-              >
-                {scope === "thread" ? null : (
-                  <Text numberOfLines={1} className="text-sm font-semibold text-foreground">
-                    {item.hostName ? `${item.title} · ${item.hostName}` : item.title}
-                  </Text>
-                )}
-                <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                  {at === null ? who : `${who} · ${at}`}
-                </Text>
-                <Text numberOfLines={3} className="text-sm text-foreground">
-                  {item.snippet}
-                </Text>
-              </Pressable>
-            );
-          }}
+          recycleItems
+          estimatedItemSize={ESTIMATED_HIT_HEIGHT}
+          renderItem={({ item }) => (
+            <HistoryHitRow hit={item} showTitle={showTitle} onOpenHit={openHit} />
+          )}
         />
       </View>
     </Modal>

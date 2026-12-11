@@ -1070,6 +1070,7 @@ impl ScopedForgeBackend for AllowedWrites {
                     omitted_file_stats: None,
                     revision: None,
                     withheld_files_readable: None,
+                    merge_proof: None,
                 },
             ))
         }

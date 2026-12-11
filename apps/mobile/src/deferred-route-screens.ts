@@ -6,6 +6,8 @@ import { deferredScreen } from "./features/layout/deferredRouteScreen";
 const loadNotesRouteScreen = () =>
   require("./features/notes/NotesRouteScreen") as typeof import("./features/notes/NotesRouteScreen");
 export const NotesRouteScreen = deferredScreen(() => loadNotesRouteScreen().NotesRouteScreen);
+const loadMobileMediaStudioScreen = () => require("./features/media-gen/MobileMediaStudioScreen") as typeof import("./features/media-gen/MobileMediaStudioScreen");
+export const MobileMediaStudioScreen = deferredScreen(() => loadMobileMediaStudioScreen().MobileMediaStudioScreen);
 
 const loadNoteRouteScreen = () =>
   require("./features/notes/NoteRouteScreen") as typeof import("./features/notes/NoteRouteScreen");

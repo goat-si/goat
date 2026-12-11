@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
-    EnvVariable, HttpHeader, McpServer, McpServerAcp, McpServerHttp, McpServerStdio,
+    EnvVariable, HttpHeader, McpServer, McpServerAcp, McpServerHttp, McpServerSse, McpServerStdio,
 };
 use goat2_engine_api::{EngineError, ExternalMcpTransport, ResolvedExternalMcpServer, SessionSpec};
 
@@ -96,8 +96,7 @@ fn is_reserved_acp_mcp_server_name(name: &str) -> bool {
 /// External stdio MCP servers for ACP (`packages/provider-core/src/server/goatMcpServers.ts:36-48`
 /// and `packages/provider-acp/src/server/mcpContext.ts:46-75` @ `916b5ccc1b2`).
 ///
-/// ACP supports stdio only for external servers; HTTP entries and any entry colliding with
-/// built-in `"goat"` or a reserved `goat_`/`goat-` prefix (case-insensitive) are skipped.
+/// HTTP entries are handled separately; names reserved for GOAT are skipped.
 fn external_stdio_servers(servers: &[ResolvedExternalMcpServer]) -> Vec<McpServer> {
     servers
         .iter()
@@ -113,6 +112,70 @@ fn external_stdio_servers(servers: &[ResolvedExternalMcpServer]) -> Vec<McpServe
                     ),
             )),
             ExternalMcpTransport::Http { .. } => None,
+        })
+        .collect()
+}
+
+/// Admit user endpoints only when transport and headers cannot expose credentials in transit
+/// or inject additional HTTP header lines.
+fn admit_user_remote_mcp(server: &ResolvedExternalMcpServer) -> Option<url::Url> {
+    let ExternalMcpTransport::Http { url, headers } = &server.transport else {
+        return None;
+    };
+    if is_reserved_acp_mcp_server_name(&server.provider_name)
+        || headers
+            .iter()
+            .any(|(k, v)| k.contains(['\r', '\n']) || v.contains(['\r', '\n']))
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    if url.split_once("://").is_some_and(|(_, tail)| {
+        tail.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    }) || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    match parsed.scheme() {
+        "https" => {}
+        "http"
+            if parsed
+                .host_str()
+                .is_some_and(goat2_contracts::is_loopback_hostname) => {}
+        _ => return None,
+    }
+    Some(parsed)
+}
+
+fn external_http_servers(
+    servers: &[ResolvedExternalMcpServer],
+    init: &InitializeInfo,
+) -> Vec<McpServer> {
+    servers
+        .iter()
+        .filter_map(|server| {
+            let parsed = admit_user_remote_mcp(server)?;
+            let ExternalMcpTransport::Http { url, headers } = &server.transport else {
+                return None;
+            };
+            let headers = headers
+                .iter()
+                .map(|(k, v)| HttpHeader::new(k.clone(), v.clone()))
+                .collect();
+            if init.mcp_http {
+                Some(McpServer::Http(
+                    McpServerHttp::new(server.provider_name.clone(), url.clone()).headers(headers),
+                ))
+            } else if init.mcp_sse && parsed.path().ends_with("/sse") {
+                Some(McpServer::Sse(
+                    McpServerSse::new(server.provider_name.clone(), url.clone()).headers(headers),
+                ))
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -181,7 +244,7 @@ pub fn enforce_private_inference_mcp(
 
 /// The `mcpServers` of `session/new`, `session/load` and `session/resume`.
 ///
-/// Built-in `"goat"` is always placed FIRST, followed by external stdio MCP servers.
+/// Built-in `"goat"` is placed first, followed by stdio, admitted HTTP/SSE, and gateways.
 /// Under Private Inference / Bedrock mode, any configured external MCP server fails closed with
 /// `ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED`.
 pub fn mcp_servers_for(
@@ -228,6 +291,7 @@ pub fn mcp_servers_for(
         servers.push(builtin);
     }
     servers.extend(external_stdio_servers(&direct));
+    servers.extend(external_http_servers(&direct, init));
     // Private Inference / Bedrock: no external egress, so OAuth gateway servers stay out (as HTTP
     // servers always did for these agents) instead of refusing the session.
     if !private {
@@ -306,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_servers_for_keeps_goat_first_appends_stdio_and_skips_http_and_goat_collision() {
+    fn mcp_servers_for_keeps_goat_first_appends_stdio_and_http_and_skips_goat_collision() {
         let external = vec![
             ResolvedExternalMcpServer {
                 name: "fs".into(),
@@ -402,16 +466,76 @@ mod tests {
         assert!(matches!(&acp_servers[0], McpServer::Acp(s) if s.name == SERVER_NAME));
         assert!(matches!(&acp_servers[1], McpServer::Stdio(s) if s.name == "fs_goat"));
 
-        // Prefer-HTTP path: builtin HTTP first, external stdio second (HTTP external still skipped)
+        // Prefer-HTTP path: builtin HTTP first, external stdio second, external HTTP last.
         let init_http = InitializeInfo {
             mcp_http: true,
             ..InitializeInfo::default()
         };
         let http_servers =
             mcp_servers_for(&init_http, &spec, &DummyFlavor { prefer_http: true }, None).unwrap();
-        assert_eq!(http_servers.len(), 2);
+        assert_eq!(http_servers.len(), 3);
+        assert!(matches!(&http_servers[2], McpServer::Http(s) if s.name == "linear_goat"));
         assert!(matches!(&http_servers[0], McpServer::Http(s) if s.name == SERVER_NAME));
         assert!(matches!(&http_servers[1], McpServer::Stdio(s) if s.name == "fs_goat"));
+    }
+
+    #[test]
+    fn remote_admission_and_transport_negotiation() {
+        let server = |url: &str, header: (&str, &str)| ResolvedExternalMcpServer {
+            name: "remote".into(),
+            provider_name: "remote".into(),
+            transport: ExternalMcpTransport::Http {
+                url: url.into(),
+                headers: [(header.0.into(), header.1.into())].into(),
+            },
+        };
+        let init = InitializeInfo {
+            mcp_http: true,
+            ..Default::default()
+        };
+        for url in [
+            "https://example.org/mcp",
+            "http://127.0.0.1/mcp",
+            "http://[::1]/mcp",
+        ] {
+            assert_eq!(
+                external_http_servers(&[server(url, ("Authorization", "opaque"))], &init).len(),
+                1
+            );
+        }
+        for url in [
+            "http://example.org/mcp",
+            "https://user@example.org/mcp",
+            "https://@example.org/mcp",
+            "ftp://example.org/mcp",
+        ] {
+            assert!(external_http_servers(&[server(url, ("x", "v"))], &init).is_empty());
+        }
+        for header in [("bad\nname", "v"), ("x", "bad\rvalue")] {
+            assert!(
+                external_http_servers(&[server("https://example.org/mcp", header)], &init)
+                    .is_empty()
+            );
+        }
+        let sse = InitializeInfo {
+            mcp_sse: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            &external_http_servers(&[server("https://example.org/sse?x=1", ("x", "v"))], &sse)[0],
+            McpServer::Sse(_)
+        ));
+        assert!(
+            external_http_servers(&[server("https://example.org/mcp", ("x", "v"))], &sse)
+                .is_empty()
+        );
+        assert!(
+            external_http_servers(
+                &[server("https://example.org/sse", ("x", "v"))],
+                &InitializeInfo::default()
+            )
+            .is_empty()
+        );
     }
 
     struct PrivateInferenceFlavor;

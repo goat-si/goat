@@ -4,6 +4,7 @@ import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { registerMemoryWarningEviction } from "../../lib/memoryWarningHooks";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { clearReviewCommentTarget } from "./reviewCommentSelection";
 import { buildReviewParsedDiff, type ReviewParsedDiff } from "./reviewModel";
@@ -11,42 +12,67 @@ import { buildReviewParsedDiff, type ReviewParsedDiff } from "./reviewModel";
 const EMPTY_REVIEW_SECTION_FILE_IDS = Object.freeze<
   Readonly<Record<string, ReadonlyArray<string> | undefined>>
 >({});
-const EMPTY_REVIEW_SELECTED_SECTION_ID_ATOM = Atom.make<string | null>(null).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:review:selected-section-id:null"),
-);
-const EMPTY_REVIEW_SECTION_FILE_IDS_ATOM = Atom.make(EMPTY_REVIEW_SECTION_FILE_IDS).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:review:section-file-ids:null"),
-);
 
-const reviewSelectedSectionIdByThreadKeyAtom = Atom.family((threadKey: string) =>
-  Atom.make<string | null>(null).pipe(
-    Atom.keepAlive,
-    Atom.withLabel(`mobile:review:selected-section-id:${threadKey}`),
-  ),
-);
+/** Review UI state (section, expanded, revealed and viewed files) is kept for this many threads, least recent first out. */
+export const MAX_REVIEW_THREAD_UI_STATES = 32;
 
-const reviewExpandedFileIdsByThreadKeyAtom = Atom.family((threadKey: string) =>
-  Atom.make(EMPTY_REVIEW_SECTION_FILE_IDS).pipe(
-    Atom.keepAlive,
-    Atom.withLabel(`mobile:review:expanded-file-ids:${threadKey}`),
-  ),
-);
+interface ReviewThreadUiState {
+  readonly selectedSectionId: string | null;
+  readonly expandedFileIdsBySection: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
+  readonly revealedLargeFileIdsBySection: Readonly<
+    Record<string, ReadonlyArray<string> | undefined>
+  >;
+  readonly viewedFileIdsBySection: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
+}
 
-const reviewRevealedLargeFileIdsByThreadKeyAtom = Atom.family((threadKey: string) =>
-  Atom.make(EMPTY_REVIEW_SECTION_FILE_IDS).pipe(
-    Atom.keepAlive,
-    Atom.withLabel(`mobile:review:revealed-large-file-ids:${threadKey}`),
-  ),
-);
+const EMPTY_REVIEW_THREAD_UI_STATE: ReviewThreadUiState = Object.freeze({
+  selectedSectionId: null,
+  expandedFileIdsBySection: EMPTY_REVIEW_SECTION_FILE_IDS,
+  revealedLargeFileIdsBySection: EMPTY_REVIEW_SECTION_FILE_IDS,
+  viewedFileIdsBySection: EMPTY_REVIEW_SECTION_FILE_IDS,
+});
 
-const reviewViewedFileIdsByThreadKeyAtom = Atom.family((threadKey: string) =>
-  Atom.make(EMPTY_REVIEW_SECTION_FILE_IDS).pipe(
-    Atom.keepAlive,
-    Atom.withLabel(`mobile:review:viewed-file-ids:${threadKey}`),
-  ),
-);
+// One store instead of a kept-alive atom per thread and field: Atom.family never forgets a key on Hermes
+// (no FinalizationRegistry), so per-thread families grew for the whole session. Map order is recency order.
+const reviewThreadUiStatesAtom = Atom.make<ReadonlyMap<string, ReviewThreadUiState>>(
+  new Map(),
+).pipe(Atom.keepAlive, Atom.withLabel("mobile:review:thread-ui-states"));
+
+function updateReviewThreadUiState(
+  threadKey: string,
+  update: (current: ReviewThreadUiState) => ReviewThreadUiState,
+): void {
+  const states = appAtomRegistry.get(reviewThreadUiStatesAtom);
+  const current = states.get(threadKey) ?? EMPTY_REVIEW_THREAD_UI_STATE;
+  const nextState = update(current);
+  if (nextState === current && states.has(threadKey)) return;
+  const next = new Map(states);
+  next.delete(threadKey);
+  next.set(threadKey, nextState);
+  for (const oldestKey of next.keys()) {
+    if (next.size <= MAX_REVIEW_THREAD_UI_STATES) break;
+    next.delete(oldestKey);
+  }
+  appAtomRegistry.set(reviewThreadUiStatesAtom, next);
+}
+
+/** Number of threads with review UI state held in memory. */
+export function reviewThreadUiStateCount(): number {
+  return appAtomRegistry.get(reviewThreadUiStatesAtom).size;
+}
+
+/** Drops review UI state of every thread except the most recent `keep` (memory warning). */
+export function trimReviewThreadUiStates(keep = 1): number {
+  const states = appAtomRegistry.get(reviewThreadUiStatesAtom);
+  const drop = states.size - Math.max(0, keep);
+  if (drop <= 0) return 0;
+  appAtomRegistry.set(reviewThreadUiStatesAtom, new Map([...states].slice(drop)));
+  return drop;
+}
+
+registerMemoryWarningEviction(() => {
+  trimReviewThreadUiStates(1);
+});
 
 export const MAX_CACHED_REVIEW_DIFFS = 8;
 // This bounds source string length, not the parsed or native heap size.
@@ -91,24 +117,17 @@ export function useReviewCacheForThread(input: {
   readonly threadId?: ThreadId;
 }): ReviewCacheForThread {
   const threadKey = buildThreadKey(input);
-  const selectedSectionId = useAtomValue(
-    threadKey
-      ? reviewSelectedSectionIdByThreadKeyAtom(threadKey)
-      : EMPTY_REVIEW_SELECTED_SECTION_ID_ATOM,
+  const state = useAtomValue(reviewThreadUiStatesAtom, (states) =>
+    threadKey === null
+      ? EMPTY_REVIEW_THREAD_UI_STATE
+      : (states.get(threadKey) ?? EMPTY_REVIEW_THREAD_UI_STATE),
   );
-  const expandedFileIdsBySection = useAtomValue(
-    threadKey
-      ? reviewExpandedFileIdsByThreadKeyAtom(threadKey)
-      : EMPTY_REVIEW_SECTION_FILE_IDS_ATOM,
-  );
-  const revealedLargeFileIdsBySection = useAtomValue(
-    threadKey
-      ? reviewRevealedLargeFileIdsByThreadKeyAtom(threadKey)
-      : EMPTY_REVIEW_SECTION_FILE_IDS_ATOM,
-  );
-  const viewedFileIdsBySection = useAtomValue(
-    threadKey ? reviewViewedFileIdsByThreadKeyAtom(threadKey) : EMPTY_REVIEW_SECTION_FILE_IDS_ATOM,
-  );
+  const {
+    selectedSectionId,
+    expandedFileIdsBySection,
+    revealedLargeFileIdsBySection,
+    viewedFileIdsBySection,
+  } = state;
 
   return {
     threadKey,
@@ -123,7 +142,9 @@ export function setReviewSelectedSectionId(threadKey: string, sectionId: string 
   // A line selection belongs to the section it was made in; switching away drops it, so
   // switching back does not bring back a range over lines that may have changed.
   clearReviewCommentTarget();
-  appAtomRegistry.set(reviewSelectedSectionIdByThreadKeyAtom(threadKey), sectionId);
+  updateReviewThreadUiState(threadKey, (current) =>
+    current.selectedSectionId === sectionId ? current : { ...current, selectedSectionId: sectionId },
+  );
 }
 
 export function updateReviewExpandedFileIds(
@@ -131,13 +152,13 @@ export function updateReviewExpandedFileIds(
   sectionId: string,
   update: (current: ReadonlyArray<string> | undefined) => ReadonlyArray<string> | undefined,
 ): void {
-  const atom = reviewExpandedFileIdsByThreadKeyAtom(threadKey);
-  const current = appAtomRegistry.get(atom);
-  const nextValue = update(current[sectionId]);
-  appAtomRegistry.set(atom, {
+  updateReviewThreadUiState(threadKey, (current) => ({
     ...current,
-    [sectionId]: nextValue,
-  });
+    expandedFileIdsBySection: {
+      ...current.expandedFileIdsBySection,
+      [sectionId]: update(current.expandedFileIdsBySection[sectionId]),
+    },
+  }));
 }
 
 export function updateReviewViewedFileIds(
@@ -145,13 +166,13 @@ export function updateReviewViewedFileIds(
   sectionId: string,
   update: (current: ReadonlyArray<string> | undefined) => ReadonlyArray<string> | undefined,
 ): void {
-  const atom = reviewViewedFileIdsByThreadKeyAtom(threadKey);
-  const current = appAtomRegistry.get(atom);
-  const nextValue = update(current[sectionId]);
-  appAtomRegistry.set(atom, {
+  updateReviewThreadUiState(threadKey, (current) => ({
     ...current,
-    [sectionId]: nextValue,
-  });
+    viewedFileIdsBySection: {
+      ...current.viewedFileIdsBySection,
+      [sectionId]: update(current.viewedFileIdsBySection[sectionId]),
+    },
+  }));
 }
 
 export function getReviewParsedDiffSourceCharacterCount(input: {

@@ -232,6 +232,13 @@ pub struct AcpEngineFactory {
     /// Sees each line written to the agent's stdin right after its write and flush (tests: what
     /// a gated write held when it went out, P0-01.8).
     write_hook: Option<WriteHook>,
+    /// A native fork run ([EngineFactory::fork], src/engine/fork.rs): the handshake sends
+    /// session/fork for its source instead of opening a session.
+    fork: Option<Arc<fork::ForkRun>>,
+    /// Set once an initialize of this agent advertised a session fork it can reopen
+    /// ([crate::capabilities::native_fork_backed]); clones share it, so the factory's
+    /// capabilities offer native fork only where the runtime backs it.
+    fork_advertised: Arc<AtomicBool>,
 }
 
 /// [AcpEngineFactory::with_write_hook].
@@ -633,6 +640,7 @@ pub struct StartedAcp {
 mod factory;
 mod factory_handshake;
 mod factory_start;
+mod fork;
 mod idle;
 mod launch;
 mod session;

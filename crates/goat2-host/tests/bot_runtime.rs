@@ -2,6 +2,7 @@
 //! rule (owner, PRD Part 6), `update_bot` and a bot's default model against the live catalog.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -256,10 +257,10 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
     };
     eventually("the session's engine start", || latest_token().is_some()).await;
     let token = latest_token().unwrap();
-    let grant = t.host.grant(&token).unwrap();
+    let grant = t.host.mcp().grant(&token).unwrap();
     let start = Instant::now();
     loop {
-        if let Ok(c) = t.host.caller(&grant).await {
+        if let Ok(c) = t.host.mcp().caller(&grant).await {
             return c;
         }
         assert!(start.elapsed() < Duration::from_secs(30));
@@ -517,18 +518,19 @@ async fn a_bot_registers_lists_and_cancels_a_wait_through_mcp() {
         label: None,
         client_request_id: Some("wait-runtime-1".into()),
     };
-    let result = t.host.bot_wait_until(&me, args.clone()).await;
+    let result = t.host.mcp().bot_wait_until(&me, args.clone()).await;
     let SurfaceResult::Ok { value, .. } = result else {
         panic!("{result:?}")
     };
     assert_eq!(value["state"], "watching");
     let wait_id = value["waitId"].as_str().unwrap().to_owned();
-    let result = t.host.bot_list_waits(&me, BotListWaitsArgs {}).await;
+    let result = t.host.mcp().bot_list_waits(&me, BotListWaitsArgs {}).await;
     assert!(
         matches!(result, SurfaceResult::Ok { value, .. } if value["waits"][0]["waitId"] == wait_id)
     );
     let result = t
         .host
+        .mcp()
         .bot_cancel_wait(
             &me,
             BotCancelWaitArgs {
@@ -538,7 +540,7 @@ async fn a_bot_registers_lists_and_cancels_a_wait_through_mcp() {
         )
         .await;
     assert!(matches!(result, SurfaceResult::Ok { value, .. } if value["cancelled"] == true));
-    let result = t.host.bot_wait_until(&me, args).await;
+    let result = t.host.mcp().bot_wait_until(&me, args).await;
     assert!(
         matches!(result, SurfaceResult::Ok { value, .. } if value["state"] == "watching" && value["waitId"] != wait_id)
     );
@@ -559,6 +561,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
         };
     let saved = t
         .host
+        .mcp()
         .bot_notes_change(&me, change("Open PRs as drafts", None, "k1"))
         .await;
     assert!(
@@ -567,6 +570,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
     );
     let again = t
         .host
+        .mcp()
         .bot_notes_change(&me, change("Open PRs as drafts", None, "k1"))
         .await;
     assert!(
@@ -574,6 +578,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
     );
     let fixed = t
         .host
+        .mcp()
         .bot_notes_change(
             &me,
             change(
@@ -589,6 +594,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
     );
     let read = t
         .host
+        .mcp()
         .bot_notes_read(&me, goat2_host::api::BotNotesReadArgs { query: None })
         .await;
     let SurfaceResult::Ok { value, .. } = read else {
@@ -606,7 +612,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
 async fn bot_proposal_retry_accept_and_dismiss() {
     let t = setup_quiet().await;
     assert!(WsHost::serves_bot_proposals(&t.host));
-    assert!(McpHost::bot_proposals_enabled(&t.host));
+    assert!(McpHost::bot_proposals_enabled(t.host.mcp()));
     let (_, thread) = bot(&t);
     say(&t, &thread, "proposal-start", "propose a helper").await;
     let me = caller(&t, &thread).await;
@@ -620,15 +626,16 @@ async fn bot_proposal_retry_accept_and_dismiss() {
     };
     let mut outsider = me.clone();
     outsider.kind = goat2_contracts::ThreadKind::User;
-    let refused = t.host.bot_propose(&outsider, args.clone()).await;
+    let refused = t.host.mcp().bot_propose(&outsider, args.clone()).await;
     assert!(matches!(refused, SurfaceResult::Error { ref error } if error.reason == "not_a_bot"));
-    let first = t.host.bot_propose(&me, args.clone()).await;
+    let first = t.host.mcp().bot_propose(&me, args.clone()).await;
     let SurfaceResult::Ok { value, .. } = first else {
         panic!("{first:?}")
     };
     let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
     let reconciled = t
         .host
+        .mcp()
         .bot_proposals(
             &me,
             goat2_host::api::BotProposalsArgs {
@@ -639,11 +646,11 @@ async fn bot_proposal_retry_accept_and_dismiss() {
     assert!(
         matches!(reconciled, SurfaceResult::Ok { value, .. } if value["botProposals"][0]["proposalId"] == proposal_id)
     );
-    let again = t.host.bot_propose(&me, args.clone()).await;
+    let again = t.host.mcp().bot_propose(&me, args.clone()).await;
     assert!(matches!(again, SurfaceResult::Ok { value, .. } if value["proposalId"] == proposal_id));
     let mut changed = args.clone();
     changed.name = "Different".into();
-    let conflict = t.host.bot_propose(&me, changed).await;
+    let conflict = t.host.mcp().bot_propose(&me, changed).await;
     assert!(
         matches!(conflict, SurfaceResult::Error { ref error } if error.reason == "idempotency_conflict")
     );
@@ -659,6 +666,7 @@ async fn bot_proposal_retry_accept_and_dismiss() {
     let accepted = command(&t, resolve("accept", true)).await.unwrap();
     let reconciled = t
         .host
+        .mcp()
         .bot_proposals(
             &me,
             goat2_host::api::BotProposalsArgs {
@@ -686,7 +694,7 @@ async fn bot_proposal_retry_accept_and_dismiss() {
     );
     let mut next = args;
     next.client_request_id = "proposal-two".into();
-    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, next).await else {
+    let SurfaceResult::Ok { value, .. } = t.host.mcp().bot_propose(&me, next).await else {
         panic!("second proposal refused")
     };
     let second = value["proposalId"].as_str().unwrap();
@@ -708,12 +716,13 @@ async fn bot_proposals_are_refused_with_the_kill_switch() {
     })
     .await;
     assert!(!WsHost::serves_bot_proposals(&t.host));
-    assert!(!McpHost::bot_proposals_enabled(&t.host));
+    assert!(!McpHost::bot_proposals_enabled(t.host.mcp()));
     let (_, thread) = bot(&t);
     say(&t, &thread, "off-start", "propose a helper").await;
     let me = caller(&t, &thread).await;
     let result = t
         .host
+        .mcp()
         .bot_propose(
             &me,
             goat2_host::api::BotProposeArgs {
@@ -733,6 +742,7 @@ async fn bot_proposals_are_refused_with_the_kill_switch() {
     outsider.kind = goat2_contracts::ThreadKind::User;
     let result = t
         .host
+        .mcp()
         .bot_proposals(
             &outsider,
             goat2_host::api::BotProposalsArgs {
@@ -766,6 +776,7 @@ async fn corrupt_proposal_store_does_not_prevent_host_start() {
     let me = caller(&on, &thread).await;
     let result = on
         .host
+        .mcp()
         .bot_propose(
             &me,
             goat2_host::api::BotProposeArgs {
@@ -796,7 +807,7 @@ async fn strand_accepted_proposal(t: &T, key: &str) -> (String, goat2_contracts:
         reason: "Useful".into(),
         client_request_id: key.into(),
     };
-    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args).await else {
+    let SurfaceResult::Ok { value, .. } = t.host.mcp().bot_propose(&me, args).await else {
         panic!("proposal refused")
     };
     let id = value["proposalId"].as_str().unwrap().to_owned();
@@ -901,7 +912,7 @@ async fn a_deleted_proposal_bot_is_not_recreated_from_a_mark_left_set() {
         reason: "Useful".into(),
         client_request_id: "marked".into(),
     };
-    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args).await else {
+    let SurfaceResult::Ok { value, .. } = t.host.mcp().bot_propose(&me, args).await else {
         panic!("proposal refused")
     };
     let id = value["proposalId"].as_str().unwrap().to_owned();
@@ -946,7 +957,7 @@ async fn deleted_accepted_proposal_bot_is_not_recreated() {
         reason: "Useful".into(),
         client_request_id: "deleted".into(),
     };
-    let SurfaceResult::Ok { value, .. } = t.host.bot_propose(&me, args.clone()).await else {
+    let SurfaceResult::Ok { value, .. } = t.host.mcp().bot_propose(&me, args.clone()).await else {
         panic!("proposal refused")
     };
     let id = value["proposalId"].as_str().unwrap().to_owned();
@@ -960,7 +971,7 @@ async fn deleted_accepted_proposal_bot_is_not_recreated() {
     command(&t, serde_json::json!({"type":"delete_bot", "reqId":"delete", "clientRequestId":"delete", "botId":bot_id})).await.unwrap();
     command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"after-list", "clientRequestId":"after-list"})).await.unwrap();
     assert!(matches!(
-        t.host.bot_propose(&me, args.clone()).await,
+        t.host.mcp().bot_propose(&me, args.clone()).await,
         SurfaceResult::Ok { .. }
     ));
     assert_eq!(
@@ -988,7 +999,7 @@ async fn deleted_accepted_proposal_bot_is_not_recreated() {
     .await;
     let restarted = caller(&t, &thread).await;
     assert!(matches!(
-        t.host.bot_propose(&restarted, args).await,
+        t.host.mcp().bot_propose(&restarted, args).await,
         SurfaceResult::Ok { .. }
     ));
     assert_eq!(
@@ -1045,6 +1056,7 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
     for i in 0..50 {
         let result = t
             .host
+            .mcp()
             .bot_propose(
                 &me,
                 goat2_host::api::BotProposeArgs {
@@ -1066,6 +1078,7 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
     }
     let full = t
         .host
+        .mcp()
         .bot_propose(
             &me,
             goat2_host::api::BotProposeArgs {
@@ -1091,6 +1104,7 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
     assert!(!std::iter::from_fn(|| changes.try_recv().ok()).any(|event| matches!(event, goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired)));
     let fresh = t
         .host
+        .mcp()
         .bot_propose(
             &me,
             goat2_host::api::BotProposeArgs {
@@ -1134,6 +1148,7 @@ async fn bot_proposal_expiry_tick_broadcasts_without_a_list_request() {
     let mut changes = t.host.watch_cards();
     let result = t
         .host
+        .mcp()
         .bot_propose(
             &me,
             goat2_host::api::BotProposeArgs {
@@ -1227,6 +1242,7 @@ fn notified(t: &T, id: &ThreadId) -> Vec<UserNotified> {
 
 async fn send_to_user(t: &T, c: &Caller, kind: NotifyKind, text: &str) -> SurfaceResult {
     t.host
+        .mcp()
         .user_send(
             c,
             UserSendArgs {
@@ -1260,6 +1276,7 @@ async fn reply(t: &T, id: &ThreadId, text: &str) {
     let me = caller(t, id).await;
     let sent = t
         .host
+        .mcp()
         .user_send(
             &me,
             goat2_host::api::UserSendArgs {
@@ -1307,6 +1324,7 @@ async fn pi_and_omo_compact_preserve_bot_and_worker_briefs() {
         let me = caller(&t, &id).await;
         let started = t
             .host
+            .mcp()
             .thread_start(
                 &me,
                 goat2_host::api::ThreadStartMcpInput {
@@ -1564,6 +1582,7 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
     let me = caller(&t, &id).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -1913,6 +1932,7 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
     );
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -1946,6 +1966,7 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
     let wme = caller(&t, &worker).await;
     let reported = t
         .host
+        .mcp()
         .report_result(
             &wme,
             goat2_host::api::ReportResultArgs {
@@ -2023,6 +2044,7 @@ async fn child_report_fixture_with_coalesce(coalesce: Duration) -> (T, ThreadId)
     let me = caller(&t, &id).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -2050,6 +2072,7 @@ async fn child_report_fixture_with_coalesce(coalesce: Duration) -> (T, ThreadId)
     );
     assert!(
         t.host
+            .mcp()
             .report_result(
                 &me,
                 goat2_host::api::ReportResultArgs {
@@ -2139,6 +2162,7 @@ async fn child_report_result_during_steer_suppresses_fallback() {
     let me = caller(&t, &id).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -2156,6 +2180,7 @@ async fn child_report_result_during_steer_suppresses_fallback() {
     let me = caller(&t, &worker).await;
     assert!(
         t.host
+            .mcp()
             .report_result(
                 &me,
                 goat2_host::api::ReportResultArgs {
@@ -2263,6 +2288,7 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
         });
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -2330,6 +2356,7 @@ async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work()
     let me = caller(&t, &id).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -2808,12 +2835,14 @@ async fn a_correction_without_a_request_key_still_replaces_the_note() {
     };
     assert!(
         t.host
+            .mcp()
             .bot_notes_change(&me, change("Open PRs as drafts", None))
             .await
             .is_ok()
     );
     let fixed = t
         .host
+        .mcp()
         .bot_notes_change(
             &me,
             change("Open PRs ready for review", Some("Open PRs as drafts")),
@@ -2825,6 +2854,7 @@ async fn a_correction_without_a_request_key_still_replaces_the_note() {
     );
     let read = t
         .host
+        .mcp()
         .bot_notes_read(&me, goat2_host::api::BotNotesReadArgs { query: None })
         .await;
     let SurfaceResult::Ok { value, .. } = read else {
@@ -2896,6 +2926,7 @@ fn question(id: &str, labels: &[&str]) -> goat2_contracts::UserInputQuestion {
 async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
     let started = t
         .host
+        .mcp()
         .thread_start(
             me,
             goat2_host::api::ThreadStartMcpInput {
@@ -2933,6 +2964,7 @@ fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
 async fn listed(t: &T, c: &Caller) -> Vec<serde_json::Value> {
     let r = t
         .host
+        .mcp()
         .decision_list(c, goat2_host::bot::decisions::DecisionListArgs::default())
         .await;
     let SurfaceResult::Ok { value, .. } = r else {
@@ -2956,6 +2988,7 @@ async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
     let me = caller(&t, &id).await;
     let asked = t
         .host
+        .mcp()
         .request_ask(
             &me,
             goat2_host::api::RequestAskArgs {
@@ -3052,6 +3085,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     let me = caller(&t, &id).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -3075,6 +3109,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     };
     let asked = t
         .host
+        .mcp()
         .request_ask(
             &wme,
             goat2_host::api::RequestAskArgs {
@@ -3095,6 +3130,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     );
     let listed = t
         .host
+        .mcp()
         .decision_list(&me, goat2_host::bot::decisions::DecisionListArgs::default())
         .await;
     let SurfaceResult::Ok { value, .. } = listed else {
@@ -3116,12 +3152,12 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
         reason: "The task says no new servers".into(),
     };
     // The asking worker cannot answer itself.
-    let own = t.host.decision_answer(&wme, answer("pg")).await;
+    let own = t.host.mcp().decision_answer(&wme, answer("pg")).await;
     assert!(
         matches!(own, SurfaceResult::Error { ref error } if error.reason == "not_allowed"),
         "{own:?}"
     );
-    let done = t.host.decision_answer(&me, answer("sqlite")).await;
+    let done = t.host.mcp().decision_answer(&me, answer("sqlite")).await;
     assert!(done.is_ok(), "{done:?}");
     t.fake.finish_turn(&worker, "asked");
     eventually("worker gets the answer", || {
@@ -3131,7 +3167,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
             .any(|x| x.contains("Answer: SQLite\nAnswered by: GOAT"))
     })
     .await;
-    let again = t.host.decision_answer(&me, answer("pg")).await;
+    let again = t.host.mcp().decision_answer(&me, answer("pg")).await;
     assert!(
         matches!(again, SurfaceResult::Error { ref error } if error.reason == "decision_not_found")
     );
@@ -3150,6 +3186,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     let me = caller(&t, &id).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
@@ -3208,6 +3245,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     // 1. The parent answers in its own words.
     let asked = t
         .host
+        .mcp()
         .request_ask(&wme, ask("Pick a database", "dft-a"))
         .await;
     assert!(
@@ -3219,6 +3257,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     assert_eq!(
         error_reason(
             t.host
+                .mcp()
                 .decision_answer(&me, answer(&first, Some("pg"), Some("DuckDB")))
                 .await
         ),
@@ -3227,6 +3266,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     assert_eq!(
         error_reason(
             t.host
+                .mcp()
                 .decision_answer(&me, answer(&first, None, None))
                 .await
         ),
@@ -3234,6 +3274,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     );
     let done = t
         .host
+        .mcp()
         .decision_answer(
             &me,
             answer(&first, None, Some("Use DuckDB, it is embedded")),
@@ -3265,6 +3306,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     // History shows the words as the answer.
     let history = t
         .host
+        .mcp()
         .decision_list(
             &me,
             serde_json::from_value(serde_json::json!({"status": "answered"})).unwrap(),
@@ -3285,7 +3327,11 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     // 2. optionId "other" with words is a typed answer too (no option has that id).
     eventually("worker running again", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    let asked = t.host.request_ask(&wme, ask("Pick a cache", "dft-b")).await;
+    let asked = t
+        .host
+        .mcp()
+        .request_ask(&wme, ask("Pick a cache", "dft-b"))
+        .await;
     assert!(
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
         "{asked:?}"
@@ -3293,6 +3339,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     let second = open_id(&t);
     let done = t
         .host
+        .mcp()
         .decision_answer(&me, answer(&second, Some("other"), Some("No cache yet")))
         .await;
     assert!(done.is_ok(), "{done:?}");
@@ -3308,7 +3355,11 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     // 3. The person answers in the dock with resolve_request answered + text.
     eventually("worker running a third time", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    let asked = t.host.request_ask(&wme, ask("Pick a queue", "dft-c")).await;
+    let asked = t
+        .host
+        .mcp()
+        .request_ask(&wme, ask("Pick a queue", "dft-c"))
+        .await;
     assert!(
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
         "{asked:?}"
@@ -3377,7 +3428,7 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
         })
         .collect();
     assert!(matches!(
-        t.host.request_ask(&wme, ask).await,
+        t.host.mcp().request_ask(&wme, ask).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     let items = listed(&t, &me).await;
@@ -3390,6 +3441,7 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
     let item_id = items[0]["id"].as_str().unwrap().to_owned();
     let read = t
         .host
+        .mcp()
         .decision_read(
             &me,
             goat2_host::bot::decisions::DecisionReadArgs {
@@ -3411,6 +3463,7 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
     );
     let done = t
         .host
+        .mcp()
         .decision_answer(
             &me,
             goat2_contracts::DecisionAnswerInput {
@@ -3436,6 +3489,7 @@ async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
     let me = caller(&t, &id).await;
     let asked = t
         .host
+        .mcp()
         .request_ask(
             &me,
             goat2_host::api::RequestAskArgs {
@@ -3500,7 +3554,10 @@ async fn a_caller_whose_run_ended_cannot_answer_a_decision() {
     let worker = start_worker(&t, &me, "Pick").await;
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    t.host.request_ask(&wme, decision_args("Which?")).await;
+    t.host
+        .mcp()
+        .request_ask(&wme, decision_args("Which?"))
+        .await;
     let item_id = loop {
         if let Some(i) = listed(&t, &me).await.first() {
             break i["id"].as_str().unwrap().to_owned();
@@ -3518,6 +3575,7 @@ async fn a_caller_whose_run_ended_cannot_answer_a_decision() {
     .await;
     let answer = t
         .host
+        .mcp()
         .decision_answer(
             &me,
             goat2_contracts::DecisionAnswerInput {
@@ -3537,6 +3595,7 @@ async fn a_caller_whose_run_ended_cannot_answer_a_decision() {
     );
     let escalated = t
         .host
+        .mcp()
         .decision_escalate(
             &me,
             goat2_contracts::DecisionEscalateInput {
@@ -3585,7 +3644,10 @@ async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
     assert!(matches!(
-        t.host.request_ask(&wme, decision_args("Ship today?")).await,
+        t.host
+            .mcp()
+            .request_ask(&wme, decision_args("Ship today?"))
+            .await,
         SurfaceResult::NeedsHuman { .. }
     ));
     // The bot is woken (its wake waits behind the running turn) and asked first.
@@ -3614,18 +3676,22 @@ async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
         id: item_id.clone(),
         reason: reason.into(),
     };
-    let refused = t.host.decision_escalate(&wme, esc("me")).await;
+    let refused = t.host.mcp().decision_escalate(&wme, esc("me")).await;
     assert!(
         matches!(refused, SurfaceResult::Error { ref error } if error.reason == "not_allowed"),
         "{refused:?}"
     );
-    let done = t.host.decision_escalate(&me, esc("Needs the person")).await;
+    let done = t
+        .host
+        .mcp()
+        .decision_escalate(&me, esc("Needs the person"))
+        .await;
     let SurfaceResult::Ok { value, .. } = done else {
         panic!("{done:?}")
     };
     assert_eq!(value["item"]["routedTo"], "person");
     assert_eq!(value["item"]["escalation"]["reason"], "Needs the person");
-    let again = t.host.decision_escalate(&me, esc("other")).await;
+    let again = t.host.mcp().decision_escalate(&me, esc("other")).await;
     let SurfaceResult::Ok { value, .. } = again else {
         panic!("{again:?}")
     };
@@ -3642,7 +3708,10 @@ async fn an_unanswered_routed_item_goes_to_the_person_when_the_bots_turn_ends() 
     let worker = start_worker(&t, &me, "Do it").await;
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    t.host.request_ask(&wme, decision_args("Which way?")).await;
+    t.host
+        .mcp()
+        .request_ask(&wme, decision_args("Which way?"))
+        .await;
     t.fake.finish_turn(&id, "ok");
     eventually("wake run", || {
         t.fake
@@ -3681,7 +3750,10 @@ async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_perso
     let worker = start_worker(&t, &me, "Do it").await;
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    t.host
+        .mcp()
+        .request_ask(&wme, decision_args("Ship today?"))
+        .await;
     eventually("routed to the bot", || {
         t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
             matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
@@ -3709,7 +3781,10 @@ async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
     let worker = start_worker(&t, &me, "Do it").await;
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    t.host
+        .mcp()
+        .request_ask(&wme, decision_args("Ship today?"))
+        .await;
     let item = loop {
         if let Some(i) = listed(&t, &me).await.first() {
             break i["id"].as_str().unwrap().to_owned();
@@ -3762,7 +3837,10 @@ async fn an_unrouted_ask_with_no_wake_wakes_the_parent_at_start() {
         "type": "change_thread", "reqId": "r", "clientRequestId": "nw-2", "threadId": id, "runtimeMode": "auto",
     })).await.unwrap();
     let wme = caller(&t, &worker).await;
-    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    t.host
+        .mcp()
+        .request_ask(&wme, decision_args("Ship today?"))
+        .await;
     let item = loop {
         if let Some(i) = listed(&t, &me).await.first() {
             break i["id"].as_str().unwrap().to_owned();
@@ -3813,7 +3891,7 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
     ask.options = Vec::new();
     ask.summary = "Delete the old branch?".into();
     ask.questions = vec![question("del", &["Yes", "No"])];
-    t.host.request_ask(&wme, ask).await;
+    t.host.mcp().request_ask(&wme, ask).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let items = listed(&t, &me).await;
     assert_eq!(items.len(), 1);
@@ -3823,6 +3901,7 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
     answers.insert("del".into(), serde_json::json!("Yes"));
     let refused = t
         .host
+        .mcp()
         .decision_answer(
             &me,
             goat2_contracts::DecisionAnswerInput {
@@ -3868,7 +3947,7 @@ async fn an_unreadable_log_makes_the_inbox_an_error_not_a_wrong_item() {
     ask.options = Vec::new();
     ask.summary = "Which branch?".into();
     ask.questions = vec![question("branch", &["main", "dev"])];
-    t.host.request_ask(&me, ask).await;
+    t.host.mcp().request_ask(&me, ask).await;
     eventually("the question is listed", || {
         goat2_host::bot::decisions::inbox(&t.host).is_ok_and(|read| read.items.len() == 1)
     })
@@ -3904,8 +3983,8 @@ async fn a_damaged_thread_does_not_take_the_inbox_down() {
     let worker = start_worker(&t, &me, "Do it").await;
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    t.host.request_ask(&me, question("Bot's?")).await;
-    t.host.request_ask(&wme, question("Worker's?")).await;
+    t.host.mcp().request_ask(&me, question("Bot's?")).await;
+    t.host.mcp().request_ask(&wme, question("Worker's?")).await;
     eventually("both listed", || {
         goat2_host::bot::decisions::inbox(&t.host).is_ok_and(|read| read.items.len() == 2)
     })
@@ -3954,6 +4033,7 @@ async fn the_inbox_lists_resend_holds_and_routing_changes_signal_it() {
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
     t.host
+        .mcp()
         .request_ask(&wme, decision_args("Left or right?"))
         .await;
     tokio::time::timeout(Duration::from_secs(5), inbox_gen.changed())
@@ -4004,6 +4084,7 @@ async fn an_ask_past_its_expiry_closes_expired_and_the_bot_hears_it() {
     let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
     let refused = t
         .host
+        .mcp()
         .request_ask(&me, ask_args("Too late", Some(past)))
         .await;
     assert!(
@@ -4013,6 +4094,7 @@ async fn an_ask_past_its_expiry_closes_expired_and_the_bot_hears_it() {
     let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(800)).to_rfc3339();
     let asked = t
         .host
+        .mcp()
         .request_ask(&me, ask_args("Ship tonight?", Some(soon)))
         .await;
     let SurfaceResult::NeedsHuman { handoff, .. } = asked else {
@@ -4044,6 +4126,7 @@ async fn an_ask_past_its_expiry_closes_expired_and_the_bot_hears_it() {
     let me = caller(&t, &id).await;
     let SurfaceResult::NeedsHuman { handoff: h2, .. } = t
         .host
+        .mcp()
         .request_ask(&me, ask_args("Next week?", Some(later)))
         .await
     else {
@@ -4071,19 +4154,26 @@ async fn history_lists_answered_expired_and_withdrawn_items() {
     let worker = start_worker(&t, &me, "Do it").await;
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    let SurfaceResult::NeedsHuman { handoff: a, .. } =
-        t.host.request_ask(&wme, decision_args("Answer me")).await
+    let SurfaceResult::NeedsHuman { handoff: a, .. } = t
+        .host
+        .mcp()
+        .request_ask(&wme, decision_args("Answer me"))
+        .await
     else {
         panic!()
     };
-    let SurfaceResult::NeedsHuman { handoff: b, .. } =
-        t.host.request_ask(&wme, decision_args("Dismiss me")).await
+    let SurfaceResult::NeedsHuman { handoff: b, .. } = t
+        .host
+        .mcp()
+        .request_ask(&wme, decision_args("Dismiss me"))
+        .await
     else {
         panic!()
     };
     let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(500)).to_rfc3339();
     let SurfaceResult::NeedsHuman { handoff: c, .. } = t
         .host
+        .mcp()
         .request_ask(&wme, ask_args("Let me expire", Some(soon)))
         .await
     else {
@@ -4118,6 +4208,7 @@ async fn history_lists_answered_expired_and_withdrawn_items() {
         async move {
             let r = t
                 .host
+                .mcp()
                 .decision_list(
                     &me,
                     goat2_host::bot::decisions::DecisionListArgs {
@@ -4150,7 +4241,7 @@ async fn inbox_items_carry_kind_bot_counted_and_dock() {
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
     let SurfaceResult::NeedsHuman { handoff, .. } =
-        t.host.request_ask(&me, decision_args("Mine?")).await
+        t.host.mcp().request_ask(&me, decision_args("Mine?")).await
     else {
         panic!()
     };
@@ -4174,6 +4265,7 @@ async fn an_answer_past_the_deadline_is_refused_and_the_ask_expires() {
     let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(300)).to_rfc3339();
     let SurfaceResult::NeedsHuman { handoff, .. } = t
         .host
+        .mcp()
         .request_ask(&me, ask_args("Ship tonight?", Some(soon)))
         .await
     else {
@@ -4239,9 +4331,9 @@ async fn attention_events_for_new_asks_and_worker_results_with_dedupe_and_settin
     let wme = caller(&t, &worker).await;
     let mut ask = decision_args("Ship it?");
     ask.client_request_id = Some("ship-1".into());
-    t.host.request_ask(&wme, ask.clone()).await;
+    t.host.mcp().request_ask(&wme, ask.clone()).await;
     // A retry of the same ask writes no second event.
-    t.host.request_ask(&wme, ask).await;
+    t.host.mcp().request_ask(&wme, ask).await;
     tokio::time::timeout(Duration::from_secs(5), feed.changed())
         .await
         .unwrap()
@@ -4319,7 +4411,7 @@ async fn attention_events_survive_a_restart_and_sequences_continue() {
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("First?")).await,
+        t.host.mcp().request_ask(&me, decision_args("First?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("one event", || {
@@ -4338,7 +4430,10 @@ async fn attention_events_survive_a_restart_and_sequences_continue() {
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("Second?")).await,
+        t.host
+            .mcp()
+            .request_ask(&me, decision_args("Second?"))
+            .await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("two events", || {
@@ -4390,7 +4485,7 @@ async fn lost_through_counts_retention_and_survives_a_restart_but_not_a_skipped_
     say(&t, &id, "lt-1", "ask me").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    t.host.request_ask(&me, decision_args("After?")).await;
+    t.host.mcp().request_ask(&me, decision_args("After?")).await;
     eventually("one event", || {
         alerts::events_after(&t.host, 0).unwrap().len() == 1
     })
@@ -4447,7 +4542,7 @@ async fn an_unreadable_store_at_start_keeps_events_until_it_can_be_read() {
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("Kept?")).await,
+        t.host.mcp().request_ask(&me, decision_args("Kept?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("the ask is logged", || {
@@ -4490,7 +4585,7 @@ async fn a_failed_append_never_reuses_its_sequence_after_a_restart() {
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("First?")).await,
+        t.host.mcp().request_ask(&me, decision_args("First?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("one event", || {
@@ -4505,7 +4600,10 @@ async fn a_failed_append_never_reuses_its_sequence_after_a_restart() {
     std::fs::rename(&path, &aside).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("Second?")).await,
+        t.host
+            .mcp()
+            .request_ask(&me, decision_args("Second?"))
+            .await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("two events", || {
@@ -4536,7 +4634,7 @@ async fn a_failed_append_never_reuses_its_sequence_after_a_restart() {
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("Third?")).await,
+        t.host.mcp().request_ask(&me, decision_args("Third?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("two events", || {
@@ -4645,6 +4743,7 @@ async fn a_computer_use_app_approval_is_answered_only_by_the_person() {
     assert_eq!(items[0]["humanRequired"], true, "{}", items[0]);
     let refused = t
         .host
+        .mcp()
         .decision_answer(
             &me,
             goat2_contracts::DecisionAnswerInput {
@@ -5936,6 +6035,7 @@ async fn a_persons_message_runs_before_a_queued_worker_report_on_a_bot() {
     let wme = caller(&t, &worker).await;
     let reported = t
         .host
+        .mcp()
         .report_result(
             &wme,
             goat2_host::api::ReportResultArgs {

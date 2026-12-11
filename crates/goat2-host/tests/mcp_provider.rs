@@ -1,4 +1,5 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -144,14 +145,15 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
         kind: ThreadKind::User,
     };
     let all = value(
-        host.provider_list(
-            &caller,
-            ProviderListArgs {
-                search: None,
-                host: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .provider_list(
+                &caller,
+                ProviderListArgs {
+                    search: None,
+                    host: None,
+                },
+            )
+            .await,
     );
     assert!(
         !all.to_string().contains("provider-secret-value"),
@@ -188,14 +190,15 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
     assert_eq!(all["features"]["cancellation"], false);
     assert!(!all.to_string().contains("provider-secret-value"));
     let filtered = value(
-        host.provider_list(
-            &caller,
-            ProviderListArgs {
-                search: Some("sonnet".into()),
-                host: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .provider_list(
+                &caller,
+                ProviderListArgs {
+                    search: Some("sonnet".into()),
+                    host: None,
+                },
+            )
+            .await,
     );
     let models = filtered["providers"][0]["models"].as_array().unwrap();
     assert_eq!(models.len(), 1);
@@ -204,14 +207,15 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
     // Search matches redacted/safe text only: searching for a stored secret must not act as an
     // oracle by returning models whose raw label contained it or bumping omittedModels.
     let secret_search = value(
-        host.provider_list(
-            &caller,
-            ProviderListArgs {
-                search: Some("provider-secret-value".into()),
-                host: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .provider_list(
+                &caller,
+                ProviderListArgs {
+                    search: Some("provider-secret-value".into()),
+                    host: None,
+                },
+            )
+            .await,
     );
     assert!(
         secret_search["providers"][0]["models"]
@@ -326,14 +330,15 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
         kind: ThreadKind::User,
     };
     let all = value(
-        host.provider_list(
-            &caller,
-            ProviderListArgs {
-                search: None,
-                host: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .provider_list(
+                &caller,
+                ProviderListArgs {
+                    search: None,
+                    host: None,
+                },
+            )
+            .await,
     );
     let provider = &all["providers"][0];
     let models = provider["models"].as_array().unwrap();
@@ -460,14 +465,15 @@ async fn provider_list_exposes_login_state_capabilities_and_disk_cached_catalog(
             .unwrap()
             .unwrap();
         let live = value(
-            host.provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: None,
-                    host: None,
-                },
-            )
-            .await,
+            host.mcp()
+                .provider_list(
+                    &caller,
+                    ProviderListArgs {
+                        search: None,
+                        host: None,
+                    },
+                )
+                .await,
         );
         let row = &live["providers"][0];
         assert_eq!(row["loginState"], "signed_in");
@@ -522,6 +528,7 @@ async fn provider_list_exposes_login_state_capabilities_and_disk_cached_catalog(
         .unwrap();
     let cached = value(
         host2
+            .mcp()
             .provider_list(
                 &caller,
                 ProviderListArgs {

@@ -32,14 +32,10 @@ pub mod routing;
 #[cfg(test)]
 mod runtime_mode_tests;
 pub mod tools;
-#[cfg(test)]
-mod tools_cancel_tests;
-pub(crate) mod waits;
+pub mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;
 pub mod work_ledger;
-#[cfg(test)]
-mod work_ledger_tests;
 
 use std::sync::Mutex;
 
@@ -70,7 +66,7 @@ pub struct BotState {
     pub(crate) attention_flush: Mutex<()>,
     pub(crate) alerts: Mutex<alerts::Alerts>,
     /// Newest attention event sequence ([alerts::watch]).
-    pub(crate) alerts_seq: tokio::sync::watch::Sender<u64>,
+    pub alerts_seq: tokio::sync::watch::Sender<u64>,
     /// Wakes the attention settle timer, which parks while no event waits ([alerts::preload]).
     pub(crate) alerts_wake: std::sync::Arc<tokio::sync::Notify>,
     /// Bumped when routing changes what the inbox shows ([decisions::watch]).
@@ -82,7 +78,7 @@ pub struct BotState {
     /// One Pool join run at a time ([pool::reconcile]).
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
-    pub(crate) pool_on: std::sync::atomic::AtomicBool,
+    pub pool_on: std::sync::atomic::AtomicBool,
     /// Where the Pool's main bot lives when it is not on this machine ([pool_view]).
     pub(crate) pool_main_view: Mutex<Option<goat2_contracts::PoolMainBot>>,
     /// The Pool's brain for clients: who answers, the primary computer, failover ([pool_view]).
@@ -109,7 +105,7 @@ pub struct BotState {
     /// not read yet) ([pool_sync::failback_pending]).
     pub(crate) pool_absorb_pending: Mutex<Option<bool>>,
     /// What bots delegated ([work_ledger], [watchdog]).
-    pub(crate) work: Mutex<work_ledger::Book>,
+    pub work: Mutex<work_ledger::Book>,
     /// The work rows last sent per bot ([watchdog::publish_rows]).
     pub(crate) work_rows_sent:
         Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,
@@ -255,7 +251,7 @@ pub(crate) fn input_accepted(
 /// Hook (the MCP router's brain fence for every non-read tool, and the write fence of a bot run):
 /// the Pool's main bot changes anything only while this machine holds the Pool's brain under a
 /// fence a quorum confirmed ([pool_brain]). Always allowed with the Pool off or outside a Pool.
-pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
+pub async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
     pool_brain::output_allowed(host, thread)
         .await
         .map_err(|refusal| refusal.to_string())
@@ -263,7 +259,7 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
 
 /// Hook (right before a reply of a bot run is written, under the same fence): the brain
 /// confirmation [output_allowed] got is still good now (the machine did not pause or sleep).
-pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), String> {
+pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), String> {
     pool_brain::output_still_valid(host, thread).map_err(|refusal| refusal.to_string())
 }
 

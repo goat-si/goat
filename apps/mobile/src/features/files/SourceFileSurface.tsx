@@ -1,10 +1,10 @@
 import { settlePromise } from "@goat/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { AsyncResult } from "effect/reactivity";
 import type { ComponentType } from "react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import {
-  FlatList,
   Platform,
   Pressable,
   RefreshControl,
@@ -13,10 +13,10 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { LoadingStrip } from "../../components/ui/LoadingStrip";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import {
   type NativeReviewDiffViewProps,
@@ -43,7 +43,13 @@ import {
   selectableSourceHtml,
 } from "./source-file-document";
 import { sourceHighlightAtom } from "./sourceHighlightingState";
-import { createSourceLineScroll } from "./source-file-scroll";
+import { createSourceLineScroll, sourceLineListWidth } from "./source-file-scroll";
+
+// Only Android's selectable mode uses a WebView, so every other source view skips evaluating
+// react-native-webview. The literal require keeps the module in Metro's static graph.
+function loadSelectableSourceWebView(): typeof import("react-native-webview").WebView {
+  return (require("react-native-webview") as typeof import("react-native-webview")).WebView;
+}
 
 interface SourceFileSurfaceProps {
   readonly contents: string;
@@ -58,16 +64,20 @@ interface SourceFileSurfaceProps {
 
 type SourceHighlightStatus = "highlighting" | "ready" | "error";
 
-const HighlightedSourceLine = function HighlightedSourceLine(props: {
+// Recycled rows get the same callback and their index, so moving the highlight re-renders
+// only the two rows it leaves and reaches.
+const HighlightedSourceLine = memo(function HighlightedSourceLine(props: {
   readonly codeSurface: ResolvedMobileCodeSurface;
   readonly index: number;
   readonly line: string;
   readonly tokens: ReadonlyArray<HighlightedToken> | null;
   readonly highlighted: boolean;
   readonly wordBreak: boolean;
-  readonly onLongPress?: () => void;
+  readonly onLongPressLine?: (line: number) => void;
 }) {
-  const selectable = props.onLongPress === undefined;
+  const { onLongPressLine, index } = props;
+  const onLongPress = onLongPressLine ? () => onLongPressLine(index + 1) : undefined;
+  const selectable = onLongPress === undefined;
   const row = (
     <View
       className={cn("flex-row", props.highlighted && "bg-primary/10")}
@@ -135,12 +145,12 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
       </NativeText>
     </View>
   );
-  return props.onLongPress ? (
+  return onLongPress ? (
     <Pressable
-      onLongPress={props.onLongPress}
+      onLongPress={onLongPress}
       accessibilityActions={[{ name: "longpress", label: "Select text" }]}
       onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "longpress") props.onLongPress?.();
+        if (event.nativeEvent.actionName === "longpress") onLongPress();
       }}
     >
       {row}
@@ -148,7 +158,7 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
   ) : (
     row
   );
-};
+});
 
 function useSourceFileModel(props: SourceFileSurfaceProps) {
   const { themeAppearance: theme } = useAppearancePreferences();
@@ -270,9 +280,10 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
   const appTheme = useUniwindTheme();
   const foreground = appTheme["--color-foreground"];
   const { codeSurface, codeWordBreak } = useAppearanceCodeSurface();
+  const { width: viewportWidth, fontScale } = useWindowDimensions();
   const { normalizedContents, lines, status, targetIndex, theme, tokens } = useSourceFileModel(props);
   const selectableTokens = props.selectable ? boundedSelectableSourceTokens(tokens) : null;
-  const listRef = useRef<FlatList<string>>(null);
+  const listRef = useRef<LegendListRef>(null);
   const [lineScroll] = useState(createSourceLineScroll);
   const { isPullRefreshing, handlePullToRefresh } = useSourceFileRefresh(props.onRefresh);
   const refreshControl = props.onRefresh ? (
@@ -288,9 +299,10 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
     }
     lineScroll.scrollToLine(listRef.current, targetIndex);
     return lineScroll.cancel;
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Opening another file at the same line index scrolls the new file to it.
-  }, [lineScroll, props.path, targetIndex, usesLineList]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The list remounts for another file or row height (its key), and the new list scrolls to the same line.
+  }, [codeSurface.rowHeight, lineScroll, props.path, targetIndex, usesLineList]);
 
+  const onLongPressLine = props.onLongPressLine;
   const renderLine = ({ item, index }: { item: string; index: number }) => (
     <HighlightedSourceLine
       codeSurface={codeSurface}
@@ -299,9 +311,11 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       tokens={tokens?.[index] ?? null}
       highlighted={index === targetIndex}
       wordBreak={codeWordBreak}
-      onLongPress={props.onLongPressLine ? () => props.onLongPressLine?.(index + 1) : undefined}
+      onLongPressLine={onLongPressLine}
     />
   );
+  // Recycled containers re-render a row only when its data or extraData changes.
+  const extraData = { codeSurface, codeWordBreak, onLongPressLine, targetIndex, tokens };
 
   // One native text view permits document-wide selection; virtualized rows cannot.
   const selectableBlock =
@@ -357,38 +371,42 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
     ) : null;
 
   const list = (
-    <FlatList
+    <LegendList
+      // Fixed sizes are cached per line index, so another file or row height starts fresh.
+      key={`${props.path}:${codeSurface.rowHeight}`}
       ref={listRef}
+      renderScrollComponent={usesAutomaticInsets ? NativeScrollView : undefined}
       contentInsetAdjustmentBehavior={usesAutomaticInsets ? "automatic" : "never"}
       automaticallyAdjustsScrollIndicatorInsets={usesAutomaticInsets}
       refreshControl={refreshControl}
       data={lines}
+      extraData={extraData}
       keyExtractor={(_line, index) => String(index)}
-      initialNumToRender={80}
-      maxToRenderPerBatch={80}
-      windowSize={12}
-      {...(codeWordBreak
-        ? {}
-        : {
-            getItemLayout: (_data, index) => ({
-              length: codeSurface.rowHeight,
-              offset: codeSurface.rowHeight * index,
-              index,
-            }),
-          })}
+      recycleItems
+      estimatedItemSize={codeSurface.rowHeight}
+      getFixedItemSize={!codeWordBreak ? () => codeSurface.rowHeight : undefined}
       contentContainerStyle={{
-        minWidth: codeWordBreak ? undefined : "100%",
         paddingBottom: codeSurface.rowHeight,
         paddingTop: 8,
       }}
       renderItem={renderLine}
-      onScrollToIndexFailed={lineScroll.onScrollToIndexFailed}
       onScrollBeginDrag={lineScroll.cancel}
     />
   );
+  const unwrappedListWidth = codeWordBreak
+    ? 0
+    : sourceLineListWidth({
+        lines,
+        // Line text follows the system text size.
+        fontSize: codeSurface.fontSize * fontScale,
+        gutterWidth: codeSurface.gutterWidth,
+        viewportWidth,
+        maxWidth: NATIVE_SOURCE_CONTENT_WIDTH,
+      });
 
-  const webSelection = usesWebSelection ? (
-    <WebView
+  const SelectableSourceWebView = usesWebSelection ? loadSelectableSourceWebView() : null;
+  const webSelection = SelectableSourceWebView ? (
+    <SelectableSourceWebView
       source={{
         html: selectableSourceHtml(normalizedContents, {
           foreground,
@@ -433,7 +451,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
           list
         ) : (
           <ScrollView horizontal bounces={false} className="flex-1">
-            {list}
+            <View style={{ width: unwrappedListWidth }}>{list}</View>
           </ScrollView>
         )
       ) : usesWebSelection ? (

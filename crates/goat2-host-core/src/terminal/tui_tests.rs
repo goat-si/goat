@@ -20,8 +20,22 @@ use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::engine::{
     EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec, TerminalLaunch,
 };
-use crate::mcp::extra_dispatch::test_support::reopen_store;
 use crate::stall::StallRecorder;
+
+/// Reopens the store a stopped host held, retrying while its lock is still released.
+async fn reopen_store(root: &std::path::Path) -> crate::store::LaneAStore {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match crate::store::LaneAStore::open(root) {
+            Ok((store, _)) => return store,
+            Err(crate::store::StoreError::Locked) if tokio::time::Instant::now() < deadline => {
+                // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(e) => panic!("open store: {e:?}"),
+        }
+    }
+}
 
 struct TestFactory {
     engine: FakeEngine,

@@ -9,7 +9,7 @@ use super::*;
 ///
 /// Any error returned here proves NOTHING ran on the remote peer (`peer_unreachable` /
 /// `remote_outdated`), so keyed callers cleanly release their `clientRequestId`.
-pub(super) async fn open_and_handshake_peer_rpc(
+pub async fn open_and_handshake_peer_rpc(
     svc: &RemoteDispatchService,
     host_name: &str,
 ) -> Result<PeerRpcClient, SurfaceResult> {

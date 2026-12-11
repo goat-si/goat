@@ -3,6 +3,7 @@
 //! host's own upload record (assets/uploads.rs) and the person's send_input path.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -270,8 +271,8 @@ impl T {
                     } if thread_id == id => Some(mcp_token),
                     _ => None,
                 });
-                if let Some(grant) = token.as_deref().and_then(|t| self.host.grant(t))
-                    && let Ok(caller) = self.host.caller(&grant).await
+                if let Some(grant) = token.as_deref().and_then(|t| self.host.mcp().grant(t))
+                    && let Ok(caller) = self.host.mcp().caller(&grant).await
                 {
                     break caller;
                 }
@@ -293,17 +294,22 @@ impl T {
         };
         if let Err(error) = self
             .host
+            .mcp()
             .authorize_attachment_prepare_upload(caller, &args)
             .await
         {
             return error.into();
         }
-        self.host.attachment_prepare_upload(caller, args).await
+        self.host
+            .mcp()
+            .attachment_prepare_upload(caller, args)
+            .await
     }
 
     async fn pending(&self, caller: &Caller) -> Vec<Value> {
         let listed = ok(self
             .host
+            .mcp()
             .attachment_pending_list(caller, AttachmentPendingListArgs {})
             .await);
         listed["uploads"].as_array().unwrap().clone()
@@ -311,6 +317,7 @@ impl T {
 
     async fn discard(&self, caller: &Caller, id: &str) -> SurfaceResult {
         self.host
+            .mcp()
             .attachment_discard(
                 caller,
                 AttachmentDiscardArgs {
@@ -340,12 +347,13 @@ impl T {
         let args = send_args(target, ids, key);
         if let Err(error) = self
             .host
+            .mcp()
             .authorize_thread_send_attachments(caller, &args)
             .await
         {
             return error.into();
         }
-        self.host.thread_send_attachments(caller, args).await
+        self.host.mcp().thread_send_attachments(caller, args).await
     }
 
     async fn put(&self, url: &str, body: &[u8]) -> u16 {
@@ -611,6 +619,7 @@ async fn other_targets_and_ended_runs_change_nothing() {
     .unwrap();
     assert_eq!(
         t.host
+            .mcp()
             .authorize_thread_send_attachments(&caller, &args)
             .await
             .unwrap_err()
@@ -618,7 +627,7 @@ async fn other_targets_and_ended_runs_change_nothing() {
         "not_available"
     );
     assert_eq!(
-        reason(t.host.thread_send_attachments(&caller, args).await),
+        reason(t.host.mcp().thread_send_attachments(&caller, args).await),
         "not_available"
     );
     assert!(t.inputs(&child).is_empty());
@@ -705,7 +714,7 @@ async fn a_send_refused_after_the_mark_leaves_its_uploads_pending() {
     let send = {
         let (host, caller) = (t.host.clone(), caller.clone());
         let args = send_args(None, &[&earlier, &fresh], "s2");
-        tokio::spawn(async move { host.thread_send_attachments(&caller, args).await })
+        tokio::spawn(async move { host.mcp().thread_send_attachments(&caller, args).await })
     };
     tokio::task::spawn_blocking(move || marked_rx.recv_timeout(Duration::from_secs(20)).unwrap())
         .await

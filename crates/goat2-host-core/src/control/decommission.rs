@@ -642,7 +642,7 @@ fn store_for_host_no_resume(host: &Host) -> Option<Arc<DecommissionStore>> {
 
 /// `machine.decommission`: a dry run needs no approval; abort needs settings.write; a real run needs a person's
 /// approval of this exact machine and plan (control gate), plus `confirm`.
-pub(crate) async fn mcp_decommission(
+pub async fn mcp_decommission(
     host: &Host,
     caller: &crate::api::Caller,
     args: crate::api::MachineDecommissionArgs,
@@ -694,7 +694,7 @@ pub(crate) async fn mcp_decommission(
 }
 
 /// `machine.decommission_status`.
-pub(crate) fn mcp_decommission_status(
+pub fn mcp_decommission_status(
     host: &Host,
     args: crate::api::MachineDecommissionStatusArgs,
 ) -> SurfaceResult {

@@ -89,6 +89,7 @@ fn stored(t: &T, thread: &ThreadId, attachment: &goat2_contracts::ChatAttachment
 async fn start_child(t: &T, parent: &Caller, task: &str) -> ThreadId {
     let started = t
         .host
+        .mcp()
         .thread_start(
             parent,
             ThreadStartMcpInput {
@@ -124,6 +125,7 @@ async fn a_child_gets_an_image_whose_stored_bytes_are_the_file() {
 
     let sent = t
         .host
+        .mcp()
         .thread_send(&pc, send(&child, "a1", std::slice::from_ref(&shot)))
         .await;
     assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
@@ -145,6 +147,7 @@ async fn a_child_gets_an_image_whose_stored_bytes_are_the_file() {
     // A keyed retry finds the first input and moves nothing.
     let again = t
         .host
+        .mcp()
         .thread_send(&pc, send(&child, "a1", std::slice::from_ref(&shot)))
         .await;
     let SurfaceResult::Ok { value, .. } = &again else {
@@ -165,6 +168,7 @@ async fn thread_start_and_an_attachment_only_launch_carry_their_files() {
 
     let started = t
         .host
+        .mcp()
         .thread_start(
             &pc,
             ThreadStartMcpInput {
@@ -196,7 +200,7 @@ async fn thread_start_and_an_attachment_only_launch_carry_their_files() {
         "attachments": [log.to_string_lossy()],
     }))
     .unwrap();
-    let launched = t.host.thread_launch(&pc, args).await;
+    let launched = t.host.mcp().thread_launch(&pc, args).await;
     let SurfaceResult::Ok { value, .. } = &launched else {
         panic!("launch: {launched:?}")
     };
@@ -233,7 +237,7 @@ async fn paths_outside_the_boundary_secrets_links_and_oversize_files_are_refused
         let args = send(&child, key, &paths);
         let host = t.host.clone();
         let pc = pc.clone();
-        async move { host.thread_send(&pc, args).await }
+        async move { host.mcp().thread_send(&pc, args).await }
     };
     let r = refused(vec![outside.clone()], "r1").await;
     assert_eq!(reason(&r), Some("attachment_outside_boundary"), "{r:?}");
@@ -273,6 +277,7 @@ async fn keyed_retries_answer_first_even_after_the_file_moved() {
 
     let first = t
         .host
+        .mcp()
         .thread_send(&pc, send(&child, "k-move", std::slice::from_ref(&shot)))
         .await;
     assert!(matches!(first, SurfaceResult::Ok { .. }), "{first:?}");
@@ -286,7 +291,7 @@ async fn keyed_retries_answer_first_even_after_the_file_moved() {
         }))
         .unwrap()
     };
-    let launched = t.host.thread_launch(&pc, launch()).await;
+    let launched = t.host.mcp().thread_launch(&pc, launch()).await;
     let SurfaceResult::Ok { value: one, .. } = &launched else {
         panic!("launch: {launched:?}")
     };
@@ -294,13 +299,14 @@ async fn keyed_retries_answer_first_even_after_the_file_moved() {
     std::fs::remove_file(&shot).unwrap();
     let again = t
         .host
+        .mcp()
         .thread_send(&pc, send(&child, "k-move", std::slice::from_ref(&shot)))
         .await;
     let SurfaceResult::Ok { value, .. } = &again else {
         panic!("send retry: {again:?}")
     };
     assert_eq!(value["deduplicated"], json!(true));
-    let relaunched = t.host.thread_launch(&pc, launch()).await;
+    let relaunched = t.host.mcp().thread_launch(&pc, launch()).await;
     let SurfaceResult::Ok { value: two, .. } = &relaunched else {
         panic!("launch retry: {relaunched:?}")
     };
@@ -309,7 +315,7 @@ async fn keyed_retries_answer_first_even_after_the_file_moved() {
     // The same key with other arguments is a conflict.
     let mut other = launch();
     other.message = Some("something else".into());
-    let mismatch = t.host.thread_launch(&pc, other).await;
+    let mismatch = t.host.mcp().thread_launch(&pc, other).await;
     assert_eq!(
         reason(&mismatch),
         Some("idempotency_mismatch"),
@@ -332,7 +338,7 @@ async fn a_refused_launch_attachment_makes_no_thread() {
         "attachments": [ws.path().join(".env").to_string_lossy()],
     }))
     .unwrap();
-    let refused = t.host.thread_launch(&pc, args).await;
+    let refused = t.host.mcp().thread_launch(&pc, args).await;
     assert_eq!(
         reason(&refused),
         Some("attachment_secret_path"),
