@@ -277,17 +277,32 @@ export function updateMobileNotificationFatigueHostSettings(
   sharedNotificationFatiguePolicy.updateHostSettings(settings);
 }
 
-/** A local GOAT Bot alert as the policy reads it: an ask when it carries a request, a reply otherwise. */
+/** The GOAT Bot attention kinds (ChannelAttentionEvent["kind"]). */
+export type BotAttentionKind = "question" | "approval" | "sign_in" | "failed" | "finished";
+
+const BOT_ATTENTION_FATIGUE_KIND: Record<BotAttentionKind, DoorbellKind> = {
+  question: "needs_you",
+  approval: "needs_you",
+  sign_in: "needs_you",
+  failed: "turn_failed",
+  finished: "turn_completed",
+};
+
+/**
+ * A local GOAT Bot alert as the policy reads it. Every ask (question, approval, sign in) is needs_you by its kind,
+ * whether or not it carries a request id, so the policy never holds one back; results are turn results.
+ */
 export function botAttentionFatigueInput(event: {
   readonly environmentId: string;
   readonly eventId: string;
   readonly botId: string;
   readonly taskId: string;
+  readonly kind: BotAttentionKind;
   readonly requestId?: string;
 }): FatigueAlertInput {
   return {
     eventId: `${event.environmentId}:${event.eventId}`,
-    kind: event.requestId === undefined ? "bot_reply" : "needs_you",
+    kind: BOT_ATTENTION_FATIGUE_KIND[event.kind],
     environmentId: event.environmentId,
     threadId: `bot:${event.botId}:${event.taskId}`,
     ...(event.requestId !== undefined ? { requestId: event.requestId } : {}),

@@ -72,6 +72,7 @@ export function startMobileBotAttention(
                         eventId: event.eventId,
                         botId: event.botId,
                         taskId: event.taskId,
+                        kind: event.kind,
                         ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
                       }),
                     ),

@@ -172,31 +172,41 @@ describe("notificationFatiguePolicy", () => {
 });
 
 describe("local GOAT Bot alerts and the fatigue policy (P9-3)", () => {
-  it("reads a bot attention event as an ask when it carries a request, a reply otherwise", () => {
-    expect(
-      botAttentionFatigueInput({ environmentId: "env-1", eventId: "ev-1", botId: "main", taskId: "task-1", requestId: "req-1" }),
-    ).toEqual({ eventId: "env-1:ev-1", kind: "needs_you", environmentId: "env-1", threadId: "bot:main:task-1", requestId: "req-1" });
-    expect(botAttentionFatigueInput({ environmentId: "env-1", eventId: "ev-2", botId: "main", taskId: "task-1" })).toEqual({
-      eventId: "env-1:ev-2",
-      kind: "bot_reply",
-      environmentId: "env-1",
-      threadId: "bot:main:task-1",
-    });
+  const event = (kind: "question" | "approval" | "sign_in" | "failed" | "finished", eventId: string, requestId?: string) => ({
+    environmentId: "env-1",
+    eventId,
+    botId: "main",
+    taskId: "task-1",
+    kind,
+    ...(requestId === undefined ? {} : { requestId }),
   });
 
-  it("posts a local alert only when the policy delivers it", () => {
+  it("reads every ask as needs_you by its kind, with or without a request, and results as turn results", () => {
+    expect(botAttentionFatigueInput(event("approval", "ev-1", "req-1"))).toEqual({
+      eventId: "env-1:ev-1",
+      kind: "needs_you",
+      environmentId: "env-1",
+      threadId: "bot:main:task-1",
+      requestId: "req-1",
+    });
+    expect(botAttentionFatigueInput(event("question", "ev-2")).kind).toBe("needs_you");
+    expect(botAttentionFatigueInput(event("sign_in", "ev-3")).kind).toBe("needs_you");
+    expect(botAttentionFatigueInput(event("finished", "ev-4")).kind).toBe("turn_completed");
+    expect(botAttentionFatigueInput(event("failed", "ev-5")).kind).toBe("turn_failed");
+  });
+
+  it("posts asks close together even without request ids, and coalesces fast results", () => {
     let nowMs = 5_000_000;
     const policy = createNotificationFatiguePolicy({ now: () => nowMs });
-    const reply = (eventId: string) =>
-      shouldPostLocalAlert(policy.evaluate(botAttentionFatigueInput({ environmentId: "env-1", eventId, botId: "main", taskId: "t" })));
-    expect(reply("a")).toBe(true);
-    expect(reply("a")).toBe(false);
+    const post = (input: ReturnType<typeof event>) => shouldPostLocalAlert(policy.evaluate(botAttentionFatigueInput(input)));
+    expect(post(event("question", "q-1"))).toBe(true);
     nowMs += 1_000;
-    expect(reply("b")).toBe(false);
-    expect(
-      shouldPostLocalAlert(
-        policy.evaluate(botAttentionFatigueInput({ environmentId: "env-1", eventId: "c", botId: "main", taskId: "t", requestId: "r" })),
-      ),
-    ).toBe(true);
+    expect(post(event("question", "q-2"))).toBe(true);
+    expect(post(event("sign_in", "s-1"))).toBe(true);
+    // The same event again is a repeat.
+    expect(post(event("question", "q-2"))).toBe(false);
+    expect(post(event("finished", "f-1"))).toBe(true);
+    nowMs += 1_000;
+    expect(post(event("finished", "f-2"))).toBe(false);
   });
 });
