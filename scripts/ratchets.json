@@ -142,7 +142,7 @@
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
-      "max": 201,
+      "max": 79,
       "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {

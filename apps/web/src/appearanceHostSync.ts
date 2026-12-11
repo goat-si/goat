@@ -691,6 +691,9 @@ export function connectAppearanceHost(client: HostClient): () => void {
   //    after the push arrived, so its answer is at least as new. An equal push (the client's replay of an earlier
   //    connection's last value, or the same change) costs nothing.
   // 3. Any other push goes through applyHostAppearanceSnapshot, which ignores values equal to the current state.
+  // Reads follow rule 1 too: an answer that lands while this window's update_appearance is pending may predate that
+  // write (a re-sync after the host advertised appearance sync again, say), so it is not applied; the window reads the
+  // host again once its writes settle. Otherwise a theme whose CSS the host is still checking would leave the list.
   // Pushed and read values are never written back with update_appearance.
   let stopPushes: (() => void) | null = null;
   let pendingSaves = 0;
@@ -865,6 +868,12 @@ export function connectAppearanceHost(client: HostClient): () => void {
             // reconcile against it: a stale pristine answer would upload this window's cached appearance over the
             // other window's change. Read again and reconcile against the fresh answer.
             syncFromHost();
+            return;
+          }
+          if (pendingSaves > 0) {
+            // This window's own write is still unanswered (rule 1): keep the local state and read again once it settles.
+            refreshQueued = true;
+            if (state.hostSyncStatus !== "synced") setState({ ...state, hostSyncStatus: "synced" });
             return;
           }
           reconcileInitialHostRead(answer.value, port, seqAtReadStart);
