@@ -9,7 +9,7 @@ use super::super::client::HcError;
 use super::attach::{AttachTask, attach_task};
 use super::{
     AttachHandle, Attached, LABEL_DATA, LABEL_THREAD, Subscription, TerminalCursor, TerminalError,
-    TerminalEvent, TerminalInfo, TerminalRead, TerminalService, brain_holds, check_address,
+    TerminalEvent, TerminalInfo, TerminalRead, TerminalService, Viewer, brain_holds, check_address,
     queue_resize_frame,
 };
 
@@ -98,6 +98,7 @@ impl TerminalService {
             epoch: self.next_epoch.fetch_add(1, Ordering::Relaxed),
             history_lines: self.config.history_lines,
             history_bytes: self.config.history_bytes,
+            suspend_policy: self.suspend_policy.clone(),
         }));
         task.await
             .map_err(|e| TerminalError::Core(HcError::Protocol(format!("attach task: {e}"))))?
@@ -115,16 +116,18 @@ impl TerminalService {
         rows: u16,
     ) -> Result<Subscription, TerminalError> {
         let attached = self.attach(address, cols, rows).await?;
-        let state = attached
+        let mut state = attached
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Counted before the read, so the read's wake does not arm the idle timer.
+        let viewer = Viewer::new(attached.clone(), &mut state);
         Ok(Subscription {
-            read: attached.read_locked(&state, from, max_bytes),
+            read: attached.read_locked(&mut state, from, max_bytes),
             exited: state.exited.clone(),
             events: attached.events.subscribe(),
             grid: state.grid_now(),
-            attach: AttachHandle(attached.clone()),
+            attach: AttachHandle(Arc::new(viewer)),
         })
     }
 
@@ -162,12 +165,15 @@ impl TerminalService {
             Some(attached) => attached,
             None => self.attach(address, cols.max(1), rows.max(1)).await?,
         };
-        let state = attached
+        let mut state = attached
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let end_position = state.history.position();
-        Ok((attached.read_locked(&state, from, max_bytes), end_position))
+        Ok((
+            attached.read_locked(&mut state, from, max_bytes),
+            end_position,
+        ))
     }
 
     /// Send bytes to an agent-owned terminal (attaching at its current dimensions if needed).

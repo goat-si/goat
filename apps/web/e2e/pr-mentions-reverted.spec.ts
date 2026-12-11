@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -10,7 +9,7 @@ import { createInterface } from "node:readline";
 const root = path.resolve(import.meta.dirname, "../../..");
 const hostBin = process.env.GOAT2_HOST_BIN ?? path.join(root, "target/debug/goat2-host");
 const transcript = path.join(root, "crates/goat2-engine-codex/tests/fixtures/codex-0.167.0/basic.json");
-test.skip(!existsSync(hostBin), "build goat2-host to run the real-host PR mentions & reverted card e2e");
+test.skip(!existsSync(hostBin), "build goat2-host to run the real-host reverted card e2e"); // discipline-allow: test-unreasoned-skip needs a built goat2-host binary
 
 function gitIn(cwd: string, ...args: string[]) {
   execFileSync(
@@ -32,91 +31,21 @@ async function stopHost(child: ChildProcess | undefined): Promise<void> {
   }
 }
 
-test("real host verifies # PR mentions (Verdict #99) and reverted ChangedFilesCard (Verdict #90)", async ({
+test("real host wires the reverted ChangedFilesCard state (Verdict #90)", async ({
   page,
 }) => {
   const scratch = path.join(homedir(), ".cache/goat2/scratch/n6/pr-mentions-reverted");
   rmSync(scratch, { recursive: true, force: true });
   const repo = path.join(scratch, "repo");
   const data = path.join(scratch, "host");
-  const credDir = path.join(data, "forge-credentials");
   mkdirSync(repo, { recursive: true });
-  mkdirSync(credDir, { recursive: true });
+  mkdirSync(data, { recursive: true });
 
   gitIn(repo, "init", "-q", "-b", "main");
   gitIn(repo, "remote", "add", "origin", "git@github.com:fixture/repo.git");
   writeFileSync(path.join(repo, "base.txt"), "base\n");
   gitIn(repo, "add", "-A");
   gitIn(repo, "commit", "-qm", "base");
-
-  const credId = randomUUID();
-  writeFileSync(
-    path.join(credDir, `credential-${credId}.bin`),
-    JSON.stringify({
-      version: 1,
-      id: credId,
-      generation: 1,
-      provider: "github",
-      origin: "https://github.com",
-      account: "fixture",
-      material: { kind: "value", value: "synthetic-n6-e2e" },
-    }),
-    { mode: 0o600 },
-  );
-
-  const helperLog = path.join(scratch, "helper-events.log");
-  const forgeHelper = path.join(scratch, "forge-helper.cjs");
-  writeFileSync(
-    forgeHelper,
-    `const readline = require("node:readline");
-const { appendFileSync } = require("node:fs");
-const marker = ${JSON.stringify(helperLog)};
-appendFileSync(marker, "started\\n");
-let limitedCalls = 0;
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  const frame = JSON.parse(line);
-  appendFileSync(marker, frame.method + ":" + (frame.params?.query ?? "") + "\\n");
-  if (frame.method === "initialize") {
-    process.stdout.write(JSON.stringify({ id: frame.id, result: { protocol: 1, driver: "v1" } }) + "\\n");
-    return;
-  }
-  if (frame.method === "pr.list") {
-    const { host, repository, scopeId, query } = frame.params;
-    if (query === "limited") {
-      limitedCalls += 1;
-      if (limitedCalls === 1) {
-        process.stdout.write(JSON.stringify({ id: frame.id, error: { code: "rate_limited", message: "synthetic failure", retryAt: 1900000000000 } }) + "\\n");
-        return;
-      }
-      process.stdout.write(JSON.stringify({
-        id: frame.id,
-        result: {
-          scopeId, host, repository,
-          items: [{ host, repository, number: 99, title: "Recovered limited PR", url: "https://" + host + "/" + repository + "/pull/99", state: "open", headBranch: "fix", baseBranch: "main", isDraft: false, updatedAt: "2026-12-03T00:00:00Z", syncedAt: "2026-12-03T00:00:00Z" }],
-          truncated: false, continues: false,
-        },
-      }) + "\\n");
-      return;
-    }
-    process.stdout.write(JSON.stringify({
-      id: frame.id,
-      result: {
-        scopeId, host, repository,
-        items: [{ host, repository, number: 77, title: "Browser fixture pull request", url: "https://" + host + "/" + repository + "/pull/77", state: "open", headBranch: "feat", baseBranch: "main", isDraft: false, updatedAt: "2026-12-03T00:00:00Z", syncedAt: "2026-12-03T00:00:00Z" }],
-        truncated: false, continues: false,
-      },
-    }) + "\\n");
-    return;
-  }
-  if (frame.method === "shutdown" || frame.method === "cancel") {
-    process.stdout.write(JSON.stringify({ id: frame.id, result: {} }) + "\\n");
-    return;
-  }
-  process.stdout.write(JSON.stringify({ id: frame.id, error: { code: "unavailable", message: "unsupported" } }) + "\\n");
-});
-`,
-    { mode: 0o755 },
-  );
 
   const codexReady = path.join(scratch, "codex-ready");
   const fakeCodex = path.join(scratch, "fake-codex.cjs");
@@ -163,8 +92,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         GOAT2_CODEX_BIN: fakeCodex,
         GOAT2_HOST_TOKEN: "synthetic-n6-ui",
         GOAT2_SHELL_PROBE: "0",
-        GOAT2_FORGE_HELPER_NODE: process.execPath,
-        GOAT2_FORGE_HELPER_ENTRY: forgeHelper,
         GOAT2_DEV_ALLOWED_ORIGINS: `http://localhost:${webPort}`,
       },
       stdio: ["pipe", "pipe", "ignore"],
@@ -202,56 +129,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     }, repo);
     expect(opened).toBe(true);
 
-    // Part 1: Verdict #99 — Composer # PR mentions typography floor, categorized error, ArrowDown aria-activedescendant Retry
-    await page.getByRole("button", { name: "Threads", exact: true }).click();
-    await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
-    await page.locator("[data-draft-project-trigger]").click();
-    await page.getByRole("option", { name: /repo/ }).click();
-    await expect(page.locator("[data-new-thread-hero]").getByRole("heading")).toContainText("repo");
-
-    const editor = page.locator('[data-goat2-composer-editor="true"]');
-    await editor.click();
-    await editor.fill("#77");
-
-    const prRow = page.locator('[data-composer-item-id="pr:77"]');
-    await expect(prRow).toContainText("Browser fixture pull request");
-
-    const fontSizes = await page.evaluate(() => {
-      const header = document.querySelector<HTMLElement>('[data-composer-trigger-group="Pull requests"]');
-      const urlSpan = document.querySelector<HTMLElement>('[data-composer-item-id="pr:77"] span:last-of-type');
-      return {
-        headerPx: header ? Number.parseFloat(getComputedStyle(header).fontSize) : 0,
-        urlPx: urlSpan ? Number.parseFloat(getComputedStyle(urlSpan).fontSize) : 0,
-      };
-    });
-    expect(fontSizes.headerPx).toBeGreaterThanOrEqual(12);
-    expect(fontSizes.urlPx).toBeGreaterThanOrEqual(12);
-
-    // Trigger categorized rate_limited error -> Retry button >=24px, not auto-highlighted, reachable via ArrowDown + Enter.
-    await editor.fill("#limited");
-    const errorRow = page.locator('[data-composer-search-error="true"]');
-    const errorStatus = errorRow.locator('[role="status"]');
-    await expect(errorStatus).toHaveText("Pull request search is rate limited. Try again in a moment.");
-    await expect(errorRow).not.toContainText("synthetic failure");
-    await expect(page.locator('[data-composer-trigger-menu="true"] [role="alert"]')).toHaveCount(0);
-
-    const retryBtn = page.getByTestId("composer-search-retry-button");
-    await expect(retryBtn).toBeVisible();
-    const retryBox = await retryBtn.boundingBox();
-    expect(retryBox?.height ?? 0).toBeGreaterThanOrEqual(24);
-    await expect(editor).not.toHaveAttribute("aria-activedescendant", /.+/);
-
-    await editor.press("ArrowDown");
-    const retryId = await retryBtn.getAttribute("id");
-    expect(retryId).toBeTruthy();
-    await expect(retryBtn).toHaveAttribute("data-highlighted", "true");
-    await expect(editor).toHaveAttribute("aria-activedescendant", retryId!);
-
-    await editor.press("Enter");
-    await expect(page.locator('[data-composer-item-id="pr:99"]')).toContainText("Recovered limited PR");
-    await expect(page.locator('[data-composer-search-error="true"]')).toHaveCount(0);
-
-    // Part 2: Verdict #90 — Real git checkpoint revert wires ChangedFilesCard reverted state through TimelineAssistantRows
+    // Verdict #90 — Real git checkpoint revert wires ChangedFilesCard reverted state through TimelineAssistantRows
     const threadId = await page.evaluate(async (cwd) => {
       const mod = await import("/src/host/HostProvider.tsx");
       const client = mod.getActiveHostClient()!;
@@ -356,7 +234,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await undoBanner.getByRole("button", { name: "Undo" }).click();
     await expect(cards.nth(1)).not.toContainText("Reverted", { timeout: 10_000 });
     await expect.poll(() => existsSync(path.join(repo, "turn2.txt")), { timeout: 10_000 }).toBe(true);
-    expect(readFileSync(helperLog, "utf8")).toContain("pr.list:limited");
   } finally {
     await stopHost(child);
     rmSync(scratch, { recursive: true, force: true });

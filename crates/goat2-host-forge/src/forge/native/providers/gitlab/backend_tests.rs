@@ -110,10 +110,9 @@ async fn answer<T>(
 
 #[test]
 fn gitlab_in_forge_native_routes_to_the_native_backend() {
-    for value in ["gitlab", "all", "github,gitlab"] {
+    for value in [None, Some("all"), Some("")] {
         let router = RouterForgeBackend::from_selection(
-            None,
-            NativeSelection::parse(Some(value)),
+            NativeSelection::parse(value),
             &NativeContext::default(),
         );
         assert_eq!(
@@ -126,12 +125,16 @@ fn gitlab_in_forge_native_routes_to_the_native_backend() {
                 .is_some()
         );
     }
-    let helper_only = RouterForgeBackend::from_selection(
-        None,
-        Ok(NativeSelection::helper_only()),
+    let without_gitlab = RouterForgeBackend::from_selection(
+        Ok(NativeSelection::of([NativeProvider::Github])),
         &NativeContext::default(),
     );
-    assert_eq!(helper_only.route("gitlab"), Route::Helper);
+    assert_eq!(without_gitlab.route("gitlab"), Route::Refused);
+    assert!(
+        without_gitlab
+            .gitlab_cli_source("/data".into(), "https://gitlab.com".into(), None)
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -359,7 +362,6 @@ async fn a_summary_read_through_forge_service_matches_the_helper() {
     let server = super::testkit::Server::start_fixture(&fixture).await;
     let repo = checkout(&format!("{}/team/repo.git", server.origin));
     let router = RouterForgeBackend::with_backends(
-        None,
         Ok(NativeSelection::of([NativeProvider::Gitlab])),
         [(
             NativeProvider::Gitlab,

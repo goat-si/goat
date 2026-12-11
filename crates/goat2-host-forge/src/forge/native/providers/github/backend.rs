@@ -19,8 +19,8 @@ use super::api::{bind, normalize_destination};
 use super::transport::{Clock, Ctx, GhSocketProbe, GhVersionProbe, Shared, system_clock};
 use super::{rpc, wire};
 use crate::forge::credentials::CredentialIdentity;
-use crate::forge::helper::{QuotaBucket, QuotaReport, QuotaSeen, Refusal};
 use crate::forge::native::{ForgeHttpConfig, NativeContext, NativeForgeBackend};
+use crate::forge::quota::{QuotaBucket, QuotaReport, QuotaSeen, Refusal};
 use crate::forge::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeOperation, ForgeRead,
     PrReadParams, PullRequestListRef, PullRequestRef, PullRequestSearchRef, RepositoryRef,
@@ -156,6 +156,17 @@ impl GitHubBackend {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.source_fingerprint_override = Some(fingerprint.to_owned());
         }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_prober(
+        mut self,
+        prober: Arc<dyn super::super::v1_wire::statuses::Prober>,
+    ) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("unshared test backend")
+            .prober = prober;
         self
     }
 

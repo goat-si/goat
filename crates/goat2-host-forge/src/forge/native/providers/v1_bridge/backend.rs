@@ -40,6 +40,7 @@ pub(crate) struct V1Backend<P> {
     provider: Arc<P>,
     clock: Clock,
     deadline: Duration,
+    prober: Arc<dyn super::super::v1_wire::statuses::Prober>,
 }
 
 /// The native backend for `provider`.
@@ -88,7 +89,7 @@ fn host_of(origin: &str) -> Option<String> {
     })
 }
 
-/// The host-side summary decode (`helper::validate_summary`): the closed DTO for this request.
+/// The host-side summary decode (`protocol::validate_summary`): the closed DTO for this request.
 pub(super) fn decode_summary(
     value: Value,
     request: &PullRequestRef,
@@ -110,7 +111,20 @@ impl<P: V1Provider> V1Backend<P> {
             provider: Arc::new(provider),
             clock,
             deadline: DEADLINE,
+            #[cfg(not(test))]
+            prober: Arc::new(super::super::v1_wire::statuses::SystemProber),
+            #[cfg(test)]
+            prober: Arc::new(super::super::v1_wire::statuses::NoCli),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_prober(
+        mut self,
+        prober: Arc<dyn super::super::v1_wire::statuses::Prober>,
+    ) -> Self {
+        self.prober = prober;
+        self
     }
 
     #[cfg(test)]
@@ -185,6 +199,7 @@ impl<P: V1Provider> V1Backend<P> {
         });
         let provider = self.provider.clone();
         let token = value.clone();
+        let prober = self.prober.clone();
         Ok(self.boxed(async move {
             let status = match provider.status(&cwd, call.as_ref()).await {
                 Ok(status) if status.get("kind").and_then(Value::as_str) == Some(kind.slug()) => {
@@ -198,7 +213,15 @@ impl<P: V1Provider> V1Backend<P> {
                     _ => unavailable_status(kind),
                 },
             };
-            let list = Value::Array(vec![status]);
+            let native_kind = crate::forge::native::NativeProvider::from_slug(kind.slug())
+                .ok_or(ForgeError::Transport)?;
+            let list = super::super::v1_wire::statuses::list_with(
+                prober.as_ref(),
+                native_kind,
+                status,
+                Some(&cwd),
+            )
+            .await?;
             if contains_credential(&list, token.expose()) {
                 return Err(ForgeError::Transport);
             }

@@ -1,5 +1,4 @@
 use super::*;
-use std::ffi::OsString;
 
 #[cfg(unix)]
 async fn port_origin_action(choice: &str) -> Result<String, GitActionError> {
@@ -351,75 +350,13 @@ fn existing_repository_error_shows_safe_state_even_when_it_differs() {
     assert!(error.contains("archived: yes"));
 }
 
-// goat2_server_full_archive: a headless install has no GOAT2_FORGE_HELPER_* variables; the forge helper and
-// Node the server archive ships beside goat2-host serve PR list, detail and watch.
-#[test]
-fn a_headless_install_uses_the_forge_helper_and_node_beside_the_host() {
-    let dir = tempfile::tempdir().unwrap();
-    assert!(helper_config_from_vars(None, None, None, Some(dir.path())).is_none());
-    let entry = dir.path().join("forge-helper").join("dist").join("main.js");
-    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-    std::fs::write(&entry, "// helper").unwrap();
-    // The helper alone is not enough: the forge helper needs an absolute Node.
-    assert!(helper_config_from_vars(None, None, None, Some(dir.path())).is_none());
-    let node = if cfg!(windows) {
-        dir.path().join("node").join("node.exe")
-    } else {
-        dir.path().join("node").join("bin").join("node")
-    };
-    std::fs::create_dir_all(node.parent().unwrap()).unwrap();
-    std::fs::write(&node, "node").unwrap();
-    let cfg =
-        helper_config_from_vars(None, None, None, Some(dir.path())).expect("bundled forge helper");
-    assert_eq!(cfg.program, node);
-    // PERF-P1-04: the heap ceiling goes before the entry.
-    assert_eq!(
-        cfg.args,
-        vec![
-            OsString::from("--max-old-space-size=512"),
-            entry.into_os_string()
-        ]
-    );
-    assert!(!cfg.run_as_node);
-    // An explicit entry still needs its explicit Node (the desktop app sets both).
-    assert!(
-        helper_config_from_vars(
-            None,
-            Some(OsString::from("/app/forge-helper/dist/main.js")),
-            None,
-            Some(dir.path())
-        )
-        .is_none()
-    );
-}
-
 // An explicit-URL read from a thread folder that is not on this host runs from the host's data
-// folder (credential_context_cwd); the helper must know that folder so it reads such a request
-// from the URL's own destination instead of looking for a checkout there.
+// folder (credential_context_cwd), where the host's own forge logins and stored credentials
+// resolve without a checkout (production passes the same folder to the native backends as
+// NativeContext::credential_context).
 #[tokio::test]
-async fn the_production_helper_learns_the_host_credential_context_folder() {
+async fn reads_from_a_foreign_folder_run_from_the_host_credential_context_folder() {
     let dir = tempfile::tempdir().unwrap();
-    let (node, entry) = if cfg!(windows) {
-        (r"C:\node\node.exe", r"C:\goat\forge-helper\main.js")
-    } else {
-        ("/opt/node/bin/node", "/opt/goat/forge-helper/main.js")
-    };
-    let cfg = helper_config_from_vars(
-        Some(OsString::from(node)),
-        Some(OsString::from(entry)),
-        None,
-        None,
-    )
-    .expect("helper config");
-    let cfg = helper_config_with_credential_context(cfg, dir.path());
-    assert_eq!(cfg.initialize["protocol"], json!(1));
-    assert_eq!(cfg.initialize["driver"], json!("v1"));
-    assert_eq!(
-        cfg.initialize["settings"]["credentialContext"],
-        json!(dir.path().to_str().unwrap()),
-        "{}",
-        cfg.initialize
-    );
     let host = ForgeHost::open(
         dir.path().to_path_buf(),
         Some(ForgeHostConfig::default()),
@@ -428,7 +365,7 @@ async fn the_production_helper_learns_the_host_credential_context_folder() {
     assert_eq!(
         host.credential_context_cwd(Path::new("repo/x")).await,
         dir.path(),
-        "reads from a foreign folder run from the folder the helper was told about"
+        "reads from a foreign folder run from the host's data folder"
     );
     let absent = dir.path().join("elsewhere").join("repo");
     assert_eq!(
@@ -441,75 +378,14 @@ async fn the_production_helper_learns_the_host_credential_context_folder() {
     assert_eq!(host.credential_context_cwd(&checkout).await, checkout);
 }
 
+// Step 6B: a production host serves forge natively with nothing beside it (no forge helper, no
+// bundled Node), while an explicit test config serves forge only from its injected service and
+// never from the environment of the GOAT 2 app the test runs inside.
 #[test]
-fn helper_config_from_vars_parses_run_as_node_and_serves_forge() {
-    let node_path = if cfg!(windows) {
-        r"C:\Program Files\GOAT\GOAT.exe"
-    } else {
-        "/Applications/GOAT.app/Contents/MacOS/GOAT"
-    };
-    let entry_path = if cfg!(windows) {
-        r"C:\Program Files\GOAT\resources\forge-helper.cjs"
-    } else {
-        "/Applications/GOAT.app/Contents/Resources/forge-helper.cjs"
-    };
-
-    // 1. With GOAT2_FORGE_HELPER_RUN_AS_NODE=1 -> run_as_node == true.
-    let cfg_on = helper_config_from_vars(
-        Some(OsString::from(node_path)),
-        Some(OsString::from(entry_path)),
-        Some(OsString::from("1")),
-        None,
-    )
-    .expect("helper config with run_as_node=1");
-    assert_eq!(cfg_on.program, PathBuf::from(node_path));
-    // The packaged app's Electron as Node gets the heap ceiling too (its fuses turn NODE_OPTIONS off).
-    assert_eq!(
-        cfg_on.args,
-        vec![
-            OsString::from("--max-old-space-size=512"),
-            OsString::from(entry_path)
-        ]
-    );
-    assert!(cfg_on.run_as_node);
-
-    // 2. With GOAT2_FORGE_HELPER_RUN_AS_NODE unset -> run_as_node == false.
-    let cfg_off = helper_config_from_vars(
-        Some(OsString::from(node_path)),
-        Some(OsString::from(entry_path)),
-        None,
-        None,
-    )
-    .expect("helper config with run_as_node unset");
-    assert!(!cfg_off.run_as_node);
-
-    // 3. Relative program path or missing vars -> None.
-    assert!(
-        helper_config_from_vars(
-            Some(OsString::from("node")),
-            Some(OsString::from(entry_path)),
-            Some(OsString::from("1")),
-            None,
-        )
-        .is_none()
-    );
-    assert!(helper_config_from_vars(None, Some(OsString::from(entry_path)), None, None).is_none());
-    assert!(helper_config_from_vars(Some(OsString::from(node_path)), None, None, None).is_none());
-
-    // 4. ForgeHost constructed with this configured helper reports serves_forge() == true.
+fn production_serves_forge_natively_and_test_configs_only_from_their_service() {
     let dir = tempfile::tempdir().unwrap();
-    let host_explicit = ForgeHost::open(
-        dir.path().to_path_buf(),
-        Some(ForgeHostConfig {
-            helper: Some(Arc::new(HelperBackend::new(cfg_on))),
-            ..Default::default()
-        }),
-        None,
-    );
-    assert!(host_explicit.serves_forge());
-
-    // 5. Explicit `Some(ForgeHostConfig::default())` stays unconfigured even if ambient
-    // `GOAT2_FORGE_HELPER_*` vars are present in the enclosing GOAT 2 environment.
+    let production = ForgeHost::open(dir.path().join("production"), None, None);
+    assert!(production.serves_forge());
     let host_default = ForgeHost::open(
         dir.path().to_path_buf(),
         Some(ForgeHostConfig::default()),

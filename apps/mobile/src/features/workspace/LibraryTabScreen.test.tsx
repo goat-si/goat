@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
   openSettings: vi.fn(),
   summaryAtom: Symbol("summaryAtom"),
   threadShellsAtom: Symbol("threadShellsAtom"),
+  projectsAtom: Symbol("projectsAtom"),
   hotShellSnapshotAtom: Symbol("hotShellSnapshotAtom"),
+  routeVisible: true,
+  gateReads: [] as Array<{ readonly atom: symbol; readonly visible: boolean }>,
   cachedMachines: [] as Array<{
     id: string;
     lastActivityMs: number;
@@ -201,6 +204,19 @@ vi.mock("../../state/entities", () => ({
   useProjects: () => mocks.projects,
   useThreadShells: () => mocks.threads,
 }));
+vi.mock("../../state/projects", () => ({
+  environmentProjects: { projectsAtom: mocks.projectsAtom },
+}));
+vi.mock("../home/home-route-visibility", () => ({
+  useHomeRouteVisibility: () => ({ visible: mocks.routeVisible, runWhenCovered: () => {} }),
+  useAtomValueWhileVisible: (atom: symbol, visible: boolean) => {
+    mocks.gateReads.push({ atom, visible });
+    if (atom === mocks.projectsAtom) return mocks.projects;
+    if (atom === mocks.threadShellsAtom) return mocks.threads;
+    if (atom === mocks.hotShellSnapshotAtom) return { machines: mocks.cachedMachines };
+    throw new Error("unexpected atom");
+  },
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({
     presentationById: mocks.presentationById,
@@ -308,6 +324,7 @@ vi.mock("./WorkspaceMuseDock", () => ({
 import { getFleetUiState, resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
 import { remoteMachineKey } from "../fleet/threadMachine";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
+import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -329,6 +346,8 @@ function renderLibrary() {
 describe("LibraryTabScreen live production data", () => {
   beforeEach(() => {
     resetFleetUiState();
+    mocks.routeVisible = true;
+    mocks.gateReads = [];
     mocks.fleetSnapshots = [];
     defaultHotShellKvStore.deleteKeySync("goat.library.machine.v1");
     mocks.navigate.mockReset();
@@ -492,6 +511,43 @@ describe("LibraryTabScreen live production data", () => {
     expect(host.querySelector('[data-testid="mobile-bot-library"]')?.textContent).toBe("env-linux");
 
     unmount();
+  });
+
+  it("holds thread shells, projects and machine activity while a route covers Library", () => {
+    mocks.routeVisible = false;
+    const covered = renderLibrary();
+    const gated = new Set([mocks.projectsAtom, mocks.threadShellsAtom, mocks.hotShellSnapshotAtom]);
+    expect(new Set(mocks.gateReads.map((read) => read.atom))).toEqual(gated);
+    expect(mocks.gateReads.every((read) => !read.visible)).toBe(true);
+    covered.unmount();
+
+    mocks.routeVisible = true;
+    mocks.gateReads = [];
+    const shown = renderLibrary();
+    expect(new Set(mocks.gateReads.map((read) => read.atom))).toEqual(gated);
+    expect(mocks.gateReads.every((read) => read.visible)).toBe(true);
+    shown.unmount();
+  });
+
+  it("stays live in a presented iPad primary column while the detail route has the focus", () => {
+    mocks.routeVisible = false;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const column = (presented: boolean) => (
+      <NativePrimaryColumnContext
+        value={{ presented, selectedThreadKey: null, selectedPullRequestKey: null }}
+      >
+        <LibraryTabScreen onOpenAccountMenu={() => {}} />
+      </NativePrimaryColumnContext>
+    );
+    act(() => root.render(column(true)));
+    expect(mocks.gateReads.length).toBeGreaterThan(0);
+    expect(mocks.gateReads.every((read) => read.visible)).toBe(true);
+
+    mocks.gateReads = [];
+    act(() => root.render(column(false)));
+    expect(mocks.gateReads.every((read) => !read.visible)).toBe(true);
+    act(() => root.unmount());
   });
 
   it("adds an Artifacts segment after Files and Memory that opens the machine's artifacts and their thread links", () => {

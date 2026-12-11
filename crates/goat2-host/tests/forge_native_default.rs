@@ -1,7 +1,8 @@
-//! Forge Track B Step 6A: a real host with `GOAT2_FORGE_NATIVE` unset serves forge natively and
-//! never starts the Node forge helper, at boot or on a forge RPC; `GOAT2_FORGE_NATIVE=0` is the
-//! escape hatch back to it. Its own test binary: it sets process environment variables, so it
-//! must not share a process with other tests. Unix only (the fake helper is a shell script).
+//! Forge Track B Step 6B: a real host serves forge natively and starts no forge child process, at
+//! boot or on a forge RPC, even when an older parent still passes the retired
+//! `GOAT2_FORGE_HELPER_*` variables; `GOAT2_FORGE_NATIVE=0` (the removed escape hatch) starts
+//! nothing either. Its own test binary: it sets process environment variables, so it must not
+//! share a process with other tests. Unix only (the fake Node is a shell script).
 #![cfg(unix)]
 
 use std::path::Path;
@@ -35,13 +36,13 @@ const LOGIN_VARS: [&str; 8] = [
 ];
 
 #[test]
-fn unset_never_starts_the_forge_helper_and_zero_falls_back_to_it() {
+fn forge_is_native_and_no_retired_helper_variable_starts_a_child() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     let marker = scratch.path().join("forge-helper-started");
-    // A stand-in for Node: it records that it was started and exits, so a host that starts the
-    // forge helper leaves the marker behind whatever the call then answers.
+    // A stand-in for Node: it records that it was started and exits, so a host that starts it
+    // leaves the marker behind whatever the call then answers.
     let fake_node = scratch.path().join("fake-node");
     std::fs::write(
         &fake_node,
@@ -54,7 +55,7 @@ fn unset_never_starts_the_forge_helper_and_zero_falls_back_to_it() {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&fake_node, std::fs::Permissions::from_mode(0o755)).unwrap();
     // A stand-in for the GitHub CLI, first on PATH: the host resolves a forge login before it
-    // routes any read, so without one neither the native providers nor the helper are ever asked.
+    // routes any read, so without one the forge router is never asked and "nothing starts" proves nothing.
     // It signs in to every host with a placeholder token and account and touches no network.
     let fake_bin = scratch.path().join("bin");
     std::fs::create_dir_all(&fake_bin).unwrap();
@@ -73,9 +74,10 @@ fn unset_never_starts_the_forge_helper_and_zero_falls_back_to_it() {
     // SAFETY: this binary holds this one test and no runtime or other thread exists yet.
     unsafe {
         std::env::set_var("PATH", &path);
+        // What a desktop app from before Step 6B passes to the host it starts.
         std::env::set_var("GOAT2_FORGE_HELPER_NODE", &fake_node);
         std::env::set_var("GOAT2_FORGE_HELPER_ENTRY", scratch.path().join("main.js"));
-        std::env::remove_var("GOAT2_FORGE_HELPER_RUN_AS_NODE");
+        std::env::set_var("GOAT2_FORGE_HELPER_RUN_AS_NODE", "1");
         std::env::remove_var("GOAT2_FORGE_NATIVE");
         // No forge login of the machine running the test may be used.
         std::env::set_var("HOME", &home);
@@ -100,27 +102,25 @@ fn unset_never_starts_the_forge_helper_and_zero_falls_back_to_it() {
     });
     assert!(
         !marker.exists(),
-        "GOAT2_FORGE_NATIVE unset must never start the forge helper"
+        "a host must never start a forge child from the retired GOAT2_FORGE_HELPER_* variables"
     );
 
-    // 2. Escape hatch: the same calls reach the forge helper, which proves the probe above works.
+    // 2. The removed escape hatch: the host still boots and answers forge calls (each refused,
+    // native/router_tests.rs the_former_escape_hatch_refuses_every_forge_call), and nothing starts.
     // SAFETY: the first runtime and its threads are shut down; no other thread reads the
     // environment.
     unsafe { std::env::set_var("GOAT2_FORGE_NATIVE", "0") };
     run(async {
         let data = tempfile::tempdir().unwrap();
         let (host, mut ws, server) = start_host(data.path()).await;
-        assert!(
-            !marker.exists(),
-            "the forge helper starts lazily, never at boot"
-        );
+        assert!(host.forge().serves_forge());
         exercise_forge(&mut ws).await;
         host.shutdown().await;
         server.abort();
     });
     assert!(
-        marker.exists(),
-        "GOAT2_FORGE_NATIVE=0 must route forge calls to the forge helper"
+        !marker.exists(),
+        "GOAT2_FORGE_NATIVE=0 must not bring back a forge helper"
     );
 }
 
@@ -184,8 +184,7 @@ async fn start_host(data_dir: &Path) -> (Host, Ws, tokio::task::JoinHandle<()>) 
         "ui-secret".into(),
         data_dir.to_string_lossy().into_owned(),
     );
-    // Production forge wiring: no injected config, so the host reads GOAT2_FORGE_NATIVE and the
-    // GOAT2_FORGE_HELPER_* variables.
+    // Production forge wiring: no injected config, so the host reads GOAT2_FORGE_NATIVE.
     opts.forge = None;
     let host = Host::open(
         opts,

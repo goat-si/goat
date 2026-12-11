@@ -1,4 +1,4 @@
-// Mirrors the forge helper's pullRequestHoldReason and markdown-text-lines; the host remains authoritative.
+// Mirrors the retired forge helper's pullRequestHoldReason and markdown-text-lines (@ 82fda87602); the host remains authoritative.
 import { unified } from "unified";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";

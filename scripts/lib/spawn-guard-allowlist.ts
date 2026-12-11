@@ -10,7 +10,6 @@
 export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
   "crates/goat2-acp-mcp-bridge/src/lazy_stdio.rs": { maxMatches: 3, reason: "separate sidecar process (goat2-acp-mcp-bridge lazy-stdio): its only fd creations and spawns (reaper pipe, reaper, server) run on the proxy's single runtime thread, and the pipe is made close-on-exec before the next spawn, so no other thread can fork in between" },
   "crates/goat2-host-checkpoint/src/checkpoint/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-checkpoint slice)" },
-  "crates/goat2-host-forge/src/forge/helper/process.rs": { maxMatches: 1, reason: "name match only: self.spawn() is the forge helper's Inner::spawn, whose child spawn runs in spawn_locked" },
   "crates/goat2-host-projects/src/projects/clone/spawn.rs": { maxMatches: 2, reason: "name match only: posix_spawn and the fork fallback's pipe live in helpers that spawn_git_on_path calls only inside spawn_locked (R-FP-8a)" },
   "crates/goat2-host-worktree/src/worktree/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-worktree slice)" },
   "crates/goat2-host/src/shell_environment.rs": { maxMatches: 1, reason: "kept outside the lock: the login-shell probe spawns on a worker its caller abandons at a deadline, and a spawn stuck in exec would hold the process-wide lock for every guarded spawn; starts once in main before the runtime, but an abandoned worker can spawn later (residual; spawn_cloexec s23 review)" },

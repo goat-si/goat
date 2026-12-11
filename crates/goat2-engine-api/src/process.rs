@@ -432,9 +432,9 @@ mod working_folder_tests {
         let dir = std::env::temp_dir().join(format!("goat2-bundled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(super::bundled_helper_entry(&dir, "forge-helper"), None);
+        assert_eq!(super::bundled_helper_entry(&dir, "engine-helper"), None);
         assert_eq!(super::bundled_node(&dir), None);
-        let entry = dir.join("forge-helper").join("dist").join("main.js");
+        let entry = dir.join("engine-helper").join("dist").join("main.js");
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         std::fs::write(&entry, b"// helper").unwrap();
         let node = if cfg!(windows) {
@@ -445,10 +445,10 @@ mod working_folder_tests {
         std::fs::create_dir_all(node.parent().unwrap()).unwrap();
         std::fs::write(&node, b"node").unwrap();
         assert_eq!(
-            super::bundled_helper_entry(&dir, "forge-helper"),
+            super::bundled_helper_entry(&dir, "engine-helper"),
             Some(entry)
         );
-        assert_eq!(super::bundled_helper_entry(&dir, "engine-helper"), None);
+        assert_eq!(super::bundled_helper_entry(&dir, "absent-helper"), None);
         assert_eq!(super::bundled_node(&dir), Some(node));
         std::fs::remove_dir_all(&dir).unwrap();
     }

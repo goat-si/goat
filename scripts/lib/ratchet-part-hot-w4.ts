@@ -1,5 +1,5 @@
 // PART_HOT W4 ratchets (docs/lanes/PART_HOT_W4.md §7): the shared Inner struct of goat2-host-core, its internal
-// dependencies and production lines, the apps/forge-helper/v1 copy and the apps/web/src/v1 seam leaks. The rules follow
+// dependencies and production lines, the apps/web/src/v1 seam leaks. The rules follow
 // docs/lanes/PART_HOT_W4_measure.py (inner, deps, forge, seam); host-core lines use this repo's Rust test-item rule.
 // v1-seam-pkg-v1-imports (D-2026-12-10-B) freezes the seam's packages/v1 debt alongside them.
 import * as NodeChildProcess from "node:child_process";
@@ -15,7 +15,6 @@ export const PART_HOT_W4_RATCHET_IDS = [
   "host-core-inner-pub-fields",
   "host-core-internal-deps",
   "host-core-src-lines",
-  "forge-helper-v1-files",
   "web-v1-inward-imports",
   "web-v1-lift-outward-imports",
   "v1-seam-pkg-v1-imports",
@@ -30,7 +29,6 @@ export const PART_HOT_W4_DESCRIPTIONS: Readonly<Record<PartHotW4RatchetId, strin
   "host-core-internal-deps": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)",
   "host-core-src-lines":
     "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)",
-  "forge-helper-v1-files": "Files under apps/forge-helper/v1, the second v1 copy (PART_HOT_W4.md §5)",
   "web-v1-inward-imports":
     "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, the v1 stylesheets allowed (PART_HOT_W4.md §6)",
   "web-v1-lift-outward-imports":
@@ -42,7 +40,6 @@ export const PART_HOT_W4_DESCRIPTIONS: Readonly<Record<PartHotW4RatchetId, strin
 const CORE_SRC = "crates/goat2-host-core/src";
 const INNER_FILE = `${CORE_SRC}/core/mod.rs`;
 const CORE_MANIFEST = "crates/goat2-host-core/Cargo.toml";
-const FORGE_V1 = "apps/forge-helper/v1";
 const WEB_SRC = "apps/web/src";
 const WEB_V1 = `${WEB_SRC}/v1`;
 const WEB_V1_SEAM = `${WEB_V1}/seam`;
@@ -263,7 +260,6 @@ export function measurePartHotW4(repoRoot: string): Record<PartHotW4RatchetId, R
       finding("host-core-internal-deps", CORE_MANIFEST, key.line, key.name),
     ),
     "host-core-src-lines": coreLines,
-    "forge-helper-v1-files": listFiles(repoRoot, FORGE_V1).map((file) => finding("forge-helper-v1-files", file, 1, "copied v1 file")),
     "web-v1-inward-imports": inward,
     "web-v1-lift-outward-imports": outward,
     "v1-seam-pkg-v1-imports": seamPkgV1,

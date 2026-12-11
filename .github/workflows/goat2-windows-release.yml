@@ -572,7 +572,6 @@ jobs:
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
           # install-goat2-server.sh refuses links.
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
-          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
             # The native speech engine beside goat2-host (goat2-host --speech-worker); probed once the host binaries are
             # in place (step "Probe the staged speech engine": a prebuilt host is only unpacked later).
@@ -978,17 +977,6 @@ jobs:
                 console.log("windows engine-helper: cursor, opencode, muse and all SDKs loaded");
               '
             )
-            forge_out="$(
-              printf '%s\n%s\n' \
-                '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \
-                '{"id":2,"method":"shutdown"}' | \
-              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" "$install_dir/resources/forge-helper/dist/main.js"
-            )"
-            if [[ "$forge_out" != *'"driver":"v1"'* ]]; then
-              echo "::error::Windows installed forge-helper failed to initialize driver v1"
-              exit 1
-            fi
-
             if [ "$ARCH" = x64 ]; then
               speech_out="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
                 "$install_dir/resources/bin/goat2-host.exe" --speech-worker "$install_dir/resources/bin/speech-engine")"

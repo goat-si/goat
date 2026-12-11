@@ -7,7 +7,7 @@ use goat2_contracts::{PullRequestActor, PullRequestSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ForgeError, PullRequestRef, helper::validate_summary};
+use super::{ForgeError, PullRequestRef};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -770,3 +770,158 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 #[path = "protocol_public_conversion_tests.rs"]
 mod public_conversion_tests;
+
+/// The closed check of a pull request summary answer: only known fields, bounded values, and the
+/// same host, repository and number the request named.
+pub(in crate::forge) fn validate_summary(
+    value: Value,
+    request: &PullRequestRef,
+) -> Result<PullRequestSummary, ForgeError> {
+    let object = value.as_object().ok_or(ForgeError::Transport)?;
+    const FIELDS: &[&str] = &[
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft",
+        "updatedAt",
+        "syncedAt",
+        "author",
+        "additions",
+        "deletions",
+        "changedFiles",
+        "reviewDecision",
+        "checksState",
+        "mergeability",
+        "rebaseRequired",
+        "labels",
+        "viewerReviewRequested",
+        "mergedAt",
+        "closedAt",
+    ];
+    if object.keys().any(|key| !FIELDS.contains(&key.as_str())) {
+        return Err(ForgeError::Transport);
+    }
+    if let Some(labels) = object.get("labels") {
+        let valid = labels.as_array().is_some_and(|items| {
+            items.len() <= 20
+                && items.iter().all(|item| {
+                    item.as_object().is_some_and(|label| {
+                        label.len() == 2
+                            && label
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|name| {
+                                    !name.is_empty()
+                                        && name == name.trim()
+                                        && name.len() <= 512
+                                        && !name.chars().any(char::is_control)
+                                })
+                            && label.get("color").is_some_and(|color| {
+                                color.is_null()
+                                    || color.as_str().is_some_and(|color| {
+                                        color.len() == 6
+                                            && color.bytes().all(|b| b.is_ascii_hexdigit())
+                                    })
+                            })
+                    })
+                })
+        });
+        if !valid {
+            return Err(ForgeError::Transport);
+        }
+    }
+    for key in [
+        "host",
+        "repository",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "syncedAt",
+    ] {
+        if !object.get(key).is_some_and(Value::is_string) {
+            return Err(ForgeError::Transport);
+        }
+    }
+    if !["host", "repository"].iter().all(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    }) || !object.get("isDraft").is_some_and(Value::is_boolean)
+        || !object
+            .get("updatedAt")
+            .is_some_and(|v| v.is_null() || v.is_string())
+        || object
+            .get("number")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0 && *n <= u32::MAX as u64)
+            .is_none()
+    {
+        return Err(ForgeError::Transport);
+    }
+    for key in ["additions", "deletions", "changedFiles"] {
+        if object
+            .get(key)
+            .is_some_and(|v| v.as_u64().is_none_or(|n| n > u32::MAX as u64))
+        {
+            return Err(ForgeError::Transport);
+        }
+    }
+    for key in ["reviewDecision", "checksState", "mergeability"] {
+        if object.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(ForgeError::Transport);
+        }
+    }
+    if object
+        .get("rebaseRequired")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(ForgeError::Transport);
+    }
+    if object
+        .get("viewerReviewRequested")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(ForgeError::Transport);
+    }
+    for key in ["mergedAt", "closedAt"] {
+        if object
+            .get(key)
+            .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+        {
+            return Err(ForgeError::Transport);
+        }
+    }
+    if let Some(author) = object.get("author") {
+        let author = author.as_object().ok_or(ForgeError::Transport)?;
+        if author
+            .keys()
+            .any(|key| !["login", "name", "avatarUrl", "isBot"].contains(&key.as_str()))
+            || !author.get("login").is_some_and(Value::is_string)
+            || !["name", "avatarUrl"].iter().all(|key| {
+                author
+                    .get(*key)
+                    .is_some_and(|v| v.is_null() || v.is_string())
+            })
+            || author.get("isBot").is_some_and(|v| !v.is_boolean())
+        {
+            return Err(ForgeError::Transport);
+        }
+    }
+    let summary: PullRequestSummary =
+        serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
+    if summary.host != request.host
+        || summary.repository != request.repository
+        || summary.number != request.number
+    {
+        return Err(ForgeError::Transport);
+    }
+    Ok(summary)
+}

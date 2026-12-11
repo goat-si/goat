@@ -11,7 +11,7 @@ use std::path::Path;
 /// redirect probe; CLI installation is reported independently from HTTP authentication.
 pub(crate) async fn provider_status(
     shared: &Shared,
-    _cwd: &Path,
+    cwd: &Path,
     identity: &CredentialIdentity,
     value: Option<SecretValue>,
     fence: Option<&DispatchFence>,
@@ -70,7 +70,14 @@ pub(crate) async fn provider_status(
             Err(_) => {}
         }
     }
-    let result = json!([{ "kind":"gitlab", "label":"GitLab", "executable":"glab", "status": if binary.is_some() { "available" } else { "missing" }, "version":version, "installHint":"Install the GitLab command-line tool (`glab`).", "detail":null, "auth":auth }]);
+    let own = json!({ "kind":"gitlab", "label":"GitLab", "executable":"glab", "status": if binary.is_some() { "available" } else { "missing" }, "version":version, "installHint":"Install the GitLab command-line tool (`glab`).", "detail":null, "auth":auth });
+    let result = super::super::v1_wire::statuses::list_with(
+        shared.prober.as_ref(),
+        crate::forge::native::NativeProvider::Gitlab,
+        own,
+        cwd.to_str(),
+    )
+    .await?;
     if checked_token
         .as_ref()
         .is_some_and(|token| super::mapping::contains_credential(&result, token.expose()))
@@ -79,4 +86,44 @@ pub(crate) async fn provider_status(
     }
     crate::forge::protocol::validate_providers(result.clone())?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forge::credentials::{CredentialMetadata, CredentialSnapshot};
+    use crate::forge::native::providers::v1_wire::statuses::test_support::{Scripted, assert_list};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn gitlab_returns_the_registry_for_both_cli_states() {
+        let token = SecretValue::new("status-test-token");
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("test-account".into()),
+                secret_kind: None,
+            },
+            token.clone(),
+        )
+        .unwrap();
+        for installed in [false, true] {
+            let mut backend = super::super::GitLabBackend::for_tests(
+                super::super::cli_auth::Glab::at("/nonexistent/goat-test-glab".into()),
+            );
+            Arc::get_mut(&mut backend.shared).unwrap().prober = Arc::new(Scripted(installed));
+            let answer = provider_status(
+                &backend.shared,
+                Path::new("/"),
+                snapshot.identity(),
+                Some(token.clone()),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_list(&answer, "gitlab", installed);
+            assert!(!answer.to_string().contains(token.expose()));
+        }
+    }
 }

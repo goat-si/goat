@@ -1,5 +1,7 @@
 # Forge: Azure DevOps pull requests (lane L3)
 
+> Retired: since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`.
+
 Status: plan approved after two terra xhigh rounds (R2 P1 closed by lane F's agreement below), 2026-12-07. Base: origin/goat2 ddb7dce3885. Owner target: T3 Code / Orca level or better.
 
 ## Problem
