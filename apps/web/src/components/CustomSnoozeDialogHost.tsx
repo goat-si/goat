@@ -13,7 +13,8 @@ let seq = 0;
 
 const CustomSnoozeDialog = deferredSurface(
   () => import("./CustomSnoozeDialog.tsx").then((m) => m.CustomSnoozeDialog),
-  { failed: DeferredLoadFailedToast },
+  // Dismissing the failure cancels the request (resolves it with null), as closing the dialog does.
+  { failed: ({ retry }) => <DeferredLoadFailedToast retry={retry} onCancel={() => finishCustomSnooze(null)} /> },
 );
 /** Fetch the dialog ahead of a request (pointing at "Custom…"). Never rejects: a failed fetch shows when requested. */
 export const prefetchCustomSnoozeDialog = (): Promise<void> => CustomSnoozeDialog.preload().catch(() => undefined);

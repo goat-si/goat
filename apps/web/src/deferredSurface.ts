@@ -34,9 +34,15 @@ export function deferredSurface<P extends object>(
 ): ComponentType<P> & DeferredSurface {
   let loaded: ComponentType<P> | null = null;
   let pending: Promise<void> | null = null;
+  // Mounted surfaces still waiting for the chunk, or showing `failed`: a later successful preload (a retry, an open, a
+  // prefetch on intent) shows the surface in all of them.
+  const waiting = new Set<() => void>();
   const preload = (): Promise<void> => {
     pending ??= load().then(
-      (component) => { loaded = component; },
+      (component) => {
+        loaded = component;
+        for (const show of waiting) show();
+      },
       (error: unknown) => {
         pending = null;
         throw error;
@@ -50,13 +56,18 @@ export function deferredSurface<P extends object>(
     const [view, setView] = useState<DeferredView<P>>(() => ({ component: loaded, error: null, attempt: 0 }));
     // ratchet-allow react-effect-hooks -- fetches the deferred chunk after mount and again on retry; the result is component state.
     useEffect(() => {
-      if (view.component !== null || view.error !== null) return;
+      if (view.component !== null) return;
       let live = true;
-      preload().then(
-        () => { if (live) setView((v) => ({ ...v, component: loaded })); },
-        (error: unknown) => { if (live) setView((v) => ({ ...v, error })); },
-      );
-      return () => { live = false; };
+      const show = () => { if (live && loaded !== null) setView((v) => ({ ...v, component: loaded, error: null })); };
+      waiting.add(show);
+      if (loaded !== null) show();
+      else if (view.error === null) {
+        preload().then(show, (error: unknown) => { if (live) setView((v) => ({ ...v, error })); });
+      }
+      return () => {
+        live = false;
+        waiting.delete(show);
+      };
     }, [view.component, view.error, view.attempt]);
     if (view.component !== null) return createElement(view.component, props);
     if (view.error !== null) {

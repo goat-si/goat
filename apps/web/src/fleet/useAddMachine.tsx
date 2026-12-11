@@ -20,7 +20,8 @@ import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
 // when an entry point opens it. Each open mounts it afresh, so an open after a failed load fetches the chunk again.
 const AddMachineDialog = deferredSurface<Parameters<typeof AddMachineDialogComponent>[0]>(
   () => import("./AddMachineDialog.tsx").then((m) => m.AddMachineDialog),
-  { failed: DeferredLoadFailedToast },
+  // Dismissing the failure closes the dialog, so the next open mounts it afresh and fetches again.
+  { failed: ({ retry, onClose }) => <DeferredLoadFailedToast retry={retry} onCancel={onClose} /> },
 );
 /** Fetch the dialog ahead of an open (pointing at or focusing Add a machine). Never rejects: a failed fetch shows on open. */
 export const prefetchAddMachineDialog = (): Promise<void> => AddMachineDialog.preload().catch(() => undefined);

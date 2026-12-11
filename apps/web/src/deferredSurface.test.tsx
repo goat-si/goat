@@ -109,3 +109,25 @@ it("an on-demand dialog whose chunk fails raises one error toast; its action ret
   expect(add).toHaveBeenCalledTimes(1);
   act(() => root.unmount());
 });
+
+it("dismissing the failure toast cancels the owner, and a later successful load replaces a failed view", async () => {
+  const add = vi.spyOn(toastManager, "add").mockReturnValue("toast-2" as ReturnType<typeof toastManager.add>);
+  vi.spyOn(toastManager, "close").mockImplementation(() => {});
+  const load = vi.fn<() => Promise<typeof Panel>>().mockRejectedValueOnce(chunkError()).mockResolvedValueOnce(Panel);
+  const onCancel = vi.fn();
+  const Dialog = deferredSurface(load, { failed: ({ retry }) => <DeferredLoadFailedToast retry={retry} onCancel={onCancel} /> });
+  const root = createRoot(node);
+  act(() => root.render(<Dialog label="update" />));
+  await flush();
+  const toast = add.mock.calls[0]![0] as { onClose: () => void };
+  act(() => toast.onClose());
+  expect(onCancel).toHaveBeenCalledTimes(1);
+
+  // The owner opens it again: its open fetches the chunk (preload), and the mounted failed view shows the surface.
+  await act(async () => { await Dialog.preload(); });
+  await flush();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(node.querySelector("[data-panel]")?.textContent).toBe("panel:update");
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+});

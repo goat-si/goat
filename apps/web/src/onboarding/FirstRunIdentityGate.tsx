@@ -16,7 +16,10 @@ export { openIdentityEditor, openWelcomeReplay } from "./identityEditorStore.ts"
 
 // Perf-R6 entry split: the welcome flow and the identity editor show only on a first run, a replay or an edit, so each
 // is its own chunk, fetched when the gate shows it; a chunk that did not load says so in a toast with a retry.
-const WelcomePopup = deferredSurface(() => import("./WelcomePopup.tsx").then((m) => m.WelcomePopup), { failed: DeferredLoadFailedToast });
+// Dismissing a failure closes the view as its own close or cancel would.
+const WelcomePopup = deferredSurface(() => import("./WelcomePopup.tsx").then((m) => m.WelcomePopup), {
+  failed: ({ retry, onClose }) => <DeferredLoadFailedToast retry={retry} onCancel={onClose} />,
+});
 // The editor's backdrop comes with its card, so the scrim never shows empty while the chunk loads.
 function identityEditorOverlay(Editor: ComponentType<OnboardingIdentityProps>): ComponentType<OnboardingIdentityProps> {
   return function IdentityEditorOverlay(props: OnboardingIdentityProps) {
@@ -45,7 +48,7 @@ function identityEditorOverlay(Editor: ComponentType<OnboardingIdentityProps>): 
 }
 const IdentityEditorOverlay = deferredSurface(
   () => import("./OnboardingIdentity.tsx").then((m) => identityEditorOverlay(m.OnboardingIdentity)),
-  { failed: DeferredLoadFailedToast },
+  { failed: ({ retry, onCancel }) => <DeferredLoadFailedToast retry={retry} onCancel={onCancel} /> },
 );
 /** Fetch the welcome flow and the identity editor ahead of use (the account menu opening, which offers both). Never
  * rejects: a failed fetch shows when the gate shows the view. */

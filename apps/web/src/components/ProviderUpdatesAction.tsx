@@ -23,7 +23,9 @@ import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
 // fetches it ahead of the click. A chunk that did not load says so in a toast with a retry, while the modal is open.
 const UpdateEverythingDialog = deferredSurface<UpdateEverythingDialogProps>(
   () => import("../updates/UpdateEverythingDialog.tsx").then((m) => m.UpdateEverythingDialog),
-  { failed: ({ open, retry }) => (open ? <DeferredLoadFailedToast retry={retry} /> : null) },
+  // Dismissing the failure closes the modal; the next open fetches the chunk again (handleOpenChange), which replaces
+  // the failure with the modal (deferredSurface shows a later successful load).
+  { failed: ({ open, retry, onOpenChange }) => (open ? <DeferredLoadFailedToast retry={retry} onCancel={() => onOpenChange(false)} /> : null) },
 );
 const prefetchDialog = () => {
   UpdateEverythingDialog.preload().catch(() => undefined);
@@ -114,6 +116,8 @@ function ProviderUpdatesTrigger({
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
+    // Fetch the modal now (again after a failed load): a later successful load replaces a failure.
+    if (nextOpen) prefetchDialog();
     if (nextOpen && !open && variant === "sidebar" && bridge && !["available", "downloading", "staging", "ready", "downloaded", "checking", "restarting_confirm_active", "restarting_stopping_work", "restarting_swapping", "relaunching"].includes(desktop.state?.status ?? "")) {
       void desktop.checkForUpdate();
     }
