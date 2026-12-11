@@ -55,15 +55,16 @@ function makeFakeBridge() {
     subscribeAccountRoom,
     updateAccountRoomNetworkState: vi.fn(async () => undefined),
     stopAccountRoom,
-    onAccountRoomPresence: (cb) => {
-      presenceCb = cb;
+    // Same shape as @goat/mobile-pen-native: (roomId, listener), events only for that room.
+    onAccountRoomPresence: (roomId, cb) => {
+      if (roomId === "room_1") presenceCb = cb;
       return { remove: () => { presenceCb = null; } };
     },
-    onAccountRoomState: (cb) => {
-      stateCb = cb;
+    onAccountRoomState: (roomId, cb) => {
+      if (roomId === "room_1") stateCb = cb;
       return { remove: () => { stateCb = null; } };
     },
-    onAccountRoomError: () => ({ remove: () => undefined }),
+    onAccountRoomError: (_roomId, _cb) => ({ remove: () => undefined }),
     requestAccountPhoneAdmit,
   };
   return {
@@ -308,5 +309,115 @@ describe("mobileCloudSession Keychain, T6 SAS approval, Account Room & Sign-Out 
     await ctrl.signOut();
     expect(stopCalls).toEqual(["room_1", "room_1"]);
     expect(ctrl.getSnapshot().error).toBeNull();
+  });
+});
+
+
+describe("mobileCloudSession Account Room listeners, large accounts and sign-out pruning", () => {
+  const NOISE_PUB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+  function membersFor(count: number) {
+    return Array.from({ length: count }, (_, i) => ({
+      nodeId: "node_" + "abcdefghijklmnopqrstuvwxyz".slice(0, 20) + String(i).padStart(4, "0"),
+      name: "Workstation number " + i + " in the studio",
+      noisePub: NOISE_PUB,
+      relays: ["https://relay.trygoat.ai", "https://158-180-76-7.sslip.io"],
+    }));
+  }
+
+  it("subscribes to Account Room events with the native (roomId, listener) signature", async () => {
+    const store = makeMemoryStore();
+    const roomListeners = new Map<string, Map<string, (ev: never) => void>>();
+    const on = (kind: string) => (roomId: string, cb: (ev: never) => void) => {
+      // The native module keys listeners by room; a call without a room id registers nothing usable.
+      const byRoom = roomListeners.get(kind) ?? new Map<string, (ev: never) => void>();
+      byRoom.set(roomId, cb);
+      roomListeners.set(kind, byRoom);
+      return { remove: () => byRoom.delete(roomId) };
+    };
+    const emit = (kind: string, roomId: string, ev: unknown) => {
+      const cb = roomListeners.get(kind)?.get(roomId);
+      if (typeof cb === "function") (cb as (e: unknown) => void)(ev);
+    };
+    const fake = makeFakeBridge();
+    const bridge: MobileAccountRoomBridge = {
+      ...fake.bridge,
+      onAccountRoomPresence: on("presence"),
+      onAccountRoomState: on("state"),
+      onAccountRoomError: on("error"),
+    };
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => bridge });
+    await ctrl.applySignedInPayload({
+      accountId: "acct_rooms",
+      email: "rooms@trygoat.ai",
+      provider: "google",
+      members: [{ nodeId: "node_mac_1", name: "Mac Studio", noisePub: NOISE_PUB, relays: ["https://relay.trygoat.ai"] }],
+    });
+    await ctrl.ensurePhoneIdentity();
+    await ctrl.provisionAccountRoomKey({ roomKey: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", relayUrl: "https://relay.trygoat.ai" });
+
+    emit("state", "room_1", { roomId: "room_1", state: "connected" });
+    emit("presence", "room_1", {
+      roomId: "room_1",
+      snapshotJson: JSON.stringify({ accountId: "acct_rooms", nodes: [{ nodeId: "node_mac_1", name: "Mac Studio", online: true, lastSeenMs: 4242 }] }),
+    });
+    emit("error", "room_1", { roomId: "room_1", message: "relay dropped" });
+
+    expect(ctrl.getSnapshot().account?.machines[0]?.lastSeenMs).toBe(4242);
+    expect(ctrl.getSnapshot().roomState).toBe("error");
+    expect(ctrl.getSnapshot().error).toContain("relay dropped");
+  });
+
+  it("signs in to an account with more than nine machines without exceeding the 2048-byte SecureStore item cap", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+
+    await ctrl.applySignedInPayload({
+      accountId: "acct_many",
+      email: "many@trygoat.ai",
+      provider: "google",
+      meshId: "mesh_many",
+      members: membersFor(12),
+    });
+
+    expect(ctrl.getSnapshot().status).toBe("signed_in");
+    expect(ctrl.getSnapshot().account?.machines).toHaveLength(12);
+    for (const [key, value] of store.map) {
+      expect(new TextEncoder().encode(value).length, key).toBeLessThanOrEqual(2048);
+    }
+
+    // A fresh launch restores every machine from the stored items.
+    const relaunched = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await relaunched.restore();
+    expect(relaunched.getSnapshot().status).toBe("signed_in");
+    expect(relaunched.getSnapshot().account?.machines.map((m) => m.nodeId)).toEqual(membersFor(12).map((m) => m.nodeId));
+
+    // Signing out removes every stored item, chunks included.
+    await relaunched.signOut();
+    expect(store.map.size).toBe(0);
+  });
+
+  it("prunes the Pen machines registered with the account key when signing out", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    const pruneAccountMachines = vi.fn(async (_phoneKeyRef: string) => undefined);
+    const ctrl = createMobileCloudSessionController({
+      store,
+      loadPenBridge: async () => fake.bridge,
+      pruneAccountMachines,
+    } as Parameters<typeof createMobileCloudSessionController>[0]);
+    await ctrl.applySignedInPayload({
+      accountId: "acct_prune",
+      email: "prune@trygoat.ai",
+      provider: "google",
+      members: [{ nodeId: "node_mac_1", name: "Mac Studio", noisePub: NOISE_PUB, relays: ["https://relay.trygoat.ai"] }],
+    });
+
+    await ctrl.signOut();
+
+    expect(pruneAccountMachines).toHaveBeenCalledTimes(1);
+    expect(pruneAccountMachines).toHaveBeenCalledWith(MOBILE_CLOUD_NOISE_KEY);
+    expect(ctrl.getSnapshot().status).toBe("signed_out");
   });
 });
