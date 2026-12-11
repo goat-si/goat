@@ -958,8 +958,7 @@ jobs:
             "$install_dir/resources/bin/hc.exe" --version
 
             case "$CHANNEL" in
-              nightly) win_app_exe="GOAT 2 (Nightly).exe" ;;
-              stable) win_app_exe="GOAT 2.exe" ;;
+              nightly|stable) ;;
               *) echo "::error::Unsupported channel '$CHANNEL'"; exit 1 ;;
             esac
             if [ "$ARCH" = x64 ]; then
