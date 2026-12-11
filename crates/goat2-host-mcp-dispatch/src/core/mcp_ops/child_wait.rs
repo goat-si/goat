@@ -383,6 +383,7 @@ impl McpSurface {
             &input.client_request_id,
             &caller.thread_id,
             &caller.run_id,
+            self.store().last_seq(&caller.thread_id),
         );
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             return internal(r.message);

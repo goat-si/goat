@@ -1416,6 +1416,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         &laundered_input_key,
         &wake_root,
         &wake_parent_run,
+        host.store().last_seq(&wake_root),
     );
     crate::core::commands::ask(&host, &laundered_via_wake, |tx| {
         Msg::Input(
@@ -1612,7 +1613,7 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
             let key = format!("evict-k-{i}");
             let input_id = goat2_contracts::InputId::new(format!("in_evict_{i}"));
             host.screen_state()
-                .record_pending_dispatched_input(&dummy_t, &key, &dummy_s, &dummy_r);
+                .record_pending_dispatched_input(&dummy_t, &key, &dummy_s, &dummy_r, None);
             host.screen_state()
                 .bind_dispatched_input(&dummy_t, &key, &input_id, &dummy_s);
         }

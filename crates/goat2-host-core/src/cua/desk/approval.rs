@@ -44,7 +44,7 @@ impl CuaProvenanceHost for Host {
         &self,
         thread_id: &ThreadId,
         input_id: &goat2_contracts::InputId,
-    ) -> Option<(ThreadId, RunId)> {
+    ) -> Option<DispatchedSender> {
         self.inner
             .screen
             .lookup_dispatched_input(thread_id, input_id)

@@ -23,3 +23,4 @@ fn run_finished(run: &str) -> LogEvent {
 
 include!("dispatched_full_access_tests.rs");
 include!("wake_lifecycle_tests.rs");
+include!("midrun_steer_provenance_tests.rs");
