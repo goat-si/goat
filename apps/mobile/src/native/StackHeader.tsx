@@ -36,8 +36,25 @@ export type AppNativeStackNavigationOptions = Omit<
   readonly unstable_headerMinimizationBehavior?: unknown;
 };
 
+/**
+ * Outside a React Navigation screen (e.g. root shell layout or split-view sidebar), `useNavigation()`
+ * falls back to `BaseNavigationContainer`'s container ref, which exposes `getRootState`/`resetRoot`
+ * and throws `Cannot call setOptions outside a screen` when `setOptions` is called.
+ */
+function isNavigationContainerRef(navigation: NativeStackNavigationProp<ParamListBase>): boolean {
+  const candidate = navigation as {
+    readonly getRootState?: unknown;
+    readonly resetRoot?: unknown;
+  };
+  return typeof candidate.getRootState === "function" && typeof candidate.resetRoot === "function";
+}
+
 function useNativeStackNavigation(): NativeStackNavigationProp<ParamListBase> | null {
-  return useNavigation<NativeStackNavigationProp<ParamListBase>>();
+  const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
+  if (!navigation || isNavigationContainerRef(navigation)) {
+    return null;
+  }
+  return navigation;
 }
 
 function normalizeScreenOptions(
