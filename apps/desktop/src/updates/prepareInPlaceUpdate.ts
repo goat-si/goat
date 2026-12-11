@@ -53,6 +53,8 @@ export interface InPlaceUpdateRequest {
   readonly expectedTeamId?: string;
   /** The version the verified feed offered: the staged macOS app must report it (CFBundleShortVersionString). */
   readonly expectedVersion?: string;
+  /** SHA-256 captured when the downloaded artifact was verified. */
+  readonly expectedDownloadSha256?: string;
   /** The goat2-host this app started (or an in-bundle owned host) the helper also waits for. */
   readonly hostProcessId?: number | null;
   /** Windows: how long to wait for the helper's ready marker before refusing (default 30 s). */

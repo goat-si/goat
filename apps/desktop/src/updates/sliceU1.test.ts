@@ -469,7 +469,8 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
         return 99999;
       },
     });
-    assert.equal(result.helperPid, 77777);
+    assert.equal(result.kind, "helper-spawned");
+    if (result.kind === "helper-spawned") assert.equal(result.helperPid, 77777);
   });
 
   it("P1#3: handoffPreparedUpdate resolves real helper PID from helper.ready (not transient systemd-run PID) and fails closed if missing", async () => {

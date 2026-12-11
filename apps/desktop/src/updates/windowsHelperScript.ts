@@ -8,6 +8,7 @@ export const WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS = 240;
  */
 export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
   [Parameter(Mandatory = $true)][string]$SetupPath,
+  [Parameter(Mandatory = $true)][string]$ExpectedSetupSha256,
   [Parameter(Mandatory = $true)][string]$WaitPids,
   [Parameter(Mandatory = $true)][string]$RegKey,
   [Parameter(Mandatory = $true)][string]$AppName,
@@ -334,6 +335,17 @@ try {
       Start-Previous
       exit 8
     }
+  }
+
+  # Recheck the prepared installer after the app exits and before execution.
+  $setupHash = ''
+  try { $setupHash = [string](Get-FileHash -LiteralPath $SetupPath -Algorithm SHA256).Hash } catch { }
+  if ($setupHash -ne $ExpectedSetupSha256) {
+    Write-Log 'the installer digest changed; installed app left unchanged'
+    Write-Result -HelperExitCode 8 -Reason 'helper-error' -Detail 'the installer digest could not be verified'
+    Release-Lock
+    Start-Previous
+    exit 8
   }
 
   # W3: Non-destructive FileShare.None lock probe on main exe and bundled host before invoking setup.exe /S.

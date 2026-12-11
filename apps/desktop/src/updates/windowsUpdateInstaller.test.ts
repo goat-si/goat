@@ -79,6 +79,7 @@ function fakeHelper(behavior: "ready" | "silent" | "stale-marker" | "spawn-fails
 async function request(overrides: Partial<WindowsInstallRequest> = {}): Promise<WindowsInstallRequest> {
   const dir = overrides.updatesDir ?? (await updatesDir());
   return {
+    expectedSetupSha256: "a".repeat(64),
     setupPath: join(dir, "cache", "GOAT-2-nightly-0.2.0-abc1234-win-x64-setup.exe"),
     updatesDir: dir,
     processId: 1200,
@@ -98,6 +99,7 @@ describe("buildWindowsHelperArgs", () => {
     const args = buildWindowsHelperArgs({
       scriptPath: "C:\\Users\\Jane Doe (Work)\\updates\\install-helper.ps1",
       setupPath: setup,
+      expectedSetupSha256: "a".repeat(64),
       waitPids: [1200, 1300, 1200, 0, -5, 1.5],
       identity,
       currentExe: NIGHTLY_EXE,
@@ -121,7 +123,7 @@ describe("buildWindowsHelperArgs", () => {
     // Flags and values alternate after -File: no value was split or glued to another.
     const params = args.slice(args.indexOf("-File") + 2);
     assert.equal(params.length % 2, 0);
-    for (let i = 0; i < params.length; i += 2) assert.match(params[i] as string, /^-[A-Za-z]+$/u);
+    for (let i = 0; i < params.length; i += 2) assert.match(params[i] as string, /^-[A-Za-z0-9]+$/u);
   });
 
   it("refuses to start without a process to wait for", () => {
@@ -130,6 +132,7 @@ describe("buildWindowsHelperArgs", () => {
       () =>
         buildWindowsHelperArgs({
           scriptPath: "s",
+          expectedSetupSha256: "a".repeat(64),
           setupPath: "p",
           waitPids: [0],
           identity,

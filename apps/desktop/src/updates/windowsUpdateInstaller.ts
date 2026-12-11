@@ -34,6 +34,7 @@ export interface WindowsInstallDeps {
 
 export interface WindowsInstallRequest {
   readonly setupPath: string;
+  readonly expectedSetupSha256: string;
   readonly updatesDir: string;
   /** This app's process id. */
   readonly processId: number;
@@ -288,6 +289,7 @@ export function isWindowsDefaultInstallFolder(
 export interface WindowsHelperArgsInput {
   readonly scriptPath: string;
   readonly setupPath: string;
+  readonly expectedSetupSha256: string;
   readonly waitPids: readonly number[];
   readonly identity: WindowsInstallIdentity;
   readonly currentExe: string;
@@ -315,6 +317,8 @@ export function buildWindowsHelperArgs(input: WindowsHelperArgsInput): string[] 
     input.scriptPath,
     "-SetupPath",
     input.setupPath,
+    "-ExpectedSetupSha256",
+    input.expectedSetupSha256,
     "-WaitPids",
     pids.join(","),
     "-RegKey",
@@ -380,6 +384,7 @@ export async function startWindowsUpdateInstall(
   request: WindowsInstallRequest,
   deps: WindowsInstallDeps,
 ): Promise<WindowsInstallStarted> {
+  if (!/^[a-f0-9]{64}$/iu.test(request.expectedSetupSha256)) fail("invalid installer digest");
   if (!request.setupPath.toLowerCase().endsWith(".exe")) fail("the Windows update is not an .exe installer");
   const identity = request.identity ?? resolveWindowsInstallIdentity(request.bundleId, request.execPath);
   const folder = assertDefaultInstallFolder(request.execPath, identity, request.env, deps.paths);
@@ -408,6 +413,7 @@ export async function startWindowsUpdateInstall(
   const args = buildWindowsHelperArgs({
     scriptPath,
     setupPath: request.setupPath,
+    expectedSetupSha256: request.expectedSetupSha256,
     waitPids,
     identity,
     currentExe,
