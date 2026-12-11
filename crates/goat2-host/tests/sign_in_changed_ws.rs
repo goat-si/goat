@@ -90,10 +90,17 @@ async fn an_mcp_sign_out_is_pushed_to_every_local_window_as_sign_in_changed() {
         .send()
         .await
         .unwrap();
-    assert!(resp.status().is_success(), "revoke answered {}", resp.status());
+    assert!(
+        resp.status().is_success(),
+        "revoke answered {}",
+        resp.status()
+    );
 
     for ws in [&mut a, &mut b] {
         let pushed = until(ws, |f| f["type"] == "sign_in_changed").await;
-        assert_eq!(pushed, json!({"type": "sign_in_changed", "kind": "mcpOAuth"}));
+        assert_eq!(
+            pushed,
+            json!({"type": "sign_in_changed", "kind": "mcpOAuth"})
+        );
     }
 }

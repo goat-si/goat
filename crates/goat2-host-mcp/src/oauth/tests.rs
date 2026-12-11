@@ -409,7 +409,10 @@ async fn every_sign_in_state_change_is_announced_and_a_stranger_callback_is_not(
         error: None,
     };
     assert!(e.broker.complete_login(stranger).await.is_err());
-    assert!(!heard(), "a callback for no pending login announced a change");
+    assert!(
+        !heard(),
+        "a callback for no pending login announced a change"
+    );
 
     let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
     assert!(heard(), "a started sign-in is announced");

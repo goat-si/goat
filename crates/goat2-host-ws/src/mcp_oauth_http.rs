@@ -227,15 +227,78 @@ struct CallbackCopy {
 }
 
 const CALLBACK_COPY: [CallbackCopy; 9] = [
-    CallbackCopy { lang: "en", ok_title: "Signed in", ok_detail: "GOAT is connected to {server}.", ok_next: "You can close this tab and return to GOAT.", fail_title: "Sign-in didn\u{2019}t finish", fail_next: "Return to GOAT and choose Sign in to try again." },
-    CallbackCopy { lang: "ko", ok_title: "로그인했습니다", ok_detail: "GOAT가 {server}에 연결됐어요.", ok_next: "이 탭을 닫고 GOAT로 돌아가세요.", fail_title: "로그인을 완료하지 못했어요", fail_next: "GOAT로 돌아가 로그인을 다시 시도하세요." },
-    CallbackCopy { lang: "ja", ok_title: "サインインしました", ok_detail: "GOAT は {server} に接続されました。", ok_next: "このタブを閉じて GOAT に戻ってください。", fail_title: "サインインが完了しませんでした", fail_next: "GOAT に戻って、もう一度サインインしてください。" },
-    CallbackCopy { lang: "zh", ok_title: "已登录", ok_detail: "GOAT 已连接到 {server}。", ok_next: "你可以关闭此标签页并返回 GOAT。", fail_title: "登录未完成", fail_next: "请返回 GOAT 并重新登录。" },
-    CallbackCopy { lang: "de", ok_title: "Angemeldet", ok_detail: "GOAT ist mit {server} verbunden.", ok_next: "Du kannst diesen Tab schließen und zu GOAT zurückkehren.", fail_title: "Anmeldung nicht abgeschlossen", fail_next: "Kehre zu GOAT zurück und melde dich erneut an." },
-    CallbackCopy { lang: "es", ok_title: "Sesión iniciada", ok_detail: "GOAT está conectado a {server}.", ok_next: "Puedes cerrar esta pestaña y volver a GOAT.", fail_title: "No se completó el inicio de sesión", fail_next: "Vuelve a GOAT e inicia sesión de nuevo." },
-    CallbackCopy { lang: "fr", ok_title: "Connecté", ok_detail: "GOAT est connecté à {server}.", ok_next: "Vous pouvez fermer cet onglet et revenir à GOAT.", fail_title: "La connexion n\u{2019}a pas abouti", fail_next: "Revenez dans GOAT et reconnectez-vous." },
-    CallbackCopy { lang: "pt-BR", ok_title: "Conectado", ok_detail: "O GOAT está conectado a {server}.", ok_next: "Você pode fechar esta aba e voltar ao GOAT.", fail_title: "O login não foi concluído", fail_next: "Volte ao GOAT e faça login novamente." },
-    CallbackCopy { lang: "ru", ok_title: "Вход выполнен", ok_detail: "GOAT подключён к {server}.", ok_next: "Можно закрыть эту вкладку и вернуться в GOAT.", fail_title: "Вход не завершён", fail_next: "Вернитесь в GOAT и войдите снова." },
+    CallbackCopy {
+        lang: "en",
+        ok_title: "Signed in",
+        ok_detail: "GOAT is connected to {server}.",
+        ok_next: "You can close this tab and return to GOAT.",
+        fail_title: "Sign-in didn\u{2019}t finish",
+        fail_next: "Return to GOAT and choose Sign in to try again.",
+    },
+    CallbackCopy {
+        lang: "ko",
+        ok_title: "로그인했습니다",
+        ok_detail: "GOAT가 {server}에 연결됐어요.",
+        ok_next: "이 탭을 닫고 GOAT로 돌아가세요.",
+        fail_title: "로그인을 완료하지 못했어요",
+        fail_next: "GOAT로 돌아가 로그인을 다시 시도하세요.",
+    },
+    CallbackCopy {
+        lang: "ja",
+        ok_title: "サインインしました",
+        ok_detail: "GOAT は {server} に接続されました。",
+        ok_next: "このタブを閉じて GOAT に戻ってください。",
+        fail_title: "サインインが完了しませんでした",
+        fail_next: "GOAT に戻って、もう一度サインインしてください。",
+    },
+    CallbackCopy {
+        lang: "zh",
+        ok_title: "已登录",
+        ok_detail: "GOAT 已连接到 {server}。",
+        ok_next: "你可以关闭此标签页并返回 GOAT。",
+        fail_title: "登录未完成",
+        fail_next: "请返回 GOAT 并重新登录。",
+    },
+    CallbackCopy {
+        lang: "de",
+        ok_title: "Angemeldet",
+        ok_detail: "GOAT ist mit {server} verbunden.",
+        ok_next: "Du kannst diesen Tab schließen und zu GOAT zurückkehren.",
+        fail_title: "Anmeldung nicht abgeschlossen",
+        fail_next: "Kehre zu GOAT zurück und melde dich erneut an.",
+    },
+    CallbackCopy {
+        lang: "es",
+        ok_title: "Sesión iniciada",
+        ok_detail: "GOAT está conectado a {server}.",
+        ok_next: "Puedes cerrar esta pestaña y volver a GOAT.",
+        fail_title: "No se completó el inicio de sesión",
+        fail_next: "Vuelve a GOAT e inicia sesión de nuevo.",
+    },
+    CallbackCopy {
+        lang: "fr",
+        ok_title: "Connecté",
+        ok_detail: "GOAT est connecté à {server}.",
+        ok_next: "Vous pouvez fermer cet onglet et revenir à GOAT.",
+        fail_title: "La connexion n\u{2019}a pas abouti",
+        fail_next: "Revenez dans GOAT et reconnectez-vous.",
+    },
+    CallbackCopy {
+        lang: "pt-BR",
+        ok_title: "Conectado",
+        ok_detail: "O GOAT está conectado a {server}.",
+        ok_next: "Você pode fechar esta aba e voltar ao GOAT.",
+        fail_title: "O login não foi concluído",
+        fail_next: "Volte ao GOAT e faça login novamente.",
+    },
+    CallbackCopy {
+        lang: "ru",
+        ok_title: "Вход выполнен",
+        ok_detail: "GOAT подключён к {server}.",
+        ok_next: "Можно закрыть эту вкладку и вернуться в GOAT.",
+        fail_title: "Вход не завершён",
+        fail_next: "Вернитесь в GOAT и войдите снова.",
+    },
 ];
 
 /// The first `Accept-Language` entry GOAT has words for (by its primary subtag), else English.
@@ -275,9 +338,10 @@ fn callback_page(copy: &CallbackCopy, ok: bool, server: Option<&str>, message: &
         (copy.fail_title, MARK_FAILED, copy.fail_next)
     };
     let detail = match (ok, server) {
-        (true, Some(server)) => copy
-            .ok_detail
-            .replace("{server}", &format!("<strong>{}</strong>", escape_html(server))),
+        (true, Some(server)) => copy.ok_detail.replace(
+            "{server}",
+            &format!("<strong>{}</strong>", escape_html(server)),
+        ),
         _ => escape_html(message),
     };
     let lang = copy.lang;
@@ -529,7 +593,10 @@ mod tests {
         let api = Arc::new(FakeApi::default());
         let app = app(api).await;
         let resp = reqwest::Client::new()
-            .get(format!("{}/api/mcp/oauth/callback?state=good&code=c", app.0))
+            .get(format!(
+                "{}/api/mcp/oauth/callback?state=good&code=c",
+                app.0
+            ))
             .header("accept-language", "ko-KR,ko;q=0.9,en;q=0.8")
             .send()
             .await
@@ -542,7 +609,10 @@ mod tests {
             .encode(sha2::Sha256::digest(CALLBACK_STYLE.as_bytes()));
         assert!(csp.starts_with("default-src 'none'"), "{csp}");
         assert!(csp.contains(&format!("style-src 'sha256-{hash}'")), "{csp}");
-        assert!(!csp.contains("unsafe-inline") && !csp.contains("script-src"), "{csp}");
+        assert!(
+            !csp.contains("unsafe-inline") && !csp.contains("script-src"),
+            "{csp}"
+        );
         let html = resp.text().await.unwrap();
         assert!(html.contains("lang=\"ko\"") && html.contains("<h1>로그인했습니다</h1>"));
         // An unknown language falls back to English.
