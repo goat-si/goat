@@ -326,12 +326,15 @@ impl Actor {
                 let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
                     return;
                 };
-                if let crate::protocol::server::ThreadItem::AgentMessage { text, phase, .. } =
-                    &n.item
+                if let crate::protocol::server::ThreadItem::AgentMessage {
+                    id, text, phase, ..
+                } = &n.item
                     && matches!(phase.as_deref(), None | Some("final_answer"))
                 {
                     if text.trim().is_empty() {
-                        if owned.answered_turn.as_deref() == Some(n.turn_id.as_str()) {
+                        if owned.answered_turn.as_deref() == Some(n.turn_id.as_str())
+                            && !owned.streamed_text.contains(id)
+                        {
                             return;
                         }
                     } else {
@@ -398,6 +401,11 @@ impl Actor {
             Notification::AgentMessageDelta(d)
                 if self.owned.as_ref().is_some_and(|o| o.turn_id == d.turn_id) =>
             {
+                if !d.delta.trim().is_empty()
+                    && let Some(owned) = self.owned.as_mut()
+                {
+                    owned.streamed_text.insert(d.item_id.clone());
+                }
                 self.emit(EngineEvent::TextDelta {
                     turn_id: d.turn_id,
                     item_id: ItemId::new(d.item_id),

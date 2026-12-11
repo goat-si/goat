@@ -1394,6 +1394,12 @@ async fn a_trailing_empty_final_answer_after_the_answer_is_not_an_item() {
     entries.push(message("msg-answer", "CODEX_RECOVERY_OK", "final_answer"));
     entries.push(message("msg-empty", "", "final_answer"));
     entries.push(message("msg-blank", "  \n", "final_answer"));
+    // One that streamed text but completes blank still goes out: the host's live stream for it ends,
+    // and the host keeps no answer from a blank item.
+    entries.push(emit(
+        json!({"method": "item/agentMessage/delta", "params": {"threadId": thread, "turnId": turn, "itemId": "msg-streamed", "delta": "draft"}}),
+    ));
+    entries.push(message("msg-streamed", "", "final_answer"));
     entries.push(turn_completed(&thread, &turn, "completed"));
     let t = synthetic("trailing-empty-final", entries);
     let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
@@ -1423,6 +1429,7 @@ async fn a_trailing_empty_final_answer_after_the_answer_is_not_an_item() {
         vec![
             ("msg-commentary".to_string(), String::new()),
             ("msg-answer".to_string(), "CODEX_RECOVERY_OK".to_string()),
+            ("msg-streamed".to_string(), String::new()),
         ],
         "{events:#?}"
     );

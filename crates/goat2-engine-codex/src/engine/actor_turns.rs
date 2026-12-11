@@ -212,6 +212,7 @@ impl Actor {
                         consumed_client_ids: HashSet::new(),
                         pending_finish: None,
                         answered_turn: None,
+                        streamed_text: HashSet::new(),
                     });
                     self.announce();
                     self.finish_dispatch(TurnStartResult::Accepted {

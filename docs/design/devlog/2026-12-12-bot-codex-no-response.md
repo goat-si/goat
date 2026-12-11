@@ -71,8 +71,24 @@ RED first (each failed on the baseline code, for the reason named), then green o
   the same way with this branch's engine source diff taken out ("acceptForSession is not allowed for this command
   approval").
 
+Review round 1 (Codex gpt-6.1-terra, high) on a777170e6c: CHANGES, three P1s. All three are fixed, each with a test
+that failed on a777170e6c and passes now:
+
+- The engine dropped a blank final answer even when that item had streamed non-blank text, so the host was left with a
+  live stream that never completed (and stored it as interrupted). Now an item that streamed text still completes; the
+  host keeps no answer from a blank item. Covered by the engine test (`msg-streamed`) and the host trailing-answer test.
+- The guard cleared a waiting child report on the raw final text, before the repeated ack and the placeholder were
+  stripped, so "<ack> NO_REPLY" lost the worker's report. It now decides on the stripped text, and an owed result
+  settles the report only once it is written (`a_placeholder_after_the_ack_keeps_the_child_report`).
+- Any child that had not ended counted as work handed on, so an idle one could hold back the honest line. Only a child
+  at work counts: a run going, or a card that is queued, running or waiting on the person
+  (`an_idle_child_is_no_work_handed_on`).
+- P2, fixed: the line's language is the oldest owed message's, never a hash-map pick.
+- P2, fix forward: a run that carried several steered messages and answered none sends one line.
+
 ## Open Gaps
 
+- P2: a run carrying several steered messages that answered none sends one honest line, not one per message.
 - P3: the phone's composer passes no running items or latest work time to `providerWait` (`ThreadComposer.tsx`),
   so a stale silent card can contradict visible activity. Next: pass `itemRunning` and the newest work line's time as
   Web does.

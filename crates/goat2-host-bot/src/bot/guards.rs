@@ -890,58 +890,44 @@ pub(crate) fn run_finished(
     outcome: &RunOutcome,
     last_answer: &str,
 ) {
-    let last_answer = if is_no_reply_placeholder(last_answer) {
-        ""
-    } else {
-        last_answer
-    };
-    let (state, unacknowledged, lang, scheduled) = {
+    let (state, text, owed, unacknowledged, lang, scheduled) = {
         let mut guards = host
             .bot_services()
             .guards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mine = |p: &&Pending| p.run.as_ref() == Some(run);
-        let unacknowledged = guards
-            .pending
-            .values()
-            .filter(mine)
-            .find(|p| p.receipt.is_none())
-            .map(|p| p.lang);
-        let lang = guards
-            .pending
-            .values()
-            .find(mine)
-            .map(|p| p.lang)
-            .unwrap_or_default();
+        let state = guards.runs.remove(run).unwrap_or_default();
+        // The run's messages in the order they joined it: the oldest one's language, and whether
+        // one of them has no receipt yet.
+        let owned: Vec<(ReceiptLang, bool)> = state
+            .inputs
+            .iter()
+            .filter_map(|id| guards.pending.get(id))
+            .map(|p| (p.lang, p.receipt.is_none()))
+            .collect();
+        let unacknowledged = owned.iter().find(|(_, none)| *none).map(|(lang, _)| *lang);
+        let lang = owned.first().map(|(lang, _)| *lang).unwrap_or_default();
         let scheduled = guards.scheduled_runs.contains(run);
         guards.pending.retain(|_, p| p.run.as_ref() != Some(run));
-        if !last_answer.trim().is_empty() {
+        let text = answer_text(state.ack.as_deref(), last_answer);
+        let owed = if state.inputs.is_empty() {
+            state.results == 0
+        } else {
+            state.inputs.iter().any(|i| !state.answered.contains(i))
+        };
+        // A run whose results were all sent earlier settles a waiting child report with a real
+        // final answer. A result still owed settles it only once that result is written (below,
+        // [child_reports_stopped]); a placeholder or an answer that only repeats the ack never does.
+        if !owed && !text.is_empty() {
             guards
                 .child_reports
                 .retain(|_, report| report.run.as_ref() != Some(run));
         }
-        (
-            guards.runs.remove(run).unwrap_or_default(),
-            unacknowledged,
-            lang,
-            scheduled,
-        )
-    };
-    let owed = if state.inputs.is_empty() {
-        state.results == 0
-    } else {
-        state.inputs.iter().any(|i| !state.answered.contains(i))
+        (state, text, owed, unacknowledged, lang, scheduled)
     };
     if !owed {
         return;
     }
-    let text = final_text(state.ack.as_deref(), last_answer);
-    let text = if is_no_reply_placeholder(&text) {
-        String::new()
-    } else {
-        text
-    };
     let (text, source, kind) = if !text.is_empty() {
         // The bot's own final answer (v1 commit source "session").
         (text, NotificationSource::Session, NotifyKind::Result)
@@ -1016,14 +1002,38 @@ pub(crate) fn run_finished(
 /// How often a bot run's final line is tried again after a failed write.
 const RESULT_RETRIES: usize = 12;
 
+/// What of a run's final message reaches the person: the text after the ack line it repeats
+/// ([final_text]), and nothing when that is only a placeholder ([is_no_reply_placeholder]).
+fn answer_text(ack: Option<&str>, last_answer: &str) -> String {
+    let text = final_text(ack, last_answer);
+    if is_no_reply_placeholder(&text) {
+        String::new()
+    } else {
+        text
+    }
+}
+
 /// Whether the bot's thread still has work it handed on that reports back by itself: a child
-/// thread that has not ended, a running or queued work-ledger entry of its bot, an ask waiting
-/// for the person, or a pull request watch (the obligations [check_promise] counts).
+/// thread at work (a run going, or its card queued, running or waiting on the person; an idle
+/// child that has not ended is no work), a running or queued work-ledger entry of its bot, an ask
+/// waiting for the person, or a pull request watch (the obligations [check_promise] counts).
 fn work_handed_on(host: &Host, thread: &ThreadId) -> bool {
     let Some(fold) = host.store().fold(thread) else {
         return false;
     };
-    if !fold.running_child_ids.is_empty()
+    let child_at_work = |id: &ThreadId| {
+        host.runtime_of(id)
+            .is_some_and(|rt| rt.active_run.is_some())
+            || host.store().card(id).is_some_and(|card| {
+                matches!(
+                    card.status,
+                    goat2_contracts::ThreadStatus::Queued
+                        | goat2_contracts::ThreadStatus::Running
+                        | goat2_contracts::ThreadStatus::NeedsYou
+                )
+            })
+    };
+    if fold.running_child_ids.iter().any(child_at_work)
         || fold
             .open_requests
             .iter()

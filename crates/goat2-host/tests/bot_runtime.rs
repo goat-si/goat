@@ -6514,6 +6514,23 @@ async fn a_trailing_empty_final_answer_keeps_the_bots_reply() {
             locator: None,
         },
     );
+    // An item that streamed text and then completed blank keeps no answer either.
+    t.fake.emit(
+        &id,
+        EngineEvent::TextDelta {
+            turn_id: turn.clone(),
+            item_id: ItemId::new("late-1"),
+            text: "draft".into(),
+        },
+    );
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(assistant_item(&id, &ItemId::new("late-1"), &turn, "")),
+            locator: None,
+        },
+    );
     t.fake.finish_turn(&id, "");
     eventually("result", || !notified(&t, &id).is_empty()).await;
     settled(&t, &id).await;
