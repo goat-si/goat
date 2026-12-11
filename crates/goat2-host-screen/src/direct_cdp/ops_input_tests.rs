@@ -861,11 +861,11 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
     let mut seq2 = 0u64;
     for _ in 0..40 {
         let (_, obs) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-        if let Some(d) = obs.as_ref().and_then(|v| v.get("dialog")) {
-            if d["type"] == "prompt" {
-                seq2 = d["seq"].as_u64().unwrap_or(0);
-                break;
-            }
+        if let Some(d) = obs.as_ref().and_then(|v| v.get("dialog"))
+            && d["type"] == "prompt"
+        {
+            seq2 = d["seq"].as_u64().unwrap_or(0);
+            break;
         }
         // discipline-allow: test-fixed-sleep bounded poll interval awaiting chained prompt dialog event
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
