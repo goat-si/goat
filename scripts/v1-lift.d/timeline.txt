@@ -3,7 +3,7 @@ adapted:apps/web/src/components/chat/WorkLog.tsx 11e2aa1298f8ef7dc593e8884a5ee51
 apps/web/src/components/chat/TurnFoldLabel.tsx
 adapted:apps/web/src/components/chat/TimelineWorkGroupRows.tsx b53321ebc9aea00f6901943e204d2aea369c35143a3e68356f3b6ca2617fc92c  # GOAT 2 desktop redesign adaptation; Working line from GOAT 2 catalogs at full ink; UX2 runtime i18n; motion shimmer arbiter & streaming word reveal
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
-adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 0dcdf5b17dfa906ba3f901e303520c1f29b84e75afce1d63786b2dc0b7692fcc  # GOAT 2: seam ScreenRunRowIcon + ScreenRunInlineSummary single-line surface rows, ViewedToolImages, DisclosureFold (timelineWorkEntryRowAdaptation.test.ts)
+adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 837cbb394a91b2d3c0fb5499ced34d4ce58ac1921fb445d6ef80a37803170cd3  # GOAT 2: seam ScreenRunRowIcon + ScreenRunInlineSummary single-line surface rows, ViewedToolImages, DisclosureFold, session_cleared divider (timelineWorkEntryRowAdaptation.test.ts)
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
 apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx

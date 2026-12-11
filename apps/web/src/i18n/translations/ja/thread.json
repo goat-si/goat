@@ -3,6 +3,7 @@
   "thread.agentActivityUnavailable": "エージェントのアクティビティを表示できません",
   "thread.cancel": "キャンセル",
   "thread.cancelEditing": "編集をキャンセル",
+  "thread.clearSessionFailed": "セッションをクリアできませんでした。",
   "thread.composerAria": "メッセージ",
   "thread.composerPlaceholder": "何でも質問してください。@ ファイル、$ スキル、/ コマンド",
   "thread.dismiss": "閉じる",

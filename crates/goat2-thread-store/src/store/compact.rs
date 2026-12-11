@@ -583,6 +583,27 @@ impl Store {
                     return invalid(format!("provider.switched: {reason}"));
                 }
             }
+            LogEvent::SessionCleared(_) => {
+                let in_flight = if fold.active_run_id.is_some() {
+                    Some("a run is active")
+                } else if !fold.pending_steers.is_empty() {
+                    Some("a steer is pending")
+                } else if !fold.starting_input_ids.is_empty() {
+                    Some("an input is starting a run")
+                } else if !fold.held_inputs.is_empty()
+                    || fold
+                        .open_requests
+                        .iter()
+                        .any(|r| r.kind == RequestKind::Resend)
+                {
+                    Some("inputs are held for resend")
+                } else {
+                    None
+                };
+                if let Some(reason) = in_flight {
+                    return invalid(format!("session.cleared: {reason}"));
+                }
+            }
             LogEvent::ItemCompleted(item) => {
                 // A handoff item reaches the log settled: `pending` is live-only.
                 if let TurnItemBody::Handoff {

@@ -71,6 +71,9 @@ pub(super) async fn execute_8(
             .await?;
             Ok(thread_value(&thread_id))
         }
+        Command::ClearSession {
+            thread_id, reason, ..
+        } => super::reset_bot_memory::clear_session(host, &thread_id, reason).await,
         // Person-only: reachable from an authenticated UI/WS connection, or forwarded by another
         // machine for its person (ui_thread_control.worktree_scripts/1: ControlThreads and
         // ManageThreads checked in remote_dispatch peer_entry, closed rpc allowlist). No MCP op

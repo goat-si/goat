@@ -25,6 +25,13 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         LogEvent::GoalUpdated(e) => card.goal = e.goal.clone(),
+        LogEvent::SessionCleared(_) => {
+            card.engine_ref = None;
+            card.context_usage = None;
+            card.goal = None;
+            card.has_delivered_conversation = Some(false);
+            fold.pending_handoff = None;
+        }
         // G16 (C5-24): the engine follows the move, the old native session never resumes (the
         // next run.started records the new engine ref), and the move waits in pendingHandoff
         // until the handoff item with its id settles. Consecutive moves before a turn runs

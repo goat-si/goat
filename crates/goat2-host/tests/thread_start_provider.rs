@@ -709,7 +709,23 @@ async fn task_create_reads_target_instance_id_as_the_provider() {
                 .unwrap();
             assert!(res.status().is_success());
             let body: serde_json::Value = res.json().await.unwrap();
-            body["result"]["structuredContent"].clone()
+            // The envelope is always the JSON in content[0].text; structuredContent repeats it only for replies up to
+            // STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES (an invalid_params error with thread.start's schema is larger).
+            let result = &body["result"];
+            let text = result["content"][0]["text"].as_str().unwrap();
+            let envelope: serde_json::Value = serde_json::from_str(text).unwrap();
+            if let Some(structured) = result.get("structuredContent") {
+                assert_eq!(
+                    *structured, envelope,
+                    "{path}: structuredContent differs from the text"
+                );
+            }
+            assert_eq!(
+                result["isError"],
+                envelope["status"] == "error",
+                "{path}: {envelope}"
+            );
+            envelope
         }
     };
 

@@ -60,6 +60,7 @@
   "sidebar.list.searchResultsAria": "Thread search results",
   "sidebar.list.showMore": "Show {count} more",
   "sidebar.list.threads": "Threads",
+  "sidebar.menu.clearSession": "Clear session",
   "sidebar.menu.copyThread": "Copy thread",
   "sidebar.organize.advanced": "Advanced",
   "sidebar.organize.archivedOnly": "Archived Only",

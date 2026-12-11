@@ -140,6 +140,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeleteBot {
             machine: Some(_), ..
         }
+        | ClientFrame::ResetBotMemory {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ClearSession {
+            machine: Some(_), ..
+        }
         | ClientFrame::SlackChannel {
             machine: Some(_), ..
         } => PhoneFramePolicy::LocalUiOnly,
@@ -224,6 +230,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
         | ClientFrame::RetryThread { .. }
+        | ClientFrame::ClearSession { machine: None, .. }
         | ClientFrame::ForkThread { .. }
         | ClientFrame::MergeBack { .. }
         | ClientFrame::ArchiveThread { .. }
@@ -372,6 +379,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::MemoryWriteFile { .. }
         | ClientFrame::MemoryForget { .. }
         | ClientFrame::MemoryRemoveFile { .. }
+        | ClientFrame::ResetBotMemory { machine: None, .. }
         | ClientFrame::WriteBotNotes { .. } => PhoneFramePolicy::Scope("memory:write"),
 
         // settings:write (matches GOAT 1 GLOBAL_SKILLS_WS_METHODS.globalRescan -> settings:write

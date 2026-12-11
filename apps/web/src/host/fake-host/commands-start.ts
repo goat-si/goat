@@ -14,7 +14,7 @@ import { FakeHostFeeds } from "./feeds.ts";
 
 /** The frame types runStartCommands answers. */
 export type StartCommandType =
-  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "get_turn_item"
+  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
   | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
@@ -214,6 +214,21 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         }
         for (const sub of this.cardSubs) this.emit({ type: "bot_removed", subId: sub, botId: prev.botId });
         return this.ok({ botId: prev.botId, threadId: prev.sessionThreadId });
+      }
+      case "reset_bot_memory": {
+        const bot = this.world.bots.find((b) => b.botId === frame.botId);
+        if (!bot) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        const removedFiles = this.memory?.resetBotMemory(bot.botId) ?? [];
+        return this.ok({
+          botId: bot.botId,
+          botMemoryReset: {
+            botId: bot.botId,
+            removedFiles,
+            removedCount: removedFiles.length,
+            scrubbedHistoryEntries: 0,
+            sessionsInvalidated: 1,
+          },
+        });
       }
       case "get_turn_item": {
         const t = this.world.threads[frame.threadId];

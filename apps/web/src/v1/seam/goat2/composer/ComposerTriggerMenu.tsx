@@ -26,6 +26,7 @@ import {
   LoaderCircleIcon,
   MessagesSquareIcon,
   PackageIcon,
+  RotateCcwIcon,
   SettingsIcon,
   ShieldAlertIcon,
   SparklesIcon,
@@ -217,6 +218,9 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       }
       if (item.command === "fork") {
         return <GitForkIcon className={iconClass} aria-hidden="true" />;
+      }
+      if (item.command === "clear") {
+        return <RotateCcwIcon className={iconClass} aria-hidden="true" />;
       }
       if (item.command === "status") {
         return <InfoIcon className={iconClass} aria-hidden="true" />;

@@ -80,6 +80,7 @@ macro_rules! forwarded {
             | ClientFrame::PromoteToSteer { machine: $bind, .. }
             | ClientFrame::ResumeQueue { machine: $bind, .. }
             | ClientFrame::RetryThread { machine: $bind, .. }
+            | ClientFrame::ClearSession { machine: $bind, .. }
             | ClientFrame::StopAgents { machine: $bind, .. }
             | ClientFrame::RenameThread { machine: $bind, .. }
             | ClientFrame::RegenerateThreadTitle { machine: $bind, .. }

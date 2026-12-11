@@ -13,7 +13,8 @@ export interface TranscriptWork { kind: "work"; key: string; runId: string; star
 export interface TranscriptChild { kind: "child"; key: string; childThreadId: string; task: string; at: string; reported: { status: string; summary: string; at: string } | null }
 /** One quiet line per ask (docs/structure/70): "waiting" until request.resolved, then the answer. */
 export interface TranscriptAsk { kind: "ask"; key: string; requestId: string; summary: string; at: string; answer: string | null }
-export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | TranscriptChild | TranscriptAsk;
+export interface TranscriptSessionCleared { kind: "session_cleared"; key: string; seq: number; reason: "user_clear" | "bot_session_reset"; at: string }
+export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | TranscriptChild | TranscriptAsk | TranscriptSessionCleared;
 export { askAnswer } from "./askAnswer.ts";
 
 /** An input the host admitted to start the next run; clientRequestId keys its row like the outbox row it replaces. */
@@ -319,6 +320,16 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       case "child.reported": {
         const c = children.get(line.childThreadId);
         if (c) c.reported = { status: line.status, summary: line.summary, at: line.at };
+        break;
+      }
+      case "session.cleared": {
+        out.entries.push({
+          kind: "session_cleared",
+          key: `session-cleared-${line.seq}`,
+          seq: line.seq,
+          reason: line.reason,
+          at: line.at,
+        });
         break;
       }
       default:

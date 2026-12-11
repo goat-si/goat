@@ -62,6 +62,7 @@ export interface MemoryOverviewTabProps {
   readonly onRemoveFile: () => void;
   readonly onOpenEffectivePrompt: () => void;
   readonly onForgetFile: () => void;
+  readonly onResetBotMemory?: ((botId: string) => void) | undefined;
   readonly onForgetHistoryLine: (sentence: string) => void;
   readonly onEditorDirtyChange: (dirty: boolean) => void;
   readonly onConfirmDiscard: () => void;
@@ -119,6 +120,7 @@ export function MemoryOverviewTab({
   onRemoveFile,
   onOpenEffectivePrompt,
   onForgetFile,
+  onResetBotMemory,
   onForgetHistoryLine,
   onEditorDirtyChange,
   onConfirmDiscard,
@@ -307,6 +309,14 @@ export function MemoryOverviewTab({
               onRemoveFile={onRemoveFile}
               onOpenEffectivePrompt={onOpenEffectivePrompt}
               onForgetFile={onForgetFile}
+              onResetBotMemory={
+                onResetBotMemory && activeFile?.path.startsWith("bots/")
+                  ? () => {
+                      const targetBotId = activeFile.path.split("/")[1];
+                      if (targetBotId) onResetBotMemory(targetBotId);
+                    }
+                  : undefined
+              }
               onForgetHistoryLine={onForgetHistoryLine}
               onSelectFile={openFile}
             />

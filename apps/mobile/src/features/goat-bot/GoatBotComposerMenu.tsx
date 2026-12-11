@@ -28,6 +28,8 @@ export function GoatBotComposerMenu(props: {
   /** Where picked photos and files go; null when the server takes none. */
   readonly attach: GoatBotAttachmentPickTarget | null;
   readonly onNewRoutine?: (() => void) | undefined;
+  readonly onResetSession?: (() => void) | undefined;
+  readonly onResetBotMemory?: (() => void) | undefined;
 }) {
   const gt = useSafeGT();
   const { scale } = useAndroidControlSizing();
@@ -42,7 +44,20 @@ export function GoatBotComposerMenu(props: {
     ...(pick && props.attach?.maxUploadBytes !== null
       ? [{ id: "files", title: gt("Choose Files"), image: "folder" }]
       : []),
-    ...(props.onNewRoutine ? [{ id: "routine", title: "New routine", image: "clock" }] : []),
+    ...(props.onNewRoutine ? [{ id: "routine", title: gt("New routine"), image: "clock" }] : []),
+    ...(props.onResetSession
+      ? [{ id: "reset-session", title: gt("Reset session"), image: "arrow.counterclockwise" }]
+      : []),
+    ...(props.onResetBotMemory
+      ? [
+          {
+            id: "reset-bot-memory",
+            title: gt("Reset bot memory"),
+            image: "trash",
+            attributes: { destructive: true },
+          },
+        ]
+      : []),
   ];
   const button = (
     <Pressable
@@ -74,6 +89,8 @@ export function GoatBotComposerMenu(props: {
         else if (id === "camera") void pick?.("camera");
         else if (id === "files") void pick?.("files");
         else if (id === "routine") props.onNewRoutine?.();
+        else if (id === "reset-session") props.onResetSession?.();
+        else if (id === "reset-bot-memory") props.onResetBotMemory?.();
       }}
     >
       {button}
