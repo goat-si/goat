@@ -69,7 +69,10 @@ fn record_star_and_version_counts_are_optional_on_the_wire() {
     assert_eq!(json["starred"], true);
     assert_eq!(json["versionCount"], 5);
     assert_eq!(json["pinnedCount"], 2);
-    assert_eq!(serde_json::from_value::<ArtifactRecord>(json).unwrap(), marked);
+    assert_eq!(
+        serde_json::from_value::<ArtifactRecord>(json).unwrap(),
+        marked
+    );
 }
 
 #[test]
