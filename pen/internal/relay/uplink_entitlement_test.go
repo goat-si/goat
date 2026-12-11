@@ -113,7 +113,9 @@ func TestUplinkAttachesEntitlementHeaderAndPicksUpRotationOnRedial(t *testing.T)
 // token set during the first dial was never offered to the relay (pen daemon
 // TestAnUplinkWithWaitlistEntitlementIsRejected on a loaded runner).
 func TestUplinkRedialDuringAnInFlightDialRedialsWithTheNewEntitlement(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Each wait is bounded on its own, armed only once the step before it was seen (the first dial reached the
+	// server, then the redial was asked for), so a slow runner cannot spend one wait's budget on another step.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	var currentToken atomic.Value
@@ -163,7 +165,7 @@ func TestUplinkRedialDuringAnInFlightDialRedialsWithTheNewEntitlement(t *testing
 		if got != "" {
 			t.Fatalf("first dial Authorization = %q, want none", got)
 		}
-	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for first dial")
 	}
 	currentToken.Store("tok-after-sign-in")
@@ -175,7 +177,8 @@ func TestUplinkRedialDuringAnInFlightDialRedialsWithTheNewEntitlement(t *testing
 		if got != "Bearer tok-after-sign-in" {
 			t.Fatalf("redial Authorization = %q, want %q", got, "Bearer tok-after-sign-in")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
+		// Without the fix the stale socket stays up for good, so any bound tells the two apart.
 		t.Fatal("a Redial during an in-flight dial was lost: the stale socket stayed up and no new dial came")
 	}
 	cancel()
