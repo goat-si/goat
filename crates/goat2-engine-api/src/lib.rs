@@ -59,6 +59,9 @@ pub use session_spec::*;
 #[path = "lib/events.rs"]
 mod events;
 pub use events::*;
+#[path = "lib/call_guard.rs"]
+mod call_guard;
+pub use call_guard::*;
 #[path = "lib/factory.rs"]
 mod factory;
 pub use factory::*;
