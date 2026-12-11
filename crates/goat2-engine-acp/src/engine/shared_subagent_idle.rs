@@ -18,7 +18,7 @@ impl Shared {
             return;
         };
         {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let state = &mut *guard;
             if state.subagent_idle_watch {
                 return;
@@ -44,7 +44,7 @@ impl Shared {
         loop {
             tokio::time::sleep(policy.poll_interval).await;
             let (turn_id, due) = {
-                let mut guard = self.state.lock().expect("state");
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let state = &mut *guard;
                 let due = state.turn.as_ref().and_then(|turn| {
                     state
@@ -83,7 +83,7 @@ impl Shared {
             }
             let mut out = Vec::new();
             {
-                let mut guard = self.state.lock().expect("state");
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let state = &mut *guard;
                 let mut turn = state.turn.as_mut().map(|t| TurnRef {
                     turn_id: &t.turn_id,
