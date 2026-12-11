@@ -517,21 +517,27 @@ async fn idle_reaper_unloads_after_idle_and_exits_when_manager_dropped() {
     );
     mgr.download().await.unwrap();
     mgr.set_inference_backend(Arc::new(FakeInferenceBackend::default()));
-    mgr.prewarm();
-    assert!(mgr.is_vector_ready());
-
     let reaper = mgr.start_idle_reaper(Duration::from_secs(30));
     tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(
-        goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS + 35,
-    ))
-    .await;
+    mgr.prewarm();
+    assert!(mgr.is_vector_ready());
+    tokio::task::yield_now().await;
+    let idle = goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS;
+    tokio::time::advance(Duration::from_secs(idle - 1)).await;
+    tokio::task::yield_now().await;
+    assert!(mgr.is_vector_ready());
+    mgr.touch_used();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(idle - 1)).await;
+    tokio::task::yield_now().await;
+    assert!(mgr.is_vector_ready());
+    tokio::time::advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
 
     assert!(!mgr.is_vector_ready());
     assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
 
-    // Dropping the last Arc stops the weak-referenced reaper cleanly on the next tick.
+    // Dropping the last Arc closes the status channel and stops the reaper.
     drop(mgr);
     tokio::time::advance(Duration::from_secs(35)).await;
     reaper.await.unwrap();
@@ -850,4 +856,19 @@ fn os_metered_network_parsers_classify_linux_macos_and_windows_outputs() {
     assert!(!parse_windows_netsh_metered(
         "    Cost                   : Unrestricted\n"
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_reaper_does_not_tick_when_unloaded() {
+    let dir = tempdir().unwrap();
+    let mgr = BekkoModelManager::new(dir.path().to_path_buf(), true);
+    let reaper = mgr.start_idle_reaper(Duration::from_secs(30));
+    tokio::task::yield_now().await;
+    for _ in 0..120 {
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+    }
+    let ticks = mgr.reaper_ticks.load(Ordering::SeqCst);
+    reaper.abort();
+    assert_eq!(ticks, 0, "idle reaper ticks in one hour: {ticks}");
 }
