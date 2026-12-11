@@ -43,13 +43,14 @@ impl Shared {
         let quiet_ms = i64::try_from(policy.quiet.as_millis()).unwrap_or(i64::MAX);
         loop {
             tokio::time::sleep(policy.poll_interval).await;
-            let due = {
+            let (turn_id, due) = {
                 let mut guard = self.state.lock().expect("state");
                 let state = &mut *guard;
                 let due = state.turn.as_ref().and_then(|turn| {
                     state
                         .subagents
                         .idle_watch_due(&turn.turn_id, now_ms(), quiet_ms)
+                        .map(|due| (turn.turn_id.clone(), due))
                 });
                 match due {
                     Some(due) => due,
@@ -68,10 +69,10 @@ impl Shared {
             let redaction = Arc::clone(&self.tool_redaction);
             let idle = tokio::task::spawn_blocking(move || {
                 due.into_iter()
-                    .filter_map(|child| {
+                    .filter_map(|(child, seen_activity)| {
                         flavor
                             .subagent_child_idle(&child, &|text| redaction.replace_all(text))
-                            .map(|idle| (child, idle))
+                            .map(|idle| (child, seen_activity, idle))
                     })
                     .collect::<Vec<_>>()
             })
@@ -89,10 +90,14 @@ impl Shared {
                     projector: &mut t.projector,
                 });
                 let redaction = Arc::clone(&self.tool_redaction);
-                for (child, idle) in idle {
+                // Applied only when the child is still the one read: same turn, no activity or
+                // wake since it was picked (the read ran off the lock).
+                for (child, seen_activity, idle) in idle {
                     state.subagents.child_idle(
                         self.flavor.as_ref(),
+                        &turn_id,
                         &child,
+                        seen_activity,
                         idle.final_response,
                         &|text| redaction.replace_all(text),
                         &mut turn,

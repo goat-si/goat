@@ -257,6 +257,9 @@ struct Subagent {
     ordinal: u32,
     started_ms: i64,
     last_ms: i64,
+    /// Bumped by every child step and every message that wakes the child: an idle read taken
+    /// before a bump is stale ([SubagentTracker::child_idle]).
+    activity: u64,
     /// The terminal status last written as an item (v1 `terminalStatusProjected`).
     written: Option<TurnItemStatus>,
     /// Last live `ItemStarted` payload emitted for this subagent, so visible changes re-emit
@@ -450,6 +453,7 @@ impl SubagentTracker {
             return ToolRoute::Project(projected);
         }
         let normalized = flavor.normalize_tool_call(merged.clone());
+        self.note_woken(&flavor.subagent_message_recipients(&normalized));
         // v1 :465-468: flavors that report child sessions extract subagents only while following
         // the agent's work state.
         let extraction = !flavor.follows_agent_work_state() || native_children;
@@ -585,6 +589,7 @@ impl SubagentTracker {
                     ordinal,
                     started_ms,
                     last_ms: started_ms,
+                    activity: 0,
                     written: None,
                     last_live: None,
                     quiet: false,
@@ -769,6 +774,7 @@ impl SubagentTracker {
 
     fn upsert_live_step(subagent: &mut Subagent, step: LiveStep) {
         subagent.last_ms = subagent.last_ms.max(step.at_ms);
+        subagent.activity += 1;
         if let Some(key) = step.key.as_deref()
             && let Some(existing) = subagent
                 .live_steps
@@ -1154,6 +1160,7 @@ impl SubagentTracker {
                         error: failed,
                     },
                 );
+                self.note_woken(&flavor.subagent_message_recipients(&normalized));
                 let upgraded = prev_label.as_deref() != Some(label.as_str())
                     && prev_label
                         .as_deref()
@@ -1347,10 +1354,36 @@ impl SubagentTracker {
             .any(|s| s.owner_turn_id == turn_id && blocks_settlement(s.status.clone()))
     }
 
+    /// A message to a child (agy `send_message` from the parent or a peer) wakes it: its quiet
+    /// window starts again, so the idle watch waits for the child's record to move past the
+    /// message before it trusts a `DONE` again.
+    fn note_woken(&mut self, recipients: &[String]) {
+        if recipients.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        for subagent in &mut self.subagents {
+            if subagent
+                .child_session_id
+                .as_deref()
+                .is_some_and(|child| recipients.iter().any(|r| r.eq_ignore_ascii_case(child)))
+            {
+                subagent.last_ms = subagent.last_ms.max(now);
+                subagent.activity += 1;
+            }
+        }
+    }
+
     /// The child sessions an idle watch ([crate::flavor::SubagentIdleWatch]) checks now: running
     /// subagents of `turn_id` with a known child session whose own wire activity was quiet for
-    /// `quiet_ms`. None when the turn has no running subagent with a known child (the watch ends).
-    pub fn idle_watch_due(&self, turn_id: &str, now_ms: i64, quiet_ms: i64) -> Option<Vec<String>> {
+    /// `quiet_ms`, each with its activity count for [Self::child_idle]. None when the turn has
+    /// no running subagent with a known child (the watch ends).
+    pub fn idle_watch_due(
+        &self,
+        turn_id: &str,
+        now_ms: i64,
+        quiet_ms: i64,
+    ) -> Option<Vec<(String, u64)>> {
         let mut watched = false;
         let due = self
             .subagents
@@ -1361,7 +1394,7 @@ impl SubagentTracker {
             .filter_map(|s| {
                 let child = s.child_session_id.as_ref()?;
                 watched = true;
-                (now_ms.saturating_sub(s.last_ms) >= quiet_ms).then(|| child.clone())
+                (now_ms.saturating_sub(s.last_ms) >= quiet_ms).then(|| (child.clone(), s.activity))
             })
             .collect();
         watched.then_some(due)
@@ -1371,10 +1404,17 @@ impl SubagentTracker {
     /// never says so on the wire): its running subagent completes, with the child's report to its
     /// caller as the result, else the record's last answer. `scrub` takes the session's own
     /// secrets out of the report (the record's answer comes scrubbed).
+    ///
+    /// The record was read off the lock after [Self::idle_watch_due] picked the child in
+    /// `turn_id` at activity count `seen_activity`: any wire activity of the child since, or a
+    /// message that woke it, moved the count, and that read no longer counts (review P1).
+    #[allow(clippy::too_many_arguments)]
     pub fn child_idle(
         &mut self,
         flavor: &dyn AcpFlavor,
+        turn_id: &str,
         child: &str,
+        seen_activity: u64,
         final_response: Option<String>,
         scrub: &dyn Fn(&str) -> String,
         turn: &mut Option<TurnRef<'_>>,
@@ -1384,7 +1424,11 @@ impl SubagentTracker {
             return;
         };
         let subagent = &self.subagents[index];
-        if subagent.quiet || !blocks_settlement(subagent.status.clone()) {
+        if subagent.quiet
+            || !blocks_settlement(subagent.status.clone())
+            || subagent.owner_turn_id != turn_id
+            || subagent.activity != seen_activity
+        {
             return;
         }
         let result = subagent
@@ -2523,5 +2567,109 @@ mod tests {
             .expect("finished fallback detail");
         assert_eq!(settled.result.as_deref(), Some("Done"));
         assert_eq!(settled.activity.steps.len(), 3);
+    }
+    /// Review P1 (2026-12-11): the idle watch reads a child's record off the lock; a read taken
+    /// before the child's next wire step, before a message woke it, or for another turn is stale
+    /// and never completes the subagent. A fresh read completes it with its report as the result.
+    #[test]
+    fn a_stale_idle_read_never_completes_an_antigravity_child() {
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let mut tracker = SubagentTracker::default();
+        tracker.configure(ThreadId::new("thread-1"), "antigravity", "antigravity");
+        tracker.set_session("7c1d5a3e-2b4f-4c6d-8e9f-0a1b2c3d4e5f");
+        let mut projector = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-1",
+            0,
+        );
+        let child = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+        let keep = |text: &str| text.to_owned();
+        let mut out = Vec::new();
+        let mut turn = Some(TurnRef {
+            turn_id: "turn-1",
+            projector: &mut projector,
+        });
+        for update in [
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call_inv", "title": "Run invoke_subagent", "kind": "other",
+                "status": "in_progress", "rawInput": {"Role": "auditor", "Prompt": "Audit"}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_inv", "status": "completed",
+                "rawOutput": {"conversationId": child}}),
+        ] {
+            tracker.root_tool(&flavor, false, &update, &mut turn, &mut out);
+        }
+        let report = json!({"sessionUpdate": "tool_call", "toolCallId": format!("{child}:call_send"), "title": "Run send_message",
+            "kind": "other", "status": "completed",
+            "rawInput": {"Recipient": "7c1d5a3e-2b4f-4c6d-8e9f-0a1b2c3d4e5f", "Message": "Audit complete."}});
+        tracker.child_update(&flavor, false, child, &report, &mut turn, &mut out);
+        let due = |tracker: &SubagentTracker| {
+            tracker
+                .idle_watch_due("turn-1", i64::MAX, 0)
+                .expect("a running child is watched")
+        };
+        let [(picked, seen)] = &due(&tracker)[..] else {
+            panic!("one child due");
+        };
+        assert_eq!(picked, child);
+        let seen = *seen;
+
+        // The child acts again after the read was taken: that read is stale.
+        let step = json!({"sessionUpdate": "tool_call", "toolCallId": format!("{child}:call_more"), "title": "view_file",
+            "kind": "read", "status": "in_progress"});
+        tracker.child_update(&flavor, false, child, &step, &mut turn, &mut out);
+        out.clear();
+        tracker.child_idle(
+            &flavor, "turn-1", child, seen, None, &keep, &mut turn, &mut out,
+        );
+        assert!(subagent_items(&out).is_empty(), "{out:?}");
+
+        // The parent wakes the child after the next read: stale again, and its quiet window restarts.
+        let [(_, seen)] = &due(&tracker)[..] else {
+            panic!("one child due");
+        };
+        let seen = *seen;
+        let wake = json!({"sessionUpdate": "tool_call", "toolCallId": "call_wake", "title": "Run send_message", "kind": "other",
+            "status": "in_progress", "rawInput": {"Recipient": child.to_ascii_uppercase(), "Message": "One more check"}});
+        tracker.root_tool(&flavor, false, &wake, &mut turn, &mut out);
+        tracker.child_idle(
+            &flavor, "turn-1", child, seen, None, &keep, &mut turn, &mut out,
+        );
+        assert!(subagent_items(&out).is_empty(), "{out:?}");
+        assert_eq!(
+            tracker.idle_watch_due("turn-1", now_ms(), 3_000),
+            Some(Vec::new()),
+            "a woken child waits out its quiet window"
+        );
+
+        // A read for another turn does not apply; a fresh one completes it with its report.
+        let [(_, seen)] = &due(&tracker)[..] else {
+            panic!("one child due");
+        };
+        let seen = *seen;
+        tracker.child_idle(
+            &flavor, "turn-2", child, seen, None, &keep, &mut turn, &mut out,
+        );
+        assert!(subagent_items(&out).is_empty(), "{out:?}");
+        tracker.child_idle(
+            &flavor,
+            "turn-1",
+            child,
+            seen,
+            Some("last answer".into()),
+            &keep,
+            &mut turn,
+            &mut out,
+        );
+        let finished = subagent_items(&out);
+        assert_eq!(finished.len(), 1, "{out:?}");
+        assert_eq!(finished[0].0, "turn-1");
+        assert_eq!(finished[0].1.status, TurnItemStatus::Completed);
+        assert_eq!(
+            result_of(&finished[0].1).as_deref(),
+            Some("Audit complete.")
+        );
+        assert!(!tracker.blocks_turn("turn-1"));
+        assert_eq!(tracker.idle_watch_due("turn-1", i64::MAX, 0), None);
     }
 }

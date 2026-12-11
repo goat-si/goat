@@ -425,27 +425,45 @@ fn subagent_output(tool: &ToolState) -> Option<String> {
 /// say "Always use the caller's id as the Recipient"): its message, the head kept. A message to
 /// anyone else (a peer, a named swarm member) or an MCP tool with the same name is not a report.
 pub fn subagent_report(tool: &ToolState, caller: &str) -> Option<String> {
+    let caller = caller.trim();
     if tool.status.as_deref() != Some("completed")
-        || tool
-            .meta
-            .as_ref()
-            .and_then(|m| m.get("is_mcp_tool_call"))
-            .and_then(Value::as_bool)
-            == Some(true)
+        || caller.is_empty()
+        || !message_recipients(tool)
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(caller))
     {
         return None;
     }
+    let input = tool.raw_input.as_ref()?;
+    let message = trimmed_nonempty(input.get("Message"))
+        .or_else(|| trimmed_nonempty(input.get("message")))?;
+    Some(super::antigravity_transcript::bounded(
+        &message,
+        TOOL_TEXT_LIMIT,
+    ))
+}
+
+/// The recipients a `send_message` call names, at any status (an MCP tool of the same name is
+/// not agy's): a child it names is woken by the message.
+pub fn message_recipients(tool: &ToolState) -> Vec<String> {
+    let mcp = tool
+        .meta
+        .as_ref()
+        .and_then(|m| m.get("is_mcp_tool_call"))
+        .and_then(Value::as_bool)
+        == Some(true);
     let named = |value: Option<&str>| {
         value
             .map(str::trim)
             .is_some_and(|v| SEND_MESSAGE_TITLES.contains(&v))
     };
-    if !named(tool.title.as_deref()) && !named(tool.name.as_deref()) {
-        return None;
+    let Some(input) = tool.raw_input.as_ref() else {
+        return Vec::new();
+    };
+    if mcp || (!named(tool.title.as_deref()) && !named(tool.name.as_deref())) {
+        return Vec::new();
     }
-    let input = tool.raw_input.as_ref()?;
-    let caller = caller.trim();
-    let to_caller = [
+    [
         "Recipient",
         "recipient",
         "Recipients",
@@ -454,23 +472,15 @@ pub fn subagent_report(tool: &ToolState, caller: &str) -> Option<String> {
     ]
     .into_iter()
     .filter_map(|key| input.get(key))
-    .any(|value| match value {
-        Value::String(id) => id.trim().eq_ignore_ascii_case(caller),
-        Value::Array(ids) => ids
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|id| id.trim().eq_ignore_ascii_case(caller)),
-        _ => false,
-    });
-    if caller.is_empty() || !to_caller {
-        return None;
-    }
-    let message = trimmed_nonempty(input.get("Message"))
-        .or_else(|| trimmed_nonempty(input.get("message")))?;
-    Some(super::antigravity_transcript::bounded(
-        &message,
-        TOOL_TEXT_LIMIT,
-    ))
+    .flat_map(|value| match value {
+        Value::String(id) => vec![id.as_str()],
+        Value::Array(ids) => ids.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    })
+    .map(str::trim)
+    .filter(|id| !id.is_empty())
+    .map(str::to_owned)
+    .collect()
 }
 
 /// v1 `extractAntigravitySubagentUpdate` (AntigravityAdapterV2.ts:113-141): native subagent tools
@@ -838,5 +848,25 @@ mod tests {
         .unwrap();
         assert!(long.starts_with("HEAD "));
         assert!(long.encode_utf16().count() <= TOOL_TEXT_LIMIT);
+    }
+    #[test]
+    fn send_message_names_its_recipients_at_any_status() {
+        let mut tool = tool(
+            "Run send_message",
+            json!({"Recipient": " child-a ", "Message": "go"}),
+        );
+        assert_eq!(message_recipients(&tool), vec!["child-a".to_owned()]);
+        tool.raw_input = Some(json!({"Recipients": ["child-a", "", "child-b"], "Message": "go"}));
+        assert_eq!(
+            message_recipients(&tool),
+            vec!["child-a".to_owned(), "child-b".to_owned()]
+        );
+        tool.meta = Some(json!({"is_mcp_tool_call": true}));
+        assert!(message_recipients(&tool).is_empty());
+        assert!(message_recipients(&tool_named("Run invoke_subagent")).is_empty());
+    }
+
+    fn tool_named(title: &str) -> ToolState {
+        tool(title, json!({"Recipient": "child-a", "Message": "go"}))
     }
 }

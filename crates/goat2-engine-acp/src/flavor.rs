@@ -919,6 +919,12 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn subagent_report(&self, _tool: &ToolState, _caller_session: &str) -> Option<String> {
         None
     }
+    /// The sessions a tool call sends a message to (agy `send_message`): a child it names wakes
+    /// up, so the idle watch restarts that child's quiet window instead of trusting the record's
+    /// last `DONE` from before the message.
+    fn subagent_message_recipients(&self, _tool: &ToolState) -> Vec<String> {
+        Vec::new()
+    }
     /// v1 `extractElicitationForm`: the agent's own question form; None uses the generic mapping.
     fn extract_elicitation_form(&self, _params: &Value) -> Option<NativeElicitationForm> {
         None
