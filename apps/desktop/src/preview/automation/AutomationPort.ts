@@ -261,10 +261,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   navigate(requestId: string, ref: AgentTabRef, url: string, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
   /** Back / forward in the tab's own history; refused no_history_entry when there is none (nothing sent). */
   history(requestId: string, ref: AgentTabRef, direction: "back" | "forward", options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
-  /**
-   * Reloads the tab's page through its own guest (never a CDP Page.reload, which on a <webview> guest reloads the
-   * embedding window and destroys the guest); the receipt waits (bounded) for the reload to commit.
-   */
+  /** Reloads through the tab's own guest, never a CDP Page.reload (AutomationReloadAction.ts); waits for the commit. */
   reload?(requestId: string, ref: AgentTabRef, options?: { readonly ignoreCache?: boolean; readonly deadlineAt?: number }): Promise<AutomationReceipt>;
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
   /**
@@ -515,10 +512,9 @@ const MOUSE_BUTTON = new Set(["none", "left", "right", "back", "forward"]);
 const NODE_TARGET = { backendNodeId: "number", frameId: "string" } as const;
 
 /**
- * Closed parameter schemas per lease method (review P1-2 on bf6678a): unknown keys are refused.
- * Input.dispatchDragEvent takes no data.files, node methods take backendNodeId only (no objectId, which needs Runtime).
- * Page.reload is not a lease method: on a <webview> guest it reloads the embedding window and destroys the guest, so
- * a reload goes through AutomationPort.reload (the guest's own webContents.reload).
+ * Closed parameter schemas per lease method (review P1-2 on bf6678a): unknown keys are refused. Input.dispatchDragEvent
+ * takes no data.files, node methods take backendNodeId only (no objectId, which needs Runtime). No Page.reload: on a
+ * <webview> guest it reloads the embedding window and destroys the guest (AutomationReloadAction.ts).
  */
 export const CDP_PARAM_SCHEMAS: Readonly<Record<string, { readonly [key: string]: CdpParamSchema }>> = {
   "DOM.getBoxModel": NODE_TARGET,

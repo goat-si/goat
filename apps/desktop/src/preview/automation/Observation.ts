@@ -58,10 +58,7 @@ export interface FieldState {
   readonly checked?: boolean;
   /** select only: the chosen options' labels (masked like any text). */
   readonly selected?: ReadonlyArray<string>;
-  /**
-   * An empty text field's placeholder hint (page text, masked like a name), only when it says something the name does
-   * not: a labelled field's placeholder ("name@example.com") or a search box's prompt.
-   */
+  /** An empty text field's placeholder when it adds to the name (page text, masked like a name). */
   readonly placeholder?: string;
 }
 
@@ -384,12 +381,9 @@ export function finalizeObservation(
       element.field = { ...field, selected: labels };
       labels.forEach((_, index) => slots.push({ get: () => labels[index] as string, set: (value) => (labels[index] = value), max: limits.maxNameChars }));
     }
-    const hinted = element.field;
-    if (hinted?.placeholder !== undefined) {
-      const holder: { -readonly [K in keyof FieldState]: FieldState[K] } = { ...hinted };
-      element.field = holder;
-      slots.push({ get: () => holder.placeholder as string, set: (value) => (holder.placeholder = value), max: limits.maxNameChars });
-    }
+    const hint: { -readonly [K in keyof FieldState]: FieldState[K] } | undefined = element.field?.placeholder !== undefined ? { ...element.field } : undefined;
+    if (hint) element.field = hint;
+    if (hint) slots.push({ get: () => hint.placeholder as string, set: (value) => (hint.placeholder = value), max: limits.maxNameChars });
   }
   if (maskAndCapSlots(slots, masking, limits.maxTextChars).cut) truncated = true;
 

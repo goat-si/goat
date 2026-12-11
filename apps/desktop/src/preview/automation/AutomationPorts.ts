@@ -568,38 +568,6 @@ export function createAutomationPorts(deps: {
           deadlineAt,
         );
       },
-      async reload(requestId, ref, options) {
-        const checked = live(ref);
-        if ("kind" in checked) return checked;
-        const reloadTab = deps.tabs.reload;
-        if (!reloadTab) return refusal("unavailable", "Reload is not wired on this desktop build.");
-        const deadlineAt = options?.deadlineAt;
-        const ignoreCache = options?.ignoreCache === true;
-        return effect(
-          requestId,
-          `reload|${ref.tabId}|${ignoreCache}`,
-          ref,
-          async () => {
-            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
-            // A cancel or the deadline can land while the document is read: check again before the tab reloads.
-            if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
-            try {
-              await reloadTab(ref.tabId, ignoreCache, deadlineAt);
-              // A reload commits a new document at the same URL (the state listener only counts URL changes): earlier
-              // element references and observation diffs belong to the old document.
-              const reloaded = agentTabs.get(ref.tabId);
-              const reloadedState = deps.tabs.state(ref.tabId);
-              if (reloaded !== undefined && !reloaded.closed && reloaded.generation === ref.generation && reloadedState !== null) {
-                reloaded.surfaceGeneration += 1;
-                emit(ref.tabId, reloaded, reloadedState, "navigated");
-              }
-            } finally {
-              if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
-            }
-          },
-          deadlineAt,
-        );
-      },
       async cdp(ref) {
         await heldInput.awaitSettled(ref.tabId);
         const checked = live(ref);
