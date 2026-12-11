@@ -23,6 +23,7 @@ mod host_media;
 mod html_list;
 pub mod surface_icons;
 mod thread_media;
+mod thread_referenced;
 pub use host_media::is_absolute_or_home_media_path;
 pub use thread_media::is_absolute_media_path;
 mod http;
@@ -363,6 +364,17 @@ pub enum AssetSource {
         mime: String,
         thread_id: Option<ThreadId>,
         allowed_network_root: Option<PathBuf>,
+    },
+    /// A host file outside the workspace that the thread's own assistant or tool output names (or a
+    /// file inside a folder it names), pinned like [AssetSource::HostMediaFile] and served only as
+    /// `application/octet-stream` (see `thread_referenced`).
+    ThreadReferencedFile {
+        canonical_path: PathBuf,
+        #[cfg(unix)]
+        dev: u64,
+        #[cfg(unix)]
+        ino: u64,
+        thread_id: ThreadId,
     },
     NativeAppIcon {
         cache_filename: String,

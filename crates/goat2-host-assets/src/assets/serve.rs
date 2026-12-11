@@ -66,6 +66,27 @@ impl AssetService {
                     .to_string();
                 (name, file, verified_mime)
             }
+            AssetSource::ThreadReferencedFile {
+                canonical_path,
+                #[cfg(unix)]
+                dev,
+                #[cfg(unix)]
+                ino,
+                thread_id,
+            } => {
+                #[cfg(unix)]
+                let pinned = Some((*dev, *ino));
+                #[cfg(not(unix))]
+                let pinned = None;
+                let (file, mime) =
+                    self.open_thread_referenced_file(canonical_path, pinned, thread_id)?;
+                let name = canonical_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                (name, file, mime)
+            }
             AssetSource::NativeAppIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(cache_filename) {
                     return Err(AssetError::InvalidId);
@@ -113,7 +134,8 @@ impl AssetService {
             AssetSource::NativeAppIcon { .. } | AssetSource::SurfaceIcon { .. } => true,
             AssetSource::WorkspaceFile { .. }
             | AssetSource::ThreadMediaFile { .. }
-            | AssetSource::HostMediaFile { .. } => file_revision.is_some(),
+            | AssetSource::HostMediaFile { .. }
+            | AssetSource::ThreadReferencedFile { .. } => file_revision.is_some(),
             AssetSource::ThreadBlob { .. } => false,
         };
         if can_reuse {
@@ -280,6 +302,22 @@ impl AssetService {
                     allowed_network_root.as_deref(),
                 )?;
                 (file, verified_mime, true)
+            }
+            AssetSource::ThreadReferencedFile {
+                canonical_path,
+                #[cfg(unix)]
+                dev,
+                #[cfg(unix)]
+                ino,
+                thread_id,
+            } => {
+                #[cfg(unix)]
+                let pinned = Some((dev, ino));
+                #[cfg(not(unix))]
+                let pinned = None;
+                let (file, mime) =
+                    self.open_thread_referenced_file(&canonical_path, pinned, &thread_id)?;
+                (file, mime, true)
             }
             AssetSource::NativeAppIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(&cache_filename) {
