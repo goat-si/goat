@@ -156,6 +156,69 @@ async fn idle_reclaim_keeps_driver_while_viewer_is_subscribed() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn idle_reclaim_resumes_after_turn_end_drops_an_unanswered_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = respawn_cap_engine(dir.path());
+    engine
+        .call(startup_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap();
+    let thread = startup_ctx().thread;
+    {
+        let mut inner = engine.inner.lock().await;
+        inner
+            .pending_approvals
+            .insert((thread.clone(), "com.example.editor".into()));
+        inner
+            .pending_approvals
+            .insert((ThreadId::new("thread-other"), "com.example.other".into()));
+        engine
+            .pending_approval_count
+            .store(2, std::sync::atomic::Ordering::Release);
+    }
+    engine.live_frames_signal.bump();
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(200)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        engine.inner.lock().await.driver.is_some(),
+        "an open approval prompt keeps the driver"
+    );
+    tokio::time::resume();
+    engine
+        .on_turn_ended(thread.as_str(), 1, TurnEndReason::Stop)
+        .await;
+    {
+        let inner = engine.inner.lock().await;
+        assert!(
+            !inner.pending_approvals.iter().any(|(t, _)| t == &thread),
+            "the ended turn's prompt is dropped"
+        );
+        assert_eq!(inner.pending_approvals.len(), 1, "other threads keep theirs");
+    }
+    assert_eq!(
+        engine
+            .pending_approval_count
+            .load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+    engine
+        .on_turn_ended("thread-other", 1, TurnEndReason::Interrupt)
+        .await;
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(91)).await;
+    tokio::time::resume();
+    engine.idle_reclaim.wait_stop_completed().await;
+    assert!(
+        engine.inner.lock().await.driver.is_none(),
+        "reclaim resumes once no approval prompt is open"
+    );
+}
+
+#[cfg(unix)]
 struct IdleHungCapture {
     stops: std::sync::atomic::AtomicUsize,
     started: tokio::sync::Notify,

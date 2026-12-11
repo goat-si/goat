@@ -426,3 +426,57 @@ fn excluded_bundle_ids_ssot_is_sorted_unique_and_complete() {
 fn excluded_name_literal_regex_compiles() {
     assert!(is_excluded_application("Bitwarden"));
 }
+
+#[test]
+fn every_vault_and_one_time_code_app_is_excluded() {
+    for id in [
+        "com.keepersecurity.passwordmanager",
+        "com.keepersecurity.keeper",
+        "Keeper Password Manager",
+        "in.sinew.Enpass-Desktop",
+        "in.sinew.enpass6",
+        "Enpass",
+        "com.yubico.authenticator",
+        "com.yubico.yubioath",
+        "Yubico Authenticator",
+        "com.1password.1password8",
+        "com.agilebits.onepassword-osx",
+        "com.bitwarden.desktop.helper",
+        "org.keepassxc.keepassxc.proxy",
+    ] {
+        assert!(is_excluded_application(id), "{id}");
+    }
+    for id in [
+        "com.apple.Notes",
+        "Timekeeper",
+        "com.example.bookkeeper",
+        "com.example.yubicolor",
+    ] {
+        assert!(!is_excluded_application(id), "{id}");
+    }
+    for id in [
+        "com.keepersecurity.passwordmanager",
+        "com.yubico.authenticator",
+        "com.yubico.yubioath",
+        "in.sinew.enpass-desktop",
+    ] {
+        assert!(EXCLUDED_BUNDLE_IDS.contains(&id), "{id}");
+        assert!(PROTECTED_BUNDLE_IDS.contains(&id), "{id}");
+    }
+    for prefix in [
+        "com.1password.",
+        "com.agilebits.onepassword",
+        "com.bitwarden.",
+        "org.keepassxc.",
+        "com.keepersecurity.",
+        "in.sinew.enpass",
+        "com.yubico.",
+    ] {
+        assert!(PROTECTED_BUNDLE_PREFIXES.contains(&prefix), "{prefix}");
+        assert!(is_protected_bundle(&format!("{prefix}x")), "{prefix}");
+    }
+    let mut sorted = EXCLUDED_BUNDLE_IDS.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted, EXCLUDED_BUNDLE_IDS, "kept sorted and unique for the helper");
+}

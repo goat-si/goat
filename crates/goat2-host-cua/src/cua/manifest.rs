@@ -317,6 +317,13 @@ pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
 ];
 
 /// Canonical single source of truth for all excluded bundle/app identifiers (GOAT + protected OS
+pub const PROTECTED_BUNDLE_PREFIXES: &[&str] = &[];
+
+pub fn is_protected_bundle(_id: &str) -> bool {
+    false
+}
+
+/// Canonical single source of truth for all excluded bundle/app identifiers (GOAT + protected OS
 /// security/auth/password-manager apps). Consumed by `private_mode.rs` and mirrored in
 /// `HelperSafety.swift`.
 pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[

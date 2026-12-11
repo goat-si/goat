@@ -32,6 +32,20 @@ pub(super) fn refusal(
     Some(error)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostOs {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+pub(super) fn destructive_action_on(
+    _os: HostOs,
+    args: &Map<String, Value>,
+) -> Option<&'static str> {
+    destructive_action(args)
+}
+
 pub(super) fn destructive_action(args: &Map<String, Value>) -> Option<&'static str> {
     let (key, modifiers) = super::resolve_key_press(args);
     let has = |m: &str| modifiers.contains(m);

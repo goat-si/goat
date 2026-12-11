@@ -917,6 +917,8 @@ mod tests {
             "plan_mode_read_only",
             "chat_send_requires_flag",
             "clipboard_paste_blocked",
+            "hard_denied_app",
+            "HARD_DENIED_APP",
         ] {
             assert_eq!(
                 classify_refusal_tier(Some(tier1), tier1),
