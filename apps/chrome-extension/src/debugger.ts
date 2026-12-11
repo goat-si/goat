@@ -452,6 +452,18 @@ export class DebuggerManager {
         this.humanYield.recordObservationCompleted(tabId, method);
         return result ?? {};
       } catch (err) {
+        // Do not replay a command whose delivery failed. Forget a lost attachment so a
+        // later command can attach again, without overriding a concurrent human yield.
+        if (
+          /debugger is not attached/iu.test(toErrorMessage(err)) &&
+          this.attachedTabs.get(tabId) === runtime
+        ) {
+          this.purgePerTabMaps(tabId);
+          if (this.tabStates.get(tabId) === "attached") {
+            this.tabStates.set(tabId, "detached_idle");
+          }
+          this.notifyAttachedChanged();
+        }
         throw mapCdpCommandError(method, err);
       } finally {
         if (isInputMethod) {
