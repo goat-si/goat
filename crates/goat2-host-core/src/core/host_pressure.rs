@@ -556,14 +556,9 @@ impl Host {
         let task = tokio::spawn(async move {
             let mut active = host.inner.sched.watch_active();
             loop {
-                // This pass reads the volumes as they are now, so it serves every refresh asked
-                // for before it: drop a stored wake-up (two requests that land before the pass,
-                // say a disk overflow and a resource hard hold, must not read every volume
-                // twice). A request made while the pass reads still runs the next pass.
-                {
-                    use futures_util::FutureExt;
-                    let _ = host.inner.pressure.disk_refresh.notified().now_or_never();
-                }
+                // This pass serves every refresh asked before it: drop a stored wake-up, so such
+                // requests read each volume once. One asked during the pass runs the next pass.
+                futures_util::FutureExt::now_or_never(host.inner.pressure.disk_refresh.notified());
                 let mut paths: Vec<_> = host
                     .inner
                     .pressure
