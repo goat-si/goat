@@ -7,6 +7,10 @@ const loadNotesRouteScreen = () =>
   require("./features/notes/NotesRouteScreen") as typeof import("./features/notes/NotesRouteScreen");
 export const NotesRouteScreen = deferredScreen(() => loadNotesRouteScreen().NotesRouteScreen);
 
+const loadArtifactViewerScreen = () =>
+  require("./features/artifacts/ArtifactViewerScreen") as typeof import("./features/artifacts/ArtifactViewerScreen");
+export const ArtifactViewerScreen = deferredScreen(() => loadArtifactViewerScreen().ArtifactViewerScreen);
+
 const loadNoteRouteScreen = () =>
   require("./features/notes/NoteRouteScreen") as typeof import("./features/notes/NoteRouteScreen");
 export const NoteRouteScreen = deferredScreen(() => loadNoteRouteScreen().NoteRouteScreen);

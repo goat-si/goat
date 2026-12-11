@@ -10,6 +10,7 @@ import {
 import type { RunId } from "@goat/contracts";
 import { MessageImageGalleryScope } from "../MessageImageGalleryScope";
 import { TurnThreadTargetsContext } from "../turnThreadCards.logic";
+import { TurnArtifactsContext } from "../turnArtifactCards";
 import type { ThreadFeedRow } from "../pending-thread-feed";
 import { DisclosureRow, type DisclosureLayout } from "./DisclosureRow";
 import { deriveIsolatedFeedRowProps, IsolatedFeedEntry } from "./IsolatedFeedEntry";
@@ -32,6 +33,7 @@ type ThreadFeedRowContext = {
   readonly disclosureLayout: DisclosureLayout | null;
   readonly iconSubtleColor: ColorValue;
   readonly turnThreadTargets: ReturnType<typeof useThreadFeedRowLookups>["turnThreadTargets"];
+  readonly turnArtifacts: ReturnType<typeof useThreadFeedRowLookups>["turnArtifacts"];
   readonly listAppearanceData: object;
   readonly setupDetails: ReturnType<typeof useSetupDetails>;
   readonly feedEntryProps: FeedEntryRenderProps;
@@ -61,6 +63,7 @@ export function renderThreadFeedRow(
     disclosureLayout,
     iconSubtleColor,
     turnThreadTargets,
+    turnArtifacts,
     listAppearanceData,
     setupAnchorIndex,
     setupFoldRowId,
@@ -101,6 +104,7 @@ export function renderThreadFeedRow(
               iconColor={iconSubtleColor}
             >
               <TurnThreadTargetsContext value={turnThreadTargets}>
+                <TurnArtifactsContext value={turnArtifacts}>
                 <FeedEntryShimmerContext value={info.index}>
                   <IsolatedFeedEntry
                     entry={info.item}
@@ -121,6 +125,7 @@ export function renderThreadFeedRow(
                   }
                 />
               </FeedEntryShimmerContext>
+              </TurnArtifactsContext>
               </TurnThreadTargetsContext>
           </ThreadFeedMessageFrame>
           {props.worktreeSetup && info.index === setupAnchorIndex ? (

@@ -18,6 +18,7 @@ import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { GoatBotMarkdown } from "../goat-bot/GoatBotMarkdown";
 import { createArtifactCache } from "./artifactsCache";
+import { setArtifactNotice } from "./artifactNoticeStore";
 import {
   artifactsErrorMessage,
   getArtifactCommand,
@@ -65,6 +66,7 @@ export interface ArtifactsBrowserProps {
   readonly onOpenActions?: (record: ArtifactRecord) => void;
   readonly initialArtifact?: ArtifactRecord;
   readonly initialActions?: boolean;
+  readonly initialVersion?: number;
   readonly onBack?: () => void;
   readonly refreshKey?: number;
 }
@@ -91,6 +93,15 @@ interface ViewerState {
 
 function failureMessage(cause: Cause.Cause<unknown>): string | null {
   return artifactsErrorMessage(Cause.squash(cause));
+}
+
+async function saveArtifactFile(artifact: ArtifactRecord, text: string) {
+  if (!(await Sharing.isAvailableAsync())) throw new Error("Sharing unavailable");
+  const extension = ({ html: "html", markdown: "md", svg: "svg", mermaid: "mmd", chart_json: "json", code: "txt" } as Record<string, string>)[artifact.kind] ?? "txt";
+  const name = artifact.title.replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 100) || "artifact";
+  const file = new File(Paths.cache, Crypto.randomUUID() + "-" + name + "." + extension);
+  if (file.exists) throw new Error("Temporary file already exists");
+  try { file.write(text); await Sharing.shareAsync(file.uri); } finally { if (file.exists) file.delete(); }
 }
 
 function SourceBadge(props: { readonly source: ArtifactSource; readonly gt: SafeGTFn }) {
@@ -295,9 +306,9 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           setViewer((prev) => (prev === null ? prev : { ...prev, artifact: result.value.artifact, detail: result.value, detailSource: { kind: "live" } }));
         }
       }
-      await showVersion(artifact, detail, null);
+      await showVersion(artifact, detail, props.initialArtifact === undefined ? null : (props.initialVersion ?? null));
     },
-    [cache, notePinned, props.connected, props.environmentId, showVersion],
+    [cache, notePinned, props.connected, props.environmentId, props.initialArtifact, props.initialVersion, showVersion],
   );
 
   const togglePin = useCallback(
@@ -381,7 +392,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
       const cached = cache.readList();
       if (cached !== null) cache.writeList(cached.value.filter((item) => item.artifactId !== state.artifact.artifactId), Date.now(), { complete: true });
       setList((prev) => prev.phase === "ready" ? { ...prev, records: prev.records.filter((item) => item.artifactId !== state.artifact.artifactId) } : prev);
-      setSheet(null); setConfirmDelete(false); setViewer(null); props.onBack?.();
+      setSheet(null); setConfirmDelete(false); setViewer(null); setArtifactNotice(gt("Artifact deleted")); props.onBack?.();
     } else if (AsyncResult.isFailure(result)) setActionError(failureMessage(result.cause) ?? gt("Could not delete artifact."));
   };
 
@@ -570,15 +581,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
               <Pressable testID="artifact-copy" onPress={() => { if (viewer.text.phase === "ready") void Clipboard.setStringAsync(viewer.text.text).catch(() => setActionError(gt("Could not copy text."))); }}><Text className="text-foreground">{gt("Copy")}</Text></Pressable>
               <Pressable testID="artifact-save-file" onPress={() => {
                 if (viewer.text.phase !== "ready") return;
-                const text = viewer.text.text;
-                void (async () => {
-                  if (!(await Sharing.isAvailableAsync())) throw new Error("Sharing unavailable");
-                  const extension = ({ html: "html", markdown: "md", svg: "svg", mermaid: "mmd", chart_json: "json", code: "txt" } as Record<string, string>)[viewer.artifact.kind] ?? "txt";
-                  const name = viewer.artifact.title.replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 100) || "artifact";
-                  const file = new File(Paths.cache, Crypto.randomUUID() + "-" + name + "." + extension);
-                  if (file.exists) throw new Error("Temporary file already exists");
-                  try { file.write(text); await Sharing.shareAsync(file.uri); } finally { if (file.exists) file.delete(); }
-                })().catch(() => setActionError(gt("Could not save file.")));
+                void saveArtifactFile(viewer.artifact, viewer.text.text).catch(() => setActionError(gt("Could not save file.")));
               }}><Text className="text-foreground">{gt("Save file")}</Text></Pressable>
               {actionError ? <Text className="text-foreground">{actionError}</Text> : null}
             </View>
@@ -597,7 +600,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
               ) : confirmDelete ? (
                 <View testID="artifact-delete-confirm" className="gap-3">
                   <Text className="text-foreground">{gt("Delete {title} and its {count} versions?", { title: viewer.artifact.title, count: viewer.artifact.versionCount ?? versions.length })}</Text>
-                  <Pressable testID="artifact-delete-confirm-button" disabled={actionBusy} onPress={() => void performDelete(viewer)}><Text className="text-destructive">{gt("Delete")}</Text></Pressable>
+                  <Pressable testID="artifact-delete-confirm-button" disabled={actionBusy} onPress={() => void performDelete(viewer)}><Text className="text-danger-foreground">{gt("Delete")}</Text></Pressable>
                   <Pressable onPress={() => setConfirmDelete(false)}><Text className="text-foreground">{gt("Cancel")}</Text></Pressable>
                 </View>
               ) : (

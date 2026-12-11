@@ -99,6 +99,7 @@ vi.mock("../threads/LiveVisualWebView", () => ({
 vi.mock("../threads/NativeChartCard", () => ({ NativeChartCard: () => <div data-testid="artifact-chart" /> }));
 
 import { ArtifactsBrowser } from "./ArtifactsBrowser";
+import { getArtifactNotice, setArtifactNotice } from "./artifactNoticeStore";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -147,6 +148,7 @@ async function click(el: Element | null) {
 describe("ArtifactsBrowser", () => {
   beforeEach(() => {
     mocks.kv.clear();
+    setArtifactNotice(null);
     for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin, mocks.rename, mocks.star, mocks.delete, mocks.restore]) fn.mockReset();
   });
 
@@ -176,6 +178,7 @@ describe("ArtifactsBrowser", () => {
     await click(q(host, "artifact-delete-confirm-button"));
     expect(mocks.delete).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", expectedVersion: 2 } });
     expect(q(host, "artifact-row-art_a")).toBeNull();
+    expect(getArtifactNotice()).toBe("Artifact deleted");
     unmount();
   });
 
@@ -190,6 +193,28 @@ describe("ArtifactsBrowser", () => {
     await click(q(host, "artifact-restore-1"));
     expect(mocks.restore).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1, expectedVersion: 2 } });
     expect(q(host, "artifact-restore-error")?.textContent).toContain("changed");
+    unmount();
+  });
+
+  it("saves a trimmed title and opens the new version after restoring", async () => {
+    const renamed = { ...A, title: "New title" };
+    const restored = { ...renamed, latestVersion: 3, latestVersionId: "artv_3" };
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValueOnce(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }))
+      .mockResolvedValueOnce(AsyncResult.success({ artifact: restored, versions: [v(3), v(2), v(1)] }));
+    mocks.read.mockImplementation(async ({ input }: { input: { version: number } }) => AsyncResult.success({ artifact: restored, version: v(input.version), text: "v" + input.version }));
+    mocks.rename.mockResolvedValue(AsyncResult.success({ artifact: renamed, versions: [v(2), v(1)] }));
+    mocks.restore.mockResolvedValue(AsyncResult.success({ artifact: restored, version: v(3), replayed: false }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a")); await click(q(host, "artifact-more")); await click(q(host, "artifact-rename"));
+    const input = q(host, "artifact-rename-input") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(input, "  New title  "); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await click(q(host, "artifact-rename-save"));
+    expect(mocks.rename).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", title: "New title" } });
+    await click(q(host, "artifact-versions-button")); await click(q(host, "artifact-restore-1"));
+    expect(q(host, "artifact-markdown")?.textContent).toBe("v3");
+    expect(mocks.restore).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1, expectedVersion: 2 } });
     unmount();
   });
 
@@ -266,15 +291,16 @@ describe("ArtifactsBrowser", () => {
   });
 
   it("loads the selected artifact directly on its viewer route", async () => {
-    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
-    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "route text" }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(1), text: "route text" }));
     const host = document.createElement("div");
     const root = createRoot(host);
     const onBack = vi.fn();
     await act(async () => root.render(
-      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} initialArtifact={A} onBack={onBack} />,
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} initialArtifact={A} initialVersion={1} onBack={onBack} />,
     ));
     expect(q(host, "artifact-markdown")?.textContent).toBe("route text");
+    expect(mocks.read).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1 } });
     expect(mocks.list).not.toHaveBeenCalled();
     await click(host.querySelector('[aria-label="Back to artifacts"]'));
     expect(onBack).toHaveBeenCalledOnce();

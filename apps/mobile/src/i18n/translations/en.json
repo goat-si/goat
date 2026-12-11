@@ -3240,5 +3240,7 @@
   "3944f2f72b73b444": "Could not share artifact.",
   "a4cf7ccbdfde1e39": "Share text",
   "288fec09f90f552f": "Could not copy text.",
-  "a5898433f9ec13ae": "Could not save file."
+  "a5898433f9ec13ae": "Could not save file.",
+  "d8b0c1af2cbad0b4": "Artifact deleted",
+  "33eef0a69af81792": "Artifact"
 }
