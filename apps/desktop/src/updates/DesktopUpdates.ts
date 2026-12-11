@@ -8,11 +8,11 @@ import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
 import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
 import { checkFailureMessage, classifyTypedUpdateError, describeUpdateErrorCause, downloadFailureMessage, installFailureMessage } from "./updateFailures.ts";
 import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from "./releaseNotes.ts";
-import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
+import { isDesktopVersionTransitionAllowed, isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import {
   buildBlockedInstallationDownloadPatch, buildBundleSwapResetPatch, buildDownloadReadyPatch,
   buildDownloadStartPatch, buildRestartSnapshot, buildUnlinkedBundlePatch,
-  isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, parseDownloadProgress, parseUpdateInfo,
+  isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, parseDownloadProgress, parseUpdateInfo, refreshRunningWork,
   relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId, type InstallationNoticeId,
 } from "./desktopUpdatesHelpers.ts";
 import {
@@ -115,8 +115,7 @@ export class DesktopUpdates {
     this.listeners.add(listener); return () => this.listeners.delete(listener);
   }
   private set(state: DesktopUpdateState) {
-    // The app on disk was replaced: the restart warning is latched until the person relaunches. Late results of checks,
-    // restores or channel switches that started before it update the other fields but never hide it.
+    // The app on disk was replaced: its restart warning stays until the relaunch; late check/restore results never hide it.
     if (this.isBundleUnlinked() && state.status !== "unlinked_bundle_restart_required" && state.status !== "relaunching") {
       state = { ...state, ...buildUnlinkedBundlePatch(this.options.updateLogPath) };
     }
@@ -345,31 +344,10 @@ export class DesktopUpdates {
     this.timers.push(firstPoll);
   }
 
-  private isNightlyToLatestSwitch(targetVersion: string): boolean {
-    return (
-      this.state.channel === "latest" &&
-      isNightlyDesktopVersion(this.state.currentVersion) &&
-      resolveDefaultDesktopUpdateChannel(targetVersion) === "latest"
-    );
-  }
   private isVersionTransitionAllowed(targetVersion: string): boolean {
-    const cmp = compareSemverVersions(targetVersion, this.state.currentVersion);
-    if (cmp > 0) return true;
-    if (cmp === 0) return false;
-    return this.isNightlyToLatestSwitch(targetVersion);
+    return isDesktopVersionTransitionAllowed(this.state.currentVersion, this.state.channel, targetVersion);
   }
-  private async refreshRunningWorkCount(): Promise<number | null> {
-    if (typeof this.options.runningWork.refresh === "function") {
-      try {
-        const refreshed = await this.options.runningWork.refresh();
-        if (Number.isInteger(refreshed) && refreshed >= 0) return refreshed;
-        return null;
-      } catch {
-        return null;
-      }
-    }
-    return this.options.runningWork.count();
-  }
+  private refreshRunningWorkCount(): Promise<number | null> { return refreshRunningWork(this.options.runningWork); }
   private async hasBundleSwap(downloadedFile: string): Promise<boolean> {
     if (typeof this.options.detectBundleSwap === "function") {
       if (await this.options.detectBundleSwap(downloadedFile)) return true;

@@ -5,6 +5,17 @@ import type { UpdateInfo } from "./UpdaterPort.ts";
 type DesktopTextCatalog = Parameters<typeof relocalizeDesktopText>[2];
 type RestartSnapshot = NonNullable<DesktopUpdateState["restart"]>;
 
+/** The live running-work count when the port can refresh it (null when that fails or answers nonsense), else its cached count. */
+export async function refreshRunningWork(port: { count(): number; refresh?(): Promise<number> }): Promise<number | null> {
+  if (typeof port.refresh !== "function") return port.count();
+  try {
+    const refreshed = await port.refresh();
+    return Number.isInteger(refreshed) && refreshed >= 0 ? refreshed : null;
+  } catch {
+    return null;
+  }
+}
+
 export const INSTALLATION_NOTICE_IDS = [
   "updateInstallTranslocated",
   "updateInstallReadOnly",
