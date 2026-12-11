@@ -2,6 +2,7 @@ import { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { MAX_MANUAL_DIRECT_ROUTES, classifyDirectCandidate, mergeDirectRoutes, parseManualDirectRoute } from "@goat2/client";
 import { EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
+import { offlineRevocation as appOfflineRevocation, type OfflineRevocation } from "./offlineRevocation";
 import { nodeItems, serialized, type SecureItems } from "./penSecureItems";
 
 export interface PenMachine {
@@ -49,7 +50,24 @@ function checkManualDirect(routes: readonly string[]): void {
 export const MACHINE_INDEX_KEY = "goat.pen.machines";
 export const MACHINE_KEY_PREFIX = "goat.pen.machine.";
 
-export function createPenMachines(storage: PenMachineStorage, register: (target: Goat2PenConnectionTarget) => Promise<void>, filter: (relays: readonly string[], direct?: readonly string[]) => Promise<string[]>) {
+/** A machine's answer about a phone key the record no longer holds (a re-pairing replaced it): discarded. */
+export class StalePenMachineAnswerError extends Error {
+  constructor() {
+    super("the machine answered about a key this phone no longer uses for it");
+    this.name = "StalePenMachineAnswerError";
+  }
+}
+
+/**
+ * `offline` hears the machine's answers about this phone (P9-2): `admitted` when it names this phone (phone_hello),
+ * `refused` when it no longer lists it. The machine's offline approval data fails closed on the second.
+ */
+export function createPenMachines(
+  storage: PenMachineStorage,
+  register: (target: Goat2PenConnectionTarget) => Promise<void>,
+  filter: (relays: readonly string[], direct?: readonly string[]) => Promise<string[]>,
+  offline: Pick<OfflineRevocation, "refused" | "admitted"> = appOfflineRevocation,
+) {
   const items = nodeItems(storage, MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, "Pen machine record");
   const write = <T>(operation: () => Promise<T>) => serialized(storage, "pen-machines", operation);
   const read = async (nodeId: string): Promise<PenMachine | undefined> => {
@@ -72,18 +90,28 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     const safe = { ...machine, relays: await filter(machine.relays, penMachineDirect(machine)) };
     await write(() => items.set(safe.nodeId, JSON.stringify(safe)));
   };
-  const completeMachineIdentity = async (nodeId: string, identity: { environmentId: string; label: string }) => {
+  /**
+   * `phoneKeyRef` is the key the answer came through; when given and the record holds another key (a re-pairing
+   * replaced it while the read was out), the answer is discarded with StalePenMachineAnswerError.
+   */
+  const completeMachineIdentity = async (
+    nodeId: string,
+    identity: { environmentId: string; label: string },
+    phoneKeyRef?: string,
+  ) => {
     const environmentId = Schema.decodeUnknownSync(EnvironmentId)(identity.environmentId);
     if (!identity.label.trim()) throw new Error("Pen machine label is empty");
     // Read, merge and write in one queued step, so a put queued before this one is merged, never overwritten.
     const completed = await write(async () => {
       const machine = await read(nodeId);
       if (!machine) throw new Error("Pen machine is unavailable");
+      if (phoneKeyRef !== undefined && machine.phoneKeyRef !== phoneKeyRef) throw new StalePenMachineAnswerError();
       const { refusedAt: _refused, ...rest } = machine;
       const next = { ...rest, relays: await filter(machine.relays, penMachineDirect(machine)), environmentId, label: identity.label };
       await items.set(nodeId, JSON.stringify(next));
       return next;
     });
+    await offline.admitted(environmentId, completed.phoneKeyRef);
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
@@ -135,6 +163,7 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
       });
       return undefined;
     }
+    await offline.admitted(environmentId, completed.phoneKeyRef);
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
@@ -164,10 +193,24 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     if (saved.environmentId && saved.label) await register(targetOf(saved, saved.environmentId, saved.label));
     return saved;
   };
-  const markRefused = (nodeId: string, at: number) => write(async () => {
-    const machine = await read(nodeId);
-    if (!machine) throw new Error("Pen machine is unavailable");
-    await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
-  });
+  /**
+   * `phoneKeyRef` is the key the machine refused. When the record holds another key (a re-pairing replaced it
+   * meanwhile), nothing is marked or wiped and this returns false; otherwise true.
+   */
+  const markRefused = async (nodeId: string, at: number, phoneKeyRef?: string): Promise<boolean> => {
+    const refused = await write(async () => {
+      const machine = await read(nodeId);
+      if (!machine) throw new Error("Pen machine is unavailable");
+      if (phoneKeyRef !== undefined && machine.phoneKeyRef !== phoneKeyRef) return null;
+      await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
+      return machine;
+    });
+    if (refused === null) return false;
+    // A machine refused before its identity was read never had offline data saved under an environment.
+    if (refused.environmentId !== undefined) {
+      await offline.refused(refused.environmentId, refused.phoneKeyRef);
+    }
+    return true;
+  };
   return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect };
 }
