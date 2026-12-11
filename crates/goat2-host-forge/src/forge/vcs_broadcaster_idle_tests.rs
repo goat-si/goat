@@ -15,7 +15,7 @@ use crate::forge::vcs_noisy_policy::DEFAULT_MAX_STAT_BASELINE_BUCKETS;
 use crate::worktree::git::Git;
 
 /// A broadcaster whose watcher always fails, so status falls back to polling every `period`.
-fn degraded(period: Duration) -> VcsStatusBroadcaster {
+fn degraded(period: Duration) -> Arc<VcsStatusBroadcaster> {
     let (_interval_tx, interval_rx) = watch::channel(0u32);
     VcsStatusBroadcaster::with_config(
         Git::default(),
