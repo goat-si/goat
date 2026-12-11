@@ -274,6 +274,21 @@ pub trait PhysicalIosBackend: Send + Sync {
         control_epoch: u64,
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError>;
+    /// [`Self::send_input`] for a command the service resolved against `authorized`, the
+    /// observation the caller acted on (`None`: there was none). A backend that acts by element
+    /// ref checks the ref still names the same element; the default ignores it.
+    async fn send_authorized_input(
+        &self,
+        udid: &str,
+        command: PhysicalInputCommand,
+        control_epoch: u64,
+        orientation: Orientation,
+        authorized: Option<AuthorizedObservation>,
+    ) -> Result<(), PhysicalIosError> {
+        let _ = authorized;
+        self.send_input(udid, command, control_epoch, orientation)
+            .await
+    }
     /// Low-latency 60Hz interactive touch phase (`touchBegin`/`touchMove`/`touchEnd`/`touchCancel`).
     ///
     /// Legacy backends that do not override live touch synthesize a tap on `TouchEnd` and
@@ -913,7 +928,7 @@ impl PhysicalIosService {
         )?;
         let block_sensitive = self.block_sensitive_apps();
         let requested_orientation = request.orientation;
-        let (mut command, orientation) = {
+        let (mut command, orientation, authorized) = {
             let observations = self.observations.lock().unwrap();
             let obs = observations.get(&id);
             if let Some(expected) = request.expected_observation_id.as_ref()
@@ -926,10 +941,13 @@ impl PhysicalIosService {
             let orientation = requested_orientation
                 .or_else(|| obs.map(|o| o.geometry.orientation))
                 .unwrap_or(Orientation::Portrait);
-            (
-                resolve_action_command(request.command, obs, block_sensitive, &self.extra_blocked)?,
-                orientation,
-            )
+            let command =
+                resolve_action_command(request.command, obs, block_sensitive, &self.extra_blocked)?;
+            // A press by element ref is checked against the screen the caller observed.
+            let authorized = matches!(command, PhysicalInputCommand::AxPress { .. })
+                .then(|| obs.map(AuthorizedObservation::from))
+                .flatten();
+            (command, orientation, authorized)
         };
         let fg = self.backend.foreground_state(&id).await?;
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
@@ -1020,7 +1038,7 @@ impl PhysicalIosService {
             }
             other => {
                 self.backend
-                    .send_input(&id, other, start_epoch, orientation)
+                    .send_authorized_input(&id, other, start_epoch, orientation, authorized)
                     .await?
             }
         };

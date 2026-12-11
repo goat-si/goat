@@ -31,12 +31,12 @@ use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
 use super::native_input::DaemonInputChannels;
 use super::service_lease::{self, Fences, SERVICE_OWNER, ServiceInput};
 use super::{
-    DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
-    PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
-    PhysicalLiveTouchEvent, ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState,
-    WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult,
-    normalize_physical_button_name, normalize_physical_input_command, transform_hid_point,
-    validate_bundle_id,
+    AuthorizedObservation, DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions,
+    ObserveResult, ObservedElement, Orientation, PairWifiResult, PhysicalDeviceInfo,
+    PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError, PhysicalLiveTouchEvent,
+    ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState, WaitAuthOptions, WaitAuthResult,
+    WaitStableOptions, WaitStableResult, normalize_physical_button_name,
+    normalize_physical_input_command, transform_hid_point, validate_bundle_id,
 };
 
 #[cfg(test)]
@@ -54,6 +54,9 @@ struct NativeState {
     udid_map: HashMap<String, String>,
     viewports: HashMap<String, CachedViewport>,
     last_snapshots: HashMap<String, SnapshotId>,
+    /// The newest observation's snapshot and detail per device (`foreground_state` and
+    /// `observe`), which an authorized press checks its element ref against.
+    last_screens: HashMap<String, (SnapshotId, Value)>,
     keep_awake: HashSet<String>,
     fingerprints: HashMap<String, super::native_backend_uds::ScreenFingerprint>,
     #[cfg(test)]
@@ -291,6 +294,44 @@ impl NativeRustIosBackend {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The snapshot to tap `ref_id` on for a press authorized against `authorized`: the newest
+    /// snapshot when it is that observation, or when the element at `ref_id` there is still the
+    /// element the caller chose (same label, role and place). The service observes again before
+    /// acting, so the newest snapshot is usually a later one; a changed or reordered screen is
+    /// `StaleScreen`.
+    fn authorized_snapshot(
+        &self,
+        dev_id: &str,
+        ref_id: &str,
+        authorized: &AuthorizedObservation,
+    ) -> Result<SnapshotId, PhysicalIosError> {
+        let chosen = authorized
+            .elements
+            .iter()
+            .find(|element| element.ref_id == ref_id)
+            .ok_or(PhysicalIosError::StaleScreen)?;
+        let (snapshot, detail) = self
+            .lock_state()
+            .last_screens
+            .get(dev_id)
+            .cloned()
+            .ok_or(PhysicalIosError::StaleScreen)?;
+        if snapshot.as_str() == authorized.observation_id {
+            return Ok(snapshot);
+        }
+        let orientation = orientation_from_detail(&detail);
+        let (point_width, point_height) = self.viewport_for(dev_id).oriented_points(orientation);
+        let unchanged = elements_from_detail(&detail, point_width, point_height)
+            .iter()
+            .find(|element| element.ref_id == ref_id)
+            .is_some_and(|current| same_element(current, chosen));
+        if unchanged {
+            Ok(snapshot)
+        } else {
+            Err(PhysicalIosError::StaleScreen)
+        }
+    }
+
     fn ensure_not_shutting_down(&self) -> Result<(), PhysicalIosError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(PhysicalIosError::SidecarUnavailable("shutting down".into()));
@@ -486,10 +527,19 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
         map_receipt_error(&receipt)?;
-        if let Some(snap) = receipt.snapshot_id.clone() {
-            self.lock_state()
-                .last_snapshots
-                .insert(dev_id.clone(), snap);
+        {
+            let mut st = self.lock_state();
+            match receipt.snapshot_id.clone() {
+                Some(snap) => {
+                    st.last_snapshots.insert(dev_id.clone(), snap.clone());
+                    st.last_screens
+                        .insert(dev_id.clone(), (snap, receipt.detail.clone()));
+                }
+                // No snapshot to check a ref against: forget the older screen.
+                None => {
+                    st.last_screens.remove(&dev_id);
+                }
+            }
         }
         self.foreground_for_input(&dev_id, &receipt.detail).await
     }
@@ -556,12 +606,17 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             let obs_id = match receipt.snapshot_id.clone() {
                 Some(snap) => {
                     st.last_snapshots.insert(dev_id.clone(), snap.clone());
+                    st.last_screens
+                        .insert(dev_id.clone(), (snap.clone(), receipt.detail.clone()));
                     snap.0
                 }
-                None => format!(
-                    "obs-native-{}",
-                    self.obs_seq.fetch_add(1, Ordering::Relaxed) + 1
-                ),
+                None => {
+                    st.last_screens.remove(&dev_id);
+                    format!(
+                        "obs-native-{}",
+                        self.obs_seq.fetch_add(1, Ordering::Relaxed) + 1
+                    )
+                }
             };
             (prev, obs_id)
         };
@@ -700,6 +755,18 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         control_epoch: u64,
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError> {
+        self.send_authorized_input(udid, command, control_epoch, orientation, None)
+            .await
+    }
+
+    async fn send_authorized_input(
+        &self,
+        udid: &str,
+        command: PhysicalInputCommand,
+        control_epoch: u64,
+        orientation: Orientation,
+        authorized: Option<AuthorizedObservation>,
+    ) -> Result<(), PhysicalIosError> {
         let (dev_id, adapter_epoch, _input) =
             self.ensure_adapter_control(udid, control_epoch).await?;
         let (w, h) = self.viewport_for(&dev_id).oriented_points(orientation);
@@ -819,13 +886,16 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 self.launch_app(udid, &bundle_id, control_epoch).await
             }
             PhysicalInputCommand::AxPress { ref_id, .. } => {
-                // The service binds a label or index press to the element in the observation the
-                // caller authorized (phone_use::resolve_action_command); without a ref it matched
-                // nothing there.
+                // A press acts on the screen the caller observed. The service binds a label or
+                // index press to that observation's element ref (phone_use::resolve_action_command);
+                // without a ref it matched nothing there, and without the observation there is
+                // nothing to bind or check a ref against.
+                let authorized = authorized.ok_or(PhysicalIosError::StaleScreen)?;
                 let ref_id = ref_id.ok_or(PhysicalIosError::NotFound)?;
+                let snapshot_id = self.authorized_snapshot(&dev_id, &ref_id, &authorized)?;
                 let cmd = PhoneCommand::Tap {
                     ref_id,
-                    snapshot_id: last_snap,
+                    snapshot_id: Some(snapshot_id),
                 };
                 map_receipt_error(&self.adapter.act(target, cmd).await)
             }
@@ -1045,4 +1115,17 @@ pub(super) fn native_unavailable(what: &str) -> PhysicalIosError {
     PhysicalIosError::SidecarUnavailable(format!(
         "{what} needs the agent-iphone daemon, which this backend does not run"
     ))
+}
+
+/// Whether two observed elements are the same on-screen element: same label and role, and the
+/// same place within a 1% tolerance of the screen (a value may change, as in a text field).
+pub(super) fn same_element(a: &ObservedElement, b: &ObservedElement) -> bool {
+    const TOLERANCE: f64 = 0.01;
+    let near = |x: f64, y: f64| (x - y).abs() <= TOLERANCE;
+    a.label.trim() == b.label.trim()
+        && a.role == b.role
+        && near(a.bbox.x, b.bbox.x)
+        && near(a.bbox.y, b.bbox.y)
+        && near(a.bbox.width, b.bbox.width)
+        && near(a.bbox.height, b.bbox.height)
 }

@@ -31,6 +31,7 @@ struct ContractPhoneDriver {
     lock_unknown: AtomicBool,
     secure_field_value: StdMutex<Option<String>>,
     extra_button: StdMutex<Option<String>>,
+    extra_first: AtomicBool,
     secure_screen_detected: AtomicBool,
     foreground_bundle: StdMutex<String>,
     observe_count: AtomicUsize,
@@ -59,6 +60,7 @@ impl ContractPhoneDriver {
             lock_unknown: AtomicBool::new(false),
             secure_field_value: StdMutex::new(None),
             extra_button: StdMutex::new(None),
+            extra_first: AtomicBool::new(false),
             secure_screen_detected: AtomicBool::new(false),
             foreground_bundle: StdMutex::new("com.apple.mobilesafari".to_owned()),
             observe_count: AtomicUsize::new(0),
@@ -111,6 +113,11 @@ impl ContractPhoneDriver {
     /// Adds a plain button labelled `label` (@e2) to every observation.
     fn set_extra_button(&self, label: Option<&str>) {
         *self.extra_button.lock().unwrap() = label.map(str::to_owned);
+    }
+
+    /// Lists the extra button before "Continue", so the refs (@e1, @e2) name the other element.
+    fn set_extra_first(&self, first: bool) {
+        self.extra_first.store(first, Ordering::SeqCst);
     }
 
     fn set_secure_screen_detected(&self, secure: bool) {
@@ -207,6 +214,14 @@ impl PhoneDriver for ContractPhoneDriver {
                 enabled: true,
                 is_secure: false,
             });
+            if self.extra_first.load(Ordering::SeqCst) {
+                obs.elements.swap(0, 1);
+                for (position, element) in obs.elements.iter_mut().enumerate() {
+                    element.element_ref =
+                        ElementRef::new(snapshot_id.clone(), format!("@e{}", position + 1))
+                            .unwrap();
+                }
+            }
         }
         if let Some(value) = secure_value {
             obs.elements.push(ObservedElement {
@@ -1013,6 +1028,148 @@ async fn native_ax_press_by_label_or_index_taps_the_element_the_caller_observed(
             .count(),
         3,
         "no tap for a label the observation does not hold"
+    );
+}
+
+/// A press acts only on the screen the caller observed. The service observes again before acting,
+/// and when the element at the caller's ref changed or the elements reordered since, the ref no
+/// longer names the element the caller chose: native refuses with `stale_screen` and taps nothing.
+#[tokio::test]
+async fn native_ax_press_refuses_a_ref_whose_element_changed_since_the_caller_observed() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    // The caller observes "Continue" (@e1) and "Allow" (@e2).
+    driver.set_extra_button(Some("Allow"));
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    let service = PhysicalIosService::new(backend);
+    service.set_control_mode(NATIVE_UDID, true).await.unwrap();
+    let observation = service
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+    driver.clear_commands();
+    let press =
+        |label: Option<&str>, index: Option<usize>, ref_id: Option<&str>| PhysicalActionRequest {
+            command: PhysicalInputCommand::AxPress {
+                label: label.map(str::to_owned),
+                index,
+                ref_id: ref_id.map(str::to_owned),
+            },
+            expected_observation_id: Some(observation.observation_id.clone()),
+            control_lease_id: None,
+            call_guard: true,
+            banner_guard: false,
+            observe_after: false,
+            settle_before_observe: false,
+            observe_options: None,
+            orientation: None,
+        };
+    let taps = || -> Vec<String> {
+        driver
+            .commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                DriverCommand::Tap { target } => Some(target.ref_id),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // The element at the caller's ref changed: @e2 now reads "Delete".
+    driver.set_extra_button(Some("Delete"));
+    let changed = service
+        .execute_action(NATIVE_UDID, "agent", press(None, None, Some("@e2")))
+        .await;
+    assert_eq!(changed.err().map(|e| e.code()), Some("stale_screen"));
+
+    // The elements reordered: @e1 is now "Allow" and @e2 "Continue".
+    driver.set_extra_button(Some("Allow"));
+    driver.set_extra_first(true);
+    for request in [
+        press(Some("continue"), None, None),
+        press(None, Some(1), None),
+        press(None, None, Some("@e1")),
+    ] {
+        let reordered = service.execute_action(NATIVE_UDID, "agent", request).await;
+        assert_eq!(reordered.err().map(|e| e.code()), Some("stale_screen"));
+    }
+    assert!(taps().is_empty(), "nothing was tapped on a changed screen");
+
+    // The screen matches the caller's observation again: the same press goes through.
+    driver.set_extra_first(false);
+    service
+        .execute_action(NATIVE_UDID, "agent", press(None, None, Some("@e2")))
+        .await
+        .unwrap();
+    assert_eq!(taps(), ["@e2"]);
+}
+
+/// An element is the same when its label, role and place match; its value may change.
+#[test]
+fn same_element_ignores_a_new_value_but_not_a_moved_element() {
+    let element = |label: &str, y: f64, text: Option<&str>| super::ObservedElement {
+        ref_id: "@e1".to_owned(),
+        label: label.to_owned(),
+        text: text.map(str::to_owned),
+        role: Some("text_field".to_owned()),
+        bbox: NormalizedBox {
+            x: 0.1,
+            y,
+            width: 0.5,
+            height: 0.05,
+        },
+        center: [0.35, y + 0.025],
+        source: ElementSource::Ax,
+        confidence: None,
+    };
+    let chosen = element("Search", 0.2, None);
+    assert!(native_backend::same_element(
+        &element("Search", 0.205, Some("cats")),
+        &chosen
+    ));
+    assert!(!native_backend::same_element(
+        &element("Search", 0.3, None),
+        &chosen
+    ));
+    assert!(!native_backend::same_element(
+        &element("Delete", 0.2, None),
+        &chosen
+    ));
+}
+
+/// A label or index press needs an observation to bind to; without one native asks for it.
+#[tokio::test]
+async fn native_ax_press_by_label_without_an_observation_is_stale() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    let service = PhysicalIosService::new(backend);
+    service.set_control_mode(NATIVE_UDID, true).await.unwrap();
+    let request = PhysicalActionRequest {
+        command: PhysicalInputCommand::AxPress {
+            label: Some("Continue".to_owned()),
+            index: None,
+            ref_id: None,
+        },
+        expected_observation_id: None,
+        control_lease_id: None,
+        call_guard: true,
+        banner_guard: false,
+        observe_after: false,
+        settle_before_observe: false,
+        observe_options: None,
+        orientation: None,
+    };
+    let unobserved = service.execute_action(NATIVE_UDID, "agent", request).await;
+    assert_eq!(unobserved.err().map(|e| e.code()), Some("stale_screen"));
+    assert!(
+        !driver
+            .commands()
+            .iter()
+            .any(|command| matches!(command, DriverCommand::Tap { .. })),
+        "nothing was tapped"
     );
 }
 

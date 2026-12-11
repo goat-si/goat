@@ -19,11 +19,22 @@ The owner chose option C: close the native parity gap, keep Windows and the opt-
   index, or whose name equals the label trimmed and case-insensitive; the name is the label, or the text when the label
   is empty; observations never carry a secure field's value). The native backend then taps that ref like any `refId`
   press, with no observation of its own, behind the same expected-observation, policy and foreground checks. A label or
-  index that matches nothing in that observation gives `not_found` in native mode. The Python bridge still matches the
-  label or index itself and ignores the bound ref.
-- Review round 1 rejected a first version that re-observed inside the native backend: it chose the element on a newer
-  screen than the caller authorized, after the service's policy checks. The test now proves a label or index press
-  observes no more than a `refId` press (that first version took 2 observations against 1).
+  index that matches nothing in that observation gives `not_found` in native mode; with no observation at all it is
+  `stale_screen`. The Python bridge still matches the label or index itself and ignores the bound ref.
+- A press by ref acts only on the screen the caller observed (this also fixes the existing `refId` wrong-target case).
+  The service passes that observation (id and elements) to the backend through the internal
+  `PhysicalIosBackend::send_authorized_input` seam; the default calls `send_input`, so the Python and test backends
+  are unchanged and the agent wire contract is the same. The native backend keeps its newest observation's snapshot
+  and detail (from `foreground_state` and `observe`; forgotten when an observation has no snapshot). Before the tap
+  it requires the newest snapshot to be the authorized one, or the element at that ref there to be the same element
+  (`same_element`: label, role and place within 1% of the screen; a value may change). Otherwise the press is
+  refused with `stale_screen` and nothing is tapped. Before, the service's foreground check re-observed before each
+  action and native tapped the caller's old `@eN` on that newer snapshot, so a changed screen could turn "Allow" into
+  "Delete".
+- Earlier review rounds rejected two versions. The first re-observed inside the native backend: it chose the element on
+  a newer screen than the caller authorized, after the service's policy checks. The test now proves a label or index
+  press observes no more than a `refId` press (that first version took 2 observations against 1). The second bound
+  the ref but still tapped it on the newer snapshot, which is what the authorized check above closes.
 - Unix extraction of `bridge_script.py` needed no change. The device service factory builds `SidecarBackend` only
   when native is not selected (`device/service_build.rs`), and the script is written only by
   `SidecarBackend::ensure_installed` when the Python sidecar starts (`sidecar.rs`). The `include_str!` embedding
@@ -31,8 +42,9 @@ The owner chose option C: close the native parity gap, keep Windows and the opt-
 
 ## Proof
 
-- RED on origin/goat2: `cargo test -p goat2-host-device --lib native_ax_press` fails with
-  `InvalidInput("ax_press requires refId in native mode")`.
+- RED on origin/goat2: `cargo test -p goat2-host-device --lib native_ax_press` fails three ways: a label press with
+  `InvalidInput("ax_press requires refId in native mode")`; a `refId` press on a changed screen succeeds (left: None,
+  right: `stale_screen`); a label press without an observation gives `invalid_input`.
 - GREEN: `cargo test -p goat2-host-device physical_ios::`: 113 passed, 1 ignored (the real-daemon smoke test, which
   needs an `agent-iphone` binary). `cargo clippy -p goat2-host-device --all-targets -- -D warnings` and
   `cargo fmt --check -p goat2-host-device` are clean.
@@ -48,7 +60,5 @@ The owner chose option C: close the native parity gap, keep Windows and the opt-
 
 NOT RUN: a physical iPhone press through the native daemon (no device attached to this lane machine).
 
-Known and pre-existing (not changed here): before each action the service's foreground check observes again, and the
-native backend taps refs against that newest snapshot. A `refId` from the caller's observation is therefore re-bound to
-the next observation, as `refId` presses already were on origin/goat2. Binding a tap to the authorized snapshot needs
-the observation id to reach `send_input`, which is a separate change.
+Still open: a coordinate tap (`tapRef` is turned into the element's center from the caller's observation) is not
+checked against the newer screen; the screen can also change in the moment between the check and the tap.

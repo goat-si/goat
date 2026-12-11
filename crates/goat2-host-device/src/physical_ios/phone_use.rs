@@ -439,6 +439,21 @@ impl ControlLockTable {
 pub fn is_top_banner_tap(y: f64) -> bool {
     y < 0.16
 }
+/// The observation an action was authorized against: its id and its elements, which a backend
+/// that acts by element ref uses to check a ref still names the element the caller chose.
+#[derive(Debug, Clone)]
+pub struct AuthorizedObservation {
+    pub observation_id: String,
+    pub elements: Vec<ObservedElement>,
+}
+impl From<&ObserveResult> for AuthorizedObservation {
+    fn from(observation: &ObserveResult) -> Self {
+        Self {
+            observation_id: observation.observation_id.clone(),
+            elements: observation.elements.clone(),
+        }
+    }
+}
 pub fn resolve_element_ref<'a>(
     obs: &'a ObserveResult,
     ref_id: &str,
