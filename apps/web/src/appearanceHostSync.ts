@@ -349,12 +349,19 @@ function isPristineHostAppearance(remote: ClientAppearanceSettings): boolean {
   const rawThemeId = typeof remote.themeId === "string" ? remote.themeId.trim() : "";
   const hasThemeId = rawThemeId.length > 0 && rawThemeId !== DEFAULT_THEME_PALETTE_ID;
   const hasCustomThemes = (remote.customThemes ?? []).length > 0;
+  // An agent layout, an open review or theme history means the host is not fresh: uploading this window's cached
+  // palette would count as the person's choice and close an unconfirmed review without a Keep.
+  const hasAgentState =
+    readLayout(remote.layout) !== null ||
+    readReview(remote.themeReview) !== null ||
+    readHistory(remote.themeHistory).length > 0;
   return (
     mode === "system" &&
     !hasThemeId &&
     !hasCustomThemes &&
     !remote.environmentTheme &&
-    !remote.machineColor
+    !remote.machineColor &&
+    !hasAgentState
   );
 }
 

@@ -347,7 +347,9 @@ pub fn apply_person_patch(
 }
 
 /// Reverts a review at its deadline: sleeps until `deadline`, then calls `settle` (which reverts what is due and
-/// returns the next open deadline) until no review is open. A failing `settle` is retried every 5 s, 12 times.
+/// returns the next open deadline) until no review is open. A failing `settle` (the settings file cannot be written)
+/// is retried with a backoff of 1 s doubling to at most 60 s for as long as the review stays open: an agent's look
+/// never outlives its deadline just because the disk was briefly unavailable.
 pub async fn run_review_timer(
     mut deadline: DateTime<Utc>,
     settle: impl Fn() -> Result<Option<DateTime<Utc>>, String>,
@@ -357,20 +359,25 @@ pub async fn run_review_timer(
         let wait = (deadline - Utc::now()).to_std().unwrap_or_default();
         tokio::time::sleep(wait + std::time::Duration::from_millis(20)).await;
         match settle() {
-            Ok(Some(next)) if next > Utc::now() => deadline = next,
+            Ok(Some(next)) if next > Utc::now() => {
+                failures = 0;
+                deadline = next;
+            }
             // Still due (a write raced the deadline): settle again shortly.
             Ok(Some(_)) => deadline = Utc::now() + Duration::milliseconds(200),
             Ok(None) => return,
             Err(error) => {
-                failures += 1;
-                tracing::warn!(%error, failures, "appearance review could not be reverted yet");
-                if failures >= 12 {
-                    return;
-                }
-                deadline = Utc::now() + Duration::seconds(5);
+                failures = failures.saturating_add(1);
+                tracing::warn!(%error, failures, "appearance review could not be reverted yet; retrying");
+                deadline = Utc::now() + retry_delay(failures);
             }
         }
     }
+}
+
+/// 1 s, 2 s, 4 s, ... capped at 60 s.
+fn retry_delay(failures: u32) -> Duration {
+    Duration::seconds(1i64 << failures.saturating_sub(1).min(6)).min(Duration::seconds(60))
 }
 
 #[cfg(test)]

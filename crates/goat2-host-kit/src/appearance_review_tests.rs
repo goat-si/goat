@@ -349,3 +349,35 @@ fn an_unparseable_deadline_counts_as_expired() {
     assert!(settle_expired(&mut s, t(1)));
     assert_eq!(s.theme_id.as_deref(), Some("grove"));
 }
+
+#[test]
+fn retry_delay_backs_off_and_caps() {
+    assert_eq!(retry_delay(1), Duration::seconds(1));
+    assert_eq!(retry_delay(2), Duration::seconds(2));
+    assert_eq!(retry_delay(6), Duration::seconds(32));
+    assert_eq!(retry_delay(7), Duration::seconds(60));
+    assert_eq!(retry_delay(500), Duration::seconds(60));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timer_keeps_retrying_a_failing_revert_until_it_lands() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let calls = std::sync::Arc::new(AtomicU32::new(0));
+    let seen = calls.clone();
+    // The disk refuses 20 writes in a row, then recovers: the review must still be reverted.
+    let settle = move || {
+        let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+        if n <= 20 {
+            Err("disk unavailable".to_owned())
+        } else {
+            Ok(None)
+        }
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(24 * 3600),
+        run_review_timer(Utc::now(), settle),
+    )
+    .await
+    .expect("the timer finished once the revert landed");
+    assert_eq!(calls.load(Ordering::SeqCst), 21);
+}

@@ -257,3 +257,31 @@ describe("customize with a prompt", () => {
     expect(startAppearanceCustomization("   ")).toBe(false);
   });
 });
+
+describe("first sync during an agent review", () => {
+  it("never uploads a cached palette over a host with an open layout-only review", async () => {
+    localStorage.setItem("goat2:theme-palette", "ocean");
+    __resetThemePaletteForTests();
+    __resetAppearancePrefsForTests();
+    initializeAppearance();
+    const fake = new FakeHost(demoWorld(), { connect: "open", now: () => new Date(clock).toISOString() });
+    fake.setAppearance({
+      themeMode: "system",
+      customThemes: [],
+      layout: { composerStyle: "minimal" },
+      themeHistory: [{ id: "base", savedAt: "2026-12-11T00:00:00.000Z" }],
+      themeReview: { generation: 1, snapshotId: "base", expiresAt: "2026-12-11T00:00:15.000Z", applied: { layout: { composerStyle: "minimal" } } },
+      themeReviewGeneration: 1,
+    });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const stop = connectAppearanceHost(client);
+    open.push(() => {
+      stop();
+      client.close();
+    });
+    await vi.waitFor(() => expect(getAppearancePaletteState().hostSyncStatus).toBe("synced"));
+    await vi.waitFor(() => expect(getAppearancePaletteState().themeReview).not.toBeNull());
+    expect(fake.received.some((frame) => (frame as { type?: string }).type === "update_appearance")).toBe(false);
+    expect(fake.getAppearance().themeReview).toBeDefined();
+  });
+});

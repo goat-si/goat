@@ -1,5 +1,5 @@
-// The focused machine's appearance for the phone (devlog 2026-12-11 prompt themes, D8): read once, then every
-// appearance_updated push; nothing from a host without host_status.appearanceReview or while disconnected. A
+// The focused machine's appearance for the phone (devlog 2026-12-11 prompt themes, D8): the host's appearance feed
+// (current value, then every change); nothing from a host without host_status.appearanceReview or while disconnected. A
 // person answers an agent theme review (Keep / Undo) or resets through goat2.appearanceAction.
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -17,8 +17,6 @@ import { environmentSession } from "../../../state/session";
 import { focusedMachineIdAtom } from "../../../state/steadyShells";
 
 type AppearanceClient = Partial<{
-  "goat2.appearanceSupported": () => Effect.Effect<unknown, unknown>;
-  "goat2.appearanceRead": () => Effect.Effect<unknown, unknown>;
   "goat2.appearanceUpdates": () => Stream.Stream<unknown, unknown>;
   "goat2.appearanceAction": (action: AppearanceThemeAction) => Effect.Effect<unknown, unknown>;
 }>;
@@ -53,26 +51,16 @@ export function useHostAppearance(): HostAppearance {
     readonly settings: ClientAppearanceSettings | null;
   } | null>(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Follow the live session client's appearance pushes.
+  // oxlint-disable-next-line goat/react-effect-budget -- Follow the live session client's appearance feed.
   useEffect(() => {
     if (client === null) return;
-    const supported = client["goat2.appearanceSupported"];
-    const read = client["goat2.appearanceRead"];
-    const updates = client["goat2.appearanceUpdates"];
-    if (!supported || !read || !updates) return;
-    const set = (value: unknown) =>
-      Effect.sync(() => setState({ client, settings: readSettings(value) }));
-    const program = supported().pipe(
-      Effect.flatMap((ok) =>
-        ok === true
-          ? read().pipe(
-              Effect.flatMap(set),
-              Effect.flatMap(() => Stream.runForEach(updates(), set)),
-            )
-          : Effect.void,
-      ),
-      Effect.catch(() => Effect.void),
-    );
+    // The feed waits for the host to advertise appearanceReview, subscribes before its first read and re-reads when a
+    // change raced that read (client-runtime appearanceMethods.ts), so a revert is never missed.
+    const feed = client["goat2.appearanceUpdates"];
+    if (!feed) return;
+    const program = Stream.runForEach(feed(), (value) =>
+      Effect.sync(() => setState({ client, settings: readSettings(value) })),
+    ).pipe(Effect.catch(() => Effect.void));
     const fiber = Effect.runFork(program);
     return () => {
       Effect.runFork(Fiber.interrupt(fiber));
