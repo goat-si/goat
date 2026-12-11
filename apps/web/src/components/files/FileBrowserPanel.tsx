@@ -64,6 +64,7 @@ import { buildFileTreePathUpdates, shouldRebuildFileTree } from "./fileTreePathR
 import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { NewFolderField } from "./NewFolderField";
+import { FILE_TREE_FOCUS_REQUEST } from "./fileTreeShortcuts";
 import { useWebT } from "../../i18n/index";
 import { useProjectPathSearch } from "~/state/queries";
 
@@ -229,6 +230,7 @@ export default function FileBrowserPanel({
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   // A made folder to select once the tree lists it.
   const pendingCreatedRef = useRef<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const threadId = useTimelineThreadId();
   const panelPath = (relativePath: string) =>
     hostFolder
@@ -620,7 +622,7 @@ export default function FileBrowserPanel({
     model.scrollToPath(treeKey, { focus: true, offset: "center" });
     followedRevealRef.current = null;
     // The row draws on the next frame; keyboard focus moves to it then (arrows and Enter go on from the new folder).
-    requestAnimationFrame(() => focusTree());
+    requestAnimationFrame(() => panelRef.current?.dispatchEvent(new CustomEvent(FILE_TREE_FOCUS_REQUEST)));
   });
   const createFolder = async (name: string): Promise<string | null> => {
     if (!onCreateFolder || newFolderParent === null) return null;
@@ -749,7 +751,6 @@ export default function FileBrowserPanel({
   }, [entryKinds, model, selectedPath, selectedPathRevealId]);
 
   // Capture dragstart before the tree selects the row so selection sees the drag flag.
-  const panelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const panel = panelRef.current;
     if (panel === null) {
