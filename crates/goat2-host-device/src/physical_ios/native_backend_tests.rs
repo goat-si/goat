@@ -30,6 +30,7 @@ struct ContractPhoneDriver {
     locked: AtomicBool,
     lock_unknown: AtomicBool,
     secure_field_value: StdMutex<Option<String>>,
+    extra_button: StdMutex<Option<String>>,
     secure_screen_detected: AtomicBool,
     foreground_bundle: StdMutex<String>,
     observe_count: AtomicUsize,
@@ -57,6 +58,7 @@ impl ContractPhoneDriver {
             locked: AtomicBool::new(false),
             lock_unknown: AtomicBool::new(false),
             secure_field_value: StdMutex::new(None),
+            extra_button: StdMutex::new(None),
             secure_screen_detected: AtomicBool::new(false),
             foreground_bundle: StdMutex::new("com.apple.mobilesafari".to_owned()),
             observe_count: AtomicUsize::new(0),
@@ -104,6 +106,11 @@ impl ContractPhoneDriver {
     /// Adds a secure password field carrying `value` to every observation.
     fn set_secure_field_value(&self, value: Option<&str>) {
         *self.secure_field_value.lock().unwrap() = value.map(str::to_owned);
+    }
+
+    /// Adds a plain button labelled `label` (@e2) to every observation.
+    fn set_extra_button(&self, label: Option<&str>) {
+        *self.extra_button.lock().unwrap() = label.map(str::to_owned);
     }
 
     fn set_secure_screen_detected(&self, secure: bool) {
@@ -159,6 +166,7 @@ impl PhoneDriver for ContractPhoneDriver {
         let fg = self.foreground_bundle.lock().unwrap().clone();
         let lock_unknown = self.lock_unknown.load(Ordering::SeqCst);
         let secure_value = self.secure_field_value.lock().unwrap().clone();
+        let extra_button = self.extra_button.lock().unwrap().clone();
         let mut obs = Observation {
             device_id: device_id.to_owned(),
             snapshot_id: snapshot_id.clone(),
@@ -184,6 +192,22 @@ impl PhoneDriver for ContractPhoneDriver {
                 is_secure: false,
             }],
         };
+        if let Some(label) = extra_button {
+            obs.elements.push(ObservedElement {
+                element_ref: ElementRef::new(snapshot_id.clone(), "@e2").unwrap(),
+                role: "button".to_owned(),
+                label,
+                value: None,
+                bounds: BoundingBox {
+                    x: 40.0,
+                    y: 600.0,
+                    width: 200.0,
+                    height: 48.0,
+                },
+                enabled: true,
+                is_secure: false,
+            });
+        }
         if let Some(value) = secure_value {
             obs.elements.push(ObservedElement {
                 element_ref: ElementRef::new(snapshot_id, "@e2").unwrap(),
@@ -911,6 +935,107 @@ async fn native_backend_observe_drops_png_when_curtain_moves_during_capture() {
             .image_png_base64
             .is_some()
     );
+}
+
+/// Native mode presses an accessibility element by label or index, as the Python sidecar does:
+/// the label matches trimmed and case-insensitively, the index counts the observed elements, and
+/// the backend taps the matched element's ref from a fresh observation.
+#[tokio::test]
+async fn native_ax_press_resolves_label_and_index_without_ref_id() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    // Observations hold "Continue" (@e1) and "Allow" (@e2).
+    driver.set_extra_button(Some("Allow"));
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    backend
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+    driver.clear_commands();
+    let press = |label: Option<&str>, index: Option<usize>| PhysicalInputCommand::AxPress {
+        label: label.map(str::to_owned),
+        index,
+        ref_id: None,
+    };
+
+    for command in [press(Some("  continue "), None), press(None, Some(1))] {
+        backend
+            .send_input(NATIVE_UDID, command, 1, Orientation::Portrait)
+            .await
+            .unwrap();
+    }
+    let taps: Vec<String> = driver
+        .commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            DriverCommand::Tap { target } => Some(target.ref_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(taps, ["@e1", "@e2"]);
+
+    for command in [press(Some("Missing"), None), press(None, Some(2))] {
+        let missing = backend
+            .send_input(NATIVE_UDID, command, 1, Orientation::Portrait)
+            .await;
+        assert_eq!(missing.err().map(|e| e.code()), Some("not_found"));
+    }
+    let empty = backend
+        .send_input(
+            NATIVE_UDID,
+            press(Some("  "), None),
+            1,
+            Orientation::Portrait,
+        )
+        .await;
+    assert_eq!(empty.err().map(|e| e.code()), Some("invalid_input"));
+    assert_eq!(
+        driver
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DriverCommand::Tap { .. }))
+            .count(),
+        2,
+        "no tap for an element that did not resolve"
+    );
+}
+
+/// The `ax_press` match never compares a secure field's value, even when its label is empty.
+#[test]
+fn ax_press_target_matches_label_or_plain_value_but_never_a_secure_value() {
+    let snapshot = SnapshotId::new("snap_match").unwrap();
+    let element =
+        |ref_id: &str, label: &str, value: Option<&str>, is_secure: bool| ObservedElement {
+            element_ref: ElementRef::new(snapshot.clone(), ref_id).unwrap(),
+            role: "text_field".to_owned(),
+            label: label.to_owned(),
+            value: value.map(str::to_owned),
+            bounds: BoundingBox {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            enabled: true,
+            is_secure,
+        };
+    let elements = vec![
+        element("@e1", "", Some("hunter2"), true),
+        element("@e2", "", Some("Search"), false),
+        element("@e3", "Done", Some("ignored"), false),
+    ];
+    let target = |wanted: Option<&str>, index: Option<usize>| {
+        native_backend::ax_press_target(elements.clone(), wanted, index)
+            .map(|element| element.element_ref.ref_id)
+    };
+    assert_eq!(target(Some("hunter2"), None), None);
+    assert_eq!(target(Some("search"), None).as_deref(), Some("@e2"));
+    assert_eq!(target(Some("done"), None).as_deref(), Some("@e3"));
+    assert_eq!(target(Some("ignored"), None), None);
+    assert_eq!(target(None, Some(0)).as_deref(), Some("@e1"));
+    // The first element either rule selects wins.
+    assert_eq!(target(Some("done"), Some(1)).as_deref(), Some("@e2"));
 }
 
 #[tokio::test]
