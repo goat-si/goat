@@ -304,6 +304,13 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "mcp_oauth_revoke_request",
         "mcp_oauth_error_body",
         "thread_card_pull_request",
+        "proactive_bot_settings",
+        "proactive_action",
+        "proactive_action_result",
+        "proactive_status_snapshot",
+        "proactive_briefing",
+        "proactive_draft",
+        "proactive_audit_entry",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

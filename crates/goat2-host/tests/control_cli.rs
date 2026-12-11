@@ -224,8 +224,8 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     // + enableAgentBrowserAccess (#4625, person only) + directMode (TS-1, person only)
     // + remoteLiveAccess (2026-12-09, person only) + blockedBrowserHosts (Track 6A-2, person only)
     // + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only)
-    // = 49 keys including pullRequestWatchPolicy.
-    assert_eq!(body["keys"].as_array().map(Vec::len), Some(49), "{body}");
+    // + proactiveBot (#5428, person only) = 50 keys including pullRequestWatchPolicy.
+    assert_eq!(body["keys"].as_array().map(Vec::len), Some(50), "{body}");
     assert!(
         body["keys"].as_array().is_some_and(|keys| keys
             .iter()

@@ -333,6 +333,13 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "mcp_oauth_login_response" => roundtrip::<McpOAuthLoginResponse>(value),
         "mcp_oauth_revoke_request" => roundtrip::<McpOAuthRevokeRequest>(value),
         "mcp_oauth_error_body" => roundtrip::<McpOAuthErrorBody>(value),
+        "proactive_bot_settings" => roundtrip::<ProactiveBotSettings>(value),
+        "proactive_action" => roundtrip::<ProactiveAction>(value),
+        "proactive_action_result" => roundtrip::<ProactiveActionResult>(value),
+        "proactive_status_snapshot" => roundtrip::<ProactiveStatusSnapshot>(value),
+        "proactive_briefing" => roundtrip::<ProactiveBriefing>(value),
+        "proactive_draft" => roundtrip::<ProactiveDraft>(value),
+        "proactive_audit_entry" => roundtrip::<ProactiveAuditEntry>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -635,6 +642,13 @@ fn schema(root: &str) -> Value {
         "mcp_oauth_login_response" => s!(McpOAuthLoginResponse),
         "mcp_oauth_revoke_request" => s!(McpOAuthRevokeRequest),
         "mcp_oauth_error_body" => s!(McpOAuthErrorBody),
+        "proactive_bot_settings" => s!(ProactiveBotSettings),
+        "proactive_action" => s!(ProactiveAction),
+        "proactive_action_result" => s!(ProactiveActionResult),
+        "proactive_status_snapshot" => s!(ProactiveStatusSnapshot),
+        "proactive_briefing" => s!(ProactiveBriefing),
+        "proactive_draft" => s!(ProactiveDraft),
+        "proactive_audit_entry" => s!(ProactiveAuditEntry),
         _ => panic!("unknown root {root}"),
     }
 }
