@@ -475,6 +475,12 @@ pub async fn handle_peer_rpc_body(
             grant,
             attachments,
         } => {
+            // Only an owner-trusted full peer (it may start and drive threads here) can vouch
+            // that the launch came from its person's own unrestricted thread; a narrower role
+            // (Worker) still launches, without the vouch, so the person's @mentions never reach it.
+            let personal_origin = personal_origin
+                && access
+                    .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads));
             // Boxed: the launch future is the largest branch, and keeping it out of this future
             // keeps every peer RPC (panels, git status) within a test thread's stack in debug.
             Box::pin(handle_remote_launch(

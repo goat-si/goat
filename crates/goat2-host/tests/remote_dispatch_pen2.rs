@@ -2244,7 +2244,8 @@ async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_win
 
 /// A person's own composer @mention reaches a thread another machine launched here only when that
 /// machine vouched the launch came from the person's own unrestricted thread (personalOrigin on
-/// launch_thread): a launch that asked for contextAwareness false still refuses it.
+/// launch_thread): a launch that asked for contextAwareness false still refuses it, and so does
+/// a launch from a peer this machine trusts only as a Worker (it may not vouch).
 #[tokio::test]
 async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_origin() {
     let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
@@ -2332,6 +2333,17 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
         .command(mention(&restricted, "mention-restricted"))
         .await
         .expect_err("a launch that withheld context awareness keeps refusing it");
+    assert_eq!(
+        refused.message,
+        "This thread cannot receive personal context."
+    );
+    peer_b.access.set_member_role("peer-a", PeerRole::Worker);
+    let from_worker = launch("worker-origin-launch", None).await;
+    let refused = peer_b
+        .host
+        .command(mention(&from_worker, "mention-worker"))
+        .await
+        .expect_err("a Worker peer cannot vouch for a personal origin");
     assert_eq!(
         refused.message,
         "This thread cannot receive personal context."

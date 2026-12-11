@@ -294,10 +294,17 @@ pub(super) async fn launch_on_remote_peer(
     let target_title = title.clone();
     // Vouch for a person's own unrestricted thread only (requires_remote_session_capabilities
     // refuses bots, workers, side chats, forks, launched threads and any capability below
-    // personal); an outside MCP client has no caller card. An older peer gets no field and
-    // records no personal origin.
-    let personal_origin =
-        client.supports_personal_origin && caller_card.is_some() && !requires_session_caps;
+    // personal); an outside MCP client has no caller card. Checked again on the live card here,
+    // after the dial and the file transfer, so a restriction that arrived meanwhile withholds
+    // the vouch. An older peer gets no field and records no personal origin.
+    let personal_origin = client.supports_personal_origin
+        && !requires_session_caps
+        && caller_card.is_some()
+        && host
+            .inner
+            .store
+            .card(&caller.thread_id)
+            .is_some_and(|live| !requires_remote_session_capabilities(host, Some(&live), None));
     let fallback_model_selection = caller_card
         .map(|card| card.engine.model_selection.clone())
         .or_else(|| resolve_outside_client_model_selection(host, None));
