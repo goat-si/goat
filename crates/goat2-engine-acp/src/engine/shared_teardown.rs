@@ -6,6 +6,7 @@ impl Shared {
     /// v1 an `onStderr` transport error: the open turn fails with `message` and the process ends,
     /// so the next turn starts a fresh one.
     pub(super) fn fail_process(self: &Arc<Self>, message: String) {
+        self.closing.store(true, Ordering::SeqCst);
         let current = self
             .state
             .lock()
@@ -37,6 +38,7 @@ impl Shared {
     }
 
     pub(super) async fn stop(&self, reason: String) {
+        self.closing.store(true, Ordering::SeqCst);
         if self.stopping.swap(true, Ordering::SeqCst) {
             self.wait_teardown().await;
             return;
@@ -78,6 +80,7 @@ impl Shared {
     /// stdin-close grace, sends TERM then KILL within 300 ms, reaps the leader, and emits
     /// `EngineEvent::Exited` before returning so the next turn immediately respawns cleanly.
     pub(super) async fn force_stop(&self, reason: String) {
+        self.closing.store(true, Ordering::SeqCst);
         if self.stopping.swap(true, Ordering::SeqCst) {
             self.wait_teardown().await;
             return;

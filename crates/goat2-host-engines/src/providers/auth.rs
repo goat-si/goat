@@ -649,10 +649,11 @@ impl Providers {
             if !keep(s.auth.get(instance_id)) {
                 return Ok(false);
             }
-            // A finished sign-in may be another account: the old limits go until the engine
-            // reports the new ones.
+            // A finished sign-in makes the old probe (signed out, or another account) and its
+            // limits stale in the same step: the list that carries the success shows the row as
+            // checking, never "signed out", for as long as the re-probe runs.
             if state.phase == ProviderAuthPhase::Succeeded {
-                forget_usage(&mut s, instance_id);
+                invalidate_probes(&mut s, instance_id);
             }
             s.auth.insert(instance_id.to_owned(), state);
         }
@@ -715,9 +716,11 @@ pub(super) async fn watch_auth(
         // Stored only while this is still the instance's current non-terminal flow (one lock).
         // Once the flow has a terminal state (e.g. Cancelled from auth_cancel or Succeeded from
         // auth_respond), neither a running phase nor a duplicate terminal phase is stored again.
+        let mut current_flow = false;
         let stored = providers
             .record_auth_if(&*host, &instance_id, state, |c| {
-                c.is_some_and(|a| a.flow_id == flow_id && !auth_terminal(&a.phase))
+                current_flow = c.is_some_and(|a| a.flow_id == flow_id);
+                current_flow && c.is_some_and(|a| !auth_terminal(&a.phase))
             })
             .unwrap_or(false);
         // Every end of a flow checks the instance again: a success to show the sign-in, any
@@ -743,7 +746,10 @@ pub(super) async fn watch_auth(
                 .release_flow_auth_barrier(&*host, &instance_id, flow_id.as_deref())
                 .await;
         }
-        if stored && terminal {
+        // The check runs even when auth_cancel or auth_respond recorded the end first and this
+        // terminal update is not stored again: otherwise a probe the flow stopped stays on
+        // "Checking" whenever the caller's record wins the race with the driver's update.
+        if terminal && (stored || current_flow) {
             let _ = providers.refresh(&*host, Some(&instance_id)).await;
         }
     }

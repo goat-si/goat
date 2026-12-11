@@ -563,11 +563,21 @@ impl Inner {
                     .get("result")
                     .and_then(Value::as_str)
                     .is_some_and(|text| text.starts_with("Failed to authenticate")));
+        let account_switch_refusal = message.get("is_error").and_then(Value::as_bool) == Some(true)
+            && message
+                .get("result")
+                .and_then(Value::as_str)
+                .is_some_and(results::is_account_switch_resume_refusal);
         let usage_limit = turn.usage_limit;
         let usage_limit_reset_at = turn.usage_limit_reset_at.clone();
         let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
         let mut outcome = result_outcome(message, interrupted, usage_limit);
+        if account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
+            outcome = TurnOutcome::Failed {
+                reason: results::account_switch_resume_message(),
+            };
+        }
         let status_429 = message.get("api_error_status").and_then(Value::as_u64) == Some(429);
         if !auth_failure
             && !usage_limit_emitted

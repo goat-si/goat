@@ -27,6 +27,8 @@ vi.mock("expo-keep-awake", () => ({
   activateKeepAwakeAsync: vi.fn(),
   deactivateKeepAwake: vi.fn(),
 }));
+vi.mock("expo-device", () => ({}));
+vi.mock("expo-secure-store", () => ({}));
 vi.mock("react-native", () => ({
   AppState: { addEventListener: vi.fn(() => ({ remove: () => {} })) },
   Platform: { OS: "ios" },
@@ -64,10 +66,65 @@ vi.mock("./mobileSpeechRequest", () => ({
 }));
 
 import { VoiceTranscriptionError } from "@goat/client-runtime/voice-input";
+import { createDeferredVoiceInputSession } from "./VoiceInputProvider";
 import {
   configureVoiceRecordingAudioSession,
   readBoundedVoiceAudioBytes,
-} from "./VoiceInputProvider";
+  type VoiceInputRuntime,
+} from "./voiceInputRuntime";
+import { createVoiceInputTarget } from "./voiceInputSession";
+
+function fakeRuntime() {
+  const session = {
+    ownerKey: "draft-1" as string | null,
+    label: "Draft" as string | null,
+    start: vi.fn(async () => {}),
+    cancel: vi.fn(),
+    retry: vi.fn(async () => {}),
+  };
+  return { runtime: { session, recorder: {} } as unknown as VoiceInputRuntime, session };
+}
+
+describe("createDeferredVoiceInputSession", () => {
+  it("builds nothing until the first start, so cancel and retry before it are no-ops", async () => {
+    const create = vi.fn(() => fakeRuntime().runtime);
+    const deferred = createDeferredVoiceInputSession(create);
+
+    deferred.cancel("draft-1");
+    await expect(deferred.retry()).resolves.toBeUndefined();
+    expect(deferred.runtime).toBeNull();
+    expect(deferred.ownerKey).toBeNull();
+    expect(deferred.label).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("builds the runtime once on the first start and forwards every later call to it", async () => {
+    const { runtime, session } = fakeRuntime();
+    const create = vi.fn(() => runtime);
+    const deferred = createDeferredVoiceInputSession(create);
+    const target = createVoiceInputTarget(
+      "draft-1",
+      () => "",
+      () => {},
+      { start: 0, end: 0 },
+      () => () => {},
+    );
+
+    await deferred.start(target);
+    await deferred.start(target);
+    deferred.cancel("draft-1");
+    await deferred.retry();
+
+    expect(create).toHaveBeenCalledOnce();
+    expect(deferred.runtime).toBe(runtime);
+    expect(session.start).toHaveBeenCalledTimes(2);
+    expect(session.start).toHaveBeenCalledWith(target);
+    expect(session.cancel).toHaveBeenCalledWith("draft-1");
+    expect(session.retry).toHaveBeenCalledOnce();
+    expect(deferred.ownerKey).toBe("draft-1");
+    expect(deferred.label).toBe("Draft");
+  });
+});
 
 describe("VoiceInputProvider P2-4 guards", () => {
   it("rejects oversized or unavailable audio files before reading bytes into memory", async () => {

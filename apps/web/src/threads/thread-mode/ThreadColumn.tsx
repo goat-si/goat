@@ -44,7 +44,7 @@ import { WorkspaceRestoreBanner } from "@v1/surfaces";
 import { WorktreeHandoff, WorktreeHandoffResult } from "../WorktreeHandoff";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
-import { MediaGenStudioDock, MediaGenStudioTrigger } from "../../media-gen/MediaGenStudioPanel.tsx";
+import { MediaStudioTrigger } from "../../media-gen/MediaStudioTrigger.tsx";
 import { shortcutActionToast } from "@v1/surfaces";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
 import { parseStandaloneComposerSlashCommand } from "@v1/surfaces";
@@ -702,7 +702,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
         </div>}
-        <MediaGenStudioDock threadId={card?.id ?? null} />
         <V1ThreadComposer
           variant="thread"
           providerUsage={card?.machine ? null : undefined}
@@ -797,7 +796,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          footerExtra={card ? <MediaGenStudioTrigger threadId={card.id} disabled={dock.inputDisabled || editing !== null} /> : undefined}
+          footerExtra={card ? <MediaStudioTrigger disabled={dock.inputDisabled || editing !== null} /> : undefined}
           {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> } : {})}
           send={dock.primary ?? sendButton} />
       </div>

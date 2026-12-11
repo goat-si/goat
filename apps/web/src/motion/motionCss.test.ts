@@ -39,3 +39,24 @@ describe("motion.css compositor & reduced-motion invariants", () => {
     expect(css).toContain('html[data-reduced-motion="true"]');
   });
 });
+
+describe("microMotion.css view, hover card and placeholder invariants", () => {
+  const css = readFileSync(resolve(import.meta.dirname, "./microMotion.css"), "utf8");
+  it("animates only compositor properties, once, with no standing will-change", () => {
+    const keyframes = [...css.matchAll(/@keyframes\s+[\w-]+\s*\{([\s\S]*?)\n\}/g)];
+    expect(keyframes.length).toBeGreaterThanOrEqual(3);
+    for (const [, body = ""] of keyframes) {
+      expect(body).not.toMatch(/\b(?:height|width|top|left|right|bottom|margin|padding|box-shadow|filter|backdrop-filter)\s*:/);
+      expect(body).toMatch(/\b(?:transform|opacity)\s*:/);
+    }
+    expect(css.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/will-change|infinite|transition\s*:/);
+  });
+  it("turns every animated selector off under both reduced-motion switches", () => {
+    for (const selector of ["[data-goat-view-enter]", "[data-thread-hover-preview-card]", "[data-goat-skeleton-delay]"]) {
+      const media = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+      expect(media).toContain(selector);
+      expect(css).toContain('html[data-reduced-motion="true"] ' + selector);
+    }
+  });
+});
+

@@ -69,11 +69,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 });
 `, { mode: 0o755 });
 
-    const forgeStub = path.join(scratch, "forge-stub.cjs");
-    writeFileSync(forgeStub, "process.stdin.resume();\n");
     const token = "worktree-diff-test-token";
     const running = spawn(hostBin, ["serve", "--data-dir", path.join(scratch, "data"), "--port", "0"], {
-      env: { ...process.env, GOAT2_ENGINE: "codex", GOAT2_CODEX_BIN: fake, GOAT2_FORGE_HELPER_NODE: process.execPath, GOAT2_FORGE_HELPER_ENTRY: forgeStub, GOAT2_HOST_TOKEN: token, GOAT2_SHELL_PROBE: "0", GOAT2_DEV_ALLOWED_ORIGINS: `http://localhost:${process.env.GOAT2_WEB_PORT ?? "5733"}` },
+      env: { ...process.env, GOAT2_ENGINE: "codex", GOAT2_CODEX_BIN: fake, GOAT2_HOST_TOKEN: token, GOAT2_SHELL_PROBE: "0", GOAT2_DEV_ALLOWED_ORIGINS: `http://localhost:${process.env.GOAT2_WEB_PORT ?? "5733"}` },
       stdio: ["ignore", "pipe", "pipe"],
     });
     host = running;

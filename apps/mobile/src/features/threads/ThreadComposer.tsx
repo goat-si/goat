@@ -62,8 +62,7 @@ import { readThreadContextUsage, useProject, useQuietThreadShells } from "../../
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
-import { openMobileMediaGenStudio } from "../media-gen/events";
-import { MobileMediaGenSheetHost } from "../media-gen/MobileMediaGenSheet";
+import { openMobileMediaStudio } from "../media-gen/events";
 import { ComposerNotices } from "./ComposerNotices";
 import {
   buildMobileComposerStatusSnapshot,
@@ -791,10 +790,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 onOpenMediaStudio={
                   !props.isDraft
                     ? () =>
-                        openMobileMediaGenStudio({
+                        openMobileMediaStudio({
                           environmentId: props.environmentId,
-                          threadId: props.selectedThread.id,
-                          operation: "generate_image",
                         })
                     : undefined
                 }
@@ -1065,10 +1062,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       onOpenMediaStudio={
                         !props.isDraft
                           ? () =>
-                              openMobileMediaGenStudio({
+                              openMobileMediaStudio({
                                 environmentId: props.environmentId,
-                                threadId: props.selectedThread.id,
-                                operation: "generate_image",
                               })
                           : undefined
                       }
@@ -1124,7 +1119,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
       <VideoPreviewModal source={previewVideo} onRequestClose={closePreview} />
       <FilePreviewModal source={previewFile} onRequestClose={closePreview} />
-      <MobileMediaGenSheetHost />
     </Animated.View>
   );
 };

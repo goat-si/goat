@@ -97,6 +97,8 @@ struct Inner {
     refresher_started: AtomicBool,
     /// Itself, so the store's admission check can start the refresher.
     me: OnceLock<Weak<Inner>>,
+    /// Bumped on every sign-in state change ([GithubAppCredentials::watch_changes]).
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -164,6 +166,7 @@ impl GithubAppCredentials {
                 next_flow: AtomicU64::new(1),
                 refresher_started: AtomicBool::new(false),
                 me: OnceLock::new(),
+                changes: tokio::sync::watch::channel(0).0,
             }),
         };
         let _ = this.inner.me.set(Arc::downgrade(&this.inner));
@@ -236,6 +239,12 @@ impl GithubAppCredentials {
 
     pub fn status(&self) -> ForgeGithubAppStatus {
         self.inner.status()
+    }
+
+    /// Every sign-in state change from now on: a code shown, a sign-in finished, failed, expired
+    /// or was cancelled, or a sign-out (by the person or the refresher). The value is a counter.
+    pub fn watch_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.changes.subscribe()
     }
 
     fn config(&self) -> ConfigState {
@@ -337,6 +346,7 @@ impl GithubAppCredentials {
             };
             flow.prompt = Some(prompt.clone());
         }
+        inner.note_change();
         let task = poll_flow(
             Arc::downgrade(inner),
             host.to_owned(),
@@ -361,6 +371,8 @@ impl GithubAppCredentials {
                 ForgeGithubAppOutcome::Cancelled,
                 "The sign-in was cancelled.",
             ));
+            drop(flows);
+            self.inner.note_change();
         }
     }
 
@@ -393,6 +405,7 @@ impl GithubAppCredentials {
         ));
         drop(flows);
         inner.wake.notify_one();
+        inner.note_change();
         Ok(())
     }
 }
@@ -763,6 +776,8 @@ impl Inner {
                 let mut flows = self.flows.lock().unwrap_or_else(|e| e.into_inner());
                 flows.entry(host.to_owned()).or_default().last =
                     Some(result(ForgeGithubAppOutcome::SignedOut, message));
+                drop(flows);
+                self.note_change();
                 RefreshOutcome::SignedOut
             }
             Ok(false) => RefreshOutcome::Superseded,
@@ -850,7 +865,13 @@ impl Inner {
         {
             entry.current = None;
             entry.last = Some(result(outcome, message));
+            drop(flows);
+            self.note_change();
         }
+    }
+
+    fn note_change(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     fn is_current(&self, host: &str, flow_id: u64) -> bool {

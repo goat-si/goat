@@ -174,6 +174,17 @@ func EntitlementRefreshMessage(accountID string, ts uint64) []byte {
 	return binary.BigEndian.AppendUint64(m, ts)
 }
 
+// VouchMessage is the proof for a member registration, with raw public keys and a millisecond timestamp.
+func VouchMessage(accountID, meshID string, signPub, noisePub []byte, ts uint64) []byte {
+	m := append([]byte("pen-login/1 mesh-vouch"), accountID...)
+	m = append(m, 0)
+	m = append(m, meshID...)
+	m = append(m, 0)
+	m = append(m, signPub...)
+	m = append(m, noisePub...)
+	return binary.BigEndian.AppendUint64(m, ts)
+}
+
 // LinkIdentityMessage is what an /v1/account/identities/link proof signs.
 func LinkIdentityMessage(assertionBody []byte, provider, identityToken string) []byte {
 	aSum := sha256.Sum256(assertionBody)

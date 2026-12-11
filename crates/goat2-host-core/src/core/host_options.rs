@@ -41,6 +41,10 @@ pub(super) fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
+    /// This host's MCP tool surface ([crate::core::peer_tools]): goat2-host-mcp-dispatch's, installed by
+    /// the facade. Without it a peer's thread reads and task starts here and the Remote MCP tunnel are
+    /// refused.
+    pub peer_tools: Option<Arc<dyn super::peer_tools::PeerToolSurface>>,
     /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
     /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
@@ -224,9 +228,9 @@ pub struct HostOptions {
     /// Optional clock override for the host's [crate::scheduled_tasks::ScheduledTaskService];
     /// `None` uses the system clock. Tests inject one to advance time deterministically.
     pub schedule_clock: Option<crate::scheduled_tasks::ScheduleClock>,
-    /// Optional headless server browser helper (`apps/browser-helper`) used as fallback when no
-    /// Electron desktop screen relay is attached.
-    pub browser_helper: Option<Arc<crate::screen::browser_helper::BrowserHelperClient>>,
+    /// Optional headless browser (Rust DirectCDP, `goat2_host_screen::direct_cdp`) used as fallback
+    /// when no Electron desktop screen relay is attached.
+    pub headless_browser: Option<Arc<crate::screen::headless_browser::HeadlessBrowser>>,
     /// Whether `MemoryService::start_background` automatically downloads missing Bekko semantic
     /// model artifacts on startup. Defaults to `false` in `HostOptions::new` so unit/integration
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
@@ -360,6 +364,7 @@ impl HostOptions {
         rollout: bool,
     ) -> Self {
         Self {
+            peer_tools: None,
             bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,
@@ -435,7 +440,7 @@ impl HostOptions {
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
             usage_ledger_config: None,
             schedule_clock: None,
-            browser_helper: None,
+            headless_browser: None,
             memory_auto_download: false,
             auto_update_service: None,
             // The serving binary sets the real owner from its parsed config (server.rs).
@@ -451,7 +456,7 @@ impl HostOptions {
         }
     }
 
-    pub(crate) fn child_budget_message(&self) -> String {
+    pub fn child_budget_message(&self) -> String {
         format!(
             "this thread already runs {} children; wait for one to finish",
             self.max_children

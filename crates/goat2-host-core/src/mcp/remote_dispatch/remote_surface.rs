@@ -13,7 +13,7 @@ use goat2_host_ports::remote_symmetry::{decode_surface_call, surface_args};
 
 /// Calling machine: `path` whose machine argument (`host`; `machine` on `pull_request.list`) names
 /// a peer runs there. `None` runs it here: not a remote surface path, no machine named, or this one.
-pub(crate) async fn surface_with_host(
+pub async fn surface_with_host(
     host: &Host,
     caller: &Caller,
     path: &str,
@@ -91,7 +91,7 @@ pub(crate) async fn surface_with_host(
 /// answered by the local read with that thread as its caller (each of these reads uses its caller
 /// only to find that one thread); the schedules for full peers only, a write under
 /// `caller_runtime_mode`. The answer is redacted with this machine's secrets before it leaves.
-pub(super) async fn handle_remote_surface(
+pub async fn handle_remote_surface(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
@@ -185,7 +185,10 @@ pub(super) async fn handle_remote_surface(
 
 /// The local read of `path` for `caller` (the thread being read).
 async fn thread_read_as(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
-    use crate::api::McpHost;
+    let tools = match host.mcp_tools() {
+        Ok(tools) => tools,
+        Err(refused) => return refused,
+    };
     fn typed<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
         serde_json::from_value(args).map_err(|e| {
             let invalid = ErrorCode::InvalidRequest;
@@ -198,26 +201,26 @@ async fn thread_read_as(host: &Host, caller: &Caller, path: &str, args: Value) -
         })
     }
     let answer = match path {
-        "thread.diff" | "worktree.status" => {
-            crate::mcp::part5_ops::handle_host(host, caller, path, args).await
-        }
+        "thread.diff" | "worktree.status" => tools.dispatch_part5(caller, path, args).await,
         "thread.turn_diff" => Some(match typed(args) {
-            Ok(a) => host.thread_turn_diff(caller, a).await,
+            Ok(a) => tools.thread_turn_diff(caller, a).await,
             Err(e) => *e,
         }),
         "workspace.list" => Some(match typed(args) {
-            Ok(a) => host.workspace_list(caller, a).await,
+            Ok(a) => tools.workspace_list(caller, a).await,
             Err(e) => *e,
         }),
         "workspace.read" => Some(match typed(args) {
-            Ok(a) => host.workspace_read(caller, a).await,
+            Ok(a) => tools.workspace_read(caller, a).await,
             Err(e) => *e,
         }),
         "workspace.search" => Some(match typed(args) {
-            Ok(a) => host.workspace_search(caller, a).await,
+            Ok(a) => tools.workspace_search(caller, a).await,
             Err(e) => *e,
         }),
-        _ => crate::mcp::extra_dispatch::handle_host(host, caller, path, args).await,
+        // The rest are pull_request.* reads: dispatch_extra sends them to extra_dispatch (artifact.*,
+        // device.* and the control_extended paths are not served to another machine).
+        _ => tools.dispatch_extra(caller, path, args).await,
     };
     answer.unwrap_or_else(|| {
         let message = format!("{path} is not a thread read");

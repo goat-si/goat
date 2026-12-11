@@ -59,6 +59,7 @@ fn value(result: &SurfaceResult) -> &serde_json::Value {
 async fn start_child(t: &T, parent: &Caller, task: &str) -> ThreadId {
     let started = t
         .host
+        .mcp()
         .thread_start(
             parent,
             ThreadStartMcpInput {
@@ -80,10 +81,11 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
     eventually("b running", || running(&t, &b)).await;
     let me = caller(&t, &a).await;
 
-    let read = t.host.thread_read(&me, read_args(&b)).await;
+    let read = t.host.mcp().thread_read(&me, read_args(&b)).await;
     assert_eq!(value(&read)["card"]["threadId"], b.as_str(), "{read:?}");
     let summary = t
         .host
+        .mcp()
         .thread_read(
             &me,
             ThreadReadArgs {
@@ -97,12 +99,13 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
         true,
         "{summary:?}"
     );
-    let status = t.host.thread_status(&me, status_args(&b)).await;
+    let status = t.host.mcp().thread_status(&me, status_args(&b)).await;
     assert!(matches!(status, SurfaceResult::Ok { .. }), "{status:?}");
-    let idle_wait = t.host.thread_wait(&me, wait_args(&b, 20)).await;
+    let idle_wait = t.host.mcp().thread_wait(&me, wait_args(&b, 20)).await;
     assert_eq!(value(&idle_wait)["released"], "timeout", "{idle_wait:?}");
     let diff = t
         .host
+        .mcp()
         .thread_turn_diff(
             &me,
             ThreadTurnDiffArgs {
@@ -120,13 +123,17 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
     let kid = start_child(&t, &me, "look around").await;
     eventually("kid running", || running(&t, &kid)).await;
     let kid_caller = caller(&t, &kid).await;
-    let kid_read = t.host.thread_read(&kid_caller, read_args(&b)).await;
+    let kid_read = t.host.mcp().thread_read(&kid_caller, read_args(&b)).await;
     assert_eq!(
         value(&kid_read)["card"]["threadId"],
         b.as_str(),
         "{kid_read:?}"
     );
-    let kid_status = t.host.thread_status(&kid_caller, status_args(&b)).await;
+    let kid_status = t
+        .host
+        .mcp()
+        .thread_status(&kid_caller, status_args(&b))
+        .await;
     assert!(
         matches!(kid_status, SurfaceResult::Ok { .. }),
         "{kid_status:?}"
@@ -136,6 +143,7 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
     let run = t.host.store().fold(&b).unwrap().active_run_id.unwrap();
     let interrupt = t
         .host
+        .mcp()
         .thread_interrupt(
             &me,
             ThreadInterruptArgs {
@@ -153,9 +161,9 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
 
     let missing = ThreadId::new("thr_missing");
     for result in [
-        t.host.thread_read(&me, read_args(&missing)).await,
-        t.host.thread_status(&me, status_args(&missing)).await,
-        t.host.thread_wait(&me, wait_args(&missing, 10)).await,
+        t.host.mcp().thread_read(&me, read_args(&missing)).await,
+        t.host.mcp().thread_status(&me, status_args(&missing)).await,
+        t.host.mcp().thread_wait(&me, wait_args(&missing, 10)).await,
     ] {
         assert_eq!(reason(&result), Some("thread_not_found"), "{result:?}");
     }
@@ -175,8 +183,11 @@ async fn waiting_on_another_parents_child_leaves_the_parents_wake_alone() {
 
     let host = t.host.clone();
     let (watcher, target) = (observer.clone(), child.clone());
-    let waiting =
-        tokio::spawn(async move { host.thread_wait(&watcher, wait_args(&target, 20_000)).await });
+    let waiting = tokio::spawn(async move {
+        host.mcp()
+            .thread_wait(&watcher, wait_args(&target, 20_000))
+            .await
+    });
     // The observer is either already watching or not yet; neither may change who gets the result.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let wakes_before = count(&t, &parent, "input.accepted");
@@ -213,8 +224,11 @@ async fn stopping_an_observers_run_never_stops_the_thread_it_watched() {
 
     let host = t.host.clone();
     let (watcher, target) = (observer.clone(), watched.clone());
-    let waiting =
-        tokio::spawn(async move { host.thread_wait(&watcher, wait_args(&target, 3_000)).await });
+    let waiting = tokio::spawn(async move {
+        host.mcp()
+            .thread_wait(&watcher, wait_args(&target, 3_000))
+            .await
+    });
     tokio::time::sleep(Duration::from_millis(50)).await;
     t.host
         .command(ClientFrame::StopThread {
@@ -249,8 +263,11 @@ async fn watching_a_thread_whose_run_has_not_started_yet_waits_for_that_run() {
     let b = start_user_thread(&t, "xt-cold-b", Some("go")).await;
     let host = t.host.clone();
     let (watcher, target) = (me.clone(), b.clone());
-    let waiting =
-        tokio::spawn(async move { host.thread_wait(&watcher, wait_args(&target, 20_000)).await });
+    let waiting = tokio::spawn(async move {
+        host.mcp()
+            .thread_wait(&watcher, wait_args(&target, 20_000))
+            .await
+    });
     eventually("b running", || running(&t, &b)).await;
     let run = t.host.store().fold(&b).unwrap().active_run_id.unwrap();
     t.fake.finish_turn(&b, "done");
@@ -275,7 +292,7 @@ async fn a_child_waiting_for_its_parent_to_settle_never_waits_on_itself() {
             until_delegated_work_settled: Some(true),
             ..wait_args(&target, 10_000)
         };
-        host.thread_wait(&watcher, args).await
+        host.mcp().thread_wait(&watcher, args).await
     });
     t.fake.finish_turn(&parent, "parent done");
     let settled = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
@@ -293,8 +310,11 @@ async fn a_watcher_gives_up_its_run_slot_so_the_watched_thread_can_start() {
     let b = start_user_thread(&t, "xt-slot-b", Some("go")).await;
     let host = t.host.clone();
     let (watcher, target) = (me.clone(), b.clone());
-    let waiting =
-        tokio::spawn(async move { host.thread_wait(&watcher, wait_args(&target, 20_000)).await });
+    let waiting = tokio::spawn(async move {
+        host.mcp()
+            .thread_wait(&watcher, wait_args(&target, 20_000))
+            .await
+    });
     eventually("b starts in the slot the watcher gave up", || {
         running(&t, &b)
     })
@@ -364,6 +384,7 @@ async fn a_thread_sends_to_an_unrelated_local_thread_under_its_own_name() {
 
     let sent = t
         .host
+        .mcp()
         .thread_send(&me, send_args(&b, "hello from a", Some("xs-1")))
         .await;
     assert_eq!(value(&sent)["threadId"], b.as_str(), "{sent:?}");
@@ -372,6 +393,7 @@ async fn a_thread_sends_to_an_unrelated_local_thread_under_its_own_name() {
     // A keyed retry finds the first message instead of sending a second one.
     let again = t
         .host
+        .mcp()
         .thread_send(&me, send_args(&b, "hello from a", Some("xs-1")))
         .await;
     assert_eq!(value(&again)["deduplicated"], true, "{again:?}");
@@ -384,6 +406,7 @@ async fn a_thread_sends_to_an_unrelated_local_thread_under_its_own_name() {
     let kid_caller = caller(&t, &kid).await;
     let from_kid = t
         .host
+        .mcp()
         .thread_send(&kid_caller, send_args(&b, "hello from kid", None))
         .await;
     assert!(matches!(from_kid, SurfaceResult::Ok { .. }), "{from_kid:?}");
@@ -396,7 +419,11 @@ async fn a_thread_sends_to_an_unrelated_local_thread_under_its_own_name() {
     );
 
     // Not to itself.
-    let to_self = t.host.thread_send(&me, send_args(&a, "echo", None)).await;
+    let to_self = t
+        .host
+        .mcp()
+        .thread_send(&me, send_args(&a, "echo", None))
+        .await;
     assert_eq!(reason(&to_self), Some("not_allowed"), "{to_self:?}");
 }
 
@@ -421,6 +448,7 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
     let kid_caller = caller(&t, &kid).await;
     let kid_up = t
         .host
+        .mcp()
         .thread_send(&kid_caller, send_args(&broad, "escalate from kid", None))
         .await;
     assert_eq!(
@@ -434,6 +462,7 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
     // approveEscalation); nothing is delivered until they approve.
     let up = t
         .host
+        .mcp()
         .thread_send(&low, send_args(&broad, "escalate", None))
         .await;
     assert!(
@@ -455,6 +484,7 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
         .unwrap();
     let to_archived = t
         .host
+        .mcp()
         .thread_send(&high, send_args(&archived, "anyone there", None))
         .await;
     assert_eq!(
@@ -465,6 +495,7 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
     // A thread with a narrower runtime mode takes the message.
     let down = t
         .host
+        .mcp()
         .thread_send(&high, send_args(&narrow, "fine", None))
         .await;
     assert!(matches!(down, SurfaceResult::Ok { .. }), "{down:?}");
@@ -490,6 +521,7 @@ async fn another_threads_message_never_undoes_a_persons_stop() {
     eventually("b stopped", || count(&t, &b, "run.finished") == 1).await;
     let refused = t
         .host
+        .mcp()
         .thread_send(&me, send_args(&b, "wake up", None))
         .await;
     assert_eq!(reason(&refused), Some("thread_not_sendable"), "{refused:?}");
@@ -535,6 +567,7 @@ async fn a_lowered_card_does_not_open_a_turn_that_started_with_broader_mode() {
     .await;
     let into_turn = t
         .host
+        .mcp()
         .thread_send(&low, send_args(&broad, "steer in", None))
         .await;
     assert_eq!(
@@ -546,6 +579,7 @@ async fn a_lowered_card_does_not_open_a_turn_that_started_with_broader_mode() {
     eventually("broad idle", || count(&t, &broad, "run.finished") == 1).await;
     let next_turn = t
         .host
+        .mcp()
         .thread_send(&low, send_args(&broad, "next turn", None))
         .await;
     assert!(
@@ -597,6 +631,7 @@ async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_a
     let rounds = count(&t, &parent, "child.started");
     let refused = t
         .host
+        .mcp()
         .thread_send(&me, send_args(&kid, "more work", None))
         .await;
     // The parent's run was started by a person, so the escalation waits for that person's
@@ -627,6 +662,7 @@ async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_a
     .await;
     let sent = t
         .host
+        .mcp()
         .thread_send(&me, send_args(&kid, "more work", None))
         .await;
     assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
@@ -666,6 +702,7 @@ async fn a_parent_cannot_message_its_archived_child_and_registers_no_round() {
     let rounds = count(&t, &parent, "child.started");
     let refused = t
         .host
+        .mcp()
         .thread_send(&me, send_args(&kid, "after archive", None))
         .await;
     assert_eq!(reason(&refused), Some("thread_not_sendable"), "{refused:?}");

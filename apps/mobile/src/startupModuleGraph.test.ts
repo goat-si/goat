@@ -184,10 +184,34 @@ function startupSpecifiers(file: string): ReadonlyArray<string> {
   return out;
 }
 
-/** Workspace files (apps and packages) reached from the entries; node_modules is not walked. */
-function startupFiles(entries: ReadonlyArray<string>): ReadonlySet<string> {
+/** npm package name of a bare specifier ("@scope/name/sub" -> "@scope/name"). */
+function packageName(specifier: string): string {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] ?? specifier);
+}
+
+/**
+ * Workspace files (apps and packages) reached from the entries, plus the npm packages those files
+ * import while they initialize; node_modules itself is not walked.
+ */
+function startupGraph(entries: ReadonlyArray<string>): {
+  readonly files: ReadonlySet<string>;
+  readonly packages: ReadonlySet<string>;
+  /** The import chain from an entry to a reached file or package, for failure messages. */
+  readonly chain: (fileOrPackage: string) => string;
+  /** Every reached file that imports the file or package while it initializes. */
+  readonly importersOf: (fileOrPackage: string) => ReadonlyArray<string>;
+} {
   const packages = workspacePackages();
   const seen = new Set<string>();
+  const importer = new Map<string, string>();
+  const importers = new Map<string, Set<string>>();
+  const addImporter = (target: string, file: string) => {
+    const known = importers.get(target) ?? new Set<string>();
+    known.add(file);
+    importers.set(target, known);
+  };
+  const external = new Map<string, string>();
   const queue = entries.map((entry) => NodePath.join(WORKSPACE_ROOT, entry));
   for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
     if (seen.has(file)) continue;
@@ -208,13 +232,43 @@ function startupFiles(entries: ReadonlyArray<string>): ReadonlySet<string> {
             specifier === pkg.name ? "." : "./" + specifier.slice(pkg.name.length + 1),
           );
         if (pkg && exported) target = resolveFile(NodePath.resolve(pkg.dir, exported));
+        if (pkg === undefined) addImporter(packageName(specifier), file);
+        if (pkg === undefined && !external.has(packageName(specifier)))
+          external.set(packageName(specifier), file);
       }
       if (target === null) continue;
       const redirect = REDIRECTS.get(target);
-      queue.push(redirect !== undefined && redirect !== file ? redirect : target);
+      const next = redirect !== undefined && redirect !== file ? redirect : target;
+      addImporter(next, file);
+      if (!seen.has(next) && !importer.has(next)) importer.set(next, file);
+      queue.push(next);
     }
   }
-  return new Set([...seen].map((file) => NodePath.relative(WORKSPACE_ROOT, file)));
+  const relative = (file: string) => NodePath.relative(WORKSPACE_ROOT, file);
+  const chain = (fileOrPackage: string) => {
+    const steps = external.has(fileOrPackage) ? [fileOrPackage] : [];
+    for (
+      let file: string | undefined =
+        external.get(fileOrPackage) ?? NodePath.join(WORKSPACE_ROOT, fileOrPackage);
+      file !== undefined;
+      file = importer.get(file)
+    )
+      steps.unshift(relative(file));
+    return steps.join(" -> ");
+  };
+  return {
+    files: new Set([...seen].map(relative)),
+    packages: new Set(external.keys()),
+    chain,
+    importersOf: (fileOrPackage) =>
+      [
+        ...(importers.get(fileOrPackage) ??
+          importers.get(NodePath.join(WORKSPACE_ROOT, fileOrPackage)) ??
+          []),
+      ]
+        .map(relative)
+        .sort(),
+  };
 }
 
 const DEFERRED_FROM_STARTUP = [
@@ -239,8 +293,51 @@ const DEFERRED_FROM_STARTUP = [
   ),
 ];
 
+// Modules App.tsx and Stack.tsx used to reach through one small named import: a prune helper, two
+// header buttons, a context provider re-export, the usage widget and the arrangement sheet.
+const FRAME_ZERO_LEAKS = [
+  "apps/mobile/src/features/threads/NewTaskDraftRouteScreen.tsx",
+  "apps/mobile/src/features/settings/components/SettingsLegalDocumentRouteScreen.tsx",
+  "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
+  "apps/mobile/src/features/threads/ThreadSettingsCatalog.tsx",
+  "apps/mobile/src/widgets/SubscriptionUsageCoordinator.tsx",
+  "apps/mobile/src/features/threads/ThreadArrangementSheet.tsx",
+];
+
+// Root subsystems App.tsx mounts on every launch whose heavy halves load on first use: the command
+// palette (opened by a shortcut), the copy feedback toast, voice recording and its edge pill, share
+// ingestion and the background memory restore.
+const ROOT_SUBSYSTEM_LEAKS = [
+  "apps/mobile/src/features/keyboard/CommandPalette.tsx",
+  "apps/mobile/src/features/threads/GitActionProgressOverlay.tsx",
+  "apps/mobile/src/features/voice-input/voiceInputSession.ts",
+  "apps/mobile/src/features/voice-input/ComposerDictationControl.tsx",
+  "apps/mobile/src/features/sharing/incoming-share-inbox.ts",
+  "apps/mobile/src/features/settings/Goat2Memory.ts",
+];
+const ROOT_SUBSYSTEM_PACKAGES = ["expo-keep-awake", "expo-sharing"];
+// These still start through other modules: expo-audio through the audio session that video previews
+// in Markdown use (workspace Library -> artifacts -> goat-bot Markdown), composerImages through the
+// composer draft and upload state and the Android camera recovery App.tsx runs at launch. Voice input
+// and incoming share must not become importers again.
+const SHARED_STARTUP_IMPORTERS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["expo-audio", ["apps/mobile/src/lib/audioSession.ts"]],
+  [
+    "apps/mobile/src/lib/composerImages.ts",
+    [
+      "apps/mobile/src/lib/attachmentUpload.ts",
+      "apps/mobile/src/lib/composerContextClipboard.ts",
+      "apps/mobile/src/state/composer-attachment-uploads.ts",
+      "apps/mobile/src/state/composerCameraRecovery.ts",
+    ],
+  ],
+];
+
 describe("mobile startup module graph", { timeout: 120_000 }, () => {
-  const files = startupFiles(["apps/mobile/index.ts", "apps/mobile/src/App.tsx"]);
+  const { files, packages, chain, importersOf } = startupGraph([
+    "apps/mobile/index.ts",
+    "apps/mobile/src/App.tsx",
+  ]);
 
   it("walks the real app start (so the guard below cannot pass on an empty graph)", () => {
     for (const reached of [
@@ -256,10 +353,36 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
       expect(files.has(reached), reached).toBe(true);
     }
     expect(files.size).toBeGreaterThan(1000);
+    expect(packages.has("react-native"), "react-native").toBe(true);
   });
 
   it("keeps later routes, catalogs and parsers out of app start", () => {
     expect(DEFERRED_FROM_STARTUP.filter((file) => files.has(file))).toEqual([]);
+  });
+
+  it.each(FRAME_ZERO_LEAKS)("keeps %s out of app start", (file) => {
+    expect(files.has(file), chain(file)).toBe(false);
+  });
+
+  it.each(ROOT_SUBSYSTEM_LEAKS)("keeps root subsystem module %s out of app start", (file) => {
+    expect(files.has(file), chain(file)).toBe(false);
+  });
+
+  it.each(ROOT_SUBSYSTEM_PACKAGES)("keeps %s out of app start", (name) => {
+    expect(packages.has(name), chain(name)).toBe(false);
+  });
+
+  it.each(SHARED_STARTUP_IMPORTERS)(
+    "loads %s at app start only through its known importers",
+    (target, known) => {
+      expect(importersOf(target).filter((file) => !known.includes(file))).toEqual([]);
+    },
+  );
+
+  it("keeps react-native-webview out of app start", () => {
+    // Sees workspace files that import the package directly (iOS resolution); node_modules is not
+    // walked. scripts/measure-startup-modules.mts on a real export covers third-party paths too.
+    expect(packages.has("react-native-webview"), chain("react-native-webview")).toBe(false);
   });
 
   it("finds a deferred module once something imports it statically", () => {

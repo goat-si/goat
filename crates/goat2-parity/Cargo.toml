@@ -53,4 +53,4 @@ path = "src/bin/dev_screen_smoke.rs"
 
 # Drives the built goat2-host binary over the wire, so it sits above the facade (docs/structure/41_host_crates.md).
 [package.metadata.goat2]
-layer = 7
+layer = 9

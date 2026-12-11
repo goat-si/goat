@@ -192,7 +192,8 @@ async fn open_test_host_with_forge(
 ) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     opts.forge = forge;
     #[cfg(unix)]
@@ -1116,9 +1117,14 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
 
     send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"remote-pr-worktree", "clientRequestId":"remote-pr-worktree", "cwd":remote_cwd, "threadId":remote_tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"worktree", "machine":remote_machine()})).await;
     let denied = read_until(&mut ws, |v| v["reqId"] == "remote-pr-worktree").await;
-    // B serves no forge here: the owner now accepts worktree mode (L6) and refuses for that reason, before Git.
+    // B serves the native forge by default (Forge Track B Step 6A): the owner accepts worktree mode (L6) and
+    // refuses because B's repository has no remote to check the pull request out from, before any checkout.
     assert_eq!(denied["ok"], false, "{denied}");
-    assert_eq!(denied["error"]["reason"], "forge_disabled", "{denied}");
+    assert_eq!(denied["error"]["reason"], "failed_precondition", "{denied}");
+    assert_eq!(
+        denied["error"]["message"], "No git remote is configured for this repository.",
+        "{denied}"
+    );
     assert_eq!(
         git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
         base_head
@@ -3632,7 +3638,6 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     };
     let forge_b = ForgeHostConfig {
         service: Some(ForgeService::new(Arc::new(RemoteWatchBackend(detail)))),
-        helper: None,
         pr_driver: None,
         text_generator: None,
         credential_source: None,
@@ -3903,7 +3908,6 @@ fn pr_worktree_forge(
         github_app: None,
         gh_program: None,
         service: Some(ForgeService::new(backend.clone())),
-        helper: None,
         pr_driver: None,
         text_generator: None,
         credential_source: None,

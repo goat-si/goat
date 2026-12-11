@@ -149,7 +149,7 @@ pub(crate) fn admit_refusal(raw: &str, error: AdmitError) -> SurfaceResult {
 
 /// The caller's `attachments` admitted against its own thread's boundary, in order (none when
 /// absent or empty). Every path is checked before anything moves.
-pub(crate) async fn admit_for_caller(
+pub async fn admit_for_caller(
     host: &Host,
     caller: &Caller,
     paths: Option<&[String]>,
@@ -157,7 +157,7 @@ pub(crate) async fn admit_for_caller(
     let Some(paths) = paths.filter(|p| !p.is_empty()) else {
         return Ok(Vec::new());
     };
-    if crate::core::mcp_ops::outside_client_for_caller(caller).is_some() {
+    if goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some() {
         return Err(refusal(
             ErrorCode::PermissionDenied,
             "attachments_need_thread",
@@ -226,7 +226,7 @@ fn in_flight() -> &'static Mutex<HashSet<String>> {
 }
 
 /// One call with attachments per key at a time on this host (design "Order and retry contract").
-pub(crate) struct KeyGuard(String);
+pub struct KeyGuard(String);
 
 impl Drop for KeyGuard {
     fn drop(&mut self) {
@@ -238,7 +238,7 @@ impl Drop for KeyGuard {
 }
 
 /// Takes the in-flight guard for `key` (scoped to this host's data folder), or answers `busy`.
-pub(crate) fn guard(host: &Host, key: &str) -> Result<KeyGuard, SurfaceResult> {
+pub fn guard(host: &Host, key: &str) -> Result<KeyGuard, SurfaceResult> {
     let full = format!("{}|{key}", host.inner.opts.data_dir.display());
     if !in_flight()
         .lock()
@@ -291,7 +291,7 @@ fn conflict() -> SurfaceResult {
 /// The admitted files uploaded into `target` (`None`: the draft area, bound by the first input of
 /// a thread made afterwards) under keys `<scope>.<index>.<n>`: a key's upload that already holds
 /// the same bytes is reused, one holding other bytes is `idempotency_conflict`.
-pub(crate) async fn upload_into(
+pub async fn upload_into(
     host: &Host,
     target: Option<&ThreadId>,
     files: Vec<AdmittedFile>,
@@ -417,7 +417,7 @@ async fn upload_one(
 }
 
 /// How the input reaches its thread (each path keeps its own admission).
-pub(crate) enum Delivery {
+pub enum Delivery {
     Input,
     InputWithCeiling(goat2_contracts::RuntimeMode),
     /// A report waking its origin (`Msg::Wake`, lane AT PR 3).
@@ -425,7 +425,7 @@ pub(crate) enum Delivery {
 }
 
 /// Why an input with attachments was not delivered.
-pub(crate) enum DeliverError {
+pub enum DeliverError {
     /// The thread refused the input (the caller maps it as it maps a refusal without files).
     Refused(crate::core::actor::Refusal),
     /// The attachments did not resolve: nothing was marked or sent.
@@ -435,7 +435,7 @@ pub(crate) enum DeliverError {
 /// `input` delivered to `thread` with `attachments` (uploads of that thread from [upload_into]):
 /// resolved and marked under the input's clientRequestId, released again on a passing refusal
 /// (`commands::send_with_agent_attachments`). Without attachments it is the plain delivery.
-pub(crate) async fn deliver(
+pub async fn deliver(
     host: &Host,
     thread: &ThreadId,
     input: crate::core::actor::NewInput,

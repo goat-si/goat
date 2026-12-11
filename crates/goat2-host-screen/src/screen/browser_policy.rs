@@ -24,7 +24,7 @@ pub struct BrowserPolicy {
     /// The built-in "browser" skill is turned off.
     pub skill_disabled: bool,
     /// [HostSettings::blocked_browser_hosts] (Track 6A-2): normalized hosts no agent tab may reach, checked by the
-    /// tab dispatcher and stamped by [super::browser_helper::FallbackTabPort] on every frame sent to a browser.
+    /// tab dispatcher and stamped by [super::headless_browser::FallbackTabPort] on every frame sent to a browser.
     pub blocked_hosts: Vec<String>,
 }
 

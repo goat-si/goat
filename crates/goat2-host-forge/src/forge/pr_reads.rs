@@ -288,6 +288,9 @@ impl ForgeHost {
                 .map_err(|_| ForgeHostError::InvalidRequest("invalid diff arguments".into()))?,
         )
         .map_err(|_| ForgeHostError::InvalidRequest("invalid diff arguments".into()))?;
+        // The merge proof is the host's own scan of the page (forge/merge_proof.rs); a report a
+        // backend sent along is never passed on.
+        let merge_proof = args.merge_proof == Some(true);
         let params = PrReadParams::Diff {
             cursor: args.cursor,
             commit: args.commit,
@@ -295,7 +298,11 @@ impl ForgeHost {
             revision: args.revision.map(|r| (r.base_sha, r.head_sha)),
         };
         match self.pr_read(cwd, args.reference, params).await? {
-            ForgeRead::Diff(value) => Ok(value),
+            ForgeRead::Diff(mut value) => {
+                value.merge_proof =
+                    merge_proof.then(|| crate::forge::merge_proof::scan_page(&value));
+                Ok(value)
+            }
             _ => Err(ForgeHostError::Failed(
                 "unexpected forge diff response".into(),
             )),

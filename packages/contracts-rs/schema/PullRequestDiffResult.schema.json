@@ -18,6 +18,113 @@
       ],
       "type": "object"
     },
+    "PullRequestMergeProof": {
+      "additionalProperties": false,
+      "description": "A deterministic merge hazard report over one diff page.",
+      "properties": {
+        "addedLinesScanned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "description": "False when the scan did not see the whole change: the diff page was truncated or has a\nnext page, or the scanner hit its byte bound. A `clean` verdict then proves nothing.",
+          "type": "boolean"
+        },
+        "filesScanned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "findings": {
+          "description": "Sorted by path, line and rule.",
+          "items": {
+            "$ref": "#/$defs/PullRequestMergeProofFinding"
+          },
+          "type": "array"
+        },
+        "findingsTruncated": {
+          "description": "True when more findings existed than the report keeps.",
+          "type": "boolean"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PullRequestMergeProofVerdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "findings",
+        "filesScanned",
+        "addedLinesScanned",
+        "complete",
+        "findingsTruncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeProofCategory": {
+      "enum": [
+        "conflictMarker",
+        "secret",
+        "debugArtifact",
+        "binaryOrGenerated"
+      ],
+      "type": "string"
+    },
+    "PullRequestMergeProofFinding": {
+      "additionalProperties": false,
+      "description": "One hazard on an added line (`line` is the new-side line number) or on a whole file.",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/PullRequestMergeProofCategory"
+        },
+        "excerpt": {
+          "description": "A short excerpt with every credential masked; never the secret itself.",
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "rule": {
+          "description": "Stable rule id, e.g. `conflict-marker`, `private-key`, `focused-test`.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/PullRequestMergeProofSeverity"
+        }
+      },
+      "required": [
+        "rule",
+        "category",
+        "severity",
+        "path",
+        "excerpt"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeProofSeverity": {
+      "enum": [
+        "warn",
+        "block"
+      ],
+      "type": "string"
+    },
+    "PullRequestMergeProofVerdict": {
+      "description": "The worst merge-proof finding: `block` (conflict markers, credentials), `warn` (debug\nleftovers, binary or generated files) or `clean`.",
+      "enum": [
+        "clean",
+        "warn",
+        "block"
+      ],
+      "type": "string"
+    },
     "PullRequestOmittedFileStat": {
       "additionalProperties": false,
       "properties": {
@@ -45,6 +152,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "mergeProof": {
+      "$ref": "#/$defs/PullRequestMergeProof",
+      "description": "The merge hazard report for this page, when the read asked for it (`mergeProof`)."
+    },
     "nextCursor": {
       "minLength": 1,
       "type": [

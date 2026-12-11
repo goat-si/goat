@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { replaceTextSelection } from "@goat/client-runtime/text-paste";
+import { replaceTextSelection } from "@goat2/client/text-paste";
 import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Platform, View } from "react-native";
-import Animated, { FadeOut } from "react-native-reanimated";
+import Animated, { FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { ComposerActionButton } from "../../components/ComposerToolbar";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -236,7 +236,7 @@ export function GoatBotComposer(props: {
           <Animated.View
             className="px-[14px] pb-1 pt-2"
             entering={COMPOSER_ATTACHMENT_ENTERING}
-            exiting={FadeOut.duration(120)}
+            exiting={FadeOut.duration(120).reduceMotion(ReduceMotion.System)}
           >
             <GoatBotAttachmentStrip
               environmentId={props.environmentId}

@@ -363,7 +363,8 @@ async fn start_inner(
         None => built_in_factories(&cfg, &data_dir),
     };
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
-    let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd)
+        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
@@ -401,24 +402,16 @@ async fn start_inner(
         opts.cua_desk = Some(cua_desk.clone());
     }
     // S2-16: headless server browser fallback when no Electron desktop screen relay is attached.
-    // Real hosts serve it from Rust over CDP (goat2_host_screen::direct_cdp); GOAT2_HEADLESS_CDP_DIRECT=0
-    // brings back the Node helper (`apps/browser-helper`, bundled or checkout) while it is retired.
-    // Fake-engine test hosts keep the Node helper path, only with an explicit `GOAT2_BROWSER_HELPER_ENTRY`,
-    // unless GOAT2_HEADLESS_CDP_DIRECT=1. Real hosts with no browser download the pinned
-    // chrome-headless-shell once on the first openTab; fake-engine hosts never do.
-    let browser_helper_cfg = crate::screen::browser_helper::BrowserHelperConfig::for_headless_host(
-        real_engine,
-        &data_dir,
-        std::env::var_os(goat2_host_screen::direct_cdp::ENV_HEADLESS_CDP_DIRECT).as_deref(),
-    );
-    if let Some((browser_cfg, direct_cdp)) = browser_helper_cfg {
-        let install = real_engine.then(|| browser_install::helper_installer(data_dir.clone()));
-        let helper = if direct_cdp {
-            crate::screen::browser_helper::BrowserHelperClient::new_direct(browser_cfg)
-        } else {
-            crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg)
-        };
-        opts.browser_helper = Some(Arc::new(helper.with_browser_installer(install)));
+    // Real hosts serve it from Rust over CDP (goat2_host_screen::direct_cdp) unless GOAT2_BROWSER_HELPER=0, and
+    // download the pinned chrome-headless-shell once on the first openTab when no browser is installed.
+    // Fake-engine test hosts get no headless browser, so no test host starts a browser it did not ask for.
+    if real_engine
+        && let Some(browser_cfg) =
+            crate::screen::headless_browser::HeadlessBrowserConfig::for_host(&data_dir)
+    {
+        let install = browser_install::helper_installer(data_dir.clone());
+        let headless = crate::screen::headless_browser::HeadlessBrowser::new(browser_cfg);
+        opts.headless_browser = Some(Arc::new(headless.with_browser_installer(Some(install))));
     }
     if real_engine {
         let shared_daemon = crate::device::shared_native_phone_daemon(&data_dir);
@@ -655,6 +648,10 @@ async fn start_inner(
     let health_control_plane = control_plane.clone();
     let health_get_guard = http_guard.clone();
     let health_options_guard = http_guard.clone();
+    // Weak ETag + zstd on read-heavy GETs (goat2_host_ws::http_wire): fleet reads, artifact frames,
+    // code cell scripts, mesh debug. Writes, non-200 and `no-store` bodies (frames, scripts) pass
+    // untouched; never on ws tickets, speech, device proxy, uploads, MCP or OAuth routes.
+    let wire = || axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot);
     let app = Router::new()
         .merge(gateway_router)
         .route(
@@ -720,35 +717,36 @@ async fn start_inner(
             http_guard.clone(),
         ))
         .merge(crate::mcp::router_with_challenge_store(
-            Arc::new(host.clone()),
+            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
             http_guard.challenges(),
             http_guard.config().require_mcp_runtime_challenge,
         ))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
-        .merge(fleet_control_router(
-            host.clone(),
-            ui_token.clone(),
-            http_guard.clone(),
-        ))
+        .merge(
+            fleet_control_router(host.clone(), ui_token.clone(), http_guard.clone()).layer(wire()),
+        )
         .merge(goat2_host_ws::auth_routing_router(
             (Arc::new(host.clone()), host.settings_store().clone()),
             (data_dir.clone(), ui_token.clone(), http_guard.clone()),
         ))
         .merge(crate::assets::router(host.asset_service().clone()))
         .merge(crate::assets::upload_router(host.attachment_uploads()))
-        .merge(host.artifact_render_router())
-        .merge(code_cell_scripts_router(host.clone(), http_guard.clone()))
+        .merge(host.artifact_render_router().layer(wire()))
+        .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
         ))
         .merge(host.mcp_oauth_gateway_router());
     let app = match (host.remote_links(), overflow) {
-        (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
-            links.clone(),
-            crate::api::WsHost::ui_token(&host),
-            overflow,
-        )),
+        (Some(links), Some(overflow)) => app.merge(
+            crate::remote_links::debug_router(
+                links.clone(),
+                crate::api::WsHost::ui_token(&host),
+                overflow,
+            )
+            .layer(wire()),
+        ),
         _ => app,
     }
     .layer(axum::middleware::from_fn_with_state(

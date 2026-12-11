@@ -402,10 +402,12 @@ impl Actor {
                     let _ = self.conn.respond(&id, json!({ "decision": "accept" }));
                     return;
                 }
-                if self
-                    .allowance_for(subagent_thread.as_deref())
-                    .kinds_for(mode)
-                    .contains(&ProviderRequestKind::Command)
+                let allow_session = approvals::command_allows_session_allowance(&p);
+                if allow_session
+                    && self
+                        .allowance_for(subagent_thread.as_deref())
+                        .kinds_for(mode)
+                        .contains(&ProviderRequestKind::Command)
                 {
                     let _ = self
                         .conn
@@ -427,9 +429,16 @@ impl Actor {
                     approvals::command_prompt(&p),
                     p.reason.as_deref(),
                     None,
-                    None,
+                    approvals::command_options(&p),
                 );
-                (item, RequestKind::Approval, PendingKind::Command)
+                (
+                    item,
+                    RequestKind::Approval,
+                    PendingKind::Command {
+                        allow_session,
+                        available_decisions: p.available_decisions,
+                    },
+                )
             }
             ServerRequest::FileChangeApproval(p) => {
                 if self

@@ -54,6 +54,9 @@ function GoatTabGlyph(props: { readonly selected: boolean; readonly size?: numbe
 export function WorkspaceMuseDock(props: {
   readonly onNewTask: () => void;
   readonly onMessageGoat?: () => void;
+  /** Opens the terminal launcher; the Threads composer row asks for it while the Terminals filter is on. */
+  readonly onNewTerminal?: () => void;
+  readonly composer?: "thread" | "terminal";
 }) {
   const gt = useSafeGT();
   const workspace = useWorkspaceTabs();
@@ -70,7 +73,10 @@ export function WorkspaceMuseDock(props: {
   const settingsOpen = workspace.settingsOpen;
   const showComposer = !settingsOpen && (selectedTab === "bots" || selectedTab === "threads");
   const needsYouCount = demo.enabled ? demo.inbox.length : inboxSummary.count;
-  const composerPlaceholder = selectedTab === "bots" ? gt("Message GOAT") : gt("New thread");
+  const terminalComposer =
+    selectedTab === "threads" && props.composer === "terminal" && props.onNewTerminal !== undefined;
+  const composerPlaceholder =
+    selectedTab === "bots" ? gt("Message GOAT") : terminalComposer ? gt("New terminal") : gt("New thread");
 
   const handleComposerPress = () => {
     if (Platform.OS === "ios") {
@@ -82,6 +88,10 @@ export function WorkspaceMuseDock(props: {
       } else {
         navigation.navigate("GoatBot", {});
       }
+      return;
+    }
+    if (terminalComposer) {
+      props.onNewTerminal?.();
       return;
     }
     props.onNewTask();
@@ -116,6 +126,7 @@ export function WorkspaceMuseDock(props: {
             {showComposer ? (
               <View className="flex-row items-center gap-2">
                 <Pressable
+                  testID={terminalComposer ? "muse-new-terminal" : "muse-composer"}
                   accessibilityRole="button"
                   accessibilityLabel={composerPlaceholder}
                   onPress={handleComposerPress}

@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "mux_conn_s3_tests.rs"]
+mod mux_conn_s3_tests;
+
 pub(super) struct MuxReply {
     pub(super) resp: PeerMuxResponse,
     pub(super) bytes_in: u64,
@@ -66,32 +70,55 @@ impl MuxPeerConn {
     ) -> Arc<Self> {
         let (mut sink, mut stream) = socket.split();
         let (req_tx, mut req_rx) = tokio::sync::mpsc::channel::<String>(64);
+        let (pong_tx, mut pong_rx) = watch::channel::<Option<String>>(None);
+        let (stop_tx, mut stop_w) = watch::channel(false);
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
 
         let closed_w = closed.clone();
         let pending_w = pending.clone();
+        let stop_writer = stop_tx.clone();
         let writer_task = tokio::spawn(async move {
-            while let Some(text) = req_rx.recv().await {
-                if sink.send(Message::Text(text.into())).await.is_err() {
+            loop {
+                let text = tokio::select! {
+                    biased;
+                    _ = stop_w.changed() => break,
+                    Ok(()) = pong_rx.changed() => {
+                        let Some(pong) = pong_rx.borrow_and_update().clone() else { continue };
+                        pong
+                    },
+                    Some(request) = req_rx.recv() => request,
+                    else => break,
+                };
+                let sent = tokio::select! {
+                    biased;
+                    _ = stop_w.changed() => break,
+                    result = sink.send(Message::Text(text.into())) => result,
+                };
+                if sent.is_err() {
                     break;
                 }
             }
             closed_w.store(true, Ordering::SeqCst);
             fail_all_pending(&pending_w, "multiplexed peer stream closed");
-            let _ = sink.close().await;
+            let _ = stop_writer.send(true);
         });
 
         let closed_r = closed.clone();
         let pending_r = pending.clone();
-        let pong_tx = req_tx.clone();
+        let mut stop_r = stop_tx.subscribe();
         // Counted from the stream's creation, then from each message, whenever the reader task first runs.
         let mut silent_at = tokio::time::Instant::now() + crate::remote_links::PEER_SILENCE_TIMEOUT;
         let reader_task = tokio::spawn(async move {
             // The serving host pings every interval; nothing at all for PEER_SILENCE_TIMEOUT is a dead stream (a
             // half-open socket, or a remote host that stopped serving behind live Pen daemons).
             loop {
-                let msg = match tokio::time::timeout_at(silent_at, stream.next()).await {
+                let next = tokio::select! {
+                    biased;
+                    _ = stop_r.changed() => break,
+                    next = tokio::time::timeout_at(silent_at, stream.next()) => next,
+                };
+                let msg = match next {
                     Err(_) => {
                         tracing::info!(target: "goat2_host_mesh::pen_links",
                             "a multiplexed peer stream sent nothing within the silence timeout: closing it"
@@ -107,7 +134,7 @@ impl MuxPeerConn {
                         if let Ok(HostFrame::Ping { at }) = serde_json::from_str::<HostFrame>(&text)
                         {
                             if let Ok(pong) = serde_json::to_string(&ClientFrame::Pong { at }) {
-                                let _ = pong_tx.try_send(pong);
+                                pong_tx.send_replace(Some(pong));
                             }
                             continue;
                         }
@@ -129,6 +156,7 @@ impl MuxPeerConn {
             }
             closed_r.store(true, Ordering::SeqCst);
             fail_all_pending(&pending_r, "multiplexed peer stream disconnected");
+            let _ = stop_tx.send(true);
         });
 
         Arc::new(Self {

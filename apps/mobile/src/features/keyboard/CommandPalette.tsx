@@ -22,9 +22,9 @@ import {
   pickedQuery,
   threadRecentUse,
 } from "@goat/shared/paletteSearch";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  FlatList,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -105,14 +105,17 @@ function itemIcon(item: CommandPaletteItem): AppSymbolName {
   return ACTION_ICONS[item.key] ?? "ellipsis";
 }
 
-function PaletteRow(props: {
+// Recycled rows get the item and one shared callback, so moving the selection re-renders
+// only the rows it leaves and reaches.
+const PaletteRow = memo(function PaletteRow(props: {
   readonly item: CommandPaletteResult;
   readonly index: number;
   readonly selected: boolean;
   readonly searchMatch?: EnvironmentThreadSearchMatch;
   readonly searchQuery: string;
-  readonly onSelect: () => void;
+  readonly onSelect: (item: CommandPaletteResult) => void;
 }) {
+  const { item, onSelect } = props;
   const foregroundClassName = props.selected
     ? "text-thread-selected-foreground"
     : "text-foreground";
@@ -124,7 +127,7 @@ function PaletteRow(props: {
       accessibilityRole="button"
       interactionOpacity={props.selected ? 0 : 1}
       accessibilityState={{ selected: props.selected }}
-      onPress={props.onSelect}
+      onPress={() => onSelect(item)}
       className={
         props.selected
           ? "mx-2 flex-row items-center gap-3 rounded-xl bg-thread-selected px-3"
@@ -215,7 +218,7 @@ function PaletteRow(props: {
       ) : null}
     </RowPressable>
   );
-}
+});
 
 /** Mounted only while open, so the app root does not subscribe to the full thread catalog. */
 export function CommandPalette(props: {
@@ -258,7 +261,7 @@ export function CommandPalette(props: {
   const pendingAction = useRef<(() => void) | null>(null);
   const closing = useRef(false);
   const inputRef = useRef<TextInputInstance>(null);
-  const listRef = useRef<FlatList<CommandPaletteResult>>(null);
+  const listRef = useRef<LegendListRef>(null);
   const { width, height } = useWindowDimensions();
   // The palette floats above every column, so it keeps itself inside the window's side insets
   // and to one side of a book fold.
@@ -599,9 +602,13 @@ export function CommandPalette(props: {
   useEffect(() => {
     if (selectedIndex === 0) {
       // Centering before the list measures its height scrolls half the first row out of view.
-      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+      void listRef.current?.scrollToOffset({ offset: 0, animated: false });
     } else if (selectedKey !== undefined) {
-      listRef.current?.scrollToIndex({ index: selectedIndex, animated: false, viewPosition: 0.5 });
+      void listRef.current?.scrollToIndex({
+        index: selectedIndex,
+        animated: false,
+        viewPosition: 0.5,
+      });
     }
   }, [selectedIndex, selectedKey]);
 
@@ -645,6 +652,16 @@ export function CommandPalette(props: {
       if (item) close(() => runResult(item));
     }
   }
+
+  const selectResult = (item: CommandPaletteResult) => close(() => runResult(item));
+  // Recycled containers re-render a row only when its data or extraData changes.
+  const listExtraData = {
+    contentMatchByKey,
+    firstMessageIndex,
+    searchQuery: search.query,
+    selectedKey,
+    selectResult,
+  };
 
   return (
     <Modal
@@ -708,7 +725,7 @@ export function CommandPalette(props: {
                       setSelection(null);
                       // The follow effect stays idle when the top row and its key are unchanged,
                       // so a touch-scrolled list would otherwise keep its old offset.
-                      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+                      void listRef.current?.scrollToOffset({ offset: 0, animated: false });
                     }}
                     returnKeyType="go"
                     submitBehavior="submit"
@@ -719,22 +736,18 @@ export function CommandPalette(props: {
                   />
                 </View>
               </View>
-              <FlatList
+              <LegendList
                 ref={listRef}
                 data={results}
-                extraData={selectedKey}
+                extraData={listExtraData}
                 keyboardShouldPersistTaps="handled"
                 keyExtractor={(item) => item.key}
-                getItemLayout={(_, index) => ({
-                  length: ROW_HEIGHT + (index === firstMessageIndex ? SECTION_LABEL_HEIGHT : 0),
-                  offset:
-                    ROW_HEIGHT * index +
-                    (firstMessageIndex !== -1 && index > firstMessageIndex
-                      ? SECTION_LABEL_HEIGHT
-                      : 0),
-                  index,
-                })}
-                contentContainerClassName="pb-2"
+                recycleItems
+                estimatedItemSize={ROW_HEIGHT}
+                // The labelled row is ROW_HEIGHT + SECTION_LABEL_HEIGHT tall. Sizes are measured,
+                // not fixed: LegendList keeps a fixed size per key, and the label moves between keys.
+                getItemType={(_item, index) => (index === firstMessageIndex ? "labelled" : "row")}
+                contentContainerStyle={{ paddingBottom: 8 }}
                 ListEmptyComponent={
                   <Text className="p-5 text-center text-foreground-muted">
                     {search.isPending
@@ -773,7 +786,7 @@ export function CommandPalette(props: {
                       selected={item.key === selectedKey}
                       searchMatch={item.fromMessages ? contentMatchByKey.get(item.key) : undefined}
                       searchQuery={search.query}
-                      onSelect={() => close(() => runResult(item))}
+                      onSelect={selectResult}
                     />
                   </>
                 )}

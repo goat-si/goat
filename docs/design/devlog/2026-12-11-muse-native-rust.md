@@ -49,7 +49,8 @@ Retiring the helper's Muse engine and `packages/v1/provider-muse` follows that l
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_muse_native | Muse native lead | all slices | open as a PR against goat2 (tip in the PR) |
+| goat2_muse_native | Muse native lead | all slices | landed as f95b46c374 (#5153, PR head ec17e6b8, 2026-12-11) |
+| goat2_muse_native_stop | Muse native lead | unnamed interrupt stops a pending turn/start | follow-up PR against goat2 (tip in the PR) |
 
 ## Verification Proofs
 Observed on the branch (lidge, Linux):
@@ -73,8 +74,20 @@ Observed on the branch (lidge, Linux):
 
 NOT RUN: live `muse serve` session (no Muse CLI on the build host).
 
+Follow-up (goat2_muse_native_stop, the five commits after ec17e6b8, cherry-picked onto goat2 after #5153 landed):
+- An unnamed interrupt (the host's spawn_start_interrupt contract) now stops the start the session holds. A
+  turn/start whose write has not begun is abandoned through a write cancel token that races the writer's
+  WAITING->WRITING transition under one lock, so a stop that wins sends nothing and re-offers any wake turn the
+  start had adopted; a start whose write began is interrupted once Muse admits it. tests/muse_native_stop.rs holds
+  the held-gate and held-wake races; they failed with the cancellation disabled.
+- Terra (gpt-6.1-terra, high): three focused rounds on this work, the last 0 P0 / 0 P1.
+- Load proof on e7c321d6 (same patch as the follow-up): the six Muse test binaries (lib `muse::` filter plus
+  every muse_native_* suite) ran 50 times each with RUST_TEST_THREADS=4 and 16 busy loops on 16 cores, load
+  average 13-22 -> failures=0.
+
 ## Open Gaps
-- Live verification against a signed-in Muse CLI, then default the switch on and delete the helper's Muse engine
+- #5177 (Node Exit EH-1) turned the native driver on by default (`GOAT2_MUSE_NATIVE=0` falls back to the helper).
+  Still open: live verification against a signed-in Muse CLI, then delete the helper's Muse engine
   (`apps/engine-helper/src/engines/muse/`) and `packages/v1/provider-muse/` consumers.
 - P3: on Windows the attachment reader opens with FILE_FLAG_OPEN_REPARSE_POINT and checks the handle (no follow of the
   final component); the helper's extra realpath/identity comparison also caught a directory junction swapped in an

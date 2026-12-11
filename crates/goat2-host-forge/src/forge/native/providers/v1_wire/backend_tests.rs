@@ -493,12 +493,12 @@ async fn a_list_page_over_one_frame_is_trimmed_with_a_cursor_the_host_accepts() 
 }
 
 #[test]
-fn selecting_the_lane_providers_routes_them_natively_and_leaves_the_rest_on_the_helper() {
+fn selecting_the_lane_providers_routes_them_natively_and_refuses_the_rest() {
     let selection: Result<NativeSelection, NativeConfigError> = Ok(NativeSelection::of([
         NativeProvider::AzureDevops,
         NativeProvider::Bitbucket,
     ]));
-    let router = RouterForgeBackend::from_selection(None, selection, &NativeContext::default());
+    let router = RouterForgeBackend::from_selection(selection, &NativeContext::default());
     assert_eq!(
         router.route("azure-devops"),
         Route::Native(NativeProvider::AzureDevops)
@@ -507,13 +507,12 @@ fn selecting_the_lane_providers_routes_them_natively_and_leaves_the_rest_on_the_
         router.route("bitbucket"),
         Route::Native(NativeProvider::Bitbucket)
     );
-    assert_eq!(router.route("github"), Route::Helper);
+    assert_eq!(router.route("github"), Route::Refused);
     let router = RouterForgeBackend::from_selection(
-        None,
-        Ok(NativeSelection::helper_only()),
+        NativeSelection::parse(Some("helper")),
         &NativeContext::default(),
     );
-    assert_eq!(router.route("bitbucket"), Route::Helper);
+    assert_eq!(router.route("bitbucket"), Route::Refused);
 }
 
 #[tokio::test]
@@ -693,4 +692,27 @@ async fn a_mutation_past_the_call_budget_is_an_unknown_outcome_and_a_read_a_time
     assert_eq!(result, Err(ForgeError::Transport));
     let (result, _) = run_steps("pr.capabilities", vec![ForgeMethod::Get], None, slow).await;
     assert_eq!(result, Err(ForgeError::Timeout));
+}
+
+// Step 6A: a write the transport's connector fence refused was never written, so a call whose
+// only mutation was refused still answers Invalidated (not an unknown outcome), while one that
+// already wrote stays a mutation that left.
+#[test]
+fn a_write_refused_by_the_transport_fence_does_not_count_as_written() {
+    let credential = admitted();
+    credential.before_send(ForgeMethod::Get).unwrap();
+    assert!(!credential.wrote());
+    credential.before_send(ForgeMethod::Post).unwrap();
+    assert!(credential.wrote());
+    credential.not_sent(ForgeMethod::Post);
+    assert!(!credential.wrote(), "the refused write never left");
+    credential.before_send(ForgeMethod::Put).unwrap();
+    credential.before_send(ForgeMethod::Delete).unwrap();
+    credential.not_sent(ForgeMethod::Delete);
+    assert!(
+        credential.wrote(),
+        "the PUT left before the DELETE was refused"
+    );
+    credential.not_sent(ForgeMethod::Get);
+    assert!(credential.wrote());
 }

@@ -45,6 +45,7 @@ import {
   packagePlatformRelease,
   parsePackagePlatformArgs,
 } from "./package-platform-release.ts";
+import { LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES } from "./server-archive-layout.ts";
 import {
   buildMinimalElfBuffer,
   buildMinimalNsisPeBuffer,
@@ -585,10 +586,6 @@ describe("packagePlatformRelease", () => {
       const { publicKeyFile: _key, ...withoutKey } = options;
       await assert.rejects(() => packagePlatformRelease(withoutKey, runner), /needs the release public key/u);
 
-      await rm(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"));
-      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);
-      await writeFile(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"), "// helper\n");
-
       await rm(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /Missing required file for speech-engine\/libtranscribe\.so/u);
       await writeFile(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"), "lib\n");
@@ -658,7 +655,6 @@ describe("packagePlatformRelease", () => {
             for (const rel of ["cua-driver", "cua-cursor-theme", "wayland-helper"]) {
               await assert.rejects(() => lstat(join(root, "resources", "bin", rel)), { code: "ENOENT" }, `Linux resources/bin holds ${rel}`);
             }
-            assert.ok((await lstat(join(root, "resources", "browser-helper", "dist", "main.js"))).isFile());
             try {
               await lstat(join(root, "resources", "default_app.asar"));
             } catch {
@@ -745,6 +741,9 @@ describe("packagePlatformRelease", () => {
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
           const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
           await assert.rejects(() => lstat(join(src, "speech-engine")), { code: "ENOENT" });
+          for (const entry of [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES]) {
+            assert.ok(await lstat(join(src, entry)), `Windows ARM64 archive lacks ${entry}`);
+          }
           await writeFile(dst, "PK-zip");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -802,7 +801,6 @@ describe("packagePlatformRelease", () => {
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-cursor-theme\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-driver-uia\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\conpty\\conpty\.dll"/u);
-      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\browser-helper\\dist\\main\.js"/u);
       // R5-P1-1: Hoisted helper packages appear as exact Delete/RMDir targets.
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\engine-helper\\node_modules\\@bufbuild\\protobuf\\index\.js"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\engine-helper\\node_modules\\@cursor\\sdk\\index\.js"/u);

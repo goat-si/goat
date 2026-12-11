@@ -27,9 +27,6 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_FORGE_HELPER_NODE",
     "GOAT2_FORGE_HELPER_RUN_AS_NODE",
     "GOAT2_SPEECH_ENGINE_DIR",
-    "GOAT2_BROWSER_HELPER_ENTRY",
-    "GOAT2_BROWSER_HELPER_NODE",
-    "GOAT2_BROWSER_HELPER_RUN_AS_NODE",
     "GOAT2_CUA_HELPER",
     "GOAT2_CUA_DRIVER",
     // SB-04: this host's reclaim times; a host an agent starts keeps its own defaults.
@@ -435,9 +432,9 @@ mod working_folder_tests {
         let dir = std::env::temp_dir().join(format!("goat2-bundled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(super::bundled_helper_entry(&dir, "forge-helper"), None);
+        assert_eq!(super::bundled_helper_entry(&dir, "engine-helper"), None);
         assert_eq!(super::bundled_node(&dir), None);
-        let entry = dir.join("forge-helper").join("dist").join("main.js");
+        let entry = dir.join("engine-helper").join("dist").join("main.js");
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         std::fs::write(&entry, b"// helper").unwrap();
         let node = if cfg!(windows) {
@@ -448,10 +445,10 @@ mod working_folder_tests {
         std::fs::create_dir_all(node.parent().unwrap()).unwrap();
         std::fs::write(&node, b"node").unwrap();
         assert_eq!(
-            super::bundled_helper_entry(&dir, "forge-helper"),
+            super::bundled_helper_entry(&dir, "engine-helper"),
             Some(entry)
         );
-        assert_eq!(super::bundled_helper_entry(&dir, "engine-helper"), None);
+        assert_eq!(super::bundled_helper_entry(&dir, "absent-helper"), None);
         assert_eq!(super::bundled_node(&dir), Some(node));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -679,10 +676,6 @@ mod tests {
             "GOAT2_FORGE_HELPER_NODE",
             "GOAT2_FORGE_HELPER_RUN_AS_NODE",
             "GOAT2_SPEECH_ENGINE_DIR",
-            "GOAT2_BROWSER_HELPER_ENTRY",
-            "goat2_browser_helper_entry",
-            "GOAT2_BROWSER_HELPER_NODE",
-            "GOAT2_BROWSER_HELPER_RUN_AS_NODE",
             "GOAT2_CUA_HELPER",
             "GOAT2_CUA_DRIVER",
         ] {
@@ -707,11 +700,10 @@ mod tests {
     fn scrub_host_runtime_env_strips_inherited_goat2_host_vars_from_child() {
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.arg("-c").arg(
-            "printf '[%s][%s][%s][%s][%s][%s][%s][%s][%s][%s]' \
+            "printf '[%s][%s][%s][%s][%s][%s][%s]' \
              \"${GOAT2_DATA_DIR:-}\" \"${GOAT2_HOST_PORT:-}\" \"${GOAT2_HOST_OWNER:-}\" \
              \"${GOAT2_APP_OWNER_ID:-}\" \"${GOAT2_ENGINE_HELPER_ENTRY:-}\" \
-             \"${GOAT2_FORGE_HELPER_ENTRY:-}\" \"${GOAT2_BROWSER_HELPER_ENTRY:-}\" \
-             \"${GOAT2_BROWSER_HELPER_NODE:-}\" \"${GOAT2_BROWSER_HELPER_RUN_AS_NODE:-}\" \
+             \"${GOAT2_FORGE_HELPER_ENTRY:-}\" \
              \"${ELECTRON_RUN_AS_NODE:-}\"",
         );
         // Simulate an enclosing GOAT 2 session before scrubbing.
@@ -721,13 +713,10 @@ mod tests {
             .env("GOAT2_APP_OWNER_ID", "live-owner")
             .env("GOAT2_ENGINE_HELPER_ENTRY", "/app/engine.js")
             .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge.js")
-            .env("GOAT2_BROWSER_HELPER_ENTRY", "/app/browser-helper.js")
-            .env("GOAT2_BROWSER_HELPER_NODE", "/app/Electron")
-            .env("GOAT2_BROWSER_HELPER_RUN_AS_NODE", "1")
             .env("ELECTRON_RUN_AS_NODE", "1");
         scrub_host_runtime_env(&mut cmd);
         let out = cmd.output().expect("spawn sh");
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][][][][]");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][]");
     }
 }

@@ -7481,6 +7481,63 @@
       ],
       "type": "object"
     },
+    "FoldedTurnDigest": {
+      "description": "One settled turn that a `subscribe_thread` with `foldSettledTurns: true` replayed without its\nintermediate lines (reasoning, tool calls and their output, commentary between them). The turn's\nuser input, run start and finish, checkpoint, approval and question pauses, file changes and its\nanswer still come as lines. The omitted lines all lie in `fromSeq..=toSeq`; `read_page` with\n`before: toSeq + 1` and `limit: toSeq - fromSeq + 1` (paged by 500) returns that whole range,\nincluding the lines the replay already sent, so a client merges by `seq`. The log is unchanged:\nfolding only chooses which replayed lines go out. The latest turn and any running turn are never\nfolded.",
+      "properties": {
+        "durationMs": {
+          "description": "`run.finished` minus `run.started` time; absent when either time does not parse.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fromSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omittedBytes": {
+          "description": "Their size as stored (JSONL bytes); the wire size of their frames is close to it.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omittedItems": {
+          "description": "Lines omitted from the range.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "toSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turnIndex": {
+          "description": "The turn's place among the turns this replay carried, oldest first, from 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turnIndex",
+        "runId",
+        "fromSeq",
+        "toSeq",
+        "omittedItems",
+        "omittedBytes"
+      ],
+      "type": "object"
+    },
     "FollowUpMode": {
       "anyOf": [
         {
@@ -18379,6 +18436,10 @@
     "PullRequestDiffResult": {
       "additionalProperties": false,
       "properties": {
+        "mergeProof": {
+          "$ref": "#/$defs/PullRequestMergeProof",
+          "description": "The merge hazard report for this page, when the read asked for it (`mergeProof`)."
+        },
         "nextCursor": {
           "minLength": 1,
           "type": [
@@ -18650,6 +18711,113 @@
         "squash",
         "rebase",
         "fast-forward"
+      ],
+      "type": "string"
+    },
+    "PullRequestMergeProof": {
+      "additionalProperties": false,
+      "description": "A deterministic merge hazard report over one diff page.",
+      "properties": {
+        "addedLinesScanned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "description": "False when the scan did not see the whole change: the diff page was truncated or has a\nnext page, or the scanner hit its byte bound. A `clean` verdict then proves nothing.",
+          "type": "boolean"
+        },
+        "filesScanned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "findings": {
+          "description": "Sorted by path, line and rule.",
+          "items": {
+            "$ref": "#/$defs/PullRequestMergeProofFinding"
+          },
+          "type": "array"
+        },
+        "findingsTruncated": {
+          "description": "True when more findings existed than the report keeps.",
+          "type": "boolean"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PullRequestMergeProofVerdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "findings",
+        "filesScanned",
+        "addedLinesScanned",
+        "complete",
+        "findingsTruncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeProofCategory": {
+      "enum": [
+        "conflictMarker",
+        "secret",
+        "debugArtifact",
+        "binaryOrGenerated"
+      ],
+      "type": "string"
+    },
+    "PullRequestMergeProofFinding": {
+      "additionalProperties": false,
+      "description": "One hazard on an added line (`line` is the new-side line number) or on a whole file.",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/PullRequestMergeProofCategory"
+        },
+        "excerpt": {
+          "description": "A short excerpt with every credential masked; never the secret itself.",
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "rule": {
+          "description": "Stable rule id, e.g. `conflict-marker`, `private-key`, `focused-test`.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/PullRequestMergeProofSeverity"
+        }
+      },
+      "required": [
+        "rule",
+        "category",
+        "severity",
+        "path",
+        "excerpt"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeProofSeverity": {
+      "enum": [
+        "warn",
+        "block"
+      ],
+      "type": "string"
+    },
+    "PullRequestMergeProofVerdict": {
+      "description": "The worst merge-proof finding: `block` (conflict markers, credentials), `warn` (debug\nleftovers, binary or generated files) or `clean`.",
+      "enum": [
+        "clean",
+        "warn",
+        "block"
       ],
       "type": "string"
     },
@@ -21180,7 +21348,7 @@
     },
     "ScreenBrowserPolicy": {
       "additionalProperties": false,
-      "description": "The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless\nbrowser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent\negress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).",
+      "description": "The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless\nRust DirectCDP backend: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent\negress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).",
       "properties": {
         "agentAccess": {
           "description": "Agents may use browser tabs (HostSettings::enable_agent_browser_access and the browser skill). False: every\nagent request is refused and agent tabs are closed.",
@@ -21195,7 +21363,7 @@
           "type": "array"
         },
         "generation": {
-          "description": "Grows by one with each change within one host start; a browser ignores a policy older than the one it holds\n(the floor resets when the desktop attaches or the helper starts).",
+          "description": "Grows by one with each change within one host start; a browser ignores a policy older than the one it holds\n(the floor resets when the desktop attaches or the headless backend starts).",
           "format": "uint64",
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -24433,6 +24601,21 @@
         {
           "const": "tailnet_duplicate",
           "description": "Another device on this tailnet has the same name.",
+          "type": "string"
+        }
+      ]
+    },
+    "SignInChangeKind": {
+      "description": "Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP\nserver (`/api/mcp/oauth/*`) or the GitHub App device sign-in (`forge_github_app`).",
+      "oneOf": [
+        {
+          "const": "mcpOAuth",
+          "description": "An MCP server sign-in started, finished, failed or was signed out: read\n`GET /api/mcp/oauth/status` again.",
+          "type": "string"
+        },
+        {
+          "const": "githubApp",
+          "description": "A GitHub App sign-in started, finished, failed, was cancelled or signed out: read\n`forge_github_app` action `status` again.",
           "type": "string"
         }
       ]
@@ -32893,6 +33076,14 @@
           "$ref": "#/$defs/Fold",
           "description": "Thread fold as of `cursor`, paired with `card` when a compact fresh replay truncated\nbefore a checkpoint or `thread.created`, carrying active run state and open requests\nopened before the compact tail window. Absent-only."
         },
+        "foldedTurns": {
+          "description": "Settled turns this replay folded, oldest first: only on a fresh or reset replay of a\nsubscription with `foldSettledTurns: true`, and absent when nothing was folded.",
+          "items": {
+            "$ref": "#/$defs/FoldedTurnDigest"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
         "inheritedHistory": {
           "$ref": "#/$defs/InheritedHistory"
         },
@@ -33991,6 +34182,23 @@
       "required": [
         "type",
         "rules"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A sign-in this machine runs changed state (started, finished, failed, cancelled or\nsigned out), pushed at once to this machine's own UI sockets so an open Settings page\nshows the result without a reload. Never sent to phones or peers. It carries no\naccount, server or token data: a client reads the status again (`kind` says which).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SignInChangeKind"
+        },
+        "type": {
+          "const": "sign_in_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "kind"
       ],
       "type": "object"
     },

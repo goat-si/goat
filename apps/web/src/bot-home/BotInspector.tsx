@@ -2,7 +2,7 @@
 // ([ Activity | Library | ⚙ ]), and clean grouped rounded cards. Activity stacks Tasks, Routines, Computers, and a
 // quiet bottom collapsible Suggested section (collapsed by default). Library lists the chat's files and mounts only
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useClient, useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../host/store.ts";
@@ -56,6 +56,10 @@ export interface BotInspectorProps {
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
   readonly focusWorkNonce?: number | undefined;
+  /** "Open Work" for this bot, still waiting for its Tasks section to scroll into view (null when none is pending). The
+   * panel can mount frames after the click (Workspace renders it in a deferred render), so the request waits here. */
+  readonly focusWorkRequest?: number | null | undefined;
+  readonly onFocusWorkHandled?: (() => void) | undefined;
 }
 
 function SettingsGearIcon({ size = 14 }: { readonly size?: number }) {
@@ -128,6 +132,8 @@ export function BotInspector({
   onOpenRoutines,
   onOpenChannels,
   focusWorkNonce = 0,
+  focusWorkRequest = null,
+  onFocusWorkHandled,
 }: BotInspectorProps) {
   const copy = useBotSidebarCopy();
   const webT = useWebT();
@@ -143,6 +149,14 @@ export function BotInspector({
     setLastFocusWorkNonce(focusWorkNonce);
     if (tab !== "activity") setTab("activity");
   }
+  const tasksRef = useRef<HTMLDivElement | null>(null);
+  if (focusWorkRequest !== null && tab !== "activity") setTab("activity");
+  // oxlint-disable-next-line goat/react-effect-budget -- Scrolls the Tasks section into view once the panel that Open Work asked for has committed (it can mount frames after the click, in a deferred render).
+  useEffect(() => {
+    if (focusWorkRequest === null || tab !== "activity") return;
+    tasksRef.current?.scrollIntoView({ block: "nearest" });
+    onFocusWorkHandled?.();
+  }, [focusWorkRequest, tab, onFocusWorkHandled]);
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     activity: null,
     library: null,
@@ -278,7 +292,7 @@ export function BotInspector({
               <div data-inspector-section="buckets" style={{ display: "flex", flexDirection: "column" }}>
                 <BotActivityBuckets counts={counts} />
               </div>
-              <div data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
+              <div ref={tasksRef} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
                 <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
               </div>
               {activity.channels.length > 0 ? (

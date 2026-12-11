@@ -230,6 +230,8 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        let _idle_call = self.idle_reclaim.enter().await;
+        self.ensure_idle_reclaim_task();
         let (pre_bundle, pre_window) = self.resolve_audit_target(&ctx, None);
         let attempt = crate::cua::audit_log::Record::new(&ctx, method, None, false, None);
         let desk = self.desk.clone();
@@ -355,6 +357,8 @@ impl AppEngine for CuaAppEngine {
         &self,
         calls: &[(AppCallCtx, Value)],
     ) -> Option<Vec<Result<AppReply, AppError>>> {
+        let _idle_call = self.idle_reclaim.enter().await;
+        self.ensure_idle_reclaim_task();
         self.call_press_key_batch_inner(calls).await
     }
 

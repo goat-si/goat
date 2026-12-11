@@ -1,12 +1,20 @@
-//! `GOAT2_FORGE_NATIVE`: which forge providers run natively in Rust instead of the forge helper.
+//! `GOAT2_FORGE_NATIVE`: the forge provider selection a production host reads once at start.
+//!
+//! Every forge provider runs natively in Rust (Forge Track B Step 6B removed the Node forge
+//! helper). Unset, blank, `all`, `1`, `on`, `true` or a list naming all seven providers select
+//! every provider. The former escape hatch (`0`, `off`, `false`, `helper`, `none`) and a list that
+//! leaves a provider out asked for the removed helper: they are refused loudly with a migration
+//! error ([NativeConfigError::HelperRemoved]) instead of being ignored, and every forge request
+//! answers `Unavailable` until the variable is unset.
 
 use std::collections::BTreeSet;
 
 /// The environment variable a production host reads once at start.
 pub const FORGE_NATIVE_ENV: &str = "GOAT2_FORGE_NATIVE";
 
-/// The providers the forge helper serves (`apps/forge-helper/src/drivers/registry.ts` `kinds`),
-/// named by the same slug `CredentialIdentity::provider` carries.
+/// The forge providers GOAT serves (the retired helper's registry,
+/// `apps/forge-helper/src/drivers/registry.ts` `kinds` @ 82fda87602), named by the same slug
+/// `CredentialIdentity::provider` carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NativeProvider {
     Github,
@@ -49,24 +57,23 @@ impl NativeProvider {
     }
 }
 
-/// Which providers are native. Everything else stays on the forge helper.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Which providers the router serves. A production host always serves all of them
+/// ([NativeSelection::parse] accepts nothing else); a narrower set is only built by tests and
+/// provider lanes through [NativeSelection::of], and a provider outside it is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSelection {
     native: BTreeSet<NativeProvider>,
 }
 
 impl NativeSelection {
-    /// Every provider on the forge helper: the default and today's behavior.
-    pub fn helper_only() -> Self {
-        Self::default()
-    }
-
+    /// Every provider native: the only production selection.
     pub fn all() -> Self {
         Self {
             native: NativeProvider::ALL.into_iter().collect(),
         }
     }
 
+    /// Exactly these providers (tests and provider lanes); every other provider is refused.
     pub fn of(providers: impl IntoIterator<Item = NativeProvider>) -> Self {
         Self {
             native: providers.into_iter().collect(),
@@ -77,28 +84,28 @@ impl NativeSelection {
         self.native.contains(&provider)
     }
 
-    pub fn is_helper_only(&self) -> bool {
-        self.native.is_empty()
-    }
-
     pub fn providers(&self) -> impl Iterator<Item = NativeProvider> + '_ {
         self.native.iter().copied()
     }
 
-    /// Parse the variable's value. `None`, empty, blank and `none` mean helper only; `all` means
-    /// every provider; otherwise a comma-separated list of distinct provider slugs. Case and spaces
-    /// around items are ignored. Anything else is an error: the caller must refuse, never guess.
+    /// Parse the variable's value. `None` (unset), empty, blank, `all`, `1`, `on` and `true` mean
+    /// every provider native; so does a comma-separated list of distinct provider slugs naming all
+    /// seven. `0`, `off`, `false`, `helper`, `none` and a list that leaves a provider out asked for
+    /// the removed Node forge helper: [NativeConfigError::HelperRemoved]. Case and spaces around
+    /// items are ignored. Anything else is an error too: the caller must refuse, never guess.
     pub fn parse(value: Option<&str>) -> Result<Self, NativeConfigError> {
         let Some(value) = value else {
-            return Ok(Self::helper_only());
+            return Ok(Self::all());
         };
         if value.len() > MAX_VALUE_BYTES {
             return Err(NativeConfigError::TooLong);
         }
         let value = value.trim().to_ascii_lowercase();
         match value.as_str() {
-            "" | "none" => return Ok(Self::helper_only()),
-            "all" => return Ok(Self::all()),
+            "" | "all" | "1" | "on" | "true" => return Ok(Self::all()),
+            "0" | "off" | "false" | "helper" | "none" => {
+                return Err(NativeConfigError::HelperRemoved);
+            }
             _ => {}
         }
         let mut native = BTreeSet::new();
@@ -106,7 +113,7 @@ impl NativeSelection {
             if item.is_empty() {
                 return Err(NativeConfigError::EmptyItem);
             }
-            if matches!(item, "all" | "none") {
+            if is_keyword(item) {
                 return Err(NativeConfigError::MixedKeyword);
             }
             let provider = NativeProvider::from_slug(item)
@@ -115,7 +122,12 @@ impl NativeSelection {
                 return Err(NativeConfigError::Duplicate(provider.slug()));
             }
         }
-        Ok(Self { native })
+        let selection = Self { native };
+        if selection != Self::all() {
+            // The providers left out would have gone to the removed helper.
+            return Err(NativeConfigError::HelperRemoved);
+        }
+        Ok(selection)
     }
 
     /// Read [FORGE_NATIVE_ENV] from this process. A value that is not Unicode is an error.
@@ -131,16 +143,29 @@ impl NativeSelection {
 const MAX_VALUE_BYTES: usize = 256;
 const MAX_ECHO_CHARS: usize = 32;
 
+fn is_keyword(item: &str) -> bool {
+    matches!(
+        item,
+        "all" | "1" | "on" | "true" | "0" | "off" | "false" | "helper" | "none"
+    )
+}
+
 /// Why `GOAT2_FORGE_NATIVE` was refused. Echoed items are cut and limited to slug characters.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NativeConfigError {
+    #[error(
+        "{FORGE_NATIVE_ENV} asks for the Node forge helper, which was removed; unset it (every forge provider runs natively)"
+    )]
+    HelperRemoved,
     #[error("{FORGE_NATIVE_ENV} names an unknown forge provider \"{0}\"")]
     UnknownProvider(String),
     #[error("{FORGE_NATIVE_ENV} names the provider \"{0}\" twice")]
     Duplicate(&'static str),
     #[error("{FORGE_NATIVE_ENV} has an empty item")]
     EmptyItem,
-    #[error("{FORGE_NATIVE_ENV} mixes \"all\" or \"none\" with provider names")]
+    #[error(
+        "{FORGE_NATIVE_ENV} mixes a keyword (\"all\", \"0\", \"helper\", ...) with provider names"
+    )]
     MixedKeyword,
     #[error("{FORGE_NATIVE_ENV} is too long")]
     TooLong,

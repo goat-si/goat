@@ -89,9 +89,13 @@ impl AcpEngineFactory {
                 session.insert("notices".into(), json!({}));
             }
             caps.insert("elicitation".into(), json!({"form": {}, "url": {}}));
-            if self.probe || self.sign_in.is_some() {
-                // v1 probe.ts:425 and auth.ts:96: advertise terminal auth when PTY is available.
-                caps.insert("auth".into(), json!({"terminal": cfg!(unix)}));
+            let advertise_terminal_auth = self.probe
+                || self.sign_in.as_deref().is_some_and(|run| {
+                    matches!(run.action(), crate::sign_in::SignInAction::Discover)
+                });
+            if advertise_terminal_auth {
+                // Advertise terminal auth during probe / method discovery on platforms with PTY/ConPTY.
+                caps.insert("auth".into(), json!({"terminal": cfg!(any(unix, windows))}));
             }
         }
         let init_value = match shared
@@ -134,6 +138,15 @@ impl AcpEngineFactory {
         if let Some(message) = flavor.initialize_refusal(&init) {
             return Err(HandshakeFailure::permanent(EngineError::StartFailed(
                 message,
+            )));
+        }
+        let fork_backed = crate::capabilities::native_fork_backed(&init);
+        if fork_backed {
+            self.fork_advertised.store(true, Ordering::SeqCst);
+        }
+        if self.fork.is_some() && !fork_backed {
+            return Err(HandshakeFailure::permanent(EngineError::Unsupported(
+                "fork: this agent does not advertise a session fork it can reopen".into(),
             )));
         }
         // Layer-1 capability probe (`D-2026-12-01-R` §9.5 #4): always emit after `initialize`
@@ -256,6 +269,9 @@ impl AcpEngineFactory {
                     spec.mcp.url.clone(),
                     crate::mcp::authorization(spec),
                 )));
+        }
+        if let Some(run) = &self.fork {
+            return self.fork_session(run, shared, spec, &mcp_servers).await;
         }
 
         // P0-01.8: the session/new, load or resume that carries the instructions (a system prompt

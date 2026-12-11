@@ -86,6 +86,8 @@ pub(super) async fn poll_flow(
             inner.commit(
                 &host, flow_id, &expected, &client_id, deadline, login, grant,
             );
+            // Signed in, or ended by a late answer or a changed setup: either way the flow is over.
+            inner.note_change();
             return;
         }
         match response.error.as_deref() {

@@ -6,6 +6,7 @@
 //! cannot write.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use goat2_host::api::{Caller, ErrorCode, McpGrant, SurfaceResult, WsHost};
 use goat2_host::core::Host;
 use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
-use goat2_host_core::mcp::extra_dispatch::test_support::*;
+use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::*;
 use serde_json::{Value, json};
 
 struct Rig {
@@ -49,7 +50,7 @@ async fn rig(artifacts: bool) -> Rig {
         None,
     )
     .await;
-    let service = Service::for_test(Arc::new(host.clone()));
+    let service = Service::for_test(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())));
     let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
     let grant = grant_for(&thread, &caller);
     Rig {
@@ -725,6 +726,7 @@ async fn turning_the_switch_off_after_writes_answers_disabled_not_a_replay() {
     {
         let on = open_switch_host(data.path(), true).await;
         let made = on
+            .mcp()
             .dispatch_extra(&caller("thr_onoff"), "artifact.create", create.clone())
             .await
             .unwrap();
@@ -733,6 +735,7 @@ async fn turning_the_switch_off_after_writes_answers_disabled_not_a_replay() {
     }
     let off = open_switch_host(data.path(), false).await;
     let again = off
+        .mcp()
         .dispatch_extra(&caller("thr_onoff"), "artifact.create", create)
         .await
         .unwrap();
@@ -881,7 +884,7 @@ async fn create_and_promote_default_to_the_calling_threads_project() {
         Some(project.clone()),
     )
     .await;
-    let service = Service::for_test(Arc::new(host.clone()));
+    let service = Service::for_test(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())));
     let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
     let grant = grant_for(&thread, &caller);
     let call = |path: &'static str, args: Value| {

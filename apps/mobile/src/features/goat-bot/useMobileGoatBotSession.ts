@@ -927,6 +927,16 @@ export function useMobileGoatBotSession(
     canSendToGoatBot(resolved, canOperate) &&
     confirmedBot !== null &&
     (member === null || memberActive);
+  // Typing while connecting does not grant permission to send.
+  const canType =
+    canSend ||
+    (visible &&
+      !taskInputRefused &&
+      (member === null || memberActive) &&
+      refusedBy === null &&
+      !permissionDenied &&
+      (availability === "connecting" ||
+        (resolved.kind === "ready" && (!homeReady || confirmedBot === null))));
   const sessionSendBot =
     confirmedBot === null || member === null ? confirmedBot : memberBotRef(member, confirmedBot);
   const sendBot =
@@ -1062,6 +1072,7 @@ export function useMobileGoatBotSession(
     /** The bot's own turns asking a question in this chat, which the task list never shows. */
     turnsWaiting,
     canSend,
+    canType,
     /** Null when this server's GOAT Bot cannot take files. */
     attachmentSupport,
     availability,

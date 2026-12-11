@@ -420,7 +420,7 @@ fn quota(state: &WaitsState, caller: &WaitCaller) -> Result<(), SurfaceResult> {
 }
 
 #[allow(dead_code)]
-pub(crate) async fn wait_until(
+pub async fn wait_until(
     host: &Host,
     caller: &Caller,
     args: crate::api::BotWaitUntilArgs,
@@ -634,7 +634,7 @@ fn visible(entry: &WaitEntry, caller: &WaitCaller) -> bool {
 }
 
 #[allow(dead_code)]
-pub(crate) fn list_waits(
+pub fn list_waits(
     host: &Host,
     caller: &Caller,
     _args: crate::api::BotListWaitsArgs,
@@ -675,7 +675,7 @@ pub(crate) fn list_waits(
 }
 
 #[allow(dead_code)]
-pub(crate) fn cancel_wait(
+pub fn cancel_wait(
     host: &Host,
     caller: &Caller,
     args: crate::api::BotCancelWaitArgs,

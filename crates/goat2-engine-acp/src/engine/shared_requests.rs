@@ -49,17 +49,11 @@ impl Shared {
             return;
         }
         if self.text_generation {
-            match method {
-                "session/request_permission" => {
-                    let _ = responder.respond(json!({ "outcome": { "outcome": "cancelled" } }));
+            match text_generation_request_reply(method) {
+                Some(reply) => {
+                    let _ = responder.respond(reply);
                 }
-                "elicitation/create" => {
-                    let _ = responder.respond(json!({ "action": "decline" }));
-                }
-                "session/elicitation" | "_session/elicitation" => {
-                    let _ = responder.respond(json!({ "outcome": { "action": "decline" } }));
-                }
-                _ => {
+                None => {
                     let _ = responder.respond_with_error(agent_client_protocol::Error::new(
                         -32601,
                         "Tools and user input are disabled for text generation.",
@@ -128,6 +122,12 @@ impl Shared {
             _ => match self.flavor.ext_request_action(method, &params) {
                 ExtRequest::Respond(result) => {
                     let _ = responder.respond(result);
+                }
+                ExtRequest::RespondWithEvents { response, events } => {
+                    for event in events {
+                        self.on_flavor_event(event);
+                    }
+                    let _ = responder.respond(response);
                 }
                 ExtRequest::Unhandled => {
                     let _ = responder
@@ -308,6 +308,7 @@ impl Shared {
             }
             Some(
                 ExtRequest::Unhandled
+                | ExtRequest::RespondWithEvents { .. }
                 | ExtRequest::CapturePlan { .. }
                 | ExtRequest::ReviewPlan { .. },
             ) => {
@@ -680,5 +681,17 @@ impl Shared {
         for event in out {
             emit(self, event);
         }
+    }
+}
+
+/// Reply sent to agent-to-client interactive requests during tool-free `text_generation` turns.
+pub(super) fn text_generation_request_reply(method: &str) -> Option<Value> {
+    match method {
+        "session/request_permission" => Some(json!({ "outcome": { "outcome": "cancelled" } })),
+        "elicitation/create" => Some(json!({ "action": "decline" })),
+        "session/elicitation" | "_session/elicitation" => {
+            Some(json!({ "action": { "action": "decline" } }))
+        }
+        _ => None,
     }
 }

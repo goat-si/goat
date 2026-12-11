@@ -79,6 +79,7 @@ func (lv *live) uplinkWithAuth(t *testing.T, id *ident.Identity, headerName, hea
 		opened: make(chan uint32, 256),
 		frames: make(chan wire.Frame, 256),
 		pongs:  make(chan struct{}, 16),
+		texts:  make(chan string, 16),
 		end:    make(chan error, 1),
 	}
 	go func() {
@@ -92,6 +93,11 @@ func (lv *live) uplinkWithAuth(t *testing.T, id *ident.Identity, headerName, hea
 				if string(p) == "pong" {
 					select {
 					case n.pongs <- struct{}{}:
+					default:
+					}
+				} else {
+					select {
+					case n.texts <- string(p):
 					default:
 					}
 				}
@@ -550,7 +556,6 @@ func TestAnonymousReconnectRebindsRoomAwayFromPreviousEntitlementAccount(t *test
 	pub, priv := genEd25519(t)
 	lv, clk := meterLive(t, 100000)
 	lv.s.Entitlements = &EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}}
-	lv.s.AllowAnonymousUplink = true
 
 	id := newID(t)
 	tok, err := SignEntitlement(priv, "k1", Entitlement{

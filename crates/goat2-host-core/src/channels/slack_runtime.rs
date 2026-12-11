@@ -119,7 +119,8 @@ impl Drop for StoreRead {
 }
 
 impl SlackRuntime {
-    /// True when this host can run Slack end to end (the engine helper is there).
+    /// True when this host can run Slack end to end (natively by default; with
+    /// `GOAT2_SLACK_NATIVE=0` only when the engine helper is there).
     pub fn serves(&self) -> bool {
         self.slot.serves()
     }
@@ -154,7 +155,7 @@ impl SlackRuntime {
     }
 
     /// The `slack.*` agent tools on this host's connection ([tools]).
-    pub(crate) fn tools(&self) -> tools::SlackToolRuntime<'_> {
+    pub fn tools(&self) -> tools::SlackToolRuntime<'_> {
         let lease_seq = self.running_lease(DEFAULT_CONNECTION_ID);
         let (manager, slot, agent) = (&*self.manager, &*self.slot, &*self.agent);
         let connection_id = DEFAULT_CONNECTION_ID;

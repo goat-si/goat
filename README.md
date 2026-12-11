@@ -52,7 +52,7 @@ Each machine you work on runs a standalone Rust `goat2-host` daemon decoupled fr
 - **Pen 2 zero-hub encrypted mesh & Fleet.** End-to-end encrypted Go mesh daemon (`goat2-pen` in [`pen/`](./pen)) paired with [`goat2-mesh`](./crates/goat2-mesh), [`goat2-fleet`](./crates/goat2-fleet), and OpenRaft coordination ([`goat2-control`](./crates/goat2-control)) for remote threads, files, terminals, Git panels, and placement across machines.
 - **File-first threads & synced Markdown memory.** Per-thread folder storage (`goat.jsonl` + `card.json` with a rebuildable SQLite card index, no duplicate transcript database) in [`goat2-thread-store`](./crates/goat2-thread-store), paired with Markdown + FTS5 memory and multi-device Pen 2 sync in [`goat2-memory`](./crates/goat2-memory).
 - **Progressive MCP control plane.** Built-in `/mcp` endpoint exposing `goat_describe` and `goat_call` for discoverable, permission-checked thread, task, fleet, and computer-use control, plus [`goat2-acp-mcp-bridge`](./crates/goat2-acp-mcp-bridge) for stdio-only agents.
-- **Computer Use & isolated browser automation.** Bounded QuickJS screen-cell runtime ([`goat2-screen-cell`](./crates/goat2-screen-cell)) paired with the pinned `cua-driver` desktop automation helper and a sandboxed headless Playwright helper ([`apps/browser-helper`](./apps/browser-helper)) with capture-time secret redaction.
+- **Computer Use & isolated browser automation.** Bounded QuickJS screen-cell runtime ([`goat2-screen-cell`](./crates/goat2-screen-cell)) paired with the pinned `cua-driver` desktop automation helper and the sandboxed Rust DirectCDP headless browser ([`direct_cdp`](./crates/goat2-host-screen/src/direct_cdp/)) with capture-time secret redaction.
 - **Mobile companion & channels.** Expo iOS and Android companion app ([`apps/mobile`](./apps/mobile)) for monitoring bots, answering approvals, and inspecting remote threads on the go, plus Slack and pluggable channel sidecars ([`goat2-host-channels`](./crates/goat2-host-channels)).
 
 ## Quick start (Nightly)
@@ -108,7 +108,7 @@ Releases, signed desktop/host update feeds (`feeds/nightly.json`, `feeds/host-ni
 | **Desktop shell** | [`apps/desktop`](./apps/desktop) | Electron desktop shell (windows, preload bridge, tray, in-app browser) |
 | **Web UI** | [`apps/web`](./apps/web) | React UI (`@goat2/web`): Bot Home (Roster, Chat, Overview), Thread view, Pull Requests |
 | **Mobile app** | [`apps/mobile`](./apps/mobile) | Expo mobile companion app (iOS & Android) |
-| **Node helpers** | [`apps/engine-helper`](./apps/engine-helper) · [`apps/forge-helper`](./apps/forge-helper) · [`apps/browser-helper`](./apps/browser-helper) | Stdio JSONL helpers for SDK engines (Cursor, OpenCode, Muse), Git forges (GitHub/GitLab/…), and sandboxed headless Chromium |
+| **Node helper** | [`apps/engine-helper`](./apps/engine-helper) | Stdio JSONL helper for SDK engines (Cursor, OpenCode, Muse); Git forge providers run in the host. |
 | **Rust workspace** | [`crates/`](./crates) | `goat2-host` facade + layered `goat2-host-*` crates, engine drivers, thread store, Markdown memory, Computer Use, mesh, fleet, OpenRaft control, and parity harness |
 | **Shared TS packages** | [`packages/`](./packages) | Effect Schema contracts, generated `ts-rs` bindings ([`contracts-rs`](./packages/contracts-rs)), `RuntimeStamp`, provider/bot UI primitives, secret redaction, and v1 mobile/provider lift closure ([`packages/v1`](./packages/v1)) |
 | **Pen 2 mesh** | [`pen/`](./pen) | Zero-hub E2E encrypted mesh daemon (`goat2-pen`, Go) and mobile gomobile bindings |

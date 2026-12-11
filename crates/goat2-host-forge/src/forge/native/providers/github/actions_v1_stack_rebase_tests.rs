@@ -392,107 +392,27 @@ async fn cascade_real_repository_and_conflict() {
 /// apps/forge-helper) on two copies of one repository leave the same trees in the same order.
 /// Needs node and `pnpm install` in this checkout: run with `cargo test -p goat2-host-forge --lib
 /// cascade_matches_the_helper_cascade -- --ignored`.
-#[tokio::test]
-#[ignore = "differential against the TypeScript helper: needs node and apps/forge-helper dependencies"]
-async fn cascade_matches_the_helper_cascade() {
-    let temp = tempfile::tempdir().expect("temp");
-    let root = temp.path();
-    let remote = root.join("remote.git");
-    let work = root.join("work");
-    std::fs::create_dir(&work).expect("mkdir");
-    git(
-        root,
-        &["init", "--bare", "--quiet", remote.to_str().expect("path")],
-    );
-    git(&work, &["init", "--quiet", "-b", "main"]);
-    git(
-        &work,
-        &["remote", "add", "origin", remote.to_str().expect("path")],
-    );
-    commit(&work, "base", "base", "base");
-    git(&work, &["checkout", "-qb", "one"]);
-    let one = commit(&work, "one", "one", "one");
-    git(&work, &["checkout", "-qb", "two"]);
-    let two = commit(&work, "two", "two", "two");
-    git(&work, &["checkout", "-qb", "three"]);
-    let three = commit(&work, "three", "three", "three");
-    git(&work, &["checkout", "-q", "main"]);
-    commit(&work, "new", "new", "new base");
-    git(
-        &work,
-        &["push", "-q", "origin", "main", "one", "two", "three"],
-    );
-    let helper_remote = root.join("helper.git");
-    git(
-        root,
-        &[
-            "clone",
-            "--bare",
-            "--quiet",
-            remote.to_str().expect("path"),
-            helper_remote.to_str().expect("path"),
-        ],
-    );
-    let backend = testkit::backend("http://127.0.0.1:1", Some(testkit::GH_VERSION));
-    let cx = backend
-        .test_context(
-            &testkit::identity("github.com", "octocat"),
-            &SecretValue::new(testkit::TOKEN),
-            "github.com",
-        )
-        .expect("context");
-    let layers = [
-        Layer {
-            number: 1,
-            branch: "one",
-            sha: Some(&one),
-            state: "open",
-        },
-        Layer {
-            number: 2,
-            branch: "two",
-            sha: Some(&two),
-            state: "open",
-        },
-        Layer {
-            number: 3,
-            branch: "three",
-            sha: Some(&three),
-            state: "open",
-        },
-    ];
-    let refs: Vec<_> = layers.iter().collect();
-    cascade(&cx, remote.to_str().expect("path"), "main", &refs, None)
-        .await
-        .expect("cascade");
-    let helper_layers = json!([{ "number": 1, "headBranch": "one", "headSha": one }, { "number": 2, "headBranch": "two", "headSha": two }, { "number": 3, "headBranch": "three", "headSha": three }]).to_string();
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/forge-helper");
-    let helper = Command::new("node")
-        .current_dir(workspace)
-        .args([
-            "--import",
-            "../../packages/v1/shared/src/testing/gitEnv.setup.ts",
-            "--import",
-            "./test/support/v1Hooks.ts",
-            "--import",
-            "./test/github-contract/client-hook.ts",
-            "test/github-contract/scenarios/actions-stack-cascade-w10e.ts",
-            helper_remote.to_str().expect("path"),
-            &helper_layers,
-        ])
-        .output()
-        .expect("run helper cascade");
-    assert!(
-        helper.status.success(),
-        "helper failed: {}",
-        String::from_utf8_lossy(&helper.stderr)
-    );
-    for branch in ["main", "one", "two", "three"] {
-        let reference = format!("refs/heads/{branch}");
-        // Commit times need not match; trees and the ordered parent chain must.
-        assert_eq!(
-            git(&remote, &["log", "--format=%T %s", &reference]),
-            git(&helper_remote, &["log", "--format=%T %s", &reference])
-        );
+#[test]
+fn stack_layer_rejects_invalid_refs_and_shas() {
+    for branch in [
+        "", "-bad", "a:b", "a..b", "a@{b", "a~b", "a^b", "a?b", "a*b", "a[b", "a\\b", "a b",
+        "a\nb", "a.lock/b", "/a", "a/", ".a", "a.", "a//b", "a/.b", "@",
+    ] {
+        let layer =
+            serde_json::json!({"number": 1, "head": {"ref": branch, "sha": "a".repeat(40)}});
+        assert!(super::parse_layer(&layer).is_err(), "accepted {branch:?}");
+    }
+    for sha in [
+        "abc".to_owned(),
+        "g".repeat(40),
+        "a".repeat(41),
+        "é".repeat(20),
+    ] {
+        let layer = serde_json::json!({"number": 1, "head": {"ref": "feature/one", "sha": sha}});
+        assert!(super::parse_layer(&layer).is_err());
+    }
+    for sha in ["a".repeat(40), "F".repeat(64)] {
+        let layer = serde_json::json!({"number": 1, "head": {"ref": "feature/one", "sha": sha}});
+        assert!(super::parse_layer(&layer).is_ok());
     }
 }

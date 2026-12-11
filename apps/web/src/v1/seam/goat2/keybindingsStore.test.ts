@@ -22,6 +22,7 @@ import {
   upsertKeybindingRuleHostBacked,
   upsertLocalKeybindingRule,
   type HostKeybindingsBridge,
+  unmodifiedKeybindingCommands,
 } from "./keybindingsStore.ts";
 
 beforeEach(() => {
@@ -35,6 +36,21 @@ afterEach(() => {
 });
 
 describe("keybindingsStore", () => {
+  it("indexes the rules without Cmd, Ctrl or Alt by key and rebuilds the index when the keybindings change", () => {
+    const plain = (key: string, code: string, shiftKey = false) =>
+      unmodifiedKeybindingCommands({ key, code, shiftKey, metaKey: false, ctrlKey: false, altKey: false });
+    expect(plain("a", "KeyA")).toEqual([]);
+    expect(plain("ㅁ", "KeyA")).toEqual([]);
+    expect(plain("c", "KeyC")).toEqual(["usage.cost"]);
+    // Shift is not part of the index (a superset): the resolver still decides between F6 and Shift+F6.
+    expect(plain("F6", "F6")).toEqual(["workspace.focusNext", "workspace.focusPrevious"]);
+    expect(plain("F6", "F6", true)).toEqual(["workspace.focusNext", "workspace.focusPrevious"]);
+    expect(upsertLocalKeybindingRule({ command: "settings.open", key: "g" }).ok).toBe(true);
+    expect(plain("g", "KeyG")).toEqual(["settings.open"]);
+    expect(plain("ㅎ", "KeyG"), "the physical key matches under the Korean layout too").toEqual(["settings.open"]);
+    removeLocalKeybindingRule({ command: "settings.open", key: "g" });
+    expect(plain("g", "KeyG")).toEqual([]);
+  });
   it("matches macOS Option+R in an editable field", () => {
     expect(resolveCommandForKeyboardEvent(
       { key: "®", code: "KeyR", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },

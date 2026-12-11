@@ -32,6 +32,7 @@ pub mod remote_settings;
 mod remote_storage;
 mod remote_thread;
 mod replay;
+mod replay_fold;
 mod storage_measure;
 mod streams;
 #[cfg(any(test, feature = "test-support"))]
@@ -48,6 +49,7 @@ use self::feeds_status::*;
 use self::live_view_control::*;
 use self::preview::*;
 use self::replay::*;
+pub use self::replay_fold::{THIN_ANSWER_CHARS, fold_settled_turns};
 use self::streams::*;
 pub use self::streams::{WIDGET_COALESCE_BYTES, WIDGET_COALESCE_EVERY, WIDGET_TRUNCATED_MARKER};
 use self::thread_feed::*;
@@ -392,14 +394,20 @@ fn router_inner(
     remote_app::install(&host);
     Router::new()
         .route("/ws", get(upgrade))
-        .route("/diagnostics", get(get_diagnostics))
+        .route(
+            "/diagnostics",
+            get(get_diagnostics).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
+        )
         .route(
             "/diagnostics/problem-report",
             post(post_problem_report).layer(DefaultBodyLimit::max(
                 crate::diagnostics::MAX_PROBLEM_REPORT_BODY_BYTES,
             )),
         )
-        .route("/help/docs", get(get_help_docs))
+        .route(
+            "/help/docs",
+            get(get_help_docs).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
+        )
         .with_state(App {
             host,
             options,

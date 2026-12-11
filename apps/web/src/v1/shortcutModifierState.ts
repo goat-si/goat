@@ -38,6 +38,16 @@ function createShortcutModifierStore(ignoreEditable: boolean) {
     for (const listener of listeners) listener();
   };
   const onKeyboardEvent = (event: KeyboardEvent) => {
+    // GOAT 2 (Perf-R4): with nothing held, a non-modifier key leaves the state empty (every next flag is
+    // currentState.x && event.x); skip the editable walk and the state comparison.
+    if (
+      !state.metaKey &&
+      !state.ctrlKey &&
+      !state.altKey &&
+      !state.shiftKey &&
+      normalizeModifierKey(event.key) === null
+    )
+      return;
     updateState(
       ignoreEditable && isEditableFocused(event.target)
         ? EMPTY_SHORTCUT_MODIFIER_STATE

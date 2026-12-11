@@ -115,6 +115,23 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 include_inherited: Option<bool>,
+                /// `true`: a fresh or reset replay folds settled turns other than the latest: each such
+                /// turn's reasoning, tool calls, tool output and commentary lines stay out of the replay
+                /// and `thread_caught_up.foldedTurns` says which range each turn omitted
+                /// ([crate::FoldedTurnDigest]; `read_page` expands it). Absent or `false`: every line, as
+                /// before. A host older than this ignores it and sends every line with no digests, so a
+                /// client treats a missing `foldedTurns` as "nothing folded". Absent-only (null is invalid).
+                /// A cursor resume never folds and never resends folded lines: a client that keeps replayed
+                /// lines across restarts keeps the digests with them, or drops those lines and subscribes
+                /// again without a cursor.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                fold_settled_turns: Option<bool>,
             },
             Unsubscribe {
                 #[serde(deserialize_with = "client_frame_id")]

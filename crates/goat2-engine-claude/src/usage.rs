@@ -699,9 +699,8 @@ pub fn resolve_auto_compact_window(
     if enabled == Some(false) || truthy(lookup(0)) || truthy(lookup(1)) {
         return None;
     }
-    if let Some(numeric) = lookup(2)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|v| (100_000..=1_000_000).contains(v))
+    if let Some(numeric) =
+        lookup(2).and_then(|v| crate::launch::parse::valid_auto_compact_window(&v))
     {
         return Some(numeric);
     }

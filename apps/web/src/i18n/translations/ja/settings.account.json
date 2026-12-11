@@ -69,6 +69,7 @@
   "settings.account.earlyAccessRelayCapSummary": "月間 {capGib} GiB マネージドE2EEリレー",
   "settings.account.earlyAccessRelayUnlimited": "無制限マネージドE2EEリレー",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "最大ホスト {hosts}台 · モバイル無制限",
+  "settings.account.earlyAccessSlotsHostsUsageCappedPhones": "ホスト: {hostsUsed}/{maxHosts} · モバイル最大{maxPhones}台",
   "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "ホスト: {hostsUsed}/{maxHosts} · モバイル無制限",
   "settings.account.earlyAccessSlotsSummary": "最大ホスト {hosts}台 · モバイル {phones}台",
   "settings.account.earlyAccessSlotsUnlimited": "ホスト・モバイル無制限",

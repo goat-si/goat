@@ -1,6 +1,4 @@
-import * as Dialog from "../../components/ui/Dialog";
 import {
-  CommonActions,
   useRoute,
   usePreventRemove,
   usePreventRemoveContext,
@@ -8,28 +6,18 @@ import {
 } from "@react-navigation/native";
 import { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-  runAtomCommand,
-} from "@goat/client-runtime/state/runtime";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useProjects } from "../../state/entities";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { appAtomRegistry } from "../../state/atom-registry";
-import { rootNavigationRef } from "../../lib/rootNavigation";
-import { threadSelectionDeferral } from "../layout/deferred-navigation";
 import {
   branchCheckoutRequestKey,
-  makeNewTaskBranchCheckouts,
   type BranchCheckoutResult,
 } from "./new-task-branch-checkout";
-import { liveNewTaskFlowKeys, newTaskFlowKey } from "./new-task-flow-state";
+import { newTaskFlowKey } from "./new-task-flow-state";
+import { newTaskBranchCheckouts as branchCheckouts } from "./new-task-branch-checkout-store";
 import { EnvironmentId } from "@goat/contracts";
 import { useNewTaskEnvironmentLoading } from "./use-new-task-environment-loading";
-import { vcsEnvironment } from "../../state/vcs";
-import { checkoutNewTaskBranch } from "./checkout-new-task-branch";
 import { resolveNewTaskBranchWorktreePath } from "./new-task-context-presentation";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { AppBar } from "../../components/ui/AppBar";
@@ -40,46 +28,6 @@ import { NewTaskDraftScreen } from "./NewTaskDraftScreen";
 
 import type { NewTaskDraftRouteParams } from "./thread-route-state";
 export type { NewTaskDraftRouteParams } from "./thread-route-state";
-
-const branchCheckouts = makeNewTaskBranchCheckouts({
-  run: (request) =>
-    checkoutNewTaskBranch({
-      branch: {
-        name: request.branch,
-        current: false,
-        isDefault: false,
-        worktreePath: request.worktreePath,
-      },
-      project:
-        request.environmentId !== null && request.workspaceRoot !== null
-          ? { environmentId: request.environmentId, workspaceRoot: request.workspaceRoot }
-          : null,
-      workspaceMode: "local",
-      readRefs: (input) =>
-        runAtomCommand(appAtomRegistry, vcsEnvironment.readRefs, input, { reportFailure: false }),
-      switchRef: (input) =>
-        runAtomCommand(appAtomRegistry, vcsEnvironment.switchRef, input, { reportFailure: false }),
-    }),
-  holdNavigation: threadSelectionDeferral.waitFor,
-  onFailure: (request, result) => {
-    if (!isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        "Could not switch branch",
-        error instanceof Error ? error.message : "The branch could not be checked out.",
-      );
-    }
-    rootNavigationRef.dispatch({
-      ...CommonActions.goBack(),
-      source: request.routeKey,
-      target: rootNavigationRef.getRootState()?.key,
-    });
-  },
-});
-
-export function pruneNewTaskBranchCheckouts(state: Parameters<typeof liveNewTaskFlowKeys>[0]) {
-  branchCheckouts.prune(liveNewTaskFlowKeys(state));
-}
 
 const idleBranchCheckoutAtom = Atom.make(AsyncResult.initial<BranchCheckoutResult, never>());
 

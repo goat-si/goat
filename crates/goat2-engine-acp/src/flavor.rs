@@ -388,6 +388,15 @@ pub enum SubagentSessionEvent {
         status: TurnItemStatus,
         result: Option<String>,
     },
+    /// Optional title/description metadata update (with optional status transition) from a
+    /// `subagent_update` frame where `title`/`description` is present or `state` is omitted/null.
+    Metadata {
+        child_session_id: String,
+        parent_session_id: Option<String>,
+        status: Option<TurnItemStatus>,
+        title: Option<String>,
+        result: Option<String>,
+    },
     /// The parent handed the child its prompt; `delegation_id` is the parent's Agent/Task tool id.
     Delegation {
         child_session_id: String,
@@ -476,6 +485,13 @@ pub enum ExtRequest {
     Unhandled,
     /// Answer now.
     Respond(Value),
+    /// Apply `events` as if the agent had sent them as notifications, then answer with `response`
+    /// (agents that send their notifications as requests, e.g. cursor-agent's `cursor/update_todos`
+    /// over the ACP SDK's `extMethod`).
+    RespondWithEvents {
+        response: Value,
+        events: Vec<FlavorEvent>,
+    },
     /// Ask the person and keep the request open until they answer (xAI `ask_user_question`,
     /// v1 grok `adapter.ts:200-230`). `answer` builds the reply.
     AskUser {
@@ -538,6 +554,28 @@ pub struct TranscriptSettlementPolicy {
     /// Maximum polling window from when output went quiet before falling back to normal
     /// idle/silence settlement.
     pub ceiling: std::time::Duration,
+}
+
+/// How the driver watches agent-native subagents that end by going idle without any terminal
+/// wire frame (agy 1.5: a child reports with `send_message` and idles; its `SubagentState` has
+/// no completed value, so `invoke_subagent` never reports the child's end).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubagentIdleWatch {
+    /// How often the running children of the active turn are checked.
+    pub poll_interval: std::time::Duration,
+    /// A child is checked only once its own wire activity has been quiet this long.
+    pub quiet: std::time::Duration,
+}
+
+/// A child session the agent's own record shows idle (its latest step is a finished model
+/// response without tool calls).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChildIdle {
+    /// That last response's text, scrubbed and bounded.
+    pub final_response: Option<String>,
+    /// Where that response's line starts in the record: a record only grows, so a line that starts
+    /// at or after a length taken earlier was written after it.
+    pub step_offset: u64,
 }
 
 /// One ACP agent's handling. Every method has v1's shared-runtime default.
@@ -849,8 +887,15 @@ pub trait AcpFlavor: Send + Sync + 'static {
         false
     }
     /// v1 `extractSubagentSessionEvent`. `params` is the whole `session/update` params object.
-    fn extract_subagent_session_event(&self, _params: &Value) -> Option<SubagentSessionEvent> {
-        None
+    fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
+        crate::registry::agents::claude::extract_claude_subagent_session_event(params)
+    }
+    /// The agent reports its child sessions in its own `session/update` frames on ACP v1 too
+    /// (cursor-agent's `subagent_spawned` / `subagent_state_update`), so
+    /// [Self::extract_subagent_session_event] is read whatever protocol version was negotiated.
+    /// Off: only a negotiated ACP v2 agent's child-session events are read.
+    fn reports_subagent_sessions(&self) -> bool {
+        false
     }
     /// v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`, `adapter.ts:6394-6407`):
     /// when a turn completes, any remaining non-terminal subagent belonging to that turn
@@ -865,6 +910,38 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// `sessionId`, the driver routes the update to `SubagentTracker::child_update` instead of
     /// projecting it on the parent timeline.
     fn subagent_tool_session(&self, _update: &Value) -> Option<String> {
+        None
+    }
+    /// Watch the active turn's running subagents for an idle end the agent never reports on the
+    /// wire (see [SubagentIdleWatch]); None: their end comes from the agent or the turn.
+    fn subagent_idle_watch(&self) -> Option<SubagentIdleWatch> {
+        None
+    }
+    /// Off the async runtime: Some when the child session's own record shows it idle. None when
+    /// it still works or its state cannot be read (the subagent then stays running).
+    fn subagent_child_idle(
+        &self,
+        _child_session: &str,
+        _scrub: &dyn Fn(&str) -> String,
+    ) -> Option<ChildIdle> {
+        None
+    }
+    /// A child's finished tool call that delivers its report to its caller (`caller_session`,
+    /// the root session): the report's text, which becomes the subagent's result.
+    fn subagent_report(&self, _tool: &ToolState, _caller_session: &str) -> Option<String> {
+        None
+    }
+    /// The sessions a tool call sends a message to (agy `send_message`): a child it names wakes
+    /// up, so the idle watch restarts that child's quiet window instead of trusting the record's
+    /// last `DONE` from before the message.
+    fn subagent_message_recipients(&self, _tool: &ToolState) -> Vec<String> {
+        Vec::new()
+    }
+    /// The current length of the child's own record ([Self::subagent_child_idle] reads it), taken
+    /// when a message wakes the child: an idle answer then counts only from a line written after
+    /// it. Some(0) when the child has no record yet; None when it cannot be told (the child then
+    /// waits for the turn's end). A metadata read, called under the session's state lock.
+    fn subagent_child_record_len(&self, _child_session: &str) -> Option<u64> {
         None
     }
     /// v1 `extractElicitationForm`: the agent's own question form; None uses the generic mapping.

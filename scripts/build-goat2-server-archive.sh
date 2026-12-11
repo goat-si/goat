@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the GOAT 2 server core archive for this Linux machine, the same archive the release ships
 # (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the Pen 2 node goat2-pen,
-# the engine, forge and browser helpers, the pinned Node they run on and herdr-core hc), writes SHA256SUMS beside it and
+# the engine helper, the pinned Node it runs on and herdr-core hc), writes SHA256SUMS beside it and
 # verifies it. Needs go (pen/go.mod) for goat2-pen.
 # For fleet and dev installs: the cc fleet's 0.0.0+03ad00b6949b install was a hand-made tarball of goat2 and goat2-host
 # only, so those hosts had no sidecars, helpers or hc. Install the result with:
@@ -54,9 +54,7 @@ bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VE
 echo "==> helpers (hoisted, link-free)"
 pnpm install --frozen-lockfile
 GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
-GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
 bash scripts/stage-speech-engine.sh build/speech-engine-deploy target/release/goat2-host
-GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
 echo "==> pinned Node and herdr-core"
 node scripts/release/fetch-server-runtime.ts --platform linux --arch "$ARCH" --out "$RUNTIME" --cache-dir "$DOWNLOADS"

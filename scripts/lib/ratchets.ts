@@ -12,6 +12,7 @@ import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from "./ratche
 import {
   CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
+  analyzeMobileSource, rustModuleDeclarations, rustTestOnlyFiles, rustTestSourceModules,
   normalizeRepoPath, scriptKindFor, spreadsLiteralTitle, staleAllowlistFindings,
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
@@ -27,8 +28,10 @@ export const RATCHET_IDS = [
   "rust-file-lines-over-1000",
   "rust-file-lines-over-5000",
   "rust-unimplemented-macros",
+  "rust-production-unwrap-expect",
   "unwired-stub-placeholders",
   "file-lines-over-1000",
+  "mobile-file-lines-over-1000",
   "non-null-assertions",
   "casts-to-any",
   "react-effect-hooks",
@@ -90,8 +93,12 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "rust-file-lines-over-1000": "Production Rust files exceeding 1000 lines",
   "rust-file-lines-over-5000": "Production Rust files exceeding 5000 lines: giant files only get split (PART_HOT W3)",
   "rust-unimplemented-macros": "Rust todo! and unimplemented! outside tests",
+  "rust-production-unwrap-expect":
+    ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)",
   "unwired-stub-placeholders": "Unwired placeholder text and null snapshots",
   "file-lines-over-1000": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)",
+  "mobile-file-lines-over-1000":
+    "Production TS/JS files in apps/mobile/src exceeding 1000 lines (tests, .d.ts and generated files excluded): the count only goes down",
   "non-null-assertions": "Non-null assertions (x!) outside tests (goat/code-budget)",
   "casts-to-any": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)",
   "react-effect-hooks": "Unjustified React effect hooks in apps/web (goat/react-effect-budget)",
@@ -625,51 +632,31 @@ export function measureRepoRatchets(
   repoRoot: string,
   files: readonly string[] = listBudgetedRepoFiles(repoRoot),
 ): Readonly<Record<RatchetId, RatchetFinding[]>> {
-  const byRatchet: Record<RatchetId, RatchetFinding[]> = {
-    "rust-file-lines-over-1000": [],
-    "rust-file-lines-over-5000": [],
-    "rust-unimplemented-macros": [],
-    "unwired-stub-placeholders": [],
-    "file-lines-over-1000": [],
-    "non-null-assertions": [],
-    "casts-to-any": [],
-    "react-effect-hooks": [],
-    "manual-memo-directives": [],
-    "manual-memo-hooks": [],
-    "native-title-tooltips": [],
-    "raw-resize-observer": [],
-    "unscoped-css-has": [],
-    "suppression-without-reason": [],
-    "raw-engine-cwd-reads": [],
-    "goat2-host-src-lines": [],
-    "crates-without-layer": [],
-    "crate-layer-violations": [],
-    "production-pre-exec": [],
-    "unlocked-spawns-and-pipes": [],
-    "windows-visible-child": [],
-    "windows-readonly-sync": [],
-    "windows-split-paths": [],
-    "os-side-effect-apis": [],
-    "prompt-budget": [],
-    "react-compiler-bailouts": [],
-    "react-compiler-unlisted-bailouts": [],
-    "use-render-phase-calls": [],
+  const byRatchet = {
+    ...(Object.fromEntries(RATCHET_IDS.map((id) => [id, [] as RatchetFinding[]])) as Record<RatchetId, RatchetFinding[]>),
     ...measurePartHotW4(repoRoot),
     ...measureClientCoreRatchets(repoRoot),
   };
 
+  const rustModules = new Map<string, ReturnType<typeof rustModuleDeclarations>>();
   for (const file of files) {
     const text = NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
     const findings = file.endsWith(".rs") ? analyzeRustSource(file, text) : file.endsWith(".go") ? [] : [
       ...(isBudgetedFile(file) ? analyzeSource(file, text) : []),
       ...analyzePlaceholderSource(file, text),
+      ...analyzeMobileSource(file, text),
     ];
     findings.push(...windowsSpawnFindings(file, text));
-    if (file.endsWith(".rs")) findings.push(...windowsReadonlySyncFindings(file, text), ...windowsSplitPathsFindings(file, text));
+    if (file.endsWith(".rs")) {
+      findings.push(...windowsReadonlySyncFindings(file, text), ...windowsSplitPathsFindings(file, text));
+      rustModules.set(file, rustModuleDeclarations(file, text));
+    }
     for (const finding of [...findings, ...analyzeOsSideEffects(file, text)]) {
       byRatchet[finding.ratchet].push(finding);
     }
   }
+  const testOnlyRust = rustTestOnlyFiles(new Map([...rustModules, ...rustTestSourceModules(repoRoot)]));
+  byRatchet["rust-production-unwrap-expect"] = byRatchet["rust-production-unwrap-expect"].filter((f) => !testOnlyRust.has(f.file));
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
@@ -739,14 +726,15 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "first-message workspace retry compares against initial_workspace(card.engine.cwd, strategy)",
   },
-  "crates/goat2-host-core/src/core/mcp_ops.rs": {
+  "crates/goat2-host-mcp-dispatch/src/core/mcp_ops.rs": {
     maxMatches: 1,
     reason: "memory_remember keys shared project memory by project root rather than transient worktree",
   },
-  "crates/goat2-host-core/src/mcp/part5_ops.rs": {
-    maxMatches: 4,
+  "crates/goat2-host-mcp-dispatch/src/mcp/part5_ops.rs": {
+    maxMatches: 3,
     reason: "worktree inventory/creation/cleanup explicitly resolve the repository root (w.root fallback engine.cwd)",
   },
+  "crates/goat2-host-core/src/core/commands/worktree_handoff.rs": { maxMatches: 1, reason: "bind_worktree (from part5_ops.rs)" },
   "apps/web/src/host/threadCwd.ts": {
     maxMatches: 1,
     reason: "web thread cwd resolver fallback for non-worktree cards",

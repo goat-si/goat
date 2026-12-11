@@ -1,5 +1,7 @@
 # Forge L1: `pull_request.action` (agents change pull request state)
 
+> Retired: since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`.
+
 Status: design, 2026-12-07, lane `goat2_forge_pr_action_mcp`. Owner brief: forge large item L1
 (`docs/design/forge-benchmark.md` "Also open: agents cannot change PR state through GOAT 2's MCP").
 

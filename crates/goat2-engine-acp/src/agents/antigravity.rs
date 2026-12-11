@@ -948,6 +948,36 @@ impl AcpFlavor for Antigravity {
     fn subagent_tool_session(&self, update: &Value) -> Option<String> {
         antigravity_subagent::subagent_tool_session(update)
     }
+    /// agy 1.5 subagents never report an end on the wire: a child reports with `send_message`
+    /// and goes idle (`SubagentState` is only `ALIVE`/`KILLED` in the 1.5.28 binary). Without
+    /// this watch a child stayed "Working" until the parent's whole turn ended (owner report
+    /// 2026-12-11: 49 minutes after the child had answered).
+    fn subagent_idle_watch(&self) -> Option<crate::flavor::SubagentIdleWatch> {
+        Some(crate::flavor::SubagentIdleWatch {
+            poll_interval: super::antigravity_transcript::CHILD_IDLE_POLL_INTERVAL,
+            quiet: super::antigravity_transcript::CHILD_IDLE_QUIET,
+        })
+    }
+    fn subagent_child_idle(
+        &self,
+        child_session: &str,
+        scrub: &dyn Fn(&str) -> String,
+    ) -> Option<crate::flavor::ChildIdle> {
+        let profile = self.profile_key();
+        if profile.as_os_str().is_empty() {
+            return None;
+        }
+        super::antigravity_transcript::child_idle(&profile, child_session, scrub)
+    }
+    fn subagent_report(&self, tool: &ToolState, caller_session: &str) -> Option<String> {
+        antigravity_subagent::subagent_report(tool, caller_session)
+    }
+    fn subagent_message_recipients(&self, tool: &ToolState) -> Vec<String> {
+        antigravity_subagent::message_recipients(tool)
+    }
+    fn subagent_child_record_len(&self, child_session: &str) -> Option<u64> {
+        super::antigravity_transcript::child_record_len(&self.profile_key(), child_session)
+    }
     fn idle_turn_settlement(&self) -> Option<IdleTurnSettlement> {
         Some(IdleTurnSettlement {
             after_schedule: IDLE_SETTLE_AFTER_SCHEDULE,

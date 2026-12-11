@@ -8178,6 +8178,11 @@ export const host_frame__show_permission_guide = {
   "type": "show_permission_guide"
 } satisfies HostFrame;
 
+export const host_frame__sign_in_changed = {
+  "kind": "mcpOAuth",
+  "type": "sign_in_changed"
+} satisfies HostFrame;
+
 export const host_frame__terminal_exited = {
   "exitCode": 0,
   "reason": "exited",

@@ -64,6 +64,57 @@ func entitlementAllowsRelay(rawJWT string) bool {
 	return t.ok && t.hasRelayFlag && t.relayAllowed
 }
 
+// cacheEntitlementCounts only records a response for the still-current account.
+func (d *Daemon) cacheEntitlementCounts(accountID string, hosts, phones *int) {
+	if accountID == "" || (hosts == nil && phones == nil) {
+		return
+	}
+	d.acctSave.Lock()
+	defer d.acctSave.Unlock()
+	if d.isAccountDeleting() || d.isSignedOutMarker() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.matchesBoundOrLocalAccountLocked(accountID) {
+		return
+	}
+	if d.countAccountID != accountID {
+		d.clearEntitlementCountsLocked()
+		d.countAccountID = accountID
+	}
+	if hosts != nil {
+		n := *hosts
+		d.activeHosts = &n
+	}
+	if phones != nil {
+		n := *phones
+		d.activePhones = &n
+	}
+}
+
+// clearEntitlementCountsLocked forgets the cached counts and that they were asked for (mu held).
+func (d *Daemon) clearEntitlementCountsLocked() {
+	d.countAccountID, d.activeHosts, d.activePhones, d.countsTried = "", nil, nil, ""
+}
+
+// entitlementCountsWanted reports a signed-in account whose host and phone counts are unknown and that the refresh loop
+// has not refreshed for yet: a sign-in, register or account-join answer carries no counts, and they live only in
+// memory, so without one refresh Settings would not know them until the token's renewal.
+func (d *Daemon) entitlementCountsWanted(accountID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return accountID != "" && d.countAccountID != accountID && d.countsTried != accountID
+}
+
+// markEntitlementCountsTried records one refresh attempt for accountID, answered or not, so a login service that
+// sends no counts (or refuses) costs one call and the loop goes back to refreshing only before expiry.
+func (d *Daemon) markEntitlementCountsTried(accountID string) {
+	d.mu.Lock()
+	d.countsTried = accountID
+	d.mu.Unlock()
+}
+
 // EntitlementRefusesRelay reports an entitlement whose claims turn relaying off (relayAllowed: false, as the
 // sign-in's fail-closed entitlement before registration has): a relay that checks entitlements refuses every
 // socket carrying it, so a dialer sends none instead (issue #4252). A token whose claims do not say is not judged.
@@ -73,6 +124,7 @@ func EntitlementRefusesRelay(rawJWT string) bool {
 }
 
 func (d *Daemon) pokeEntitlementRefresh() {
+	d.entRefreshPokes.Add(1)
 	if d.entRefreshCh == nil {
 		return
 	}
@@ -228,16 +280,36 @@ func (d *Daemon) applyRefreshedEntitlement(accountID, loginURL, token string) bo
 	}
 	if d.localAcct == nil {
 		d.localAcct = &LocalAccountState{
-			AccountID: accountID,
-			LoginURL:  loginURL,
+			AccountID:   accountID,
+			LoginURL:    loginURL,
+			MeshVouched: true,
 		}
+	} else if d.localAcct.AccountID == "" && d.localAcct.Provider == "" {
+		d.localAcct.AccountID = accountID
+		d.localAcct.LoginURL = loginURL
+		d.localAcct.MeshVouched = true
 	}
 	zeroSecretBytes(d.localAcct.EntitlementRaw)
 	d.localAcct.EntitlementRaw = []byte(token)
+	snapshot := *d.localAcct
+	snapshot.EntitlementRaw = nil
 	d.mu.Unlock()
+	if snapshot.MeshVouched {
+		if err := d.persistLocalAccountState(&snapshot); err != nil {
+			d.opt.Logf("%s: %v", accountStateFile, err)
+		}
+	}
 	d.acctSave.Unlock()
-	// Avoid thrashing uplinks when transitioning waitlist/pre-register -> waitlist (false -> false).
-	if entitlementAllowsRelay(prevTok) || entitlementAllowsRelay(token) {
+	prevAllows, nextAllows := entitlementAllowsRelay(prevTok), entitlementAllowsRelay(token)
+	switch {
+	case prevAllows && nextAllows:
+		// The routine renewal before expiry: keep every relay's uplink up and move them to the new token one relay
+		// at a time, make-before-break (uplink_renew.go). Redialing them all at once took the node offline on every
+		// relay at the same moment, every 25 minutes.
+		d.reconcileAccountUplinks(false)
+		d.renewUplinks()
+	case prevAllows || nextAllows:
+		// Relaying turned on or off: every uplink follows at once. Waitlist -> waitlist (false -> false) leaves them be.
 		d.reconcileAccountUplinks(true)
 	}
 	return true
@@ -265,6 +337,9 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 		}
 
 		delay, needsNow := computeEntitlementRefreshDelay(d.now(), currentTok, d.entitlementRefreshLead())
+		if !needsNow && d.entitlementCountsWanted(accountID) {
+			needsNow = true
+		}
 		if !needsNow {
 			if delay <= 0 {
 				// Token has no exp claim and allows relay: wait until state change or 401/403 rejection.
@@ -317,6 +392,7 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 			continue
 		}
 		lastAttempt = d.now()
+		d.markEntitlementCountsTried(accountID)
 		rctx, cancel := context.WithTimeout(ctx, entitlementRefreshRequestTimeout)
 		cl := login.New(loginURL)
 		res, err := cl.RefreshEntitlement(rctx, d.id, accountID, d.now())
@@ -336,8 +412,10 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 		} else {
 			backoff = minBackoff
 		}
+		d.cacheEntitlementCounts(accountID, res.ActiveHosts, res.ActivePhones)
 		if d.applyRefreshedEntitlement(accountID, loginURL, res.Entitlement) {
 			d.opt.Logf("entitlement refreshed via /v1/entitlement/refresh")
 		}
+		d.pokeVouch()
 	}
 }

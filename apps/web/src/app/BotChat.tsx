@@ -57,6 +57,8 @@ import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
 import { BotStallDock } from "../bot-home/BotStallDock.tsx";
 import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
+import { useDeferredMount } from "../bot-home/deferredMount.tsx";
+import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
 
 function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
@@ -133,6 +135,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(chatKey);
   const view = useThreadView(chatKey);
+  // Bot entry: the composer below renders on this chat's first commit (the person can type at once); the timeline, whose
+  // rows scale with the loaded history, renders in the deferred render right after, so a bot click paints immediately.
+  const timelineMounted = useDeferredMount();
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
   const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
@@ -609,7 +614,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     />
   ) : null;
   const transcript =
-    botThreadId && view ? (
+    botThreadId && !timelineMounted ? (
+      <BotTranscriptSkeleton />
+    ) : botThreadId && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
       <BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
       <V1Boundary

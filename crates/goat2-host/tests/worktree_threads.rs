@@ -2,6 +2,7 @@
 //! a thread started in a new worktree (Part 5 criterion 2) and a preparation failure with Retry
 //! (criterion 3).
 
+use goat2_host_mcp_dispatch::HostMcp as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -956,6 +957,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
     };
     let stopped = t
         .host
+        .mcp()
         .thread_stop(
             &caller,
             goat2_host::api::ThreadStopArgs {

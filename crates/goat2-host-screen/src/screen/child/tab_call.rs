@@ -159,7 +159,7 @@ impl CellState<'_> {
             _ = wait_estop => {
                 // Dropping the in-flight tab future immediately runs
                 // `TabRelay::PendingGuard` (`HostFrame::ScreenTabCancel`)
-                // and `BrowserHelperClient::PendingGuard` (`cancel`).
+                // and `HeadlessBrowser::PendingGuard` (`cancel`).
                 let may_have_landed = method.effecting();
                 let err_obj = if may_have_landed {
                     json!({

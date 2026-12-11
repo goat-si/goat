@@ -661,3 +661,29 @@ fn session_usage_route_keeps_the_sign_ins_limits_only_on_openai() {
     assert_eq!(session_usage_route(json!({"config": {}}), None), None);
     assert_eq!(session_usage_route(json!([]), None), None);
 }
+
+#[test]
+fn gcp_account_and_science_plan_labels_are_mapped() {
+    let (_state, auth, _err) = account::account_status(
+        &AccountResponse {
+            account: Some(json!({"type": "gcp"})),
+            requires_openai_auth: false,
+        },
+        None,
+        LoginHint::Instance,
+        false,
+    );
+    assert_eq!(
+        auth.source,
+        Some(goat2_contracts::ProviderAuthSource::CloudIam)
+    );
+    assert_eq!(auth.label.as_deref(), Some("Google Cloud Vertex AI"));
+    assert_eq!(
+        account::plan_label(Some("sci")),
+        Some("ChatGPT Science Subscription")
+    );
+    assert_eq!(
+        account::plan_label(Some("sci_plus")),
+        Some("ChatGPT Science Plus Subscription")
+    );
+}

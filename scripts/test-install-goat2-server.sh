@@ -47,7 +47,7 @@ add_server_pieces() {
  printf '#!/bin/sh\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
  mkdir -p "$1/speech-engine"; printf '{}\n' > "$1/speech-engine/contract.json"
  printf 'lib\n' > "$1/speech-engine/libtranscribe.so"; printf 'lib\n' > "$1/speech-engine/libtranscribe.dylib"
- for helper in engine-helper forge-helper browser-helper; do
+ for helper in engine-helper; do
   mkdir -p "$1/$helper/dist" "$1/$helper/node_modules/dep"
   printf '{}\n' > "$1/$helper/package.json"; printf '// %s\n' "$helper" > "$1/$helper/dist/main.js"
   printf '{}\n' > "$1/$helper/node_modules/dep/package.json"
@@ -72,6 +72,15 @@ else (cd "$scratch" && shasum -a 256 host.tar.gz > SHA256SUMS); fi
 install() { sh "$root/scripts/install-goat2-server.sh" "$@" >"$scratch/out" 2>&1; }
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
 [ -x "$HOME/.local/bin/goat2-host" ] && [ ! -f "$HOME/service.log" ]
+# A current archive may also carry the pre-NE-3 updater stand-in; preserve it during installation.
+mkdir -p "$scratch/fixture/browser-helper/dist" "$scratch/fixture/browser-helper/node_modules"
+printf '{"name":"@goat2/browser-helper-retired","private":true}\n' > "$scratch/fixture/browser-helper/package.json"
+printf 'process.exit(1);\n' > "$scratch/fixture/browser-helper/dist/main.js"
+printf 'retired\n' > "$scratch/fixture/browser-helper/node_modules/.retired"
+tar -czf "$scratch/with-retired.tar.gz" -C "$scratch/fixture" .
+install --archive "$scratch/with-retired.tar.gz" --sha256 "$(sum_of "$scratch/with-retired.tar.gz")" --version with-retired --no-service
+[ -f "$HOME/.local/share/goat2-host/versions/with-retired/browser-helper/node_modules/.retired" ]
+rm -r "$scratch/fixture/browser-helper"
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
 [ -x "$HOME/.local/bin/goat2" ]
 # Owned links may move to a different installed version.
@@ -533,14 +542,14 @@ done
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service
-for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
+for piece in engine-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
  [ -f "$HOME/.local/share/goat2-host/versions/linux-full/$piece" ] || { echo "linux install lacks $piece" >&2; exit 1; }
 done
 [ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/goat2-pen" ]
 # Reinstalling the same version with a piece removed there is not the same install.
-rm "$HOME/.local/share/goat2-host/versions/linux-full/forge-helper/dist/main.js"
+rm "$HOME/.local/share/goat2-host/versions/linux-full/engine-helper/dist/main.js"
 if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service; then
- echo 'same version without forge-helper accepted' >&2; exit 1
+ echo 'same version without engine-helper accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
 # A changed dependency file inside a helper is not the same install either (terra P2).
@@ -550,7 +559,7 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.ta
  echo 'same version with a changed helper dependency accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-for missing in forge-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen engine-helper/node_modules release-public-key.pem; do
+for missing in engine-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen engine-helper/node_modules release-public-key.pem; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
  if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then

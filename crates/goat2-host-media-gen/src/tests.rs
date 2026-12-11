@@ -22,7 +22,6 @@ use crate::capabilities::{SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_X
 use crate::download::{DownloadPolicy, download_media_url, is_globally_routable_ip};
 use crate::error::MediaGenError;
 use crate::imaging;
-#[cfg(unix)]
 use crate::inputs::{InputRoots, read_image_input};
 use crate::providers::ProviderEndpoints;
 use crate::save_path::{SavePathPolicy, validate_output_path};
@@ -337,8 +336,9 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
 #[test]
 fn save_path_security_blocks_traversal_secrets_symlinks_data_dir_and_phone() {
     let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    let data = tmp.path().join("data");
+    let temp_path = std::fs::canonicalize(tmp.path()).unwrap();
+    let ws = temp_path.join("ws");
+    let data = temp_path.join("data");
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::create_dir_all(&data).unwrap();
     let policy = test_policy(&ws, &data);
@@ -367,7 +367,7 @@ fn save_path_security_blocks_traversal_secrets_symlinks_data_dir_and_phone() {
         runtime_mode: RuntimeMode::FullAccess,
         ..policy.clone()
     };
-    let ok_abs = tmp.path().join("exports/hero.png");
+    let ok_abs = temp_path.join("exports/hero.png");
     assert!(validate_output_path(ok_abs.to_str().unwrap(), &full_policy).is_ok());
     let in_data = data.join("host.json");
     assert!(validate_output_path(in_data.to_str().unwrap(), &full_policy).is_err());
@@ -646,7 +646,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         MediaGenService::with_endpoints(assets.clone(), data_dir.clone(), endpoints.clone(), false);
     let svc2 = MediaGenService::with_endpoints(assets.clone(), data_dir.clone(), endpoints, false);
     let ctx = MediaExecutionContext {
-        thread_id: thread_id.clone(),
+        thread_id: Some(thread_id.clone()),
         workspace_root: Some(ws_dir.clone()),
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
@@ -822,6 +822,168 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
             .contains(canary_google)
     );
     assert!(!serde_json::to_string(&caps).unwrap().contains(canary_xai));
+
+    let thread_item = res1.library_item_id.as_ref().expect("thread item recorded");
+    let library = crate::library::MediaLibrary::new(&data_dir).unwrap();
+    assert_eq!(
+        library.get(thread_item).unwrap().unwrap().origin,
+        goat2_contracts::MediaLibraryOrigin::Thread
+    );
+    let studio = MediaExecutionContext {
+        thread_id: None,
+        workspace_root: None,
+        runtime_mode: RuntimeMode::FullAccess,
+        is_plan_mode: false,
+        is_phone_caller: true,
+    };
+    let mut studio_args = img_args.clone();
+    studio_args.output_path = None;
+    studio_args.client_request_id = None;
+    let result = svc.generate_image(&studio, &studio_args).await.unwrap();
+    let item = library
+        .get(result.library_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.origin, goat2_contracts::MediaLibraryOrigin::Studio);
+    assert!(result.blob_path.starts_with("media-gen/library/blobs/"));
+    assert_eq!(result.attachment_id, item.id);
+    assert!(std::path::Path::new(&item.input_path).is_file());
+    let thread_input = library.get(thread_item).unwrap().unwrap().input_path;
+    let roots = InputRoots {
+        workspace_root: None,
+        thread_blobs_dir: None,
+        data_dir: Some(data_dir.clone()),
+    };
+    assert!(
+        read_image_input(
+            &thread_input,
+            &roots,
+            goat2_contracts::MEDIA_GENERATED_IMAGE_MAX_BYTES
+        )
+        .is_ok()
+    );
+    let edit_args = MediaEditImageArgs {
+        prompt: "edit reference".into(),
+        provider: serde_json::from_value(json!(nb3.provider)).unwrap(),
+        model: Some(nb3.model.clone()),
+        reference_images: vec![item.input_path.clone()],
+        mask_path: None,
+        aspect_ratio: None,
+        resolution: None,
+        transparent_background: None,
+        output_format: None,
+        output_path: None,
+        client_request_id: None,
+    };
+    let edited = svc.edit_image(&studio, &edit_args).await.unwrap();
+    let edited_item = library
+        .get(edited.library_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        edited_item.source_item_id.as_deref(),
+        Some(item.id.as_str())
+    );
+    studio_args.output_path = Some("/tmp/denied.png".into());
+    assert_eq!(
+        svc.generate_image(&studio, &studio_args)
+            .await
+            .unwrap_err()
+            .code(),
+        "path_denied"
+    );
+    assert_eq!(
+        svc.save_output_to_path(&studio, &result.attachment_id, "out.png")
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+
+    // A studio output lives only in the library: when its record cannot be written the request
+    // fails instead of reporting a result nobody can find, and a retry with the same key stores the
+    // already generated output again without a second (paid) provider call.
+    let index = data_dir.join("media-gen/library/index.json");
+    let index_backup = std::fs::read(&index).unwrap();
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    studio_args.output_path = None;
+    studio_args.client_request_id = Some("studio-retry-1".into());
+    let calls_before = openai_hits.load(Ordering::SeqCst);
+    assert_eq!(
+        svc.generate_image(&studio, &studio_args)
+            .await
+            .unwrap_err()
+            .code(),
+        "storage_error"
+    );
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 1);
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, &index_backup).unwrap();
+    let recovered = svc.generate_image(&studio, &studio_args).await.unwrap();
+    assert_eq!(
+        openai_hits.load(Ordering::SeqCst),
+        calls_before + 1,
+        "retry must not call the provider again"
+    );
+    assert!(
+        library
+            .get(recovered.library_item_id.as_deref().unwrap())
+            .unwrap()
+            .is_some()
+    );
+    let replay = svc.generate_image(&studio, &studio_args).await.unwrap();
+    assert_eq!(replay.library_item_id, recovered.library_item_id);
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 1);
+
+    // A library full of starred items refuses a new studio output. The file written for it is
+    // removed again, so retries do not pile up files no record points at, and a retry after the
+    // library has room still stores the already generated output without a second provider call.
+    let blobs = data_dir.join("media-gen/library/blobs");
+    let count_blobs = || std::fs::read_dir(&blobs).unwrap().count();
+    let index_backup = std::fs::read(&index).unwrap();
+    let starred = library
+        .get(recovered.library_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    let items: Vec<_> = (0..5000u32)
+        .map(|n| {
+            let mut entry = starred.clone();
+            entry.id = format!("ml_{n:032x}");
+            entry.saved = true;
+            entry
+        })
+        .collect();
+    std::fs::write(
+        &index,
+        serde_json::to_vec(&json!({ "version": 1, "items": items })).unwrap(),
+    )
+    .unwrap();
+    let blobs_before = count_blobs();
+    studio_args.client_request_id = Some("studio-full-1".into());
+    for attempt in 0..3 {
+        assert_eq!(
+            svc.generate_image(&studio, &studio_args)
+                .await
+                .unwrap_err()
+                .code(),
+            "storage_error"
+        );
+        assert_eq!(
+            count_blobs(),
+            blobs_before,
+            "attempt {attempt} left a file behind"
+        );
+    }
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 2);
+    std::fs::write(&index, &index_backup).unwrap();
+    let stored = svc.generate_image(&studio, &studio_args).await.unwrap();
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 2);
+    let stored = library
+        .get(stored.library_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(std::path::Path::new(&stored.input_path).is_file());
+    assert_eq!(count_blobs(), blobs_before + 1);
 
     server.abort();
 }
@@ -1033,7 +1195,7 @@ async fn dropped_jobs_release_their_image_slots() {
         assets, data_dir, endpoints, false,
     ));
     let ctx = MediaExecutionContext {
-        thread_id,
+        thread_id: Some(thread_id),
         workspace_root: Some(ws_dir),
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,

@@ -5,6 +5,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -30,6 +31,31 @@ const QUIET_RESUME_NANOS = BigInt(QUIET_RESUME_MS) * 1_000_000n;
  */
 export const RESUME_PROBE_GRACE_MS = 150;
 const REPLACEMENT_OPEN_TIMEOUT = "15 seconds";
+/**
+ * The Pen upgrade probe. A live Pen session a relay carries dials one more session beside it, with the
+ * machine's direct candidates given their head start, and moves to it only once it authenticated on a
+ * direct path; otherwise that session closes and the relay one stays. It runs this long after the lease
+ * connects, then each later step after the previous probe, then not again until a reset: a network
+ * change or a new direct candidate (probe after PEN_UPGRADE_TRIGGER_DELAY_MS) or a return to the
+ * foreground (the schedule starts over). One probe at a time, never beside a resume race.
+ */
+export const PEN_UPGRADE_SCHEDULE_MS = [30_000, 300_000] as const;
+export const PEN_UPGRADE_TRIGGER_DELAY_MS = 2_000;
+/**
+ * Moving to the direct session ends the relay one, and a request still waiting for its reply there fails although the
+ * host may have run it (a command reads as not sent). A probe whose direct session is ready therefore hands over only
+ * while the relay session waits for no reply, checked every PEN_UPGRADE_IDLE_POLL_MS for up to this long; a relay
+ * session still busy then keeps the lease, and the probe runs again at the same schedule step.
+ */
+export const PEN_UPGRADE_IDLE_WAIT_MS = 10_000;
+const PEN_UPGRADE_IDLE_POLL_MS = 100;
+/**
+ * Each probe delay moves by up to this share either way, so the leases of several machines (and many phones after one
+ * network event) do not dial in step and keep the radio awake longer than one dial needs.
+ */
+export const PEN_UPGRADE_JITTER = 0.2;
+/** How long a session's path may take to read; a path still unknown counts as neither direct nor relay. */
+const PEN_PATH_READ_TIMEOUT = "2 seconds";
 
 /** A replacement session that won a resume race, with the scope that owns its socket. */
 export interface AdoptableReplacement {
@@ -38,6 +64,7 @@ export interface AdoptableReplacement {
 }
 
 type ResumeRaceOutcome = "kept" | "replaced" | "dead" | "closing";
+type UpgradeOutcome = "upgraded" | "not-better" | "failed" | "busy";
 type ProbeResult = "answered" | "failed" | "silent";
 // Two silent ticks (3.5s–7.0s at the default 5s ping cadence, 7s–14s at a 10s ping cadence,
 // or 31.5s–63s at mobile's 45s cadence) exceed one ping interval, so healthy slow unary RPCs
@@ -92,6 +119,13 @@ export function makeConnectedLeaseMonitor<
     adoptReplacement,
   } = input;
   const isPenTarget = target._tag === "Goat2PenConnectionTarget";
+  const readPenPath = (connection: ConnectionDriver.RouteConnection) =>
+    connection.penPath === undefined
+      ? Effect.succeed(null)
+      : connection.penPath.pipe(
+          Effect.timeoutOption(PEN_PATH_READ_TIMEOUT),
+          Effect.map((path) => Option.getOrNull(path)),
+        );
   // A primary target treats device offline as unknown (supervisor targetNetwork), so only other
   // targets park when the device goes offline under a socket that stopped answering.
   const parksWhenOffline = target._tag !== "PrimaryConnectionTarget";
@@ -236,6 +270,48 @@ export function makeConnectedLeaseMonitor<
       (scope, exit) => (handedOff ? Effect.void : Scope.close(scope, exit)),
     );
   });
+  /**
+   * One upgrade dial beside the relay session. "upgraded": the new session authenticated on a direct
+   * path and is handed over for adoption (the relay session closes with its lease); "not-better" or
+   * "failed": the new session, if any, closed here; "busy": it was direct, but the relay session kept
+   * waiting for a reply (PEN_UPGRADE_IDLE_WAIT_MS), so it closed here too.
+   */
+  const upgradeProbe = Effect.fnUntraced(function* (
+    openUpgrade: NonNullable<ConnectionDriver.RouteConnection["openUpgrade"]>,
+    adopt: NonNullable<typeof adoptReplacement>,
+    awaitingReply: Effect.Effect<boolean> | undefined,
+  ) {
+    let handedOff = false;
+    return yield* Effect.acquireUseRelease(
+      Scope.make(),
+      (scope) =>
+        Effect.gen(function* () {
+          const opened = yield* openUpgrade.pipe(
+            Scope.provide(scope),
+            Effect.timeout(REPLACEMENT_OPEN_TIMEOUT),
+            Effect.exit,
+          );
+          if (Exit.isFailure(opened)) return "failed" as UpgradeOutcome;
+          const connection = opened.value;
+          if ((yield* readPenPath(connection)) !== "direct") return "not-better" as UpgradeOutcome;
+          // The idle check and the handover run as one step, so no request starts on the relay session between them.
+          const handOverIfIdle = Effect.uninterruptible(
+            Effect.gen(function* () {
+              if (awaitingReply !== undefined && (yield* awaitingReply)) return false;
+              handedOff = true;
+              yield* adopt({ connection, scope });
+              return true;
+            }),
+          );
+          for (let waited = 0; ; waited += PEN_UPGRADE_IDLE_POLL_MS) {
+            if (yield* handOverIfIdle) return "upgraded" as UpgradeOutcome;
+            if (waited >= PEN_UPGRADE_IDLE_WAIT_MS) return "busy" as UpgradeOutcome;
+            yield* Effect.sleep(Duration.millis(PEN_UPGRADE_IDLE_POLL_MS));
+          }
+        }),
+      (scope, exit) => (handedOff ? Effect.void : Scope.close(scope, exit)),
+    );
+  });
   return Effect.fnUntraced(function* (lease: Lease) {
     const takeSignal = Queue.take(signals).pipe(
       Effect.tap((next) =>
@@ -279,7 +355,11 @@ export function makeConnectedLeaseMonitor<
       (candidate) =>
         connectionRouteId(candidate.target) === connectionRouteId(lease.prepared.target),
     );
-    const routeKind = route === undefined ? undefined : connectionRouteKind(route);
+    const penPath = isPenTarget ? yield* readPenPath(lease) : null;
+    // A Pen session the platform reports direct is a LAN (or tailnet) path: a silent one is given up
+    // as fast as on any LAN route instead of after the relay's 15 s.
+    const routeKind: ConnectionRouteKind | undefined =
+      penPath === "direct" ? "lan" : route === undefined ? undefined : connectionRouteKind(route);
     const unansweredProbeTimeout: Duration.Input =
       routeKind === "loopback" || routeKind === "lan" ? "3 seconds" : "15 seconds";
     let probe: Fiber.Fiber<Exit.Exit<void, unknown>> | undefined;
@@ -308,6 +388,47 @@ export function makeConnectedLeaseMonitor<
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
     let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
+    const openUpgrade = lease.openUpgrade;
+    const upgradable = penPath === "relay" && openUpgrade !== undefined && adoptReplacement !== undefined;
+    const upgradeDue = yield* Queue.sliding<void>(1);
+    const directCandidate = yield* Queue.sliding<void>(1);
+    let upgradeStep = 0;
+    /** A direct candidate arrived while an upgrade dialed: that dial may predate it, so probe again soon. */
+    let candidateDuringUpgrade = false;
+    let upgradeTimer: Fiber.Fiber<void> | undefined;
+    let upgrade: Fiber.Fiber<UpgradeOutcome> | undefined;
+    const scheduleUpgrade = (delayMs: number) =>
+      Effect.gen(function* () {
+        if (!upgradable) return;
+        if (upgradeTimer !== undefined) yield* Fiber.interrupt(upgradeTimer);
+        const jittered = Math.round(delayMs * (1 + PEN_UPGRADE_JITTER * (2 * (yield* Random.next) - 1)));
+        upgradeTimer = yield* Effect.forkChild(
+          Effect.sleep(Duration.millis(jittered)).pipe(Effect.andThen(Queue.offer(upgradeDue, undefined)), Effect.asVoid),
+        );
+      });
+    /**
+     * Stops the upgrade in flight before a resume race dials (one extra session at a time) or the
+     * network drops. True when it had already handed its direct session over: the lease ends.
+     */
+    const stopUpgrade = Effect.gen(function* () {
+      if (upgrade === undefined) return false;
+      const stopped = upgrade;
+      upgrade = undefined;
+      yield* Fiber.interrupt(stopped);
+      const exit = yield* Fiber.await(stopped);
+      if (Exit.isSuccess(exit) && exit.value === "upgraded") return true;
+      yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
+      return false;
+    });
+    if (upgradable) {
+      yield* scheduleUpgrade(PEN_UPGRADE_SCHEDULE_MS[0]);
+      if (lease.directCandidates !== undefined) {
+        yield* lease.directCandidates.pipe(
+          Stream.runForEach(() => Queue.offer(directCandidate, undefined)),
+          Effect.forkScoped,
+        );
+      }
+    }
     for (;;) {
       const event = yield* Effect.raceAllFirst([
         takeSignal.pipe(Effect.map((signal) => ({ _tag: "Signal" as const, signal }))),
@@ -324,7 +445,51 @@ export function makeConnectedLeaseMonitor<
         (race ? Fiber.join(race) : Effect.never).pipe(
           Effect.map((outcome) => ({ _tag: "ResumeRace" as const, outcome })),
         ),
+        Queue.take(upgradeDue).pipe(Effect.as({ _tag: "UpgradeDue" as const })),
+        Queue.take(directCandidate).pipe(Effect.as({ _tag: "DirectCandidate" as const })),
+        (upgrade ? Fiber.join(upgrade) : Effect.never).pipe(
+          Effect.map((outcome) => ({ _tag: "Upgrade" as const, outcome })),
+        ),
       ]);
+      if (event._tag === "Upgrade") {
+        upgrade = undefined;
+        // The direct session waits for the next attempt, which adopts it without a dial.
+        if (event.outcome === "upgraded") return true;
+        if (candidateDuringUpgrade) {
+          candidateDuringUpgrade = false;
+          upgradeStep = 0;
+          yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
+          continue;
+        }
+        if (event.outcome === "busy") {
+          // A direct path answered; only the relay session's pending reply held the handover back: same step again.
+          const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
+          if (delay !== undefined) yield* scheduleUpgrade(delay);
+          continue;
+        }
+        upgradeStep += 1;
+        const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
+        if (delay !== undefined) yield* scheduleUpgrade(delay);
+        continue;
+      }
+      if (event._tag === "DirectCandidate") {
+        upgradeStep = 0;
+        if (upgrade === undefined) yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
+        else candidateDuringUpgrade = true;
+        continue;
+      }
+      if (event._tag === "UpgradeDue") {
+        upgradeTimer = undefined;
+        if (upgrade !== undefined || openUpgrade === undefined || adoptReplacement === undefined) continue;
+        // Offline: the network's return schedules it again. Not active: a return to the foreground does.
+        if ((yield* currentNetwork) === "offline" || !(yield* isActiveSocket)) continue;
+        if (race !== undefined) {
+          yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
+          continue;
+        }
+        upgrade = yield* Effect.forkChild(upgradeProbe(openUpgrade, adoptReplacement, lease.session.awaitingReply));
+        continue;
+      }
       if (event._tag === "ResumeRace") {
         race = undefined;
         if (event.outcome === "kept") {
@@ -362,6 +527,7 @@ export function makeConnectedLeaseMonitor<
           // A pending request with no inbound frame: race one replacement beside the socket
           // after the 150 ms grace instead of waiting for the wire's silence watchdog.
           if (race === undefined) {
+            if (yield* stopUpgrade) return true;
             if (probe) {
               yield* Fiber.interrupt(probe);
               probe = undefined;
@@ -414,6 +580,18 @@ export function makeConnectedLeaseMonitor<
       const end = yield* connectedLeaseEnd(next, lease);
       if (end !== undefined) return end === "reset";
       const active = yield* isActiveSocket;
+      if (upgradable && upgrade === undefined) {
+        if (
+          (next._tag === "NetworkChanged" && next.network === "online") ||
+          (next._tag === "Wakeup" && next.reason === "network-changed")
+        ) {
+          upgradeStep = 0;
+          yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
+        } else if (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason)) {
+          upgradeStep = 0;
+          yield* scheduleUpgrade(PEN_UPGRADE_SCHEDULE_MS[0]);
+        }
+      }
       if (
         active &&
         !isPenTarget &&
@@ -432,6 +610,7 @@ export function makeConnectedLeaseMonitor<
         offlineProbe = undefined;
       }
       if (next._tag === "NetworkChanged" && next.network === "offline" && active && parksWhenOffline) {
+        if (yield* stopUpgrade) return true;
         if (race !== undefined) {
           // A race dialing over the network that went away: stop it. Its release closes a
           // replacement that was not handed off yet; one already handed off is adopted.
@@ -461,6 +640,7 @@ export function makeConnectedLeaseMonitor<
         active && offlineProbe === undefined ? probeTimeoutFor(next, routeKind) : undefined;
       if (active && startsResumeRace(next) && (yield* currentNetwork) !== "offline") {
         if (race === undefined) {
+          if (yield* stopUpgrade) return true;
           if (probe) {
             yield* Fiber.interrupt(probe);
             probe = undefined;

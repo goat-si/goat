@@ -464,6 +464,12 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "crate::Fold")]
                 fold: Option<Box<crate::Fold>>,
+                /// Settled turns this replay folded, oldest first: only on a fresh or reset replay of a
+                /// subscription with `foldSettledTurns: true`, and absent when nothing was folded.
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<crate::FoldedTurnDigest>>")]
+                #[schemars(length(max = 50))]
+                folded_turns: Vec<crate::FoldedTurnDigest>,
             },
             /// Live desktop tab ownership, never logged.
             BrowserTabOwner {

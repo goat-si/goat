@@ -80,7 +80,8 @@ fn open_host(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
             1,
             UI_TOKEN.into(),
             dir.path().to_string_lossy().into_owned(),
-        ),
+        )
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch)),
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript::default())),
         StallRecorder::open(dir.path()).unwrap(),

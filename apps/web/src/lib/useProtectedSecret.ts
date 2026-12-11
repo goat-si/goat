@@ -14,6 +14,20 @@ import {
   type ProtectedSecretState,
 } from "@goat2/client";
 
+/**
+ * Runs once a frame painted after this call has been presented (two animation frames), so OS
+ * capture protection is only dropped after the masked value is on screen. A hidden document gets
+ * no frames, so the release waits until it is visible again, which is safe. Without animation
+ * frames (no rendering) there is nothing to wait for.
+ */
+function afterMaskedFramePresented(run: () => void): void {
+  if (typeof requestAnimationFrame !== "function") {
+    run();
+    return;
+  }
+  requestAnimationFrame(() => requestAnimationFrame(run));
+}
+
 export interface UseProtectedSecretOptions {
   /** Whether the protected surface is currently mounted and interactive. */
   readonly active?: boolean | undefined;
@@ -76,6 +90,7 @@ export function useProtectedSecret(
     return initial.visible && initial.focused;
   });
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [approved, setApproved] = useState<ProtectedSecretState | null>(null);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Re-arms the 500ms clickjacking guard when a protected secret surface becomes active or deactivates.
   useEffect(() => {
@@ -87,12 +102,18 @@ export function useProtectedSecret(
   // oxlint-disable-next-line goat/react-effect-budget -- Schedules the 500ms clickjacking-defense arming timer only while the surface is actively visible and focused.
   useEffect(() => {
     if (!active || !surfaceFocused || state.phase !== "arming") return;
-    const delay = remainingArmDelayMs(state, Date.now());
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const armWhenReady = () => {
       const now = Date.now();
+      const remaining = remainingArmDelayMs(state, now);
+      if (remaining > 0) {
+        timer = setTimeout(armWhenReady, remaining);
+        return;
+      }
       setNowMs(now);
       setState((prev) => armProtectedSecret(prev, now));
-    }, delay);
+    };
+    timer = setTimeout(armWhenReady, remainingArmDelayMs(state, Date.now()));
     return () => clearTimeout(timer);
   }, [active, surfaceFocused, state.phase, state.armedAtMs]);
 
@@ -163,7 +184,29 @@ export function useProtectedSecret(
   }, [active]);
 
   const armed = active && surfaceFocused && state.phase !== "arming";
-  const revealed = active && surfaceFocused && state.revealed;
+  const requested = active && surfaceFocused && state.revealed;
+  const setCapture = typeof window === "undefined" ? undefined : window.goat2Desktop?.setSecretCapture;
+  const revealed = requested && (!setCapture || approved === state);
+  // oxlint-disable-next-line goat/react-effect-budget -- Holds desktop capture protection only for the lifetime of a revealed value.
+  useEffect(() => {
+    if (!requested || !setCapture) return;
+    const token = crypto.randomUUID();
+    let live = true;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      afterMaskedFramePresented(() => {
+        void setCapture(false, token).catch(() => console.warn("Could not clear screen capture protection."));
+      });
+    };
+    void setCapture(true, token).then((result) => {
+      if (!live) return;
+      if (result && typeof result.applied === "boolean") setApproved(state);
+      else { release(); setState((prev) => maskProtectedSecret(prev, Date.now())); }
+    }, () => { if (live) { release(); setState((prev) => maskProtectedSecret(prev, Date.now())); } });
+    return () => { live = false; release(); };
+  }, [requested, setCapture, state]);
   const remainingAutoHideSeconds = revealed
     ? Math.max(1, Math.ceil(remainingAutoHideMs(state, nowMs) / 1000))
     : 0;

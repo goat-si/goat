@@ -111,7 +111,11 @@ impl PenLinks {
             gen_now
         };
 
-        let _slot = self.links.gate().admit(DialRank::Direct).await;
+        let _slot = self
+            .links
+            .gate()
+            .admit(self.dial_rank_for_node(pen_node_id))
+            .await;
         if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
             return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
         }
@@ -263,7 +267,18 @@ impl PenLinks {
             if reused {
                 tracker.mark_started();
             }
-            match conn.request(PeerMuxOp::HostStatus, seq).await {
+            // the round trip on an open stream keeps its own budget, whatever the dial took
+            let reply = tokio::time::timeout(
+                HOST_STATUS_RPC_TIMEOUT,
+                conn.request(PeerMuxOp::HostStatus, seq),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                Err(PeerStatusError::Unreachable(
+                    "remote host status request timed out".into(),
+                ))
+            });
+            match reply {
                 Ok(MuxReply {
                     resp,
                     bytes_in,
@@ -348,7 +363,11 @@ impl PenLinks {
         target: &ServiceTarget,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
-        let slot = self.links.gate().admit(DialRank::Direct).await;
+        let slot = self
+            .links
+            .gate()
+            .admit(self.dial_rank_for_node(pen_node_id))
+            .await;
         if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
             return Err(PeerStatusError::NotFound);
         }

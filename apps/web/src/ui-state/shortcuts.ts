@@ -92,6 +92,11 @@ export interface DailyShortcutLookup {
     },
   ) => string | null;
   readonly isDefaultCommandBinding?: ((command: string) => boolean) | undefined;
+  /**
+   * Commands bound to this event's key without Cmd/Ctrl/Alt, when clauses not evaluated, read without touching the
+   * DOM (the live keybindings index). Without it the plain-typing fast path asks resolveCommand in every focus context.
+   */
+  readonly unmodifiedKeyCommands?: ((event: ShortcutKeyEventLike) => ReadonlyArray<string>) | undefined;
 }
 
 export function isMacPlatform(platform: string): boolean {
@@ -100,6 +105,61 @@ export function isMacPlatform(platform: string): boolean {
 
 function currentPlatform(): string {
   return typeof navigator === "undefined" ? "" : navigator.platform;
+}
+
+// Whether resolveDailyShortcut turns a lookup command into an action at all: asked of the resolver itself (no focus,
+// no overlay, a running turn), so the answer follows its switch. Commands it ignores (usage.cost on the plain c key,
+// files.pageDown) can never make a plain key a daily shortcut.
+const PROBE_EVENT: ShortcutKeyEventLike = { key: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+const PROBE_CONTEXT: DailyShortcutContext = {
+  platform: "", inTerminal: false, inEditable: false, inNonComposerInput: false, inContentEditable: false,
+  inSideChat: false, inBrowserSurface: false, inKeybindingCapture: false, hasOverlay: false, modelPickerOpen: false,
+  shortcutsHelpOpen: false, hasOtherOverlay: false, inExpandedCombobox: false, canStopTurn: true,
+};
+const dailyCommandCache = new Map<string, boolean>();
+export function isDailyShortcutCommand(command: string): boolean {
+  let daily = dailyCommandCache.get(command);
+  if (daily === undefined) {
+    daily = resolveDailyShortcut(PROBE_EVENT, PROBE_CONTEXT, { resolveCommand: () => command }) !== null;
+    dailyCommandCache.set(command, daily);
+  }
+  return daily;
+}
+
+/**
+ * Cheap pre-check for the window keydown path: false only when resolveDailyShortcut cannot return an action for this
+ * event whatever the DOM looks like, so plain typing (letters, Space, Backspace, Hangul) skips the store snapshot and
+ * readDomShortcutContext's closest() walks and document-wide overlay query. Cmd/Ctrl/Alt chords, Escape and ? always
+ * pass. Any other key passes only when the lookup binds it to a daily command (a user's bare-key binding, the default
+ * F6), found through the lookup's cached unmodifiedKeyCommands index.
+ */
+export function mayMatchDailyShortcutEvent(
+  event: ShortcutKeyEventLike,
+  lookup?: DailyShortcutLookup,
+  platform: string = currentPlatform(),
+): boolean {
+  if (event.defaultPrevented || event.repeat) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey) return true;
+  if (event.key === "Escape" || event.key === "Esc" || event.key === "?") return true;
+  if (!lookup) return false;
+  if (lookup.unmodifiedKeyCommands) {
+    for (const command of lookup.unmodifiedKeyCommands(event)) {
+      if (isDailyShortcutCommand(command)) return true;
+    }
+    return false;
+  }
+  // Without the index (forwarded menu commands, test lookups) ask every focus context resolveDailyShortcut can pass
+  // (modelPickerOpen undefined reads as false), so a bare key whose when clause holds in any of them still passes.
+  for (let bits = 0; bits < 8; bits += 1) {
+    const command = lookup.resolveCommand(event, {
+      platform,
+      terminalFocus: (bits & 1) !== 0,
+      editableFocus: (bits & 2) !== 0,
+      modelPickerOpen: (bits & 4) !== 0,
+    });
+    if (command !== null && isDailyShortcutCommand(command)) return true;
+  }
+  return false;
 }
 
 /** A Cmd/Ctrl shortcut as this platform writes it: "⌘U" on macOS, "Ctrl+U" on Windows and Linux. */

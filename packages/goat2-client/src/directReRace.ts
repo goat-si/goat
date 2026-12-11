@@ -31,8 +31,13 @@ export interface DirectReRaceOptions {
 }
 
 export interface DirectReRace {
-  /** The current path; offline paths are recorded but never run. The first call only seeds. */
-  observe(signature: string, options?: { readonly offline?: boolean }): void;
+  /**
+   * The current path; offline paths are recorded but never run. The first call only seeds, unless it is urgent.
+   * urgent: the platform saw the connection type change or come back from offline. The run starts at once (one at a
+   * time still), whether or not the signature changed, folds a debounced run armed for the same change and does not
+   * wait for the budget window: a type change is rare and must wake at once.
+   */
+  observe(signature: string, options?: { readonly offline?: boolean; readonly urgent?: boolean }): void;
   dispose(): void;
 }
 
@@ -46,6 +51,8 @@ export function createDirectReRace(options: DirectReRaceOptions): DirectReRace {
   let running = false;
   /** A settled change waits for the run in flight or for the budget. */
   let due = false;
+  /** The due run is urgent: it skips the budget. */
+  let urgentDue = false;
   let disposed = false;
   const startedAt: number[] = [];
   let inFlight: { aborted: boolean } | null = null;
@@ -66,12 +73,13 @@ export function createDirectReRace(options: DirectReRaceOptions): DirectReRace {
     if (disposed || running || !due || offline || timer !== null) return;
     const at = now();
     while (startedAt.length > 0 && at - (startedAt[0] ?? 0) >= budget.windowMs) startedAt.shift();
-    if (startedAt.length >= budget.max) {
+    if (!urgentDue && startedAt.length >= budget.max) {
       // Wake when the oldest run leaves the window.
       arm((startedAt[0] ?? at) + budget.windowMs - at);
       return;
     }
     due = false;
+    urgentDue = false;
     running = true;
     startedAt.push(at);
     const signature = seen ?? "";
@@ -92,17 +100,24 @@ export function createDirectReRace(options: DirectReRaceOptions): DirectReRace {
       if (disposed) return;
       const wasOffline = offline;
       offline = observed?.offline === true;
-      if (seen === null) {
-        seen = signature;
-        return;
-      }
-      const changed = signature !== seen;
+      const urgent = observed?.urgent === true;
+      const changed = seen !== null && signature !== seen;
+      const seeding = seen === null;
       seen = signature;
       if (offline) {
         clear();
         due = false;
+        urgentDue = false;
         return;
       }
+      if (urgent) {
+        clear();
+        due = true;
+        urgentDue = true;
+        pump();
+        return;
+      }
+      if (seeding) return;
       if (!changed && !wasOffline) return;
       // A change during a run settles for the debounce too; the run's end then picks it up (pump).
       arm(debounceMs);

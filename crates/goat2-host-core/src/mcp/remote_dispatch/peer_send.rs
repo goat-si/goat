@@ -544,7 +544,7 @@ pub(super) async fn handle_remote_send(
             )
         }
         Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
-            crate::core::mcp_ops::thread_send_refusal(r)
+            crate::core::peer_exec::thread_send_refusal(r)
         }
     }
 }

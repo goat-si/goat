@@ -3,8 +3,8 @@
 //! only as an `http.<remote>.extraheader` in their own environment, never in argv, a URL or git
 //! config on disk.
 //!
-//! The child environment follows the helper's process boundary: only the variables the host lets
-//! the helper see (`helper::ALLOWED_ENV_VARS`), then the helper's git rules
+//! The child environment follows the retired helper's process boundary: only the variables the host
+//! let the helper see (now [crate::forge::child_env::ALLOWED_ENV_VARS]), then the helper's git rules
 //! (`apps/forge-helper/src/host/process.ts` `processEnvironment`): no repository selectors, no
 //! prompts or askpass, `LANGUAGE=C`, `GIT_OPTIONAL_LOCKS=0`, and `safe.bareRepository=explicit`,
 //! `maintenance.auto=false`, `gc.auto=0` appended after the caller's config entries.
@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use super::transport::{Ctx, GhError};
 use crate::forge::DispatchFence;
-use crate::forge::helper::ALLOWED_ENV_VARS;
+use crate::forge::child_env::ALLOWED_ENV_VARS;
 
 #[cfg(test)]
 #[path = "git_process_tests.rs"]
@@ -155,7 +155,10 @@ impl CredentialedGit {
                 command.env(name, value);
             }
         }
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         for (name, value) in [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", null),
             ("LANGUAGE", "C"),
             ("GIT_OPTIONAL_LOCKS", "0"),
             ("GIT_TERMINAL_PROMPT", "0"),
@@ -170,6 +173,13 @@ impl CredentialedGit {
             ("safe.bareRepository", "explicit"),
             ("maintenance.auto", "false"),
             ("gc.auto", "0"),
+            ("core.hooksPath", null),
+            ("core.fsmonitor", "false"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            ("credential.helper", ""),
+            ("protocol.allow", "user"),
+            ("protocol.https.allow", "always"),
         ];
         for (index, (key, value)) in self.config.iter().enumerate() {
             command.env(format!("GIT_CONFIG_KEY_{index}"), key);

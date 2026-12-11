@@ -89,6 +89,7 @@ async fn remote_failed_start(
     b.fake.set_script(failing());
     let launched = unwrap_ok(
         a.host
+            .mcp()
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
@@ -146,7 +147,7 @@ async fn resend_with_host_restores_the_removed_worktree_and_the_run_starts() {
     let mut args = remote_task("Work in a worktree", "rs-wt-task");
     args.cwd = Some(repo.to_string_lossy().into_owned());
     args.isolation = Some(goat2_contracts::ThreadStartMcpIsolation::Worktree);
-    let task = unwrap_ok(a.host.task_create(&coord, args).await);
+    let task = unwrap_ok(a.host.mcp().task_create(&coord, args).await);
     let tid = ThreadId::new(task["threadId"].as_str().unwrap().to_owned());
     until(
         "the engine start on peer-b fails behind Retry or drop",
@@ -167,6 +168,7 @@ async fn resend_with_host_restores_the_removed_worktree_and_the_run_starts() {
 
     let answered = unwrap_ok(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "resend", "rs-wt-1"),
@@ -230,6 +232,7 @@ async fn resend_and_drop_with_host_apply_once_per_key() {
     let first = open_hold(&b.host, &tid).unwrap();
     unwrap_ok(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "resend", "rs-key-1"),
@@ -243,6 +246,7 @@ async fn resend_and_drop_with_host_apply_once_per_key() {
     .await;
     let again = unwrap_ok(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "resend", "rs-key-1"),
@@ -265,6 +269,7 @@ async fn resend_and_drop_with_host_apply_once_per_key() {
     let starts = b.fake.start_cwds().len();
     let dropped = unwrap_ok(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "drop", "rs-key-2"),
@@ -280,6 +285,7 @@ async fn resend_and_drop_with_host_apply_once_per_key() {
     assert_eq!(b.fake.start_cwds().len(), starts, "no engine start");
     let replay = unwrap_ok(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "drop", "rs-key-2"),
@@ -289,6 +295,7 @@ async fn resend_and_drop_with_host_apply_once_per_key() {
     assert_eq!(replay["deduplicated"], true, "{replay}");
     let mismatch = surface_error(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "resend", "rs-key-2"),
@@ -299,6 +306,7 @@ async fn resend_and_drop_with_host_apply_once_per_key() {
     // Nothing pending any more: a new key says so and changes nothing.
     let none = surface_error(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "resend", "rs-key-3"),
@@ -343,6 +351,7 @@ async fn resend_with_host_keeps_the_runtime_mode_and_worker_rules() {
     let tid = remote_failed_start(&a, &b, &coord, "rs-rule-launch").await;
     let above = surface_error(
         a.host
+            .mcp()
             .thread_resend(
                 &restricted,
                 resend_args(&tid, Some("peer-b"), "drop", "rs-rule-1"),
@@ -357,6 +366,7 @@ async fn resend_with_host_keeps_the_runtime_mode_and_worker_rules() {
     b.access.set_member_role("peer-a", PeerRole::Worker);
     let denied = surface_error(
         a.host
+            .mcp()
             .thread_resend(
                 &full,
                 resend_args(&tid, Some("peer-b"), "drop", "rs-rule-2"),
@@ -371,6 +381,7 @@ async fn resend_with_host_keeps_the_runtime_mode_and_worker_rules() {
     // The launcher still may.
     unwrap_ok(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&tid, Some("peer-b"), "drop", "rs-rule-3"),
@@ -448,6 +459,7 @@ async fn resend_on_an_older_peer_is_refused_before_sending() {
     .await;
     let refused = surface_error(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(
@@ -490,6 +502,7 @@ async fn archive_with_host_drops_the_open_retry_or_drop() {
     let tid = remote_failed_start(&a, &b, &coord, "rs-arch-launch").await;
     unwrap_ok(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -541,7 +554,12 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
         attachments: None,
     };
     a.fake.set_script(failing());
-    let first = unwrap_ok(a.host.thread_launch(&coord, launch("rs-local-1")).await);
+    let first = unwrap_ok(
+        a.host
+            .mcp()
+            .thread_launch(&coord, launch("rs-local-1"))
+            .await,
+    );
     let first = ThreadId::new(first["threadId"].as_str().unwrap().to_owned());
     until("Retry or drop opens", || {
         open_hold(&a.host, &first).is_some()
@@ -550,6 +568,7 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
     a.fake.set_script(manual_script());
     unwrap_ok(
         a.host
+            .mcp()
             .thread_resend(&coord, resend_args(&first, None, "resend", "rs-local-r1"))
             .await,
     );
@@ -558,6 +577,7 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
     // The calling thread cannot answer its own Retry or drop.
     let own = surface_error(
         a.host
+            .mcp()
             .thread_resend(
                 &coord,
                 resend_args(&coord.thread_id, None, "drop", "rs-local-own"),
@@ -567,7 +587,12 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
     assert_eq!(own.reason, "not_allowed", "{own:?}");
 
     a.fake.set_script(failing());
-    let second = unwrap_ok(a.host.thread_launch(&coord, launch("rs-local-2")).await);
+    let second = unwrap_ok(
+        a.host
+            .mcp()
+            .thread_launch(&coord, launch("rs-local-2"))
+            .await,
+    );
     let second = ThreadId::new(second["threadId"].as_str().unwrap().to_owned());
     until("Retry or drop opens", || {
         open_hold(&a.host, &second).is_some()
@@ -579,6 +604,7 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
     );
     unwrap_ok(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({

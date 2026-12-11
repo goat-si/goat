@@ -294,7 +294,7 @@ impl Host {
         secret_ledger::secret_scope(self, thread_id).ok()
     }
 
-    pub(crate) fn secret_now_ms(&self) -> i64 {
+    pub fn secret_now_ms(&self) -> i64 {
         (self.inner.secrets.secret_clock())()
     }
 
@@ -306,7 +306,7 @@ impl Host {
             .send(Some(thread_id.clone()));
     }
 
-    pub(crate) fn subscribe_secret_events(&self) -> broadcast::Receiver<Option<ThreadId>> {
+    pub fn subscribe_secret_events(&self) -> broadcast::Receiver<Option<ThreadId>> {
         self.inner.secrets.secret_events().subscribe()
     }
 
@@ -323,7 +323,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn has_in_flight_secret_answer(
+    pub fn has_in_flight_secret_answer(
         &self,
         thread_id: &ThreadId,
         request_id: &RequestId,

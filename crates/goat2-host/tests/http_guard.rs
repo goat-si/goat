@@ -642,7 +642,7 @@ async fn layer4_mcp_runtime_challenge_hmac_precheck_end_to_end() {
     strict_cfg.require_mcp_runtime_challenge = true;
     let strict_guard = HttpGuard::new(strict_cfg);
     let strict_app = goat2_host::mcp::router_with_challenge_store(
-        Arc::new(running.host.clone()),
+        Arc::new(goat2_host_mcp_dispatch::McpSurface(running.host.clone())),
         strict_guard.challenges(),
         true,
     )

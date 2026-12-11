@@ -366,6 +366,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<MediaGenerationResult>(&cfg)?;
         export::<MediaModelCapability>(&cfg)?;
         export::<MediaCapabilitiesResponse>(&cfg)?;
+        export::<MediaLibraryOrigin>(&cfg)?;
+        export::<MediaLibraryItem>(&cfg)?;
+        export::<MediaLibraryPage>(&cfg)?;
+        export::<MediaLibraryUpdateArgs>(&cfg)?;
+        export::<MediaInputUploadResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

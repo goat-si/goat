@@ -99,6 +99,7 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
 
     let into_other = t
         .host
+        .mcp()
         .thread_launch(
             &me,
             launch("into other", Some(&base.join("other/crates")), None),
@@ -116,11 +117,13 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
     );
     let no_cwd = t
         .host
+        .mcp()
         .thread_launch(&me, launch("no cwd", None, None))
         .await;
     assert_eq!(launched_project(&t, &no_cwd), Some(home.clone()));
     let both = t
         .host
+        .mcp()
         .thread_launch(&me, launch("both", Some(&base.join("other")), Some(&other)))
         .await;
     assert_eq!(launched_project(&t, &both), Some(other.clone()));
@@ -128,6 +131,7 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
     // A projectId that disagrees with the cwd names both.
     let clash = t
         .host
+        .mcp()
         .thread_launch(&me, launch("clash", Some(&base.join("other")), Some(&home)))
         .await;
     let SurfaceResult::Error { error } = &clash else {
@@ -142,6 +146,7 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
     // task.create files its child the same way.
     let child = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -163,6 +168,7 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
         let user_home = project(&t, "user-home", std::path::Path::new(&real_home)).await;
         let tilde = t
             .host
+            .mcp()
             .thread_launch(
                 &me,
                 ThreadLaunchArgs {

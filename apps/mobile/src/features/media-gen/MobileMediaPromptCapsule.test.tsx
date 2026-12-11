@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { createElement, act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  Image: () => null,
+  TextInput: (p: { value: string; onChangeText: (v: string) => void }) => createElement("textarea", { value: p.value, onChange: e => p.onChangeText((e.currentTarget as HTMLTextAreaElement).value) }),
+  Pressable: (p: { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; disabled?: boolean }) => createElement("button", { onClick: p.onPress, "aria-label": p.accessibilityLabel, disabled: p.disabled }, p.children),
+}));
+vi.mock("expo-file-system", () => ({ File: class {} }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children) }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Menu", () => ({ Menu: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
+vi.mock("../../components/ui/Sheet", () => ({ Sheet: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
+vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (s: string) => s }));
+vi.mock("../../lib/composerImages", () => ({ pickComposerImages: vi.fn() }));
+vi.mock("../../lib/environmentMediaUri", () => ({ useEnvironmentMediaUri: (_: unknown, uri: string) => ({ uri }) }));
+vi.mock("../../connection/penHttpTunnel", () => ({ PEN_HTTP_HOST: "pen.invalid" }));
+
+import { EMPTY_MEDIA_STUDIO_DRAFT } from "@goat2/client";
+import { MobileMediaPromptCapsule } from "./MobileMediaPromptCapsule";
+import { mediaRatioGlyphSize } from "./mediaRatioGlyph";
+import type { MobileMediaStudioController } from "./useMobileMediaStudio";
+
+const model = { modelId: "test", displayName: "Test", configured: true, operations: ["generate_image", "generate_video", "edit_image"], aspectRatios: ["1:1", "16:9"], resolutions: ["720p"], durationsSeconds: [6] };
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+let controller: MobileMediaStudioController;
+async function render() { await act(() => root.render(createElement(MobileMediaPromptCapsule, { controller, onConnectKey: vi.fn(), onPickFromLibrary: vi.fn() }))); }
+function click(label: string) { const button = [...container.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === label || b.textContent === label); if (!button) throw new Error(`missing ${label}`); act(() => button.click()); }
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  controller = { environmentId: "test", draft: { ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "hello" }, capabilities: { status: "ready", data: { models: [model] }, error: null }, generate: vi.fn(() => ({ ok: true })), setDraft: vi.fn((next) => { (controller as { draft: typeof controller.draft }).draft = typeof next === "function" ? next(controller.draft) : next; }), addReferenceBytes: vi.fn() } as unknown as MobileMediaStudioController;
+});
+afterEach(() => { act(() => root.unmount()); container.remove(); });
+describe("media prompt capsule", () => {
+  it("shows image and video options", async () => { await render(); expect(container.textContent).toContain("Image"); expect(container.textContent).toContain("720p"); expect(container.textContent).toContain("1"); controller.setDraft(d => ({ ...d, mode: "video" })); await render(); expect(container.textContent).toContain("Video"); expect(container.textContent).toContain("6s"); });
+  it("offers key connection when unconfigured", async () => { (controller as unknown as { capabilities: unknown }).capabilities = { status: "ready", data: { models: [{ ...model, configured: false }] }, error: null }; await render(); expect(container.textContent).toContain("Connect key"); expect(container.textContent).not.toContain("720p"); });
+  it("updates ratio and generates", async () => { await render(); click("1:1"); click("16:9"); expect(controller.draft.aspectRatio).toBe("16:9"); click("Generate"); expect(controller.generate).toHaveBeenCalledOnce(); });
+  it("sizes ratio glyphs", () => { expect(mediaRatioGlyphSize("16:9", 16)).toEqual({ width: 16, height: 9 }); expect(mediaRatioGlyphSize("bad", 16)).toEqual({ width: 16, height: 16 }); });
+});

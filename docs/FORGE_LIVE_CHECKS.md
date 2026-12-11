@@ -34,7 +34,7 @@ the report.
 ## Credential boundary
 
 Store a unique canary token through P3-V, then exercise a detail read, push and PR create. Search the
-thread `goat.jsonl`, host/desktop logs, helper stderr, protocol error responses, screenshots and the
+thread `goat.jsonl`, host/desktop logs, provider error responses, screenshots and the
 model-visible tool result for the canary: none may contain it. Repeat with a failing request and an
 upstream-style error containing the canary; the user and model receive fixed/redacted text. Revoke
 the canary after the run.
@@ -43,8 +43,8 @@ the canary after the run.
 
 - Repeat provider status and one PR read on GitHub Enterprise, a fork-based PR, and a stacked PR.
 - Check clone/publish into an empty disposable repository, including SSH versus HTTPS selection.
-- Stop the forge helper during a read. Only that operation fails; the host and other threads stay
-  alive, the next explicit read restarts cleanly, and no partial write is retried automatically.
+- Interrupt a provider connection during a read. Confirm the host and other threads stay alive, a later
+  explicit read can recover, and no partial write is retried automatically.
 - Check GitLab with a token, then Forgejo/Gitea, Bitbucket, Azure DevOps and the opt-in
   GitCafe/Cursor Origin entries where accounts exist. Missing CLI requirements must be shown in
   settings without affecting GitHub.

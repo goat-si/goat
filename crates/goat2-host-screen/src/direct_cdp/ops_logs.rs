@@ -1,5 +1,5 @@
 //! logs: a headless tab's console messages, uncaught exceptions and failed requests
-//! (apps/browser-helper/src/tabHandle.ts wireManagedTabPageEvents, observation.ts finalizeLogs).
+//! (the retired Node helper's tabHandle.ts wireManagedTabPageEvents, observation.ts finalizeLogs).
 //!
 //! Entries are recorded raw from the tab session's Runtime and Network events into a bounded ring
 //! and redacted when read: URLs keep only their query keys, data URLs lose their payload, the

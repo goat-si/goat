@@ -1,4 +1,4 @@
-//! emulate (parity with apps/browser-helper/src/tabExtraActions.ts) and pdf (the desktop's printPdf
+//! emulate (parity with the retired Node helper's tabExtraActions.ts) and pdf (the desktop's printPdf
 //! contract: refused when the page shows a secret or embeds a frame from another origin).
 
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};

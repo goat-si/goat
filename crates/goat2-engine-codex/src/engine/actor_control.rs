@@ -334,9 +334,16 @@ impl Actor {
         let outcome = answer.outcome;
         let mode = self.runtime_mode.clone();
         let body: Result<Value, String> = match &pending.kind {
-            PendingKind::Command => approvals::command_decision(outcome.clone())
-                .map(|decision| json!({ "decision": decision.to_value() }))
-                .map_err(|e| e.to_string()),
+            PendingKind::Command {
+                allow_session,
+                available_decisions,
+            } => approvals::command_decision_for(
+                outcome.clone(),
+                *allow_session,
+                available_decisions.as_deref(),
+            )
+            .map(|decision| json!({ "decision": decision.to_value() }))
+            .map_err(|e| e.to_string()),
             PendingKind::FileChange => approvals::file_change_decision(outcome.clone())
                 .map(|decision| json!({ "decision": decision }))
                 .map_err(|e| e.to_string()),
@@ -366,7 +373,10 @@ impl Actor {
         };
         let body = body.map_err(EngineError::Transport)?;
         let allowance_kind = match pending.kind {
-            PendingKind::Command => Some(ProviderRequestKind::Command),
+            PendingKind::Command {
+                allow_session: true,
+                ..
+            } => Some(ProviderRequestKind::Command),
             PendingKind::FileChange => Some(ProviderRequestKind::FileChange),
             _ => None,
         };

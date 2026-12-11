@@ -343,6 +343,58 @@ async fn update_todos_becomes_a_todo_list() {
     );
 }
 
+/// cursor-agent sends `cursor/update_todos` and `cursor/task` as JSON-RPC requests (ACP SDK
+/// `extMethod`, no sessionId): each is answered, and a merge lays the changed todos over the list.
+#[tokio::test]
+async fn todo_requests_are_answered_and_merged_into_the_todo_list() {
+    let mut run = start("todo-requests", RuntimeMode::FullAccess).await;
+    send(&run, "track it").await;
+    let (events, outcome) = until_finished(&mut run, never).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let lists: Vec<Vec<(String, String)>> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
+                match &item.body {
+                    TurnItemBody::TodoList { steps, .. } => Some(
+                        steps
+                            .iter()
+                            .map(|s| {
+                                (
+                                    s.text.clone(),
+                                    serde_json::to_value(&s.status)
+                                        .unwrap()
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lists.last().map(|list| list
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()),
+        Some(vec!["Read code", "Write tests", "Ship"]),
+        "{lists:?}"
+    );
+    let answered: Vec<Value> = logged(&run)
+        .into_iter()
+        .filter(|l| {
+            l.get("method").is_none() && [901, 902, 903].contains(&l["id"].as_i64().unwrap_or(0))
+        })
+        .map(|l| l["result"].clone())
+        .collect();
+    assert_eq!(answered, vec![json!({}), json!({}), json!({})]);
+}
+
 #[tokio::test]
 async fn interrupt_cancels_a_running_prompt() {
     let mut run = start("hang", RuntimeMode::FullAccess).await;
@@ -524,6 +576,48 @@ async fn probe_and_sign_out_use_the_same_private_config_dir_as_sessions() {
             .unwrap_or_else(|| panic!("{command} did not run"));
         assert_eq!(line["configDir"], json!(expected), "{command}");
     }
+}
+
+/// Node Exit EH-1: the native driver keeps the helper's Plan mode. The factory offers it, a Plan
+/// turn selects the agent's advertised `plan` session mode, and the next default turn goes back
+/// to `agent`.
+#[tokio::test]
+async fn plan_mode_is_offered_and_selects_cursors_plan_session_mode_per_turn() {
+    let probe: goat2_contracts::ProviderProbeResult = serde_json::from_value(json!({
+        "installed": true,
+        "version": "2026.12.01",
+        "status": "ready",
+        "auth": {"status": "authenticated"},
+        "models": [],
+        "checkedAt": "2026-12-11T00:00:00Z",
+    }))
+    .unwrap();
+    assert!(factory().supports_plan_mode(&probe));
+
+    let mut run = start("", RuntimeMode::FullAccess).await;
+    let default_settings = run.settings.clone();
+    run.settings = default_settings
+        .clone()
+        .with_interaction_mode(goat2_contracts::ProviderInteractionMode::Plan);
+    send(&run, "plan it").await;
+    assert_eq!(until_finished(&mut run, never).await.1, TurnOutcome::Done);
+    run.settings = default_settings;
+    send(&run, "now do it").await;
+    assert_eq!(until_finished(&mut run, never).await.1, TurnOutcome::Done);
+    let modes: Vec<String> = logged(&run)
+        .into_iter()
+        .filter(|line| line["method"] == "session/set_mode")
+        .filter_map(|line| line["params"]["modeId"].as_str().map(str::to_owned))
+        .collect();
+    let plan = modes.iter().position(|mode| mode == "plan");
+    assert!(
+        plan.is_some(),
+        "no Plan session mode was selected: {modes:?}"
+    );
+    assert!(
+        modes[plan.unwrap()..].iter().any(|mode| mode == "agent"),
+        "the default turn did not leave Plan mode: {modes:?}"
+    );
 }
 
 #[tokio::test]

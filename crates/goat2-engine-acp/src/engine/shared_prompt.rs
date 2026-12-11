@@ -95,22 +95,124 @@ impl Shared {
                         .map_err(|e| format!("Invalid attachment content: {e}"))?,
                 );
             }
-        } else if self.flavor.supports_image_prompts(&init) {
-            for attachment in attachments.iter().filter(|a| {
-                a.kind == ChatAttachmentType::Image
-                    && ["image/gif", "image/jpeg", "image/png", "image/webp"]
-                        .contains(&a.mime_type.as_str())
-            }) {
+        } else if self.flavor.supports_image_prompts(&init)
+            || init.prompt_audio
+            || init.prompt_embedded_context
+        {
+            const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+            const MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
+            const MAX_TOTAL_INLINE_BYTES: u64 = 30 * 1024 * 1024;
+            let mut inline_total: u64 = 0;
+            for attachment in attachments {
+                let mime = attachment
+                    .mime_type
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                let is_image = attachment.kind == ChatAttachmentType::Image
+                    && self.flavor.supports_image_prompts(&init)
+                    && matches!(
+                        mime.as_str(),
+                        "image/gif" | "image/jpeg" | "image/png" | "image/webp"
+                    );
+                let is_audio = attachment.kind == ChatAttachmentType::File
+                    && init.prompt_audio
+                    && mime.starts_with("audio/");
+                let is_pdf = attachment.kind == ChatAttachmentType::File
+                    && init.prompt_embedded_context
+                    && matches!(mime.as_str(), "application/pdf" | "application/x-pdf");
+                if !is_image && !is_audio && !is_pdf {
+                    continue;
+                }
+                let limit = if is_image {
+                    MAX_IMAGE_BYTES
+                } else {
+                    MAX_MEDIA_BYTES
+                };
                 let path = resolve(attachment)
                     .ok_or_else(|| format!("Invalid attachment id '{}'", attachment.id))?;
-                let bytes = std::fs::read(&path)
+                let meta = std::fs::metadata(&path)
                     .map_err(|_| format!("Failed to read attachment '{}'", attachment.id))?;
+                if !meta.is_file() || meta.len() == 0 {
+                    return Err(format!(
+                        "Attachment '{}' is empty or unreadable.",
+                        attachment.name
+                    ));
+                }
+                if meta.len() > limit
+                    || inline_total.saturating_add(meta.len()) > MAX_TOTAL_INLINE_BYTES
+                {
+                    return Err(format!(
+                        "Attachment '{}' exceeds the inline media size limit.",
+                        attachment.name
+                    ));
+                }
+                use std::io::Read as _;
+                let mut bytes = Vec::new();
+                std::fs::File::open(&path)
+                    .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+                    .map_err(|_| format!("Failed to read attachment '{}'", attachment.id))?;
+                let read_len = bytes.len() as u64;
+                if read_len == 0 {
+                    return Err(format!(
+                        "Attachment '{}' is empty or unreadable.",
+                        attachment.name
+                    ));
+                }
+                if read_len > limit
+                    || inline_total.saturating_add(read_len) > MAX_TOTAL_INLINE_BYTES
+                {
+                    return Err(format!(
+                        "Attachment '{}' exceeds the inline media size limit.",
+                        attachment.name
+                    ));
+                }
+                if is_pdf
+                    && !bytes
+                        .iter()
+                        .take(1024)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .windows(5)
+                        .any(|w| w == b"%PDF-")
+                {
+                    return Err(format!(
+                        "Attachment '{}' is not a valid PDF document.",
+                        attachment.name
+                    ));
+                }
+                inline_total = inline_total.saturating_add(read_len);
                 use base64::Engine as _;
-                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                blocks.push(ContentBlock::Image(ImageContent::new(
-                    data,
-                    attachment.mime_type.clone(),
-                )));
+                let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                if is_image {
+                    blocks.push(ContentBlock::Image(ImageContent::new(data, mime)));
+                } else if is_audio {
+                    blocks.push(
+                        serde_json::from_value::<ContentBlock>(json!({
+                            "type": "audio",
+                            "data": data,
+                            "mimeType": mime,
+                        }))
+                        .map_err(|e| format!("Invalid attachment content: {e}"))?,
+                    );
+                } else if is_pdf {
+                    let uri = url::Url::from_file_path(&path)
+                        .map_err(|_| format!("Invalid attachment '{}'", attachment.name))?
+                        .to_string();
+                    blocks.push(
+                        serde_json::from_value::<ContentBlock>(json!({
+                            "type": "resource",
+                            "resource": {
+                                "uri": uri,
+                                "mimeType": "application/pdf",
+                                "blob": data,
+                            }
+                        }))
+                        .map_err(|e| format!("Invalid attachment content: {e}"))?,
+                    );
+                }
             }
         }
         if blocks.is_empty() {
@@ -250,7 +352,12 @@ impl Shared {
                     match failure {
                         // A failure the stop reason hid restarts the agent before the next turn.
                         Some(message) => {
-                            if shared.settle(&task_turn_id, prompt_seq, Err(message)) {
+                            if shared.settle_with_closing(
+                                &task_turn_id,
+                                prompt_seq,
+                                Err(message),
+                                true,
+                            ) {
                                 shared.terminate("restart after a failed prompt outcome".into());
                             }
                         }
@@ -282,13 +389,26 @@ impl Shared {
                         message: error.message.clone(),
                         data: error.data.clone(),
                     };
-                    if let Some(sign_in_message) = shared.flavor.is_prompt_auth_error(&prompt_error)
-                    {
-                        shared.auth_required(None, Some(sign_in_message));
+                    let sign_in_message = shared.flavor.is_prompt_auth_error(&prompt_error);
+                    if let Some(msg) = sign_in_message.clone() {
+                        shared.auth_required(None, Some(msg));
                     }
+                    let formatted = sign_in_message.unwrap_or_else(|| {
+                        format_prompt_rpc_error(
+                            &error.message,
+                            error.data.as_ref(),
+                            &shared.extra_secrets,
+                        )
+                    });
                     // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
                     let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
-                    if shared.settle(&task_turn_id, prompt_seq, Err(error.to_string())) && restart {
+                    if shared.settle_with_closing(
+                        &task_turn_id,
+                        prompt_seq,
+                        Err(formatted),
+                        restart,
+                    ) && restart
+                    {
                         shared.terminate("restart after a prompt error".into());
                     }
                 }
@@ -635,4 +755,15 @@ impl Shared {
             )),
         }
     }
+}
+
+/// Format an ACP JSON-RPC prompt error preserving structured `error.data` details while scrubbing
+/// both explicit session/instance secrets and arbitrary provider credentials.
+pub(super) fn format_prompt_rpc_error(
+    message: &str,
+    data: Option<&Value>,
+    extra_secrets: &[String],
+) -> String {
+    let raw = crate::sign_in::error_text(message, data);
+    crate::stderr::sanitize_error_text(&raw, extra_secrets)
 }

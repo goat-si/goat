@@ -78,6 +78,7 @@ export {
 };
 
 export const HOT_SHELL_PERSIST_THROTTLE_MS = 5_000;
+export const HOT_SHELL_STREAMING_PERSIST_THROTTLE_MS = 15_000;
 
 export const shellEnvironment = createShellEnvironmentAtoms(
   ConnectionRuntime.connectionAtomRuntime,
@@ -665,13 +666,18 @@ function fnv1aHash32(text: string): string {
   return (hash >>> 0).toString(36);
 }
 
-function hotShellThreadTriggerPart(thread: OrchestrationV2ShellSnapshot["threads"][number]): string {
-  const isRunning =
+function hotShellThreadIsRunning(thread: OrchestrationV2ShellSnapshot["threads"][number]): boolean {
+  return (
     thread.activeRunId !== null ||
     thread.status === "running" ||
     thread.activityRunStatus === "running" ||
     thread.activityRunStatus === "starting" ||
-    thread.activityRunStatus === "preparing";
+    thread.activityRunStatus === "preparing"
+  );
+}
+
+function hotShellThreadTriggerPart(thread: OrchestrationV2ShellSnapshot["threads"][number]): string {
+  const isRunning = hotShellThreadIsRunning(thread);
   const isWaiting =
     thread.pendingRuntimeRequest !== null ||
     thread.hasActionableProposedPlan ||
@@ -725,6 +731,14 @@ const hotShellPersistenceTriggerAtom = Atom.make((get): string => {
   return parts.join("|");
 }).pipe(Atom.withLabel("mobile-hot-shell-persistence-trigger"));
 
+const hotShellHasRunningThreadAtom = Atom.make((get): boolean => {
+  for (const environmentId of get(liveMachineIdsAtom)) {
+    const snapshot = Option.getOrNull(get(environmentShell.stateValueAtom(environmentId)).snapshot);
+    if (snapshot?.threads.some((thread) => thread.archivedAt === null && thread.deletedAt === null && hotShellThreadIsRunning(thread))) return true;
+  }
+  return false;
+});
+
 /**
  * Subscribes to shell/catalog/focus/draft updates and writes throttled L1 hot-shell snapshots
  * so cold launches always hydrate Frame 0 synchronously from fresh data.
@@ -733,7 +747,6 @@ export function installHotShellPersistence(
   registry: AtomRegistry.AtomRegistry = appAtomRegistry,
   options?: { readonly throttleMs?: number; readonly now?: () => number },
 ): () => void {
-  const throttleMs = Math.max(0, Math.floor(options?.throttleMs ?? HOT_SHELL_PERSIST_THROTTLE_MS));
   const now = options?.now ?? Date.now;
   let lastWriteAtMs = 0;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -749,6 +762,8 @@ export function installHotShellPersistence(
   const scheduleWrite = () => {
     if (disposed) return;
     if (!registry.get(environmentCatalog.catalogValueAtom).isReady) return;
+    const throttleMs = Math.max(0, Math.floor(options?.throttleMs ?? (registry.get(hotShellHasRunningThreadAtom)
+      ? HOT_SHELL_STREAMING_PERSIST_THROTTLE_MS : HOT_SHELL_PERSIST_THROTTLE_MS)));
     const elapsed = now() - lastWriteAtMs;
     if (lastWriteAtMs === 0 || elapsed >= throttleMs) {
       if (pendingTimer !== null) {

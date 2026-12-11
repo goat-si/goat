@@ -1,8 +1,8 @@
+import { recognizeRemoteWith } from "../__tests__/recognize.ts";
 import { URL, type ForgeUrl } from "../url.ts";
 import type { ChangeRequestProjectIdentity } from "../definition.ts";
 import {
   makeSourceControlDefinitionRegistry,
-  recognizeRemoteWith,
 } from "../definition.ts";
 import { describe, expect, it } from "vitest";
 

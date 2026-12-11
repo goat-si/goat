@@ -1,0 +1,81 @@
+/* GOAT 2 web micro-motion for view switches, hover cards and loading placeholders: one-shot, compositor-only (opacity,
+   transform), no standing will-change, nothing under reduced motion. Kept apart from motion.css so a screen that only
+   needs these never pulls in the streaming and media choreography. */
+
+:root {
+  --goat-motion-view-ms: 140ms;
+  --goat-motion-pop-ms: 140ms;
+  --goat-motion-skeleton-delay-ms: 120ms;
+  --goat-motion-micro-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* A hidden (display: none) element runs no animation. */
+@keyframes goat-view-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes goat-pop-enter-right {
+  from {
+    opacity: 0;
+    transform: translateX(-3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes goat-pop-enter-top {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* A bot or sub-view that just mounted (bot chat transcript): a short fade, no movement under the reader's eye. */
+[data-goat-view-enter] {
+  animation: goat-view-enter var(--goat-motion-view-ms) var(--goat-motion-micro-ease-out) backwards;
+}
+
+/* Sidebar hover preview card: grows out of its row. */
+[data-thread-hover-preview-card] {
+  animation: goat-pop-enter-right var(--goat-motion-pop-ms) var(--goat-motion-micro-ease-out) backwards;
+}
+
+[data-thread-hover-preview-card][data-hover-preview-side="top"] {
+  animation-name: goat-pop-enter-top;
+  transform-origin: bottom left;
+}
+
+[data-thread-hover-preview-card][data-hover-preview-side="right"] {
+  transform-origin: top left;
+}
+
+/* Loading placeholders stay invisible for a beat, then fade in: a fast switch never flashes a skeleton. */
+[data-goat-skeleton-delay] {
+  animation: goat-view-enter var(--goat-motion-view-ms) var(--goat-motion-micro-ease-out) var(--goat-motion-skeleton-delay-ms) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-goat-view-enter],
+  [data-thread-hover-preview-card],
+  [data-goat-skeleton-delay] {
+    animation: none;
+  }
+}
+
+html[data-reduced-motion="true"] [data-goat-view-enter],
+html[data-reduced-motion="true"] [data-thread-hover-preview-card],
+html[data-reduced-motion="true"] [data-goat-skeleton-delay] {
+  animation: none !important;
+}
+

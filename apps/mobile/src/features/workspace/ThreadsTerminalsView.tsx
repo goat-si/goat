@@ -2,6 +2,7 @@ import { useNavigation } from "@react-navigation/native";
 import { ScrollView, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -14,9 +15,9 @@ import { useTerminalSummariesAcross } from "../terminal/useTerminalSummariesAcro
 
 /**
  * The Threads tab's Terminals view (Part 7 MUX-4): every terminal on the connected machines, grouped by machine. A row
- * opens that terminal on its own screen.
+ * opens that terminal on its own screen. With none running, the empty card opens the terminal launcher.
  */
-export function ThreadsTerminalsView() {
+export function ThreadsTerminalsView(props: { readonly onNewTerminal: () => void }) {
   const gt = useSafeGT();
   const navigation = useNavigation();
   const { themeVariables } = useAppearancePreferences();
@@ -29,10 +30,20 @@ export function ThreadsTerminalsView() {
     shells.find((shell) => shell.environmentId === environmentId && shell.id === threadId)?.title ?? gt("Thread");
   if (terminals.length === 0) {
     return (
-      <EmptyState
-        title={gt("No terminals")}
-        detail={gt("Tap + and choose New terminal, or tap the terminal button in a thread.")}
-      />
+      <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
+        <EmptyState
+          title={gt("No terminals")}
+          detail={gt("Terminals run on your machines. Pick a machine and a folder to open one.")}
+          action={
+            <Button
+              tone="primary"
+              icon="terminal"
+              label={gt("Open new terminal")}
+              onPress={props.onNewTerminal}
+            />
+          }
+        />
+      </View>
     );
   }
   const muted = themeVariables["--color-foreground-muted"];

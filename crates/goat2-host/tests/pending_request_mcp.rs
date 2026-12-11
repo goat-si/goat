@@ -5,6 +5,7 @@
 //! the person, both when the parent answers it and when it sends `decision`.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use goat2_host::engine::fake::{FakeCall, FakeEngine};
 use goat2_host::grants::Grant;
 use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
-use goat2_host_core::mcp::extra_dispatch::test_support::*;
+use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::*;
 use serde_json::{Value, json};
 
 /// The MCP grant and caller of the latest engine session of `id`.
@@ -42,10 +43,10 @@ async fn session(host: &Host, codex: &FakeEngine, id: &ThreadId) -> (McpGrant, C
         // discipline-allow: test-fixed-sleep bounded poll (30 s) for the fake engine's start record, no deadline armed
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let grant = host.grant(&token).expect("token valid");
+    let grant = host.mcp().grant(&token).expect("token valid");
     let start = Instant::now();
     loop {
-        match host.caller(&grant).await {
+        match host.mcp().caller(&grant).await {
             Ok(caller) => return (grant, caller),
             Err(_) if start.elapsed() < Duration::from_secs(30) => {
                 // discipline-allow: test-fixed-sleep bounded poll (30 s) until the session's caller is active
@@ -92,14 +93,14 @@ async fn rig() -> Rig {
         "cwd": cwd,
     }))
     .unwrap();
-    let worker = match host.thread_start(&parent_caller, start).await {
+    let worker = match host.mcp().thread_start(&parent_caller, start).await {
         SurfaceResult::Ok { value, .. } => {
             ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
         }
         other => panic!("thread_start failed: {other:?}"),
     };
     let (worker_grant, worker_caller) = session(&host, &codex, &worker).await;
-    let service = Service::for_test(Arc::new(host.clone()));
+    let service = Service::for_test(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())));
     let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
     Rig {
         host,
@@ -152,7 +153,7 @@ impl Rig {
             }],
         }))
         .unwrap();
-        let asked = self.host.request_ask(&self.worker_caller, args).await;
+        let asked = self.host.mcp().request_ask(&self.worker_caller, args).await;
         assert!(
             matches!(asked, SurfaceResult::NeedsHuman { .. }),
             "{asked:?}"

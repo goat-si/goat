@@ -761,7 +761,26 @@ function isDesktopPasskeyStatePayload(value: unknown): value is DesktopPasskeySt
   );
 }
 
+// Perf-R1 idle memory reclaim (window/idleMemoryReclaimWindow.ts), trusted top frame only (never guestPreload.cts):
+// main asks for this page's memory numbers, after clearing Blink's WebCache when told to; the page reports view changes.
+if (hostTrusted) {
+  ipcRenderer.on("goat2:renderer-memory-probe", (_event: unknown, request: unknown) => {
+    const { id, op } = (typeof request === "object" && request !== null ? request : {}) as { id?: unknown; op?: unknown };
+    if (typeof id !== "number") return;
+    try {
+      if (op === "clear-web-cache") webFrame.clearCache();
+      const heap = process.getHeapStatistics();
+      let webCacheReclaimableBytes = 0;
+      for (const kind of Object.values(webFrame.getResourceUsage())) webCacheReclaimableBytes += Math.max(0, kind.size - kind.liveSize);
+      ipcRenderer.send("goat2:renderer-memory-sample", { id, heapUsedBytes: heap.usedHeapSize * 1024, heapTotalBytes: heap.totalHeapSize * 1024,
+        blinkAllocatedBytes: process.getBlinkMemoryInfo().allocated * 1024, webCacheReclaimableBytes });
+    } catch {
+      ipcRenderer.send("goat2:renderer-memory-sample", { id });
+    }
+  });
+}
 const trustedDesktopApi = Object.freeze({
+  noteRendererActivity: (kind: string): void => ipcRenderer.send("goat2:renderer-activity", kind),
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
     const normalized = normalizePermissionGuideTarget(target);
@@ -843,6 +862,7 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:start-file-drag", { path }),
   setPowerSaveBlock: (key: string, mode: PowerSaveBlockMode | null): Promise<void> =>
     ipcRenderer.invoke("goat2:set-power-save-block", { key, mode }),
+  setSecretCapture: (active: boolean, token: string): Promise<{ applied: boolean }> => ipcRenderer.invoke("goat2:set-secret-capture", { active, token }),
   onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;

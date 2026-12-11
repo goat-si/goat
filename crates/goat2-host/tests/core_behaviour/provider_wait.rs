@@ -5,6 +5,7 @@
 //! shown, and only while nothing (a tool, an approval) is pending; Stop still works. Budgets are
 //! shortened here; every deadline is armed only after the fake engine's turn is running.
 
+use goat2_host_mcp_dispatch::HostMcp as _;
 use std::cell::RefCell;
 
 use super::*;
@@ -146,6 +147,7 @@ async fn a_provider_retry_shows_its_cause_and_attempt_until_the_model_answers() 
     let me = caller(&t, &id).await;
     let read = t
         .host
+        .mcp()
         .thread_read(
             &me,
             goat2_host::api::ThreadReadArgs {

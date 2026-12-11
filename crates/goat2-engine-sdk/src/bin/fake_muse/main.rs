@@ -1,7 +1,8 @@
 //! Deterministic MSP test host. GOAT2_FAKE_MUSE_SCENARIO points at a JSON object:
 //! `schema` overrides the initialize schema; `withholdSessionMcp` removes that grant;
 //! `models` is the model/list result; `ignoreEof` keeps the process alive after EOF;
-//! `overloaded` maps method names to a number of initial overloaded replies.
+//! `overloaded` maps method names to a number of initial overloaded replies; `delayMs` maps method
+//! names to a pause in milliseconds before their answer.
 //! `after` maps method names to arrays of arrays of frames, one array per occurrence;
 //! frames are JSON-RPC objects, or `{ "method": ..., "params": ... }` notifications.
 //! `{ "garbage": "..." }` emits a literal line; `{ "exit": true }` exits immediately. `{ "serverRequest": "method",
@@ -135,6 +136,14 @@ fn main() {
                 }
                 _ => json!({"commandId":params.get("commandId")}),
             };
+            // `delayMs` maps a method to a pause before its answer (a slow admission).
+            if let Some(ms) = scenario
+                .get("delayMs")
+                .and_then(|v| v.get(method))
+                .and_then(Value::as_u64)
+            {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
             emit(&json!({"jsonrpc":"2.0","id":id,"result":result}));
         }
         if method == "turn/interrupt" {

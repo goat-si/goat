@@ -616,7 +616,7 @@ pub fn watch(host: &Host) -> tokio::sync::watch::Receiver<u64> {
     host.inner.bot.state().inbox_gen.subscribe()
 }
 
-pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -> SurfaceResult {
+pub async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -> SurfaceResult {
     let page_limit = args
         .limit
         .unwrap_or(DECISION_LIST_DEFAULT_LIMIT)
@@ -786,7 +786,7 @@ fn find(host: &Host, caller: &Caller, id: &str) -> Result<DecisionItem, Box<Surf
         })
 }
 
-pub(crate) async fn read(host: &Host, caller: &Caller, args: DecisionReadArgs) -> SurfaceResult {
+pub async fn read(host: &Host, caller: &Caller, args: DecisionReadArgs) -> SurfaceResult {
     match crate::mcp::remote_dispatch::decision_machine(
         host,
         caller,
@@ -815,7 +815,7 @@ fn wire(mut item: DecisionItem) -> DecisionItem {
     item
 }
 
-pub(crate) async fn answer(
+pub async fn answer(
     host: &Host,
     caller: &Caller,
     args: goat2_contracts::DecisionAnswerInput,
@@ -1025,7 +1025,7 @@ pub(crate) fn wire_item(item: DecisionItem) -> DecisionItem {
 }
 
 /// v1 decision.escalate: the parent the item was routed to hands it to the person.
-pub(crate) async fn escalate(
+pub async fn escalate(
     host: &Host,
     caller: &Caller,
     args: goat2_contracts::DecisionEscalateInput,

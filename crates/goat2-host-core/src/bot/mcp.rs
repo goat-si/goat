@@ -26,11 +26,7 @@ fn not_a_bot() -> SurfaceResult {
     )
 }
 
-pub(crate) async fn notes_read(
-    host: &Host,
-    caller: &Caller,
-    args: BotNotesReadArgs,
-) -> SurfaceResult {
+pub async fn notes_read(host: &Host, caller: &Caller, args: BotNotesReadArgs) -> SurfaceResult {
     let Some(bot) = bot_of_thread(host, &caller.thread_id) else {
         return not_a_bot();
     };
@@ -54,11 +50,7 @@ pub(crate) async fn notes_read(
     }
 }
 
-pub(crate) async fn notes_change(
-    host: &Host,
-    caller: &Caller,
-    args: BotNotesChangeArgs,
-) -> SurfaceResult {
+pub async fn notes_change(host: &Host, caller: &Caller, args: BotNotesChangeArgs) -> SurfaceResult {
     let Some(bot) = bot_of_thread(host, &caller.thread_id) else {
         return not_a_bot();
     };

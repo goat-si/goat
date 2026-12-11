@@ -3,7 +3,7 @@ import type { EnvironmentId } from "@goat/contracts";
 import type * as PenModule from "@goat/mobile-pen-native";
 import * as Option from "effect/Option";
 
-import { allowedPenRelays, loadPenRelays } from "./penRelays";
+import { dialPenRelays, loadPenRelays } from "./penRelays";
 
 export const PEN_HTTP_HOST = "pen.invalid";
 export const PEN_HTTP_SERVICE = "goat2";
@@ -439,7 +439,7 @@ async function loadPenNodeOptions(
     throw new Error("This device's connection key is unavailable.");
   }
   const direct = [...(target.direct ?? [])];
-  const relays = allowedPenRelays(allowed, target.relays, direct);
+  const relays = dialPenRelays(allowed, target.relays, direct);
   return {
     Pen,
     node: {

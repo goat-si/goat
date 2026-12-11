@@ -1093,15 +1093,13 @@ jobs:
           pnpm --filter @goat2/web build --base=./
           pnpm --filter @goat2/desktop build
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
-          # install-goat2-server.sh refuses links; browser-helper ships there too (screen browser tabs).
+          # install-goat2-server.sh refuses links.
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
-          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
             # The native speech engine beside goat2-host (goat2-host --speech-worker); probed once the host binaries are
             # in place (step "Probe the staged speech engine": a prebuilt host is only unpacked later).
             bash scripts/stage-speech-engine.sh build/speech-engine-deploy
           fi
-          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
       # The pinned Node the server helpers run on and herdr-core hc (scripts/release/release-types.ts pins, SHA-256
       # checked before extraction), laid out for the server core archive.
@@ -1290,27 +1288,6 @@ jobs:
                 console.log("windows engine-helper: cursor, opencode, muse and all SDKs loaded");
               '
             )
-            (
-              cd "$install_dir/resources/browser-helper"
-              "$install_dir/resources/node/node.exe" --input-type=module -e '
-                const mod = await import("./dist/main.js");
-                if (typeof mod.createProtocolHandlers !== "function" || typeof mod.runMain !== "function") {
-                  throw new Error("browser-helper dist/main.js missing expected exports");
-                }
-                console.log("windows browser-helper: dist/main.js loaded");
-              '
-            )
-            forge_out="$(
-              printf '%s\n%s\n' \
-                '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \
-                '{"id":2,"method":"shutdown"}' | \
-              "$install_dir/resources/node/node.exe" "$install_dir/resources/forge-helper/dist/main.js"
-            )"
-            if [[ "$forge_out" != *'"driver":"v1"'* ]]; then
-              echo "::error::Windows installed forge-helper failed to initialize driver v1"
-              exit 1
-            fi
-
             if [ "$ARCH" = x64 ]; then
               speech_out="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
                 "$install_dir/resources/bin/goat2-host.exe" --speech-worker "$install_dir/resources/bin/speech-engine")"

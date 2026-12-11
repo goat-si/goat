@@ -1,4 +1,4 @@
-//! Host-level forge coordinator: wires `ForgeService`, `HelperBackend`, `CredentialStore`,
+//! Host-level forge coordinator: wires `ForgeService`, the native `RouterForgeBackend`, `CredentialStore`,
 //! thread-to-PR links, per-repo Git action serialization, and PR surface polling leases.
 //!
 //! Behaviour references (GOAT v1 @ 916b5ccc1b2):
@@ -41,7 +41,6 @@ use super::git_actions::{
 };
 use super::gitea_credentials::{GiteaCredentialConfig, GiteaCredentials};
 use super::github_app::{GithubAppCredentials, GithubAppOptions};
-use super::helper::{HelperBackend, HelperConfig};
 use super::native::{NativeContext, RouterForgeBackend};
 use super::vcs_broadcaster::{
     VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription, VcsWatcherEventCounts,
@@ -103,8 +102,8 @@ pub struct VerifiedRepositoryParent {
 pub struct ForgeHost {
     data_dir: PathBuf,
     service: Option<ForgeService>,
-    /// Every credential-scoped forge call goes through this router (the forge helper by default,
-    /// native providers when `GOAT2_FORGE_NATIVE` selects them; `native.rs`).
+    /// Every credential-scoped forge call goes through this router to the provider's native backend
+    /// (`native.rs`). Production hosts always have one; a test config that injects a service has none.
     router: Option<Arc<RouterForgeBackend>>,
     credentials: Option<Arc<CredentialStore>>,
     credential_source: Option<Arc<dyn CredentialSource>>,
@@ -151,12 +150,12 @@ pub async fn is_local_folder(cwd: &Path) -> bool {
 }
 
 impl ForgeHost {
-    /// Open the host forge coordinator. Performs zero network I/O and spawns no helper process.
+    /// Open the host forge coordinator. Performs zero network I/O and spawns no process.
     ///
-    /// When `config` is `None` (production default), falls back to the `GOAT2_FORGE_HELPER_*`
-    /// environment variables if set. When `config` is `Some(cfg)`, respects `cfg.service` and
-    /// `cfg.helper` explicitly without consulting ambient `GOAT2_FORGE_HELPER_*` env vars so
-    /// isolated test hosts never inherit a running GOAT 2 app's bundled forge helper.
+    /// When `config` is `None` (production default), every provider runs natively and
+    /// `GOAT2_FORGE_NATIVE` is read once. When `config` is `Some(cfg)`, only `cfg.service` serves
+    /// forge calls and no ambient variable is consulted, so an isolated test host never inherits
+    /// the running app's forge configuration.
     pub fn open(
         data_dir: PathBuf,
         config: Option<ForgeHostConfig>,
@@ -165,76 +164,57 @@ impl ForgeHost {
         Self::open_with_text_generator(data_dir, config, secret_reader, None)
     }
 
-    /// Configure host text generation without changing the default helper discovery behavior.
+    /// Configure host text generation without changing the default forge construction.
     pub fn open_with_text_generator(
         data_dir: PathBuf,
         config: Option<ForgeHostConfig>,
         secret_reader: Option<Arc<dyn ReferenceReader>>,
         text_generator: Option<Arc<dyn GitTextGenerator>>,
     ) -> Arc<Self> {
-        let allow_env_helper = config.is_none();
+        let production = config.is_none();
         let cfg = config.unwrap_or_default();
         let credentials = CredentialStore::open(data_dir.join("forge-credentials")).ok();
-        let cli_credentials = if allow_env_helper {
+        let cli_credentials = if production {
             Some(CliCredentialConfig::default())
         } else {
             cfg.cli_credentials.clone()
         }
         .map(CliCredentials::new);
-        let github_app = if allow_env_helper {
+        let github_app = if production {
             Some(GithubAppOptions::default())
         } else {
             cfg.github_app.clone()
         }
         .zip(credentials.clone())
         .map(|(options, store)| GithubAppCredentials::new(data_dir.clone(), store, options));
-        let azure_credentials = if allow_env_helper {
+        let azure_credentials = if production {
             Some(AzureCredentialConfig::default())
         } else {
             cfg.azure_credentials.clone()
         }
         .map(AzureCredentials::new);
-        // Test configs inject a helper (or a whole service) and never read GOAT2_FORGE_NATIVE, so an
-        // isolated test host never inherits the running app's native selection.
-        let (service, router) = match (cfg.service, cfg.helper) {
-            (Some(svc), helper) => (
-                Some(svc),
-                helper.map(|helper| Arc::new(RouterForgeBackend::helper_only(helper))),
-            ),
-            (None, Some(helper)) => {
-                let router = Arc::new(RouterForgeBackend::helper_only(helper));
+        // Test configs inject a whole service (or none) and never read GOAT2_FORGE_NATIVE, so an
+        // isolated test host never inherits the running app's selection.
+        let (service, router) = match cfg.service {
+            Some(svc) => (Some(svc), None),
+            None if production => {
+                let context = NativeContext {
+                    credential_context: Some(data_dir.clone()),
+                    ..NativeContext::default()
+                };
+                let router = Arc::new(RouterForgeBackend::from_env(&context));
                 (
                     Some(ForgeService::with_credentials(router.clone())),
                     Some(router),
                 )
             }
-            (None, None) if allow_env_helper => {
-                let helper = default_helper_config()
-                    .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
-                    .map(|helper_cfg| Arc::new(HelperBackend::new(helper_cfg)));
-                let context = NativeContext {
-                    credential_context: Some(data_dir.clone()),
-                    ..NativeContext::default()
-                };
-                let router = RouterForgeBackend::from_env(helper, &context);
-                if router.is_inert() {
-                    (None, None)
-                } else {
-                    let router = Arc::new(router);
-                    (
-                        Some(ForgeService::with_credentials(router.clone())),
-                        Some(router),
-                    )
-                }
-            }
-            (None, None) => (None, None),
+            None => (None, None),
         };
         let has_explicit_pr_driver = cfg.pr_driver.is_some();
-        // The tea / Gitea environment login verifies its account through the router (the helper, or
-        // the native Forgejo backend), so it exists only beside one (production) or when a test
-        // injects it.
+        // The tea / Gitea environment login verifies its account through the router's native Forgejo
+        // backend, so it exists only beside one (production) or when a test injects it.
         let gitea_credentials = cfg.gitea_credentials.clone().or_else(|| {
-            allow_env_helper
+            production
                 .then_some(router.as_ref())
                 .flatten()
                 .map(|router| {

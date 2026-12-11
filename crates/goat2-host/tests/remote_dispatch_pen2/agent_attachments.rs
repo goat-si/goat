@@ -84,7 +84,13 @@ async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashe
         "attachments": [log],
     }))
     .unwrap();
-    let launched = unwrap_ok(peer_a.host.thread_launch(&caller, launch.clone()).await);
+    let launched = unwrap_ok(
+        peer_a
+            .host
+            .mcp()
+            .thread_launch(&caller, launch.clone())
+            .await,
+    );
     let remote = ThreadId::new(launched["threadId"].as_str().unwrap());
     let first = inputs(&peer_b.host, &remote);
     assert_eq!(first.len(), 1, "an attachment-only launch starts its run");
@@ -98,7 +104,7 @@ async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashe
 
     // A keyed retry: the peer answers that the launch happened; nothing moves, no second thread.
     let cards = peer_b.host.store().cards().len();
-    let retry = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
+    let retry = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, launch).await);
     assert_eq!(retry["threadId"], json!(remote));
     assert_eq!(peer_b.host.store().cards().len(), cards);
     assert_eq!(inputs(&peer_b.host, &remote).len(), 1);
@@ -116,7 +122,13 @@ async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashe
         "attachments": [log],
     }))
     .unwrap();
-    let replayed = unwrap_ok(peer_a.host.thread_launch(&caller, replay.clone()).await);
+    let replayed = unwrap_ok(
+        peer_a
+            .host
+            .mcp()
+            .thread_launch(&caller, replay.clone())
+            .await,
+    );
     assert_eq!(replayed["threadId"], json!(remote));
     assert_eq!(replayed["deduplicated"], json!(true));
     let elsewhere = {
@@ -129,7 +141,7 @@ async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashe
     for attachments in [json!([elsewhere]), json!([])] {
         let mut other = replay.clone();
         other.attachments = serde_json::from_value(attachments).unwrap();
-        match peer_a.host.thread_launch(&caller, other).await {
+        match peer_a.host.mcp().thread_launch(&caller, other).await {
             SurfaceResult::Error { error } => assert_eq!(error.reason, "idempotency_mismatch"),
             answer => panic!("expected a mismatch, got {answer:?}"),
         }
@@ -146,7 +158,7 @@ async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashe
         "attachments": [shot],
     }))
     .unwrap();
-    let sent = unwrap_ok(peer_a.host.thread_send(&caller, send).await);
+    let sent = unwrap_ok(peer_a.host.mcp().thread_send(&caller, send).await);
     assert_eq!(sent["host"], json!("peer-b"));
     let all = inputs(&peer_b.host, &remote);
     let with_image = all
@@ -236,7 +248,7 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
         "attachments": [log],
     }))
     .unwrap();
-    let refused = a.host.thread_send(&caller, send).await;
+    let refused = a.host.mcp().thread_send(&caller, send).await;
     let SurfaceResult::Error { error } = &refused else {
         panic!("{refused:?}")
     };
@@ -316,7 +328,7 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
         "clientRequestId": "report-files-launch",
     }))
     .unwrap();
-    let launched = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
+    let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, launch).await);
     let worker = ThreadId::new(launched["threadId"].as_str().unwrap());
     let worker_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &worker).await;
 
@@ -325,6 +337,7 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
     let sent = unwrap_ok(
         peer_b
             .host
+            .mcp()
             .origin_report(
                 &worker_caller,
                 report(
@@ -353,6 +366,7 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
     let again = unwrap_ok(
         peer_b
             .host
+            .mcp()
             .origin_report(
                 &worker_caller,
                 report(
@@ -368,6 +382,7 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
     for other in [Some(vec![log.clone()]), None] {
         let changed = peer_b
             .host
+            .mcp()
             .origin_report(
                 &worker_caller,
                 report("rpt-files-1", "see the screenshot", other),
@@ -386,13 +401,14 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
         "clientRequestId": "report-files-local",
     }))
     .unwrap();
-    let launched = unwrap_ok(peer_a.host.thread_launch(&caller, local).await);
+    let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, local).await);
     let child = ThreadId::new(launched["threadId"].as_str().unwrap());
     let child_caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &child).await;
     let child_log = artifact(peer_a._dir.path(), &child, "build.log", LOG);
     let sent = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .origin_report(
                 &child_caller,
                 report("rpt-local-1", "the log", Some(vec![child_log])),
@@ -482,7 +498,7 @@ async fn an_origin_without_report_files_is_refused_before_the_sequence_moves() {
         "clientRequestId": "old-origin-launch",
     }))
     .unwrap();
-    let launched = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
+    let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, launch).await);
     let worker = ThreadId::new(launched["threadId"].as_str().unwrap());
     let worker_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &worker).await;
     let shot = artifact(peer_b._dir.path(), &worker, "shot.png", PNG);
@@ -493,6 +509,7 @@ async fn an_origin_without_report_files_is_refused_before_the_sequence_moves() {
         .set_peer_dialer(Arc::new(NoReportFiles(frames.clone())));
     let refused = peer_b
         .host
+        .mcp()
         .origin_report(
             &worker_caller,
             report("old-1", "see the screenshot", Some(vec![shot])),
@@ -509,6 +526,7 @@ async fn an_origin_without_report_files_is_refused_before_the_sequence_moves() {
     let next = unwrap_ok(
         peer_b
             .host
+            .mcp()
             .origin_report(&worker_caller, report("old-2", "plain report", None))
             .await,
     );

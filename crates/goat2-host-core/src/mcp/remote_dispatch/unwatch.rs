@@ -26,7 +26,7 @@ use super::*;
 use crate::api::ThreadUnwatchArgs;
 
 /// The [crate::api::McpHost::thread_unwatch] effect.
-pub(crate) async fn thread_unwatch(
+pub async fn thread_unwatch(
     host: &Host,
     caller: &Caller,
     args: ThreadUnwatchArgs,

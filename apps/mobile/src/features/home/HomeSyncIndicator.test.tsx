@@ -37,6 +37,7 @@ function Box(props: { readonly children?: ReactNode; readonly testID?: string })
 // MUX-4 children render nothing here.
 vi.mock("../workspace/ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../workspace/NewChatOrTerminalSheet", () => ({ NewChatOrTerminalSheet: () => null }));
+vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
 vi.mock("../workspace/ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 // Other machines' live rows render as a probe so the test can see where Home puts them.
 vi.mock("../threads/ThreadListLiveHeads", () => ({

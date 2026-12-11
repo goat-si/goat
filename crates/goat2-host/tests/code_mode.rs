@@ -3,6 +3,7 @@
 //! `provider.update` MCP tool, and `goat2 provider update` CLI (`D-2026-12-01-R`).
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::path::Path;
@@ -942,7 +943,7 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
 
     // Bind an ephemeral MCP HTTP server for this host.
     let app = goat2_host::mcp::router_with_challenge_store(
-        Arc::new(host.clone()),
+        Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
         Arc::new(goat2_host::http_guard::McpChallengeStore::new()),
         false,
     );
@@ -1959,12 +1960,12 @@ async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
         .await
         .unwrap();
     let token = wait_for_mcp_token(&engine, &thread_id).await;
-    let grant = McpHost::grant(&running.host, &token).expect("active MCP grant");
-    let caller = McpHost::caller(&running.host, &grant)
+    let grant = McpHost::grant(running.host.mcp(), &token).expect("active MCP grant");
+    let caller = McpHost::caller(running.host.mcp(), &grant)
         .await
         .expect("active MCP caller");
     assert!(
-        !McpHost::is_plan_mode(&running.host, &caller).await,
+        !McpHost::is_plan_mode(running.host.mcp(), &caller).await,
         "legacy launch arguments no longer put a thread in Plan while Plan mode is off"
     );
     assert!(engine.emit(

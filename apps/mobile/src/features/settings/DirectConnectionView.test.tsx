@@ -80,6 +80,33 @@ function type(input: HTMLInputElement, value: string) {
 }
 
 describe("DirectConnectionView (Part 8 TS-4)", () => {
+  it("names why no direct path was found, with its cause code", () => {
+    const cases = [
+      ["lan_mode_off", "Studio has LAN connections off"],
+      ["permission_denied", "Local Network access is off"],
+      ["mdns_not_found", "This phone did not find Studio on this network."],
+      ["timeout", "but it did not answer in time"],
+    ] as const;
+    for (const [code, text] of cases) {
+      using view = render({ diagnosis: { kind: "relay-only", reason: "relay-first" }, zeroDirect: code });
+      expect(view.container.textContent).toContain(text);
+      expect(view.container.textContent).toContain(`Cause: ${code}`);
+    }
+    using none = render({ zeroDirect: null });
+    expect(none.container.textContent).not.toContain("Cause:");
+  });
+
+  it("shows the active path and the relays this phone dials", () => {
+    using relay = render({ diagnosis: { kind: "relay-only", reason: "relay-first" }, activePath: "relay", relays: ["relay.example", "fallback.example"] });
+    expect(relay.container.textContent).toContain("Active path: Relay");
+    expect(relay.container.textContent).toContain("Relays this phone dials: relay.example, fallback.example");
+    using direct = render({ activePath: "direct", relays: ["relay.example"] });
+    expect(direct.container.textContent).toContain("Active path: Direct");
+    using unknown = render({ activePath: null, relays: [] });
+    expect(unknown.container.textContent).not.toContain("Active path");
+    expect(unknown.container.textContent).not.toContain("Relays this phone dials");
+  });
+
   it("names a relay session and offers the person a direct try only then", () => {
     using relay = render({ diagnosis: { kind: "relay-only", reason: "relay-first" }, canTryDirect: true });
     expect(relay.container.textContent).toContain("Through a relay");

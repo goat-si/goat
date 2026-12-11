@@ -15,7 +15,7 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
     if !rt.serves() {
         return Err(command_error(
             Reason::NotAvailable,
-            "Slack needs the engine helper, which this host does not have",
+            "Slack is switched to the engine helper (GOAT2_SLACK_NATIVE=0), which this host does not have",
         ));
     }
     let result = match request {

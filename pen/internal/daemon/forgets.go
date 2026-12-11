@@ -75,11 +75,9 @@ func (b *forgetBook) saveLocked() error {
 // add queues forgets and wakes the sender.
 func (b *forgetBook) add(fs []PendingForget) error {
 	b.mu.Lock()
-	for _, f := range fs {
-		if !slices.Contains(b.list, f) {
-			b.list = append(b.list, f)
-		}
-	}
+	// A new request may follow a successful vouch while an identical forget is in flight.
+	// Keep both so completion of the older request cannot erase the newer one.
+	b.list = append(b.list, fs...)
 	err := b.saveLocked()
 	b.mu.Unlock()
 	select {
@@ -98,7 +96,9 @@ func (b *forgetBook) pending() []PendingForget {
 func (b *forgetBook) done(f PendingForget) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.list = slices.DeleteFunc(b.list, func(x PendingForget) bool { return x == f })
+	if i := slices.Index(b.list, f); i >= 0 {
+		b.list = slices.Delete(b.list, i, i+1)
+	}
 	delete(b.refused, f)
 	return b.saveLocked()
 }

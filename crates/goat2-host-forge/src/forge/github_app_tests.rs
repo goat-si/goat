@@ -616,6 +616,47 @@ async fn verification_page_must_be_on_the_hosts_origin() {
     assert!(validate_device_code(code(&format!("{base}/x"), 5, 3600), &endpoints, T0).is_none());
 }
 
+/// Each step of a device sign-in is announced to watchers (the host pushes `sign_in_changed`), and
+/// the status read after the announcement already shows it: the code, the finished sign-in, the
+/// sign-out, a cancel.
+#[tokio::test]
+async fn every_device_flow_step_is_announced_to_watchers() {
+    let h = harness().await;
+    let mut rx = h.app.watch_changes();
+    h.fake.user(ACCESS_1, "octocat");
+    h.fake.token(json!({"error": "authorization_pending"}));
+    h.fake.token(grant(ACCESS_1, REFRESH_1));
+    h.app
+        .handle(ForgeGithubAppAction::Start, Some(HOST))
+        .await
+        .unwrap();
+    assert!(rx.has_changed().unwrap(), "the code is announced");
+    rx.borrow_and_update();
+    assert_eq!(h.host_status().state, ForgeGithubAppState::Pending);
+    tokio::time::timeout(Duration::from_secs(10), rx.changed())
+        .await
+        .expect("the finished sign-in is announced in time")
+        .unwrap();
+    assert_eq!(h.host_status().state, ForgeGithubAppState::SignedIn);
+    h.app
+        .handle(ForgeGithubAppAction::SignOut, Some(HOST))
+        .await
+        .unwrap();
+    assert!(rx.has_changed().unwrap(), "the sign-out is announced");
+    rx.borrow_and_update();
+    h.fake.token(json!({"error": "authorization_pending"}));
+    h.app
+        .handle(ForgeGithubAppAction::Start, Some(HOST))
+        .await
+        .unwrap();
+    rx.borrow_and_update();
+    h.app
+        .handle(ForgeGithubAppAction::Cancel, Some(HOST))
+        .await
+        .unwrap();
+    assert!(rx.has_changed().unwrap(), "the cancel is announced");
+}
+
 #[tokio::test]
 async fn cancel_and_sign_out_end_a_pending_flow_before_it_can_store() {
     let h = harness().await;

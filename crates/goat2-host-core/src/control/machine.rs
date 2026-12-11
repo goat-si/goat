@@ -539,7 +539,7 @@ pub(crate) fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32>
 
 /// Observe the local machine's live active-run count and advance `Draining -> Drained` when zero
 /// active runs remain, persisting cleanly.
-pub(crate) fn observe_local_active_runs(host: &Host) {
+pub fn observe_local_active_runs(host: &Host) {
     let Some(local_machine) = WsHost::this_machine(host) else {
         return;
     };
@@ -1022,7 +1022,7 @@ pub fn select_placement_target(
 /// (PenLinks::fleet_machines, as `host.status` ranks). A machine that went offline, whose host
 /// stopped answering or that needs an update is unreachable even while its last status is still
 /// cached, so placement moves on to the next eligible machine instead of its stale numbers.
-pub(crate) fn remote_placement_candidate(
+pub fn remote_placement_candidate(
     device_id: String,
     cached: Option<goat2_host_peer::peer::PeerHostStatus>,
     online: bool,
@@ -1112,7 +1112,7 @@ pub(crate) fn remote_placement_candidate(
 }
 
 /// Serialize [RelayTrafficCounters] into a consistent camelCase JSON object.
-pub(crate) fn relay_telemetry_json(counters: &RelayTrafficCounters) -> Value {
+pub fn relay_telemetry_json(counters: &RelayTrafficCounters) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("bytesIn".into(), json!(counters.bytes_in));
     obj.insert("bytesOut".into(), json!(counters.bytes_out));
@@ -1149,11 +1149,7 @@ fn clean_machine_name(value: &str) -> Option<String> {
 }
 
 /// `machine.status`: read local and fleet machine status (read-only; no approval prompt).
-pub(crate) async fn status(
-    host: &Host,
-    _caller: &Caller,
-    args: MachineStatusArgs,
-) -> SurfaceResult {
+pub async fn status(host: &Host, _caller: &Caller, args: MachineStatusArgs) -> SurfaceResult {
     if let Some(ref node_id) = args.node_id
         && !validate_device_id(node_id)
     {
@@ -1244,11 +1240,7 @@ pub(crate) async fn status(
 
 /// `machine.connect`: open a machine connection via `OpenMachine` and optionally apply
 /// `SetMachineInterest`.
-pub(crate) async fn connect(
-    host: &Host,
-    caller: &Caller,
-    args: MachineConnectArgs,
-) -> SurfaceResult {
+pub async fn connect(host: &Host, caller: &Caller, args: MachineConnectArgs) -> SurfaceResult {
     const PATH: &str = "machine.connect";
 
     if !validate_device_id(&args.node_id) {
@@ -1357,7 +1349,7 @@ pub(crate) async fn connect(
 }
 
 /// `machine.trust`: trust a changed machine identity via `TrustMachine`.
-pub(crate) async fn trust(host: &Host, caller: &Caller, args: MachineTrustArgs) -> SurfaceResult {
+pub async fn trust(host: &Host, caller: &Caller, args: MachineTrustArgs) -> SurfaceResult {
     const PATH: &str = "machine.trust";
 
     if !validate_pen_node_id(&args.pen_node_id) {
@@ -1406,7 +1398,7 @@ pub(crate) async fn trust(host: &Host, caller: &Caller, args: MachineTrustArgs) 
 }
 
 /// `machine.forget`: forget a bound remote machine via `ForgetMachine`.
-pub(crate) async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs) -> SurfaceResult {
+pub async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs) -> SurfaceResult {
     const PATH: &str = "machine.forget";
 
     if !validate_device_id(&args.node_id) {
@@ -1443,7 +1435,7 @@ pub(crate) async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs
 
 /// `machine.cordon`: cordon a machine so it refuses new placements while preserving running work; a bound
 /// remote machine cordons itself and every hub sees it (#4438).
-pub(crate) async fn cordon(host: &Host, caller: &Caller, args: MachineCordonArgs) -> SurfaceResult {
+pub async fn cordon(host: &Host, caller: &Caller, args: MachineCordonArgs) -> SurfaceResult {
     drain_call(
         host,
         caller,
@@ -1457,11 +1449,7 @@ pub(crate) async fn cordon(host: &Host, caller: &Caller, args: MachineCordonArgs
 
 /// `machine.uncordon`: return a cordoned, draining or drained machine to active placement admission
 /// (the reverse of cordon and drain, fleet-wide for a bound remote machine).
-pub(crate) async fn uncordon(
-    host: &Host,
-    caller: &Caller,
-    args: MachineUncordonArgs,
-) -> SurfaceResult {
+pub async fn uncordon(host: &Host, caller: &Caller, args: MachineUncordonArgs) -> SurfaceResult {
     drain_call(
         host,
         caller,
@@ -1475,7 +1463,7 @@ pub(crate) async fn uncordon(
 
 /// `machine.drain`: transition a machine into draining (or drained if zero runs are active); a bound
 /// remote machine drains itself and every hub sees it (#4438).
-pub(crate) async fn drain(host: &Host, caller: &Caller, args: MachineDrainArgs) -> SurfaceResult {
+pub async fn drain(host: &Host, caller: &Caller, args: MachineDrainArgs) -> SurfaceResult {
     drain_call(
         host,
         caller,
@@ -1488,7 +1476,7 @@ pub(crate) async fn drain(host: &Host, caller: &Caller, args: MachineDrainArgs) 
 }
 
 /// `machine.complete_drain`: finalize draining once zero active runs remain.
-pub(crate) async fn complete_drain(
+pub async fn complete_drain(
     host: &Host,
     caller: &Caller,
     args: MachineCompleteDrainArgs,
@@ -1563,20 +1551,16 @@ async fn hide_call(
 }
 
 /// `machine.hide`: hide a bound (often retired or powered-off) machine from this hub's fleet views.
-pub(crate) async fn hide(host: &Host, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+pub async fn hide(host: &Host, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
     hide_call(host, caller, "machine.hide", args, true).await
 }
 
 /// `machine.unhide`: show a hidden machine again (the reverse of `machine.hide`).
-pub(crate) async fn unhide(host: &Host, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+pub async fn unhide(host: &Host, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
     hide_call(host, caller, "machine.unhide", args, false).await
 }
 /// `machine.placement`: rank eligible local and remote fleet machines for workload placement.
-pub(crate) async fn placement(
-    host: &Host,
-    _caller: &Caller,
-    args: MachinePlacementArgs,
-) -> SurfaceResult {
+pub async fn placement(host: &Host, _caller: &Caller, args: MachinePlacementArgs) -> SurfaceResult {
     observe_local_active_runs(host);
 
     let mut candidates = Vec::new();

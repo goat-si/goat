@@ -116,6 +116,19 @@ pub fn signed_out_message(cwd: &str, config_dir: Option<&str>) -> String {
     )
 }
 
+/// True when Claude refused to resume a transcript because it was created under a different
+/// account or API key.
+pub(super) fn is_account_switch_resume_refusal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("allow-account-switch")
+        || (lower.contains("different account")
+            && (lower.contains("resume") || lower.contains("session")))
+}
+
+pub(super) fn account_switch_resume_message() -> String {
+    "Claude refused to resume this session because it belongs to another Claude account. Switch back to the original account or start a new thread.".to_owned()
+}
+
 /// A Claude `system/api_retry` message as GOAT's failure and attempt (v1
 /// ClaudeResultFailure.ts:219 providerFailureFromApiRetry @ 916b5ccc1b2): HTTP 429 is a usage
 /// limit, no status a connection failure, any other status the provider's error.

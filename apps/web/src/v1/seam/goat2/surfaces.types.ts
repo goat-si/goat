@@ -302,7 +302,7 @@ export declare const SidebarResizeHandle: ComponentType<{
 }>;
 
 /** Left-rail destination IDs (lifted v1 destinationRail.logic.ts via sidebar/railPrefs.ts, G23 Item D). */
-export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts";
+export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts" | "media";
 export interface Goat2RailPrefs {
   readonly order: string[];
   readonly shown: string[];
@@ -437,6 +437,16 @@ export declare function resolveKeybindingCommand(
 ): string | null;
 /** True when a command's resolved bindings match its built-in defaults (used for Cmd+\ rightPanel.toggle fallback). */
 export declare function isDefaultKeybindingCommand(command: string): boolean;
+/** Commands of the live keybindings without Cmd/Ctrl/Alt on this event's key (when clauses not evaluated); no DOM reads,
+ * cached until the keybindings change. The window keydown path uses it to skip plain typing (Perf-R4). */
+export declare function unmodifiedKeybindingCommands(event: {
+  readonly key: string;
+  readonly code?: string | undefined;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+}): ReadonlyArray<string>;
 
 /** Reactive theme mode & appearance store (Wave 6-W3 / Wave 6-W2 Command Palette theme switching). */
 export type ThemeMode = "system" | "light" | "dark";

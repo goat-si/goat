@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/logintest"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -50,13 +51,26 @@ func entitlementRelay(t *testing.T, pub ed25519.PublicKey, clientDelay time.Dura
 
 func signJoinEntitlement(t *testing.T, priv ed25519.PrivateKey, relayAllowed bool) string {
 	t.Helper()
-	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+	now := time.Now()
+	e := relayserver.Entitlement{
 		AccountID:    "acct_4252",
+		Scopes:       []string{"account", "uplink", "client", "relay"},
 		Tier:         "free",
 		RelayAllowed: relayAllowed,
-		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ExpiresAt:    now.Add(time.Hour).Unix(),
 		Issuer:       joinAuthIssuer,
-	})
+	}
+	if !relayAllowed {
+		// The sign-in's pre-register token of an entitled account with a free slot: the node-bound, 10-minute
+		// onboarding capability (goat-cloud /v1/device/token).
+		id, err := ident.Generate(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Scopes, e.NodeID = []string{"account", "onboarding"}, id.NodeID()
+		e.IssuedAt, e.ExpiresAt = now.Unix(), now.Add(10*time.Minute).Unix()
+	}
+	tok, err := relayserver.SignEntitlement(priv, "k1", e)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,16 +323,33 @@ func TestALoginAfterTheApprovalSyncsTheMemberListInsteadOfEndingInAlreadyAMember
 	}
 }
 
-func TestLoginDoesNotSendADeviceTokenEntitlementThatCannotRelay(t *testing.T) {
+func TestLoginSendsOnboardingTokenForSameAccount(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The sign-in's entitlement before registration is fail-closed (relayAllowed: false): a relay that checks
-	// entitlements refuses every socket carrying it, while it lets a socket without one in.
 	pre := signJoinEntitlement(t, priv, false)
 	rs := entitlementRelay(t, pub, 0)
-	j := newJoinAuth(t, pre, rs, rs.URL)
+	post := signJoinEntitlement(t, priv, true)
+	j := newJoinAuth(t, post, rs, rs.URL)
+	host, _, err := j.a.EnsureIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, err = relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		AccountID: "acct_4252", NodeID: host.NodeID(), Scopes: []string{"uplink", "client", "account"},
+		Tier: "free", RelayAllowed: true, ExpiresAt: time.Now().Add(time.Hour).Unix(), Issuer: joinAuthIssuer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status daemon.AccountStatus
+	if err := daemon.Call(j.a, daemon.Request{Op: "entitlement.set", Token: post}, &status); err != nil {
+		t.Fatal(err)
+	}
+	j.nodes[j.a.Dir]()
+	j.nodes[j.a.Dir] = runNode(t, j.ctx, rs, j.a)
+	j.f.SetEntitlement(pre)
 	c := tmpStore(t)
 	p := j.startLogin(t, c, "c", true)
 	if p.fp == "" {
@@ -334,7 +365,7 @@ func TestLoginDoesNotSendADeviceTokenEntitlementThatCannotRelay(t *testing.T) {
 	j.requireSameMembers(t, c, out)
 }
 
-func TestLoginRelayContextSkipsAnEntitlementThatCannotRelay(t *testing.T) {
+func TestLoginRelayContextCarriesOnboardingEntitlement(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -342,8 +373,8 @@ func TestLoginRelayContextSkipsAnEntitlementThatCannotRelay(t *testing.T) {
 	pre, post := signJoinEntitlement(t, priv, false), signJoinEntitlement(t, priv, true)
 	st := tmpStore(t)
 	lr := &loginRun{st: st, tok: &login.Token{Entitlement: pre}}
-	if got := relay.EntitlementOf(lr.relayContext(context.Background())); got != "" {
-		t.Fatal("relayContext attached a relayAllowed:false entitlement")
+	if got := relay.EntitlementOf(lr.relayContext(context.Background())); got != pre {
+		t.Fatal("relayContext dropped the onboarding entitlement")
 	}
 	lr.tok.Entitlement = post
 	if got := relay.EntitlementOf(lr.relayContext(context.Background())); got != post {

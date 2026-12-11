@@ -645,7 +645,7 @@ impl Actor {
                     follow_up_mode,
                     reply,
                 } => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     crate::core::commands::pause_test_memory(&format!("switch-pause:{}", self.id))
                         .await;
                     let result = self
@@ -660,7 +660,7 @@ impl Actor {
                     expected,
                     reply,
                 } => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     crate::core::commands::pause_test_memory(&format!("switch-pause:{}", self.id))
                         .await;
                     let providers = &self.host.inner.providers;

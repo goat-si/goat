@@ -73,6 +73,7 @@ export function mobileMediaConnection(
 export function useEnvironmentMediaUri(
   environmentId: EnvironmentId | null,
   uri: string,
+  kindHint?: "image" | "video",
 ): { readonly uri: string | null; readonly reason?: string; readonly loading?: boolean } {
   const prepared = usePreparedConnection(environmentId);
   const environment = mobileMediaConnection(prepared);
@@ -94,7 +95,7 @@ export function useEnvironmentMediaUri(
     const controller = new AbortController();
     const relativeUrl = extractPenRequestPath(url);
     const load =
-      classifyPenMediaKind(relativeUrl) === "video"
+      (kindHint ?? classifyPenMediaKind(relativeUrl)) === "video"
         ? resolvePenMediaStreamUrl({
             target: penTarget,
             relativeUrl,
@@ -122,7 +123,7 @@ export function useEnvironmentMediaUri(
         }
       });
     return () => controller.abort();
-  }, [penTarget, url]);
+  }, [penTarget, url, kindHint]);
 
   if (environmentId === null) return { uri: url };
   if (isPenUrl) {

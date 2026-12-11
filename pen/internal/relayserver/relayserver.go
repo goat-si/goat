@@ -100,11 +100,15 @@ type Hooks struct {
 	// afterAccept, when set, runs right after websocket.Accept returns and before s.mu.Lock()
 	// registers the socket (lets internal tests reproduce handshake-window races deterministically).
 	afterAccept func(nodeID, role string)
+	// beforeAuthSwap, when set, runs in an in-band entitlement renewal after the token was verified and before the
+	// revocation recheck and swap under s.mu (rm.mu held), so internal tests can revoke in that window.
+	beforeAuthSwap func()
 }
 
 // Server is a relay. It is an http.Handler.
 type Server struct {
-	Limits Limits
+	entitlementObserve entitlementCounters
+	Limits             Limits
 	// PublicOrigin is the origin uplinks sign (wss://host); requests for any other Host get 421.
 	// Empty only for loopback and tests, where the origin follows each request.
 	PublicOrigin string
@@ -167,12 +171,11 @@ type Server struct {
 	// Entitlements verifies Ed25519 JWT entitlements on uplinks and account rooms (entitlement.go).
 	// Set it before the relay serves.
 	Entitlements *EntitlementVerifier
-	// RequireEntitlement refuses uplinks without a verified relay-allowed entitlement
-	// (anonymous zero-relay gate). Also active whenever Entitlements != nil && !AllowAnonymousUplink.
+	// RequireEntitlement refuses uplinks, clients and tunnels without a verified relay-allowed entitlement.
 	RequireEntitlement bool
-	// AllowAnonymousUplink, when true with Entitlements != nil (and RequireEntitlement == false),
-	// permits uplinks without an entitlement to fall back to per-nodeID billing.
-	AllowAnonymousUplink bool
+	// NoAuthRefresh turns the in-band entitlement renewal off (authrefresh.go): the relay then neither advertises
+	// AuthRefreshCap nor takes a renewal, as a relay from before contract v1.21 (tests of the node's fallback).
+	NoAuthRefresh bool
 	// Quota enforces post-auth per-account / per-node byte, frame and session rate limits (quota.go);
 	// the zero value disables quota enforcement. Set it before the relay serves.
 	Quota Quota
@@ -421,6 +424,8 @@ func (s *Server) AdminHandler() http.Handler {
 			w.Header().Set("content-type", "application/json")
 			w.Header().Set("cache-control", "no-store")
 			w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
+		case "/entitlement/observe":
+			s.handleEntitlementObserve(w, r)
 		case "/revocations/push":
 			s.handleRevocationPush(w, r)
 		case "/revocations/stream":
@@ -558,6 +563,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var msg string
 		ent, status, wsRejectCode, msg = s.verifyUplinkEntitlement(r, nodeID)
 		if status != 0 {
+			if msg == reasonEntitlementRequired && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				s.countEntitlement(role, false)
+			}
 			http.Error(w, msg, status)
 			return
 		}
@@ -589,6 +597,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.handlers.Done()
 		ws, err := websocket.Accept(w, r, acceptOpts)
 		if err == nil {
+			if wsRejectReason == reasonEntitlementRequired {
+				s.countEntitlement(role, false)
+			}
 			_ = ws.Close(websocket.StatusCode(wsRejectCode), wsRejectReason)
 		}
 		s.unreserve(k)
@@ -649,7 +660,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl {
 		if s.entitlementRequired() || ent != nil {
-			k.control = ent != nil && ent.HasControlScope()
+			k.control = ent != nil && !ent.Onboarding() && ent.HasControlScope()
 		} else {
 			k.control = true
 		}
@@ -669,6 +680,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.unreserve(k)
 		return
+	}
+	if ent == nil && !s.RequireEntitlement && s.Entitlements != nil && extractEntitlementToken(r) == "" {
+		s.countEntitlement(role, true)
 	}
 	if f := s.Hooks.afterAccept; f != nil {
 		f(nodeID, role)
@@ -945,6 +959,12 @@ func (s *Server) entitlementNow() time.Time {
 }
 
 func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitlement, error) {
+	return s.verifyEntitlementTokenFor(token, s.requestOrigin(r))
+}
+
+// verifyEntitlementTokenFor verifies token as presented on a socket whose request origin is origin (the audience an
+// aud claim must name).
+func (s *Server) verifyEntitlementTokenFor(token, origin string) (*Entitlement, error) {
 	if s.Entitlements == nil {
 		return nil, ErrEntitlementUntrusted
 	}
@@ -963,7 +983,7 @@ func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitle
 	// If the token carries an audience claim and the verifier did not already enforce a fixed
 	// ExpectedAudience, bind aud against the relay's origin.
 	if ent.Audience != "" && s.Entitlements.ExpectedAudience == "" {
-		if origin := s.requestOrigin(r); origin != "" && ent.Audience != origin {
+		if origin != "" && ent.Audience != origin {
 			return nil, ErrEntitlementAudience
 		}
 	}
@@ -974,7 +994,7 @@ func (s *Server) verifyClientEntitlement(r *http.Request) (*Entitlement, uint16,
 	token := extractEntitlementToken(r)
 	if token == "" {
 		if s.entitlementRequired() {
-			return nil, wire.CodeNotAdmitted, "relay entitlement required"
+			return nil, wire.CodeNotAdmitted, reasonEntitlementRequired
 		}
 		return nil, 0, ""
 	}
@@ -987,6 +1007,9 @@ func (s *Server) verifyClientEntitlement(r *http.Request) (*Entitlement, uint16,
 			return nil, wire.CodeRelayAuth, "relay entitlement revoked"
 		}
 		return nil, wire.CodeNotAdmitted, "invalid relay entitlement"
+	}
+	if ent.Onboarding() {
+		return ent, 0, ""
 	}
 	if !ent.CanRelay() {
 		return nil, wire.CodeNotAdmitted, "relay disabled for entitlement"
@@ -1005,7 +1028,7 @@ func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entit
 	token := extractEntitlementToken(r)
 	if token == "" {
 		if s.entitlementRequired() {
-			return nil, http.StatusForbidden, 0, "relay entitlement required"
+			return nil, http.StatusForbidden, 0, reasonEntitlementRequired
 		}
 		return nil, 0, 0, ""
 	}
@@ -1022,17 +1045,24 @@ func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entit
 	if !ent.CanRelay() {
 		return nil, http.StatusForbidden, 0, "relay disabled for entitlement"
 	}
-	if s.multiTenantEntitlement() {
-		if !ent.HasUplinkScope() {
+	if !s.uplinkScopeOK(ent) {
+		if s.multiTenantEntitlement() {
 			return nil, 0, wire.CodeRelayAuth, "entitlement uplink scope required"
 		}
-	} else if !ent.AllowsScope("relay", "uplink", "relay:uplink") {
 		return nil, http.StatusForbidden, 0, "entitlement scope denied"
 	}
 	if ent.NodeID == "" || ent.NodeID != nodeID {
 		return nil, http.StatusForbidden, 0, "entitlement node mismatch"
 	}
 	return ent, 0, 0, ""
+}
+
+// uplinkScopeOK reports whether ent's scopes let it hold an uplink.
+func (s *Server) uplinkScopeOK(ent *Entitlement) bool {
+	if s.multiTenantEntitlement() {
+		return ent.HasUplinkScope()
+	}
+	return ent.AllowsScope("relay", "uplink", "relay:uplink")
 }
 
 // RevokeEntitlement records jti in the server's EntitlementVerifier (when configured) and
@@ -1131,7 +1161,9 @@ func (s *Server) kickEntitlements(match func(*Entitlement) bool) int {
 				continue
 			}
 			t.rm.mu.Lock()
-			if !t.k.closed {
+			// An in-band renewal may have replaced the entitlement the snapshot matched (authrefresh.go): only one that
+			// still matches is ended.
+			if !t.k.closed && match(t.k.ent) {
 				t.rm.fail(t.k, wire.CodeRelayAuth)
 				kicked++
 			}
@@ -1288,6 +1320,10 @@ type sock struct {
 	idle        *time.Timer
 	entExpiry   *time.Timer
 	jwtExpiry   *time.Timer
+	// entGen counts the entitlements an uplink ran on (an in-band renewal adds one); an expiry timer acts only for
+	// the generation it was armed for. lastAuthRefresh is when the uplink last asked for a renewal. rm.mu guards both.
+	entGen          uint64
+	lastAuthRefresh time.Time
 	// uplink
 	authed    bool
 	origin    string
@@ -1490,7 +1526,7 @@ func (rm *room) acceptUplink(k *sock, origin string) {
 // target room's uplink account. Returns 4404 (CodeOffline) on cross-tenant mismatch so foreign
 // online nodes are indistinguishable from offline nodes (zero presence oracle). rm.mu held.
 func (rm *room) checkClientAccount(k *sock) bool {
-	if !rm.srv.entitlementRequired() && (k.ent == nil || rm.uplink == nil || rm.uplink.ent == nil) {
+	if !rm.srv.entitlementRequired() && !k.ent.Onboarding() && (k.ent == nil || rm.uplink == nil || rm.uplink.ent == nil) {
 		return true
 	}
 	if rm.uplink == nil || rm.uplink.ent == nil || k.ent == nil || k.ent.AccountID != rm.uplink.ent.AccountID {
@@ -1517,10 +1553,12 @@ func (rm *room) armEntitlementExpiry(k *sock) bool {
 		rm.fail(k, wire.CodeRelayAuth)
 		return false
 	}
+	gen := k.entGen
 	k.entExpiry = time.AfterFunc(rem, func() {
 		rm.mu.Lock()
 		defer rm.mu.Unlock()
-		if !k.closed {
+		// A renewal that replaced the entitlement meanwhile armed its own timer: this one may have fired already.
+		if !k.closed && k.entGen == gen {
 			rm.fail(k, wire.CodeRelayAuth)
 		}
 	})
@@ -1757,12 +1795,19 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	if f := rm.srv.Hooks.OnUplink; f != nil {
 		f(rm.nodeID)
 	}
+	if rm.srv.authRefreshOffered(k) {
+		k.out.text(AuthRefreshCap)
+	}
 }
 
 func (rm *room) onText(k *sock, text string) {
 	if text == "ping" {
 		k.idle.Reset(rm.srv.Limits.IdleTimeout)
 		k.out.text("pong")
+		return
+	}
+	if strings.HasPrefix(text, authRefreshPrefix) && k.role == roleNode && k.authed && rm.srv.authRefreshOffered(k) {
+		rm.renewUplinkAuth(k, text)
 		return
 	}
 	if !strings.HasPrefix(text, "a:") {

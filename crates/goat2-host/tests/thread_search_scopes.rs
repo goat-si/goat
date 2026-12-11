@@ -3,6 +3,7 @@
 //! messages, a time filter, and the `search_threads` frame's `subtree` scope.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -135,7 +136,7 @@ fn caller(thread: &ThreadId) -> Caller {
 
 async fn mcp(host: &Host, from: &ThreadId, args: Value) -> Value {
     let args: ThreadSearchArgs = serde_json::from_value(args).unwrap();
-    match host.thread_search(&caller(from), args).await {
+    match host.mcp().thread_search(&caller(from), args).await {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("thread.search failed: {other:?}"),
     }
@@ -143,7 +144,7 @@ async fn mcp(host: &Host, from: &ThreadId, args: Value) -> Value {
 
 async fn mcp_error(host: &Host, from: &ThreadId, args: Value) -> String {
     let args: ThreadSearchArgs = serde_json::from_value(args).unwrap();
-    match host.thread_search(&caller(from), args).await {
+    match host.mcp().thread_search(&caller(from), args).await {
         SurfaceResult::Error { error } => error.reason,
         other => panic!("thread.search should fail: {other:?}"),
     }

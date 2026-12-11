@@ -219,6 +219,23 @@ describe("describeDesktopUpdateStatus", () => {
 });
 
 describe("createDesktopUpdatesStore", () => {
+  it("shows checking immediately and clears it when the response has an unchanged sequence", async () => {
+    const initial = makeState({ epoch: "one", seq: 1, status: "idle" });
+    let finish!: (value: { checked: boolean; state: DesktopUpdateState }) => void;
+    const bridge = {
+      getUpdateState: vi.fn().mockResolvedValue(initial),
+      checkForUpdate: vi.fn(() => new Promise<{ checked: boolean; state: DesktopUpdateState }>((resolve) => { finish = resolve; })),
+    };
+    const store = createDesktopUpdatesStore(() => bridge);
+    await store.refresh();
+    const request = store.checkForUpdate();
+    expect(store.getStoreSnapshot().checking).toBe(true);
+    finish({ checked: false, state: initial });
+    await request;
+    expect(store.getStoreSnapshot().checking).toBe(false);
+    expect(store.getSnapshot()?.status).toBe("idle");
+  });
+
   it("loads initial state, tracks live broadcasts across transitions, runs actions, and unsubscribes cleanly", async () => {
     const listeners: Array<(state: DesktopUpdateState) => void> = [];
     const emitUpdate = (state: DesktopUpdateState) => {
@@ -280,7 +297,7 @@ describe("createDesktopUpdatesStore", () => {
     expect(store.getSnapshot()?.installPolicy).toBe("paused");
 
     // installUpdate() emits once synchronously at t=0ms for the optimistic pendingAction lock.
-    expect(seen).toEqual(["idle", "checking", "available", "downloading", "downloaded", "downloaded", "idle", "idle"]);
+    expect(seen).toEqual(["idle", "checking", "checking", "available", "available", "downloading", "downloaded", "downloaded", "idle", "idle"]);
 
     stop();
     expect(unsubscribeMock).toHaveBeenCalledOnce();

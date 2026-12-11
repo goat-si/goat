@@ -1,11 +1,4 @@
 //! Moved to goat2-host-screen (PART_HOT Wave 1c); `crate::screen::...` and `goat2_host::screen::...`
-//! keep resolving. The one browser-helper test that opens a whole `Host` stays here.
+//! keep resolving. Its tests that open a whole `Host` live in goat2-host-mcp-dispatch (`screen` module there).
 
 pub use goat2_host_screen::screen::*;
-
-#[cfg(test)]
-mod browser_helper_host_tests;
-#[cfg(test)]
-mod engine_choice_host_tests;
-#[cfg(test)]
-mod site_notes_host_tests;

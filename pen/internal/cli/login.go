@@ -322,12 +322,20 @@ func (l *loginRun) relayContext(ctx context.Context) context.Context {
 	if l.tok != nil {
 		fresh = l.tok.Entitlement
 	}
-	// The sign-in's entitlement first, then the stored one; one that turns relaying off is never sent, since a
-	// relay that checks it refuses the socket that a relay letting anonymous sockets in would carry.
+	// Prefer a relay-allowed token, falling back to the account-scoped onboarding token.
+	fallback := ""
 	for _, tok := range []string{fresh, daemon.LoadEntitlementToken(l.st)} {
-		if tok = strings.TrimSpace(tok); tok != "" && !daemon.EntitlementRefusesRelay(tok) {
-			return relay.WithEntitlement(ctx, tok)
+		if tok = strings.TrimSpace(tok); tok != "" {
+			if !daemon.EntitlementRefusesRelay(tok) {
+				return relay.WithEntitlement(ctx, tok)
+			}
+			if fallback == "" {
+				fallback = tok
+			}
 		}
+	}
+	if fallback != "" {
+		return relay.WithEntitlement(ctx, fallback)
 	}
 	return ctx
 }

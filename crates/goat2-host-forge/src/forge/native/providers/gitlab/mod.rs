@@ -96,6 +96,7 @@ pub(crate) struct Shared {
     allow_http: bool,
     clients: Mutex<HashMap<String, ForgeHttpClient>>,
     pub(crate) glab: cli_auth::Glab,
+    prober: Arc<dyn super::v1_wire::statuses::Prober>,
     /// The host's credential context folder: a call from it is folder-free (reads only).
     credential_context: Option<PathBuf>,
 }
@@ -168,6 +169,7 @@ impl GitLabBackend {
                 allow_http,
                 clients: Mutex::new(HashMap::new()),
                 glab: cli_auth::Glab::from_path(),
+                prober: Arc::new(super::v1_wire::statuses::SystemProber),
                 credential_context,
             }),
         }
@@ -192,6 +194,7 @@ impl GitLabBackend {
         );
         if let Some(shared) = Arc::get_mut(&mut backend.shared) {
             shared.glab = glab;
+            shared.prober = Arc::new(super::v1_wire::statuses::NoCli);
         }
         backend
     }
@@ -337,6 +340,11 @@ pub(crate) async fn write_value(
         Err(GlError::Forge(ForgeError::WritePrecondition)) => {
             return Err(ForgeError::WritePrecondition);
         }
+        // The fence refused before any mutating request of this call was written: nothing was
+        // applied, so the host may treat it as the credential change it is (as v1_wire does).
+        Err(GlError::Forge(ForgeError::Invalidated)) if !call.api.wrote() => {
+            return Err(ForgeError::Invalidated);
+        }
         Err(_) if mutation => return Err(ForgeError::Transport),
         Err(error) => return Err(error.into_forge()),
     };
@@ -356,7 +364,7 @@ pub(crate) fn to_forge_read(
 ) -> Result<ForgeRead, ForgeError> {
     match op {
         ReadOp::Summary => {
-            crate::forge::helper::validate_summary(value, request).map(ForgeRead::Summary)
+            crate::forge::protocol::validate_summary(value, request).map(ForgeRead::Summary)
         }
         ReadOp::Detail => crate::forge::protocol::validate_detail(value, request).map(|detail| {
             if detail.assignees.is_some()
@@ -370,10 +378,12 @@ pub(crate) fn to_forge_read(
             }
         }),
         ReadOp::CheckoutInfo => {
-            crate::forge::helper::decode_pr_read(&PrReadParams::CheckoutInfo, value)
+            crate::forge::pr_read_decode::decode_pr_read(&PrReadParams::CheckoutInfo, value)
         }
-        ReadOp::Timeline => crate::forge::helper::decode_pr_read(&PrReadParams::Timeline, value),
-        ReadOp::Diff(params) => crate::forge::helper::decode_pr_read(
+        ReadOp::Timeline => {
+            crate::forge::pr_read_decode::decode_pr_read(&PrReadParams::Timeline, value)
+        }
+        ReadOp::Diff(params) => crate::forge::pr_read_decode::decode_pr_read(
             &PrReadParams::Diff {
                 cursor: params.cursor.clone(),
                 commit: params.commit.clone(),
@@ -382,7 +392,7 @@ pub(crate) fn to_forge_read(
             },
             value,
         ),
-        ReadOp::Contents(params) => crate::forge::helper::decode_pr_read(
+        ReadOp::Contents(params) => crate::forge::pr_read_decode::decode_pr_read(
             &PrReadParams::Contents {
                 commit: params.commit.clone(),
                 change_type: params.change_type.clone(),

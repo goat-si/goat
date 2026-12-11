@@ -4,7 +4,7 @@
 // Only text that arrived in one change (a paste, a keyboard suggestion) converts; typing a link by hand stays text.
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { shortThreadIdLabel } from "@goat2/client/remote-reports";
-import { findPastedThreadLinks } from "@goat/client-runtime/thread-link-paste";
+import { findPastedThreadLinks } from "@goat2/client/thread-link-paste";
 import { ThreadId, type EnvironmentId, type ThreadContextRecord } from "@goat/contracts";
 import {
   formatComposerContextReference,

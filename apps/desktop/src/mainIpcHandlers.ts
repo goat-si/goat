@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { app, BrowserWindow, dialog, nativeImage, Notification, shell, type IpcMain } from "electron";
 import { DesktopPowerGuard, isPowerSaveBlockMode, validatePowerSaveKey } from "./app/DesktopPowerGuard.ts";
+import { handleSecretCapture, SecretCaptureGuard } from "./app/SecretCaptureGuard.ts";
 import {
   classifyIncomingDeepLink,
   validateOpenFilePath,
@@ -50,6 +51,12 @@ export interface MainIpcBindings {
 }
 
 export function createMainIpcHandlers(b: MainIpcBindings) {
+  const secretCaptureGuard = new SecretCaptureGuard();
+  const setSecretCapture = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    const trusted = b.trustedInvoke(event);
+    const win = trusted ? BrowserWindow.fromWebContents(event.sender) : null;
+    return handleSecretCapture(secretCaptureGuard, trusted, win, payload, process.platform);
+  };
   const onUiStrings = (event: Electron.IpcMainEvent, payload: unknown) => {
     if (!b.trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
     b.refreshApplicationMenu();
@@ -467,6 +474,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   };
 
   return {
+    setSecretCapture,
     installNotificationIpc,
     onUiStrings,
     onPermissionDockReady,

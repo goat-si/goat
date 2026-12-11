@@ -125,13 +125,30 @@ pub async fn read_usage_limits(
     checked_at: &str,
     timeout: Duration,
 ) -> ProbeUsageUpdate {
-    match tokio::time::timeout(timeout, read_inner(target, checked_at)).await {
+    read_usage_limits_with(target, None, checked_at, timeout).await
+}
+
+/// [read_usage_limits] that may also use GOAT's stored browser sign-in under `data_dir`
+/// (crate::stored_sign_in), as the engine helper did (usageLimits.ts: `CURSOR_AUTH_TOKEN`, else an
+/// API key or the stored sign-in's key exchanged for an access token). Cursor's own credential
+/// stores are never read (docs/design/os-side-effects.md OS-KEYCHAIN).
+pub async fn read_usage_limits_with(
+    target: &ProviderTarget,
+    data_dir: Option<&std::path::Path>,
+    checked_at: &str,
+    timeout: Duration,
+) -> ProbeUsageUpdate {
+    match tokio::time::timeout(timeout, read_inner(target, data_dir, checked_at)).await {
         Ok(update) => update,
         Err(_) => ProbeUsageUpdate::Unchanged,
     }
 }
 
-async fn read_inner(target: &ProviderTarget, checked_at: &str) -> ProbeUsageUpdate {
+async fn read_inner(
+    target: &ProviderTarget,
+    data_dir: Option<&std::path::Path>,
+    checked_at: &str,
+) -> ProbeUsageUpdate {
     // The backend the child process talks to: the instance's, else the host's it inherits. A key is
     // only ever sent there (an instance key must not reach production when the host points the CLI
     // at another backend).
@@ -146,7 +163,14 @@ async fn read_inner(target: &ProviderTarget, checked_at: &str) -> ProbeUsageUpda
         Ok(c) => c,
         Err(_) => return ProbeUsageUpdate::Unchanged,
     };
-    let token = if let Some(key) = env(target, "CURSOR_API_KEY") {
+    let scope = crate::stored_sign_in::Scope::from_env(target, data_dir);
+    let key = scope
+        .api_key
+        .clone()
+        .or_else(|| scope.stored.as_ref().map(|stored| stored.api_key.clone()));
+    let token = if let Some(token) = scope.auth_token.clone() {
+        token
+    } else if let Some(key) = key {
         let response = match client
             .post(format!("{endpoint}/auth/exchange_user_api_key"))
             .bearer_auth(key)
@@ -175,7 +199,7 @@ async fn read_inner(target: &ProviderTarget, checked_at: &str) -> ProbeUsageUpda
             None => return ProbeUsageUpdate::Unchanged,
         }
     } else {
-        // Only the documented API-key credential is read; a CLI login's token store is not.
+        // Only credentials GOAT holds are used; a CLI login's token store is another app's.
         return ProbeUsageUpdate::Unchanged;
     };
     // apps/engine-helper/src/engines/cursor/usageLimits.ts:229-255.
