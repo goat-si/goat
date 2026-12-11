@@ -1096,6 +1096,105 @@ async fn the_supervisor_follows_the_cards_stream() {
     host.shutdown().await;
 }
 
+/// Polls until `done`, at most 10 s of real time: the supervisor's store reads run on blocking
+/// threads, so with the clock paused a fixed number of yields can end before they do.
+async fn poll_until(mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        tokio::task::yield_now().await;
+        // discipline-allow: test-fixed-sleep a 1 ms step of a bounded poll on the supervisor's own state, not a wait for child output
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    true
+}
+
+/// Perf-R8: with no delegated work, stop record, notice or catch-up left the supervisor's 30 s
+/// tick is not armed: an idle host never runs it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_supervisor_never_ticks() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    watchdog::start_supervisor(&host);
+    assert!(
+        poll_until(|| watchdog::armed(&host).0 > 0).await,
+        "the supervisor looked"
+    );
+    assert!(!watchdog::armed(&host).1);
+    tokio::time::pause();
+    for _ in 0..5 {
+        tokio::time::advance(watchdog::TICK).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(watchdog::ticks(&host), 0, "no tick without work");
+    tokio::time::resume();
+    host.shutdown().await;
+}
+
+/// Perf-R8: a worker the ledger tracks arms the supervisor's tick again.
+#[tokio::test(flavor = "current_thread")]
+async fn tracked_work_arms_the_supervisor_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, _, card) = worker(&host, "Watch me");
+    watchdog::start_supervisor(&host);
+    let _ = host
+        .card_sender()
+        .send(crate::api::CardUpdate::Changed(Arc::new(running(&card))));
+    assert!(
+        poll_until(|| watchdog::armed(&host).1).await,
+        "the tracked worker arms the tick"
+    );
+    tokio::time::pause();
+    // Past the deadline the supervisor set when it armed (the paused clock may have moved since).
+    tokio::time::advance(watchdog::TICK + std::time::Duration::from_secs(1)).await;
+    assert!(
+        poll_until(|| watchdog::ticks(&host) > 0).await,
+        "the tick runs while work is tracked"
+    );
+    tokio::time::resume();
+    host.shutdown().await;
+}
+
+/// Review R1 P1: work admitted while the supervisor sleeps (no card to wake it: queued, or a
+/// remote worker) arms its tick through the ledger itself.
+#[tokio::test(flavor = "current_thread")]
+async fn work_admitted_while_the_supervisor_sleeps_arms_its_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    watchdog::start_supervisor(&host);
+    assert!(
+        poll_until(|| watchdog::armed(&host).0 > 0).await,
+        "the supervisor looked"
+    );
+    tokio::time::pause();
+    tokio::time::advance(watchdog::TICK).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(watchdog::ticks(&host), 0, "asleep with an empty ledger");
+    work_ledger::change(&host, |l| {
+        l.request(req("bot-1", "k1", WorkOrigin::Bot), watchdog::now_ms())
+    })
+    .unwrap();
+    assert!(
+        poll_until(|| watchdog::armed(&host).1).await,
+        "the admitted work armed the tick"
+    );
+    // Past the deadline the supervisor set when it armed (the paused clock may have moved since).
+    tokio::time::advance(watchdog::TICK + std::time::Duration::from_secs(1)).await;
+    assert!(
+        poll_until(|| watchdog::ticks(&host) > 0).await,
+        "the tick runs"
+    );
+    tokio::time::resume();
+    host.shutdown().await;
+}
+
 #[test]
 fn a_person_stop_of_one_duplicate_keeps_the_other_and_frees_each_lane_once() {
     let mut l = WorkLedger::new(WorkConfig {

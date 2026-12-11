@@ -92,6 +92,14 @@ pub struct BotState {
     pub(crate) pool_absorb_pending: Mutex<Option<bool>>,
     /// What bots delegated ([work_ledger], [watchdog]).
     pub work: Mutex<work_ledger::Book>,
+    /// Wakes the watchdog supervisor when the work ledger may have changed (Perf-R8: its tick is
+    /// armed only while the ledger holds work).
+    pub(crate) work_wake: tokio::sync::Notify,
+    /// Ticks the supervisor ran (tests).
+    pub(crate) watchdog_ticks: std::sync::atomic::AtomicU64,
+    /// Checks for work the supervisor made, and whether its tick was armed at the last (tests).
+    pub(crate) watchdog_looks: std::sync::atomic::AtomicU64,
+    pub(crate) watchdog_armed: std::sync::atomic::AtomicBool,
     /// The work rows last sent per bot ([watchdog::publish_rows]).
     pub(crate) work_rows_sent:
         Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,
@@ -136,6 +144,10 @@ impl Default for BotState {
             pool_publish: Mutex::default(),
             pool_absorb_pending: Mutex::default(),
             work: Mutex::default(),
+            work_wake: tokio::sync::Notify::new(),
+            watchdog_ticks: std::sync::atomic::AtomicU64::new(0),
+            watchdog_looks: std::sync::atomic::AtomicU64::new(0),
+            watchdog_armed: std::sync::atomic::AtomicBool::new(false),
             work_rows_sent: Mutex::default(),
             proactive: proactive::ProactiveState::default(),
         }

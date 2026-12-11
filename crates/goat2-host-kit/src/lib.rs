@@ -8,6 +8,7 @@ pub mod appearance_sanitizer;
 pub mod appearance_layout;
 pub mod appearance_review;
 pub mod appearance_theme_set;
+pub mod armed_timer;
 pub mod auth;
 pub mod backoff;
 pub mod build_info;

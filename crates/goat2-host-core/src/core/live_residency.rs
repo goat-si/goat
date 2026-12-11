@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::ThreadId;
+use goat2_host_kit::armed_timer::over_budget_once_viewers_leave;
 
 use super::{LiveThread, ThreadLive};
 
@@ -153,18 +154,21 @@ impl super::Host {
         goat2_host_kit::idle_reclaim::warm_slot(watched) == Some(id)
     }
 
-    /// Every [LIVE_SWEEP_INTERVAL]: drop idle rings over the budget whose viewers left since the
-    /// last watch or run end.
+    /// Every [LIVE_SWEEP_INTERVAL] while idle rings are over the budget or would be once viewers
+    /// leave (Perf-R8; a watch wakes it): drop idle rings over it whose viewers left since.
     pub(crate) fn spawn_live_sweep(&self) {
         let host = self.clone();
         let task = tokio::spawn(async move {
-            let start = tokio::time::Instant::now() + LIVE_SWEEP_INTERVAL;
-            let mut tick = tokio::time::interval_at(start, LIVE_SWEEP_INTERVAL);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                host.sweep_live();
-            }
+            let armed = || {
+                let live = host.inner.live.lock().unwrap_or_else(|e| e.into_inner());
+                let entries = live
+                    .values()
+                    .map(|e| (entry_bytes(e), is_hot(e), e.tx.receiver_count() > 0));
+                over_budget_once_viewers_leave(entries, host.inner.opts.live_idle_budget_bytes)
+            };
+            let sweep = || drop(host.sweep_live());
+            let timer = &host.inner.pressure.live_sweep;
+            timer.run(LIVE_SWEEP_INTERVAL, armed, sweep).await;
         });
         self.track(&task);
     }

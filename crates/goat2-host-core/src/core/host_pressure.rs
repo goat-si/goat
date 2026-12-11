@@ -23,6 +23,7 @@ pub(super) struct PressureState {
     disk_sequence_floor: std::sync::atomic::AtomicU64,
     resource_sampled: std::sync::atomic::AtomicBool,
     pressure_feed: Mutex<()>,
+    pub(super) live_sweep: goat2_host_kit::armed_timer::ArmedTimer, // idle ring sweep (Perf-R8)
 }
 
 impl PressureState {
@@ -48,6 +49,7 @@ impl PressureState {
             disk_sequence_floor: std::sync::atomic::AtomicU64::new(0),
             resource_sampled: std::sync::atomic::AtomicBool::new(false),
             pressure_feed: Mutex::new(()),
+            live_sweep: Default::default(),
             disk_reader: disk_reader::DiskService::new(opts.disk_reader.clone()),
         }
     }
