@@ -12,6 +12,7 @@ import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevImportStatus,HostFrame,HostSettings } from "../wire.ts";
 import { type FakeWorld } from "./types.ts";
 import { FakeHostState } from "./state.ts";
+import type { FakeMachineLedger } from "./usageScope.ts";
 
 export abstract class FakeHostScenes extends FakeHostState {
 
@@ -96,6 +97,12 @@ export abstract class FakeHostScenes extends FakeHostState {
   serveFleetUsage(machines: FleetMachineUsage[]) {
     this.fleetUsageMachines = machines;
     for (const subId of this.fleetUsageSubs) this.emit({ type: "fleet_usage", subId, seq: 1, machines });
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Serve query_usage with machine or fleet (host_status.remoteUsageLedger), as goat2-host reads its peers over Pen 2:
+   * each other machine's CLI ledger by node id (or why it has none), with `local` naming this host in the report. */
+  serveRemoteUsageLedgers(byNode: Readonly<Record<string, FakeMachineLedger>>, local: MachineRef) {
+    this.remoteUsageLedgers = { byNode: { ...byNode }, local };
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   serveFleetProviders(byNode: Readonly<Record<string, ServerProviderEntry[]>>, local: ServerProviderEntry[] | null = null) {
@@ -257,6 +264,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
+      ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
   /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not

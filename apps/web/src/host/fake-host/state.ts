@@ -134,6 +134,8 @@ export abstract class FakeHostState {
    * subscribe_providers; `local` replaces this host's own list. Serves host_status.remoteSettings so the client opens
    * per-machine provider feeds. Off until serveFleetProviders(). */
   protected fleetProviders: { readonly local: ServerProviderEntry[] | null; readonly byNode: Readonly<Record<string, ServerProviderEntry[]>> } | null = null;
+  /** Other machines' CLI usage ledgers for query_usage machine / fleet; off (an older host) until serveRemoteUsageLedgers(). */
+  protected remoteUsageLedgers: { readonly byNode: Readonly<Record<string, import("./usageScope.ts").FakeMachineLedger>>; readonly local: import("@goat2/contracts-rs").MachineRef } | null = null;
 
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
