@@ -349,4 +349,29 @@ mod tests {
         );
         server.abort();
     }
+
+    /// A document for another issuer at a queried location is never used: with no matching
+    /// document discovery fails instead of reporting the server as OAuth-less.
+    #[tokio::test]
+    async fn only_a_foreign_issuer_document_fails_discovery() {
+        use axum::routing::get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let issuer = format!("{base}/tenant");
+        let app = axum::Router::new().route(
+            "/.well-known/oauth-authorization-server/tenant",
+            get(|| async { axum::Json(serde_json::json!({ "issuer": "https://other.example" })) }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let policy = EndpointPolicy::for_server_class(IpClass::Loopback);
+        assert_eq!(
+            authorization_server_metadata(&NetGuard::system(), policy, &issuer)
+                .await
+                .unwrap_err(),
+            McpOAuthErrorCode::Discovery
+        );
+        server.abort();
+    }
 }
