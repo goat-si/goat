@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "Отложенные · {count}",
   "sidebar.resize.aria": "Изменить размер боковой панели",
   "sidebar.resize.title": "Перетащите, чтобы изменить размер · Двойной щелчок — сброс",
+  "sidebar.rowTooltip.branchMismatch": "Сейчас у вас активна другая ветка.",
+  "sidebar.rowTooltip.error": "Произошла ошибка",
+  "sidebar.rowTooltip.handedOffFrom": "Передано от {providers}",
+  "sidebar.rowTooltip.terminalOne": "Запущено процессов терминала: {count}",
+  "sidebar.rowTooltip.terminalOther": "Запущено процессов терминала: {count}",
+  "sidebar.rowTooltip.usageLimit": "Достигнут лимит использования",
   "sidebar.search.noResults": "Треды не найдены",
   "sidebar.search.searching": "Поиск по сообщениям тредов…",
   "sidebar.snooze.button": "Отложить тред",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "Показать или скрыть основную боковую панель ({shortcut})",
   "sidebar.topBar.toggleSidebar": "Показать или скрыть боковую панель",
   "sidebar.topBar.waitingOne": "Ждёт вас: 1",
-  "sidebar.topBar.waitingOther": "Ждут вас: {count}"
+  "sidebar.topBar.waitingOther": "Ждут вас: {count}",
+  "sidebar.workspace.copyErrorFallback": "Произошла ошибка.",
+  "sidebar.workspace.copyFullPath": "Копировать полный путь",
+  "sidebar.workspace.copyPathFailed": "Не удалось скопировать путь"
 }

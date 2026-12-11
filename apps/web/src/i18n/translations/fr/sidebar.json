@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "En veille · {count}",
   "sidebar.resize.aria": "Redimensionner la barre latérale",
   "sidebar.resize.title": "Faites glisser pour redimensionner · Double-cliquez pour réinitialiser",
+  "sidebar.rowTooltip.branchMismatch": "Vous êtes actuellement sur une autre branche.",
+  "sidebar.rowTooltip.error": "Une erreur s’est produite",
+  "sidebar.rowTooltip.handedOffFrom": "Transmis par {providers}",
+  "sidebar.rowTooltip.terminalOne": "{count} processus de terminal en cours",
+  "sidebar.rowTooltip.terminalOther": "{count} processus de terminal en cours",
+  "sidebar.rowTooltip.usageLimit": "Limite d’utilisation atteinte",
   "sidebar.search.noResults": "Aucun fil trouvé",
   "sidebar.search.searching": "Recherche dans les messages des fils…",
   "sidebar.snooze.button": "Mettre le fil en veille",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "Afficher ou masquer la barre latérale principale ({shortcut})",
   "sidebar.topBar.toggleSidebar": "Afficher ou masquer la barre latérale",
   "sidebar.topBar.waitingOne": "1 vous attend",
-  "sidebar.topBar.waitingOther": "{count} vous attendent"
+  "sidebar.topBar.waitingOther": "{count} vous attendent",
+  "sidebar.workspace.copyErrorFallback": "Une erreur s’est produite.",
+  "sidebar.workspace.copyFullPath": "Copier le chemin complet",
+  "sidebar.workspace.copyPathFailed": "Impossible de copier le chemin"
 }
