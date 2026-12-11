@@ -20,9 +20,11 @@ added two candidates. Every P0/P1 candidate was checked against the source at `3
   landed; found by the pre-PR review). `connectedLease.ts` adopted the direct session as soon as it was ready, the old
   lease ended and `goat2/wire.ts` `finish` failed every pending request; `commandMethod.ts` reports that as "wire is
   closed before command could be sent" with no retry, while the host may have run it. Fix: the probe hands over only
-  while the relay session's `awaitingReply` is false, checked and adopted in one uninterruptible step, polling every
-  100 ms for up to `PEN_UPGRADE_IDLE_WAIT_MS` (10 s); a session still busy keeps the lease and the probe runs again at
-  the same schedule step. RED first: the two new `penUpgrade.test.ts` cases moved to generation 2 while a reply was due.
+  while the relay session's `awaitingReply` is false (checked right before adoption), polling every 100 ms for up to
+  `PEN_UPGRADE_IDLE_WAIT_MS` (10 s); a session still busy keeps the lease and the probe runs again at the same schedule
+  step. RED first: the two new `penUpgrade.test.ts` cases moved to generation 2 while a reply was due. Residual (P2): a
+  request that starts after the check and before the supervisor stops publishing the relay session still fails, as on
+  any reconnect; closing it needs an admission-and-drain handover on the wire.
 
 ## Candidates checked and not P0/P1
 
@@ -34,6 +36,8 @@ added two candidates. Every P0/P1 candidate was checked against the source at `3
 
 ## Other fix-forwards (P2/P3)
 
+- P2 `packages/v1/client-runtime/src/connection/connectedLease.ts` the residual handover window above, and a relay session
+  that is busy at every probe keeps probing at the same step (one dial per step delay, never a tight loop).
 - P2 `apps/mobile/modules/goat-pen/ios/PenLANDiscovery.swift` `start()` clears `paused`; `GoatPenModule.swift` calls it on
   every node dial, so a background reconnect reopens a 15 s browse window after `pause()`.
 - P2 `crates/goat2-engine-cursor/src/ext.rs` a root and a child session that reuse a tool-call id: the second mapping is
