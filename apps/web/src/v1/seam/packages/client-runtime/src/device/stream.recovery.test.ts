@@ -21,7 +21,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     const decoders: FakeVideoDecoder[] = [];
 
     class FakeEncodedVideoChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
 
     class FakeVideoDecoder {
@@ -99,7 +103,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     let triggerBackpressure = true;
 
     class FakeEncodedVideoChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
 
     class FakeVideoDecoder {
@@ -171,7 +179,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     const paintedFrames: number[] = [];
 
     class FakeEncodedVideoChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
 
     class FakeVideoDecoder {
@@ -396,7 +408,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     }
 
     class FakeChunk {
-      constructor(public init: EncodedVideoChunkInit) {}
+      public init: EncodedVideoChunkInit;
+
+      constructor(init: EncodedVideoChunkInit) {
+        this.init = init;
+      }
     }
 
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;
@@ -492,10 +508,12 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     }
 
     class FakeDecoder {
+      private init: { output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void };
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
       state: "unconfigured" | "configured" | "closed" = "unconfigured";
       decodeQueueSize = 0;
-      constructor(private init: { output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void }) {
+      constructor(init: { output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void }) {
+        this.init = init;
         emitFrame = (w: number, h: number) => {
           this.init.output({ displayWidth: w, displayHeight: h, close: () => {} });
         };
@@ -510,7 +528,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     }
 
     class FakeChunk {
-      constructor(public init: EncodedVideoChunkInit) {}
+      public init: EncodedVideoChunkInit;
+
+      constructor(init: EncodedVideoChunkInit) {
+        this.init = init;
+      }
     }
 
     const avccStream = new ReadableStream<Uint8Array>({
@@ -826,7 +848,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       });
     }
     class FakeChunk {
-      constructor(public init: EncodedVideoChunkInit) {}
+      public init: EncodedVideoChunkInit;
+
+      constructor(init: EncodedVideoChunkInit) {
+        this.init = init;
+      }
     }
 
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;

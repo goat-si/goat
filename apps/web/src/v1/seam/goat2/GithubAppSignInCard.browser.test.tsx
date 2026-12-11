@@ -16,9 +16,12 @@ import { GithubAppSignInCard } from "../../../settings/GithubAppSignInCard";
 
 /** Answers every forge_github_app frame with one fixed status. */
 class AnsweringTransport implements Transport {
+  private readonly status: ForgeGithubAppStatus;
   state: ConnectionState = "open";
   private frames = new Set<(f: HostFrame) => void>();
-  constructor(private readonly status: ForgeGithubAppStatus) {}
+  constructor(status: ForgeGithubAppStatus) {
+    this.status = status;
+  }
   send(f: ClientFrame) {
     if (f.type !== "forge_github_app") return;
     queueMicrotask(() => {

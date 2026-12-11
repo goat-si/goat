@@ -131,9 +131,14 @@ const NO_ROWS: MuxTerminalRows = { rows: [], listed: new Set() };
 /** One snapshot of several threads' terminal registries. Subscribing acquires each registry (it lists the thread's
  * terminals and keeps their watches while held) and unsubscribing releases it, so no effect hook is needed. */
 class TerminalRowsSource {
+  private readonly client: HostClient;
+  private readonly threadIds: ReadonlyArray<string>;
   private rows: MuxTerminalRows = NO_ROWS;
   private states = new Map<string, ThreadTerminalsState>();
-  constructor(private readonly client: HostClient, private readonly threadIds: ReadonlyArray<string>) {}
+  constructor(client: HostClient, threadIds: ReadonlyArray<string>) {
+    this.client = client;
+    this.threadIds = threadIds;
+  }
   subscribe = (listener: () => void) => {
     const registries = this.threadIds.map((id) => threadTerminals(this.client, id));
     const releases = registries.map((registry) => registry.acquire());

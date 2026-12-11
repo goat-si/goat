@@ -13,19 +13,22 @@ import { useEffect, useState } from "react";
 import { previewBridge } from "../../components/preview/previewBridge";
 
 export class PreviewWebviewBridgeUnavailableError extends Error {
+  readonly environmentId: string;
   override readonly name = "PreviewWebviewBridgeUnavailableError";
-  constructor(readonly environmentId: string) {
+  constructor(environmentId: string) {
     super(`Desktop preview configuration is unavailable for environment "${environmentId}".`);
+    this.environmentId = environmentId;
   }
 }
 
 export class PreviewWebviewConfigLoadError extends Error {
+  readonly environmentId: string;
+  override readonly cause: unknown;
   override readonly name = "PreviewWebviewConfigLoadError";
-  constructor(
-    readonly environmentId: string,
-    override readonly cause: unknown,
-  ) {
+  constructor(environmentId: string, cause: unknown) {
     super(`Failed to load desktop preview configuration for environment "${environmentId}".`);
+    this.environmentId = environmentId;
+    this.cause = cause;
   }
 }
 

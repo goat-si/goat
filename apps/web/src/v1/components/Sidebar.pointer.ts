@@ -17,6 +17,7 @@ type Options = {
 };
 
 export class SidebarPointerSensor {
+  private readonly props: Omit<SensorProps<Options>, "activeNode" | "context">;
   static autoScrollOptions: AutoScrollOptions = { threshold: { x: 0, y: 0.05 }, acceleration: 3 };
   static activators = [
     {
@@ -31,7 +32,8 @@ export class SidebarPointerSensor {
   private readonly document: Document;
   private readonly window: Window;
 
-  constructor(private readonly props: Omit<SensorProps<Options>, "activeNode" | "context">) {
+  constructor(props: Omit<SensorProps<Options>, "activeNode" | "context">) {
+    this.props = props;
     this.pointer = props.event as PointerEvent;
     this.document = getOwnerDocument(this.pointer.target);
     this.window = getWindow(this.pointer.target);

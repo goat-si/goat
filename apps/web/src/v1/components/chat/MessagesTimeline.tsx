@@ -66,7 +66,7 @@ import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import type { OpenTurnDiff } from "../../diffPanelStore";
 import { BotIcon, ChevronDownIcon, ChevronRightIcon } from "~/components/solar";
 import { WorkHistorySkeleton } from "./WorkHistorySkeleton";
-import { ExpandedImagePreview } from "./ExpandedImagePreview";
+import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import {
   CHAT_TIMELINE_ANCHOR_OFFSET,
   rememberTimelinePosition,

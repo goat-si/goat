@@ -246,7 +246,7 @@ export function useCopyToClipboard<TContext = void>({
   isCopied: boolean;
 } {
   const [isCopied, setIsCopied] = React.useState(false);
-  const timeoutIdRef = React.useRef<NodeJS.Timeout | null>(null);
+  const timeoutIdRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const settleCopy = (write: Promise<boolean>, ctx: TContext): void => {
     void write.then(
       (didCopy) => {

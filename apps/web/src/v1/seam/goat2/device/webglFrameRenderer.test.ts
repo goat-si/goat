@@ -99,14 +99,24 @@ it("uploads frames, caches uniforms, switches adaptive filters, survives context
 
 it("falls back to ImageBitmapRenderingContext with synchronous OffscreenCanvas staging so borrowed bitmaps and mixed VideoFrames work safely", () => {
   class FakeImageBitmap {
-    constructor(readonly tag: string) {}
+    readonly tag: string;
+
+    constructor(tag: string) {
+      this.tag = tag;
+    }
   }
   const stagedBitmaps: FakeImageBitmap[] = [];
   const drawImage = vi.fn();
   const putImageData = vi.fn();
   const createImageData = vi.fn((w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }));
   class FakeOffscreenCanvas {
-    constructor(public width: number, public height: number) {}
+    public width: number;
+    public height: number;
+
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
+    }
     getContext = vi.fn(() => ({ drawImage, createImageData, putImageData }));
     transferToImageBitmap = vi.fn(() => {
       const next = new FakeImageBitmap(`staged-${stagedBitmaps.length}`);

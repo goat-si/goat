@@ -58,11 +58,12 @@ function world() {
 
 /** The person's host: the studio's threads are another machine's (cards carry it, subscriptions name it). */
 class TwoMachines implements Transport {
+  private readonly inner: FakeHost;
   readonly sent: ClientFrame[] = [];
   private cbs: Array<(frame: HostFrame) => void> = [];
   private readonly remoteSubs = new Set<string>();
   private readonly withheld = new Map<string, HostFrame>();
-  constructor(private readonly inner: FakeHost) { inner.onFrame((frame) => this.receive(frame)); }
+  constructor(inner: FakeHost) { this.inner = inner; inner.onFrame((frame) => this.receive(frame)); }
   get state(): ConnectionState { return this.inner.state; }
   onState(cb: (state: ConnectionState) => void) { return this.inner.onState(cb); }
   onFrame(cb: (frame: HostFrame) => void) { this.cbs.push(cb); return () => { this.cbs = this.cbs.filter((c) => c !== cb); }; }

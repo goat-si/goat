@@ -47,6 +47,8 @@ const INITIAL: ThreadTerminalsState = { summaries: null, listRevision: 0, openin
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
 export class ThreadTerminals {
+  private readonly client: HostClient;
+  readonly threadId: string;
   private state: ThreadTerminalsState = INITIAL;
   private readonly listeners = new Set<() => void>();
   private users = 0;
@@ -69,7 +71,10 @@ export class ThreadTerminals {
   private deferredRemoteList = false;
   private connected = false;
 
-  constructor(private readonly client: HostClient, readonly threadId: string) {}
+  constructor(client: HostClient, threadId: string) {
+    this.client = client;
+    this.threadId = threadId;
+  }
 
   getState = () => this.state;
   subscribe = (listener: () => void) => {

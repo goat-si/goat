@@ -4,13 +4,15 @@ interface CacheEntry<T> {
 }
 
 export class LRUCache<T> {
+  private readonly maxEntries: number;
+  private readonly maxMemoryBytes: number;
   private cache = new Map<string, CacheEntry<T>>();
   private totalSize = 0;
 
-  constructor(
-    private readonly maxEntries: number,
-    private readonly maxMemoryBytes: number,
-  ) {}
+  constructor(maxEntries: number, maxMemoryBytes: number) {
+    this.maxEntries = maxEntries;
+    this.maxMemoryBytes = maxMemoryBytes;
+  }
 
   get(key: string): T | null {
     const entry = this.cache.get(key);
