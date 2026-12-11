@@ -23,7 +23,7 @@ function mediaEndpointUrl(path: string): string {
 async function requestMediaJson<T>(
   target: Goat2PenConnectionTarget,
   path: string,
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PUT" | "PATCH",
   body: unknown | undefined,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
   signal?: AbortSignal,
@@ -137,6 +137,56 @@ export function fetchMobileMediaCapabilities(
     target,
     "/api/media-gen/capabilities",
     "GET",
+    undefined,
+    fetchFn,
+    signal,
+  );
+}
+
+export function setMobileMediaProviderEnabled(
+  target: Goat2PenConnectionTarget,
+  provider: string,
+  enabled: boolean,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaCapabilitiesResponse> {
+  return requestMediaJson<MediaCapabilitiesResponse>(
+    target,
+    `/api/media-gen/providers/${encodeURIComponent(provider)}`,
+    "PATCH",
+    { enabled },
+    fetchFn,
+    signal,
+  );
+}
+
+export function saveMobileMediaProviderKey(
+  target: Goat2PenConnectionTarget,
+  provider: string,
+  apiKey: string,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaCapabilitiesResponse> {
+  return requestMediaJson<MediaCapabilitiesResponse>(
+    target,
+    `/api/media-gen/providers/${encodeURIComponent(provider)}/key`,
+    "PUT",
+    { apiKey },
+    fetchFn,
+    signal,
+  );
+}
+
+export function deleteMobileMediaProviderKey(
+  target: Goat2PenConnectionTarget,
+  provider: string,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaCapabilitiesResponse> {
+  return requestMediaJson<MediaCapabilitiesResponse>(
+    target,
+    `/api/media-gen/providers/${encodeURIComponent(provider)}/key/delete`,
+    "POST",
     undefined,
     fetchFn,
     signal,

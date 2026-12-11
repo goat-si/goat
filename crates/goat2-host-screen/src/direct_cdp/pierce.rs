@@ -191,7 +191,7 @@ const CLOSED_SNAPSHOT_STYLES: &[&str] = &[
     "-webkit-user-modify",
 ];
 
-fn snapshot_str<'a>(strings: &'a [Value], idx: Option<i64>) -> &'a str {
+fn snapshot_str(strings: &[Value], idx: Option<i64>) -> &str {
     let Some(i) = idx.and_then(|v| usize::try_from(v).ok()) else {
         return "";
     };
@@ -1072,10 +1072,7 @@ pub(crate) async fn closed_root_masks(handle: &TabHandle) -> Option<Vec<Redactio
             return None;
         }
         let quads = match handle
-            .browser
-            .conn
-            .call(
-                Some(&handle.session_id),
+            .cdp_raw(
                 "DOM.getContentQuads",
                 json!({"backendNodeId": id}),
                 handle.deadline,

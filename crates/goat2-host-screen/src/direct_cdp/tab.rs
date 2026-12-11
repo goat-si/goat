@@ -3,7 +3,7 @@
 use super::browser::Browser;
 use super::guard::LoopbackGrants;
 use super::socks::EgressProxy;
-use super::transport::CdpError;
+use super::transport::{CdpError, CdpTarget};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,6 +41,18 @@ pub(crate) enum Controller {
     Human,
 }
 
+/// Fine-grained lifecycle state shared by headless and Chrome MV3 tabs (PRD Part 6 §4.1).
+#[allow(dead_code)] // reason: external tab variants constructed by ChromeExtensionEngine in PR E4
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TabLifecycleState {
+    DetachedIdle,
+    Attached,
+    Reattaching { deadline: Instant, generation: u64 },
+    UserInControl { reason: String },
+    DevtoolsOpen,
+    Closed,
+}
+
 /// A pending JavaScript dialog (its message already redacted).
 #[derive(Clone, Debug)]
 pub(crate) struct PendingDialog {
@@ -62,6 +74,14 @@ pub(crate) struct TabEntry {
     pub(crate) generation: u64,
     pub(crate) target_id: String,
     pub(crate) session_id: String,
+    /// Numeric Chrome tab id when backed by Chrome MV3 extension; `None` for headless Chromium.
+    pub(crate) external_tab_id: Option<i64>,
+    /// True for agent-created tabs; false for in-place claimed user tabs.
+    pub(crate) agent_owned: bool,
+    pub(crate) lifecycle_state: TabLifecycleState,
+    pub(crate) must_look_again: bool,
+    /// Map of OOPIF `frameId` -> flattened child `sessionId`.
+    pub(crate) frame_sessions: HashMap<String, String>,
     pub(crate) main_frame_id: String,
     pub(crate) context: Arc<Context>,
     pub(crate) url: String,
@@ -107,6 +127,61 @@ impl TabEntry {
     /// The wire tab ref.
     pub(crate) fn tab_ref(&self) -> Value {
         json!({"threadId": self.thread_key, "tabId": self.tab_id, "generation": self.generation})
+    }
+
+    /// Transition into bounded COOP/process-swap `Reattaching` state without destroying the tab.
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
+    pub(crate) fn enter_reattaching(&mut self, deadline: Instant) {
+        self.surface_generation = self.surface_generation.saturating_add(1);
+        self.world = None;
+        self.frame_sessions.clear();
+        self.lifecycle_state = TabLifecycleState::Reattaching {
+            deadline,
+            generation: self.surface_generation,
+        };
+        self.changed.notify_waiters();
+    }
+
+    /// Complete reattachment after a COOP/process swap and require fresh observation.
+    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
+    pub fn finish_reattaching(&mut self, new_session_id: Option<String>) {
+        if let Some(sid) = new_session_id {
+            self.session_id = sid;
+        }
+        self.surface_generation = self.surface_generation.saturating_add(1);
+        self.world = None;
+        self.needs_fresh_observe = true;
+        self.must_look_again = true;
+        self.lifecycle_state = TabLifecycleState::Attached;
+        self.changed.notify_waiters();
+    }
+
+    /// Yield tab control to the user (`canceled_by_user`, trusted click, Take over, drag-out).
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
+    pub(crate) fn mark_user_in_control(&mut self, reason: impl Into<String>) {
+        self.controller = Controller::Human;
+        self.lifecycle_state = TabLifecycleState::UserInControl {
+            reason: reason.into(),
+        };
+        self.changed.notify_waiters();
+    }
+
+    /// Mark that user DevTools took over the tab (never compete with DevTools).
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
+    pub(crate) fn mark_devtools_open(&mut self) {
+        self.lifecycle_state = TabLifecycleState::DevtoolsOpen;
+        self.changed.notify_waiters();
+    }
+
+    /// User handed control back: resume agent eligibility but enforce `must_look_again`.
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
+    pub(crate) fn mark_human_resumed(&mut self) {
+        self.controller = Controller::Agent;
+        self.must_look_again = true;
+        self.needs_fresh_observe = true;
+        self.surface_generation = self.surface_generation.saturating_add(1);
+        self.lifecycle_state = TabLifecycleState::DetachedIdle;
+        self.changed.notify_waiters();
     }
 }
 
@@ -177,11 +252,51 @@ pub(crate) struct TabHandle {
     pub(crate) browser: Arc<Browser>,
     pub(crate) tab_id: String,
     pub(crate) session_id: String,
+    pub(crate) external_tab_id: Option<i64>,
     pub(crate) request_id: String,
     pub(crate) deadline: Instant,
 }
 
 impl TabHandle {
+    /// Primary CDP target for this tab (headless flattened session or Chrome MV3 tab target).
+    pub(crate) fn target(&self) -> CdpTarget {
+        match self.external_tab_id {
+            Some(id) => CdpTarget::chrome_tab(id, None),
+            None => CdpTarget::session(self.session_id.clone()),
+        }
+    }
+
+    /// CDP target for a specific child frame (uses flattened child session when present).
+    #[allow(dead_code)] // reason: wired by OOPIF CDP routing in PR E4
+    pub fn frame_target(&self, frame_id: &str) -> CdpTarget {
+        let child_session = self
+            .with_tab(|t| t.frame_sessions.get(frame_id).cloned())
+            .flatten();
+        match (self.external_tab_id, child_session) {
+            (Some(id), child) => CdpTarget::chrome_tab(id, child),
+            (None, Some(child)) => CdpTarget::session(child),
+            (None, None) => CdpTarget::session(self.session_id.clone()),
+        }
+    }
+
+    /// Raw CDP call returning [`CdpError`] so callers can inspect protocol error codes.
+    pub(crate) async fn cdp_raw(
+        &self,
+        method: &str,
+        params: Value,
+        until: Instant,
+    ) -> Result<Value, CdpError> {
+        let until = until.min(self.deadline);
+        if Instant::now() >= until {
+            return Err(CdpError::Timeout);
+        }
+        let target = self.target();
+        self.browser
+            .transport
+            .call(&target, method, params, until)
+            .await
+    }
+
     /// One CDP call on the tab's session, bounded by the op deadline.
     pub(crate) async fn cdp(&self, method: &str, params: Value) -> Result<Value, OpError> {
         self.cdp_until(method, params, self.deadline).await
@@ -194,14 +309,25 @@ impl TabHandle {
         params: Value,
         until: Instant,
     ) -> Result<Value, OpError> {
-        let until = until.min(self.deadline);
-        if Instant::now() >= until {
+        Ok(self.cdp_raw(method, params, until).await?)
+    }
+
+    /// One CDP call routed to a specific child frame session (OOPIF-aware).
+    #[allow(dead_code)] // reason: wired by OOPIF CDP routing in PR E4
+    pub async fn cdp_frame(
+        &self,
+        frame_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, OpError> {
+        if Instant::now() >= self.deadline {
             return Err(OpError::Expired);
         }
+        let target = self.frame_target(frame_id);
         Ok(self
             .browser
-            .conn
-            .call(Some(&self.session_id), method, params, until)
+            .transport
+            .call(&target, method, params, self.deadline)
             .await?)
     }
 

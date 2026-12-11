@@ -13,6 +13,7 @@ vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: () => {} }) },
   View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   Pressable: ({ children, onPress, accessibilityLabel }: { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string }) => createElement("button", { onClick: onPress, "aria-label": accessibilityLabel }, children),
+  Switch: ({ value, onValueChange, accessibilityLabel }: { value?: boolean; onValueChange?: (v: boolean) => void; accessibilityLabel?: string }) => createElement("input", { type: "checkbox", checked: Boolean(value), "aria-label": accessibilityLabel, onChange: () => onValueChange?.(!value) }),
   FlatList: ({ renderItem }: { renderItem: () => ReactNode }) => createElement("div", null, renderItem()),
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: vi.fn() }), useFocusEffect: () => {} }));

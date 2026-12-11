@@ -113,25 +113,26 @@
   --goat2-bot-face-eyes: #FFFFFF;
 }
 
-/* Dark OLED deep black palette (PRD §1.2 & §4.1-4.2): Shell #0B0B0C -> Sidebar #070708 -> Well #020203. */
+/* Dark soft slate-charcoal palette (PRD §1.2 & §4.1-4.2): Shell #090C11 -> Sidebar #090D13 -> Well #0D1117.
+   The well was pure OLED black (#020203); its contrast against bright text tired the eye in long chats. */
 html.dark {
-  --surface-shell: #0B0B0C;
-  --surface-sidebar: #08080A;
-  --surface-well: #020203;
-  --surface-code-well: #0A0A0B;
-  --surface-bevel-outer: #0E0E10;
-  --surface-bevel-inner: #0E0E10;
-  --surface-user-bubble: #101012;
+  --surface-shell: #090C11;
+  --surface-sidebar: #090D13;
+  --surface-well: #0D1117;
+  --surface-code-well: #161B22;
+  --surface-bevel-outer: #161B22;
+  --surface-bevel-inner: #161B22;
+  --surface-user-bubble: #161B22;
   --surface-row-hover: rgb(255 255 255 / 4.5%);
   --surface-row-selected: rgb(255 255 255 / 6.8%);
-  --surface-popover: #141416;
+  --surface-popover: #1C2128;
   --shell-rim: rgb(255 255 255 / 5.2%);
   --well-rim: rgb(255 255 255 / 6%);
   --well-rim-hover: rgb(255 255 255 / 26%);
   --border-subtle: rgb(255 255 255 / 7.2%);
   --border-bevel-outer: rgb(255 255 255 / 7.2%);
   --border-bevel-inner: rgb(255 255 255 / 9.5%);
-  --border-strong: #3F3F44;
+  --border-strong: #3D444D;
   --bevel-highlight: rgb(255 255 255 / 8.5%);
   --bevel-contact-shadow: rgb(0 0 0 / 36%);
   --composer-float: 0 4px 18px rgb(0 0 0 / 42%), 0 1px 3px rgb(0 0 0 / 34%);
@@ -141,34 +142,34 @@ html.dark {
   --fg-muted: #9EA3B0;
   --fg-faint: #84848C;
 
-  --goat2-bg: #0B0B0C;
-  --goat2-canvas: #020203;
-  --goat2-surface: #020203;
-  --goat2-surface-subtle: #0A0A0B;
-  --goat2-popover: #141416;
-  --goat2-composer: #0E0E10;
+  --goat2-bg: #090C11;
+  --goat2-canvas: #0D1117;
+  --goat2-surface: #0D1117;
+  --goat2-surface-subtle: #161B22;
+  --goat2-popover: #1C2128;
+  --goat2-composer: #161B22;
   --goat2-composer-shadow: inset 0 1px 0 var(--bevel-highlight), var(--composer-float);
-  --goat2-queue-bg: rgb(14 14 16 / 94%);
+  --goat2-queue-bg: rgb(22 27 34 / 94%);
   --goat2-queue-border: var(--border-bevel-inner);
-  --goat2-rail: #0B0B0C;
-  --goat2-sidebar: #070708;
-  --goat2-sidebar-muted: #0E0E10;
-  --goat2-surface-muted: #141416;
-  --goat2-message-bot: #101012;
-  --goat2-message-user: #101012;
+  --goat2-rail: #090C11;
+  --goat2-sidebar: #090D13;
+  --goat2-sidebar-muted: #161B22;
+  --goat2-surface-muted: #1C2128;
+  --goat2-message-bot: #161B22;
+  --goat2-message-user: #161B22;
   --goat2-message-user-ink: #F1F2F4;
-  /* On the pure-black OLED canvas: user bubble about 1.6:1 against #020203 (Grok: #3C3C3C on #121212, 1.7:1),
-     bot bubble a step above black with a 1px light edge (Grok: #1F1F1F with a #272727 edge on #121212). */
-  --goat2-bot-bubble-user: #303034;
-  --goat2-bot-bubble-bot: #141416;
+  /* On the slate canvas (#0D1117): the user bubble is a clear step lighter, the bot bubble one quiet step
+     above the canvas with a 1px light edge. */
+  --goat2-bot-bubble-user: #262C36;
+  --goat2-bot-bubble-bot: #161B22;
   --goat2-bot-bubble-bot-border: rgb(255 255 255 / 10%);
-  --goat2-input-bg: #101012;
+  --goat2-input-bg: #161B22;
   --goat2-row-selected: rgb(255 255 255 / 6.8%);
-  --goat2-popover-selected: #1E1E22;
+  --goat2-popover-selected: #262C36;
   --goat2-selected-strong: rgb(255 255 255 / 6.8%);
   --goat2-selected-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
-  --goat2-seg-track: #0E0E10;
-  --goat2-seg-active: #1C1C20;
+  --goat2-seg-track: #161B22;
+  --goat2-seg-active: #21262D;
   --goat2-backdrop: rgb(0 0 0 / 68%);
   --goat2-backdrop-scrim: rgb(0 0 0 / 68%);
   --goat2-ink: #F1F2F4;
@@ -181,17 +182,17 @@ html.dark {
   --goat2-disabled-icon: #565860;
   --goat2-border: rgb(255 255 255 / 7.2%);
   --goat2-border-soft: rgb(255 255 255 / 6%);
-  --goat2-border-strong: #3F3F44;
+  --goat2-border-strong: #3D444D;
   --goat2-input-border: rgb(255 255 255 / 12%);
   --goat2-line: rgb(255 255 255 / 6.8%);
   --goat2-card-border: rgb(255 255 255 / 6.8%);
-  --goat2-toggle-off: #323238;
+  --goat2-toggle-off: #30363D;
   --goat2-primary-ink: #111215;
   --goat2-primary-disabled: rgb(241 242 244 / 22%);
   --goat2-accent-blue: #339CFF;
   --goat2-track: rgb(255 255 255 / 12%);
-  --goat2-effort-track: #141416;
-  --goat2-effort-fill: #3E3E42;
+  --goat2-effort-track: #1C2128;
+  --goat2-effort-fill: #3D444D;
   --goat2-effort-dot-active: rgb(255 255 255 / 55%);
   --goat2-effort-dot-idle: rgb(255 255 255 / 26%);
   --goat2-effort-thumb: #F1F2F4;
@@ -202,7 +203,7 @@ html.dark {
   --goat2-shadow-popover: rgb(0 0 0 / 56%) 0px 12px 32px;
   --goat2-shadow-dialog: rgb(0 0 0 / 68%) 0px 24px 64px, rgb(255 255 255 / 10%) 0px 0px 0px 1px;
   --goat2-shadow-pill: rgb(0 0 0 / 45%) 0px 1px 2px;
-  --goat2-analysis-header: rgb(11 11 12 / 94%);
+  --goat2-analysis-header: rgb(13 17 23 / 94%);
   --goat2-analysis-rule: rgb(255 255 255 / 8%);
   --goat2-analysis-dotted: rgb(255 255 255 / 16%);
   --goat2-analysis-bg: var(--goat2-canvas);

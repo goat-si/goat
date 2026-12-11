@@ -131,6 +131,7 @@ pub(crate) fn parse_role_selector_spec(
 }
 
 /// `role=button[name="Go"]` (compatibility helper returning string name when non-regex).
+#[cfg(test)]
 pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<String>)> {
     let (role, matcher) = parse_role_selector_spec(selector)?;
     let name = match matcher {

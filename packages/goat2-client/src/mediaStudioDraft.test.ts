@@ -26,11 +26,42 @@ const item: MediaLibraryItem = {
 };
 
 describe("media studio draft", () => {
-  it("resolves the chosen model or the first configured one", () => {
-    expect(resolveMediaStudioModel(caps, { mode: "image", modelId: null })?.modelId).toBe("img-1");
-    expect(resolveMediaStudioModel(caps, { mode: "image", modelId: "off" })?.modelId).toBe("off");
-    expect(resolveMediaStudioModel(caps, { mode: "video", modelId: "img-1" })?.modelId).toBe("vid-1");
-    expect(resolveMediaStudioModel(null, { mode: "image", modelId: null })).toBeNull();
+  it("resolves composite (provider, modelId) without silent fallback on stale or colliding selections", () => {
+    expect(resolveMediaStudioModel(caps, { mode: "image", provider: null, modelId: null })?.modelId).toBe("img-1");
+    // Unconfigured explicit selection returns null instead of silently billing another route.
+    expect(resolveMediaStudioModel(caps, { mode: "image", provider: "openai", modelId: "off" })).toBeNull();
+    // Stale model from another mode does not silently switch to video model.
+    expect(resolveMediaStudioModel(caps, { mode: "video", provider: "openai", modelId: "img-1" })).toBeNull();
+    expect(resolveMediaStudioModel(caps, { mode: "video", provider: null, modelId: null })?.modelId).toBe("vid-1");
+    expect(resolveMediaStudioModel(null, { mode: "image", provider: null, modelId: null })).toBeNull();
+
+    // Cross-route collision: same modelId active on two providers requires explicit provider.
+    const colliding: MediaCapabilitiesResponse = {
+      models: [
+        model({ provider: "openai", modelId: "shared-image", routeKind: "byok" }),
+        model({ provider: "grok_cli", modelId: "shared-image", routeKind: "byos_cli" }),
+      ],
+    };
+    expect(resolveMediaStudioModel(colliding, { mode: "image", provider: null, modelId: "shared-image" })).toBeNull();
+    expect(resolveMediaStudioModel(colliding, { mode: "image", provider: "grok_cli", modelId: "shared-image" })?.provider).toBe("grok_cli");
+    expect(resolveMediaStudioModel(colliding, { mode: "image", provider: "openai", modelId: "shared-image" })?.provider).toBe("openai");
+  });
+
+  it("preserves BYOS CLI providers (codex_cli, grok_cli) in built requests", () => {
+    const codexCli = model({ provider: "codex_cli", modelId: "codex-cli-image", routeKind: "byos_cli" });
+    const res = buildMediaStudioRequest({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "minimal compass" }, codexCli);
+    expect(res).toEqual({
+      ok: true,
+      count: 1,
+      request: { operation: "generate_image", args: { prompt: "minimal compass", model: "codex-cli-image", provider: "codex_cli", aspectRatio: "1:1" } },
+    });
+    const grokCli = model({ provider: "grok_cli", modelId: "grok-cli-image", routeKind: "byos_cli" });
+    const grokRes = buildMediaStudioRequest({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "ceramic mug" }, grokCli);
+    expect(grokRes).toEqual({
+      ok: true,
+      count: 1,
+      request: { operation: "generate_image", args: { prompt: "ceramic mug", model: "grok-cli-image", provider: "grok_cli", aspectRatio: "1:1" } },
+    });
   });
 
   it("orders ratios with the studio's preference first", () => {

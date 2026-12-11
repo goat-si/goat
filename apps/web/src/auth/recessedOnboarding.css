@@ -33,10 +33,10 @@ html.dark [data-hosted-tier-gated],
 html.dark [data-hosted-session-revoked],
 html.dark [data-hosted-mobile-handoff],
 html.dark [data-hosted-mobile-lite] {
-  --onb-shell: var(--surface-shell, #0B0B0C);
-  --onb-well: var(--surface-well, #020203);
-  --onb-code-well: var(--surface-code-well, #0A0A0B);
-  --onb-bevel-inner: var(--surface-bevel-inner, #0E0E10);
+  --onb-shell: var(--surface-shell, #090C11);
+  --onb-well: var(--surface-well, #0D1117);
+  --onb-code-well: var(--surface-code-well, #161B22);
+  --onb-bevel-inner: var(--surface-bevel-inner, #161B22);
   --onb-row-hover: var(--surface-row-hover, rgb(255 255 255 / 4.5%));
   --onb-border-subtle: var(--border-subtle, rgb(255 255 255 / 7.2%));
   --onb-border-bevel: var(--border-bevel-inner, rgb(255 255 255 / 9.5%));
