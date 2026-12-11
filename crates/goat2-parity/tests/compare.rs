@@ -18,6 +18,7 @@ fn fixture() -> (LoadedScenario, ObservedTrace) {
             dir: Default::default(),
             scenario,
             outbound_counts: BTreeMap::from([("main".into(), 1)]),
+            outbound_may_skip: BTreeMap::new(),
         },
         observed,
     )
