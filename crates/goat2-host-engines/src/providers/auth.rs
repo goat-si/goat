@@ -114,6 +114,18 @@ impl Providers {
         Ok(removed)
     }
 
+    /// The gate that serializes the instance's credential changes: sign-in start, answer, pasted
+    /// address and sign-out.
+    pub(super) fn auth_gate(&self, instance_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.auth_gates
+                .lock()
+                .expect("auth gates")
+                .entry(instance_id.to_owned())
+                .or_default(),
+        )
+    }
+
     /// Whether `instance_id` is currently inside an auth-transition admission barrier or awaiting
     /// completion of a pending session recycle after a stop timeout.
     pub fn is_auth_transition_active(&self, instance_id: &str) -> bool {
@@ -299,14 +311,7 @@ impl Providers {
                 "Enable this provider before signing in.".into(),
             ));
         }
-        let gate = Arc::clone(
-            self.auth_start_gates
-                .lock()
-                .expect("auth start gates")
-                .entry(instance_id.to_owned())
-                .or_default(),
-        );
-        let _start = gate.lock().await;
+        let _change = self.auth_gate(instance_id).lock_owned().await;
         let running = self
             .state
             .lock()
@@ -379,6 +384,8 @@ impl Providers {
         response: goat2_contracts::ProviderAuthResponse,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        // No sign-out, start or other answer of the instance runs meanwhile.
+        let _change = self.auth_gate(instance_id).lock_owned().await;
         // Only the instance's running flow takes an answer, so a secret is not sent for a flow
         // that ended, was replaced, or did not survive a restart. The check and the driver call
         // are not one step (a flow can end in between), so a driver still refuses flows it does
@@ -484,7 +491,8 @@ impl Providers {
     }
 
     /// `provider_auth_logout`. The sign-out runs in a task of its own that finishes even when the
-    /// caller goes away, so the Antigravity barrier it holds is always released.
+    /// caller goes away, so the Antigravity barrier it holds is always released; it holds the
+    /// instance's auth gate until it ends, so no sign-in saves credentials it could still remove.
     pub async fn auth_logout(
         &self,
         host: &dyn ProvidersHost,
@@ -509,6 +517,7 @@ impl Providers {
         host: &dyn ProvidersHost,
         instance_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let _change = self.auth_gate(instance_id).lock_owned().await;
         let (instance, factory) = self.lookup(instance_id)?;
         let target = self
             .target_of(&instance)
