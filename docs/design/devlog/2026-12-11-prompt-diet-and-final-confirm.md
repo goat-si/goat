@@ -30,7 +30,7 @@
   - `crates/goat2-host-bot/src/bot/receipt_lang.rs` updates 20s progress notices across all 5 languages (En/Ko/Ja/Zh/Ru) to remove mechanical worker terminology.
 - **Round 1 review fixes (2026-12-11)**:
   - Passed `is_external_boundary(host, &card.id)` through `apply_restricted_brief` and `restricted_worker_prefix` so local bots with shared memory disabled aren't forced into `external_boundary`, and deduplicated nested restricted bot workers in `crates/goat2-host-core/src/core/actor/permit.rs`.
-  - Added explicit credential non-disclosure and untrusted-data boundary rules to `EXTERNAL_PERSONAL_DATA_RULE` as well as `OWNER_PERSONAL_DATA_RULE`.
+  - Added explicit credential non-disclosure and untrusted-data boundary rules to `EXTERNAL_PERSONAL_DATA_RULE` while keeping the explicit credential-file read restriction (`passwords, the keychain, ~/.ssh or other credential files only when...`), matching both `OWNER_PERSONAL_DATA_RULE` and the original external boundary guard.
   - Restored calm explicit `confirm/plan guard` handling in `<computer_use>` L0 (`builtin.rs`), `errors.md`, `apps.md`, and `pi-goat-mcp-extension.ts`.
   - Merged latest `origin/goat2` (`552e2015e14`) cleanly before Round 2 review.
 - **UI & i18n**:
