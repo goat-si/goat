@@ -70,6 +70,17 @@ async function render(host: ArtifactHost, deleted = false) {
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
+  it("offers copy and download for the displayed version", async () => {
+    const container = await render(new ArtifactHost());
+    expect(container.querySelector("[data-artifact-copy]")).not.toBeNull();
+    expect(container.querySelector("[data-artifact-download]")).not.toBeNull();
+  });
+  it("explains why saving to a workspace is unavailable without a thread", async () => {
+    const container = await render(new ArtifactHost());
+    const save = container.querySelector<HTMLButtonElement>("[data-artifact-save-workspace]");
+    expect(save?.disabled).toBe(true);
+    expect(save?.title).toBeTruthy();
+  });
   it("stars the artifact through the host", async () => {
     const host = new ArtifactHost();
     const container = await render(host);

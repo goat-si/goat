@@ -9,7 +9,7 @@ import { useStableCallback } from "../lib/useLatest.ts";
 // each machine's section re-renders only when its own list changes, a machine with nothing to show stays out of the
 // list instead of appearing and vanishing as it answers or times out, and the footer counts the machines that answered
 // as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
-import { memo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import { openArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
@@ -139,7 +139,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const shown = allMachines.filter((machine) => !machineKey || (machine?.nodeId ?? "local") === machineKey);
   const minute = Math.floor(props.now().getTime() / 60_000);
   const scopeOf = (machine: MachineRef | null) => feed.scopes[artifactsScopeKey(machine)];
-  const filters: ArtifactFilters = { query, kind, project, starred, sort };
+  const filters = useMemo<ArtifactFilters>(() => ({ query, kind, project, starred, sort }), [query, kind, project, starred, sort]);
   const total = shown.reduce((n, m) => n + filterArtifacts(scopeOf(m)?.artifacts ?? [], filters).length, 0);
   const projects = [...new Set(allMachines.flatMap((machine) => (scopeOf(machine)?.artifacts ?? []).flatMap((artifact) => artifact.projectId ? [artifact.projectId] : [])))].sort();
   const answered = shown.filter((m) => scopeOf(m)?.status === "ready").length;
