@@ -47,9 +47,11 @@ antigravity 5325 -> 5260, bot 4957 -> 4892). The bot `SESSION_RULES` fingerprint
 - `rust-file-lines-over-1000`: 136 -> 110 (111 on the base, 109 after the split; 110 after merging `origin/goat2`,
   which added one file over 1000 lines).
 - `prompt-budget`: 15206 -> 14718 (measured after the change).
-- `host-core-src-lines`: 119680 -> 119752 (119745 on the split's base, +7 from the merged `origin/goat2`). The split moves no code out of host-core; each new module adds its doc
-  line, `use super::*;` and blank lines, and the parents add their `mod`/`pub use` lines (+65 net after the
-  RULE_VISUALS_PREVIEW removal).
+- `host-core-src-lines`: 119680 -> 119752. Measured the ratchet's way (`rustProductionLineCount`), merged
+  `origin/goat2` alone has 119622 lines and this branch 119752: +130. The split moves no code out of host-core. The
+  lines come from each new module's doc line, `use super::*;` and blank lines, the parents' `mod`/`pub use` lines,
+  the five `WsHost` delegations and `runs_off_the_command_lock`, and rustfmt rewrapping signatures that grew a
+  visibility prefix. The RULE_VISUALS_PREVIEW removal takes 6 lines off.
 
 ## Proofs
 
