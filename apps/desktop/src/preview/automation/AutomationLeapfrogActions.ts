@@ -7,7 +7,7 @@
 import { checkBlockedEvaluateExpression } from "@goat2/secret-redaction";
 import { isBrowserPartition, resolvePartitionScope } from "../BrowserSession.ts";
 import { GOAT2_BROWSER_PARTITION, type DesktopPreviewTabState } from "../previewContracts.ts";
-import { maskAndAdmitJsonValue } from "./AutomationActions.ts";
+import { maskAndAdmitJsonValue } from "./AutomationEvaluateResult.ts";
 import { buildHar, type HarLog } from "./AutomationHar.ts";
 import { maskInspectReply, type InspectContext, type InspectTabRecord } from "./AutomationInspectActions.ts";
 import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
@@ -16,7 +16,7 @@ import type { AgentRouteKeeper, RouteSpec } from "./AutomationRoutes.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import { scrubLogUrl } from "./Observation.ts";
-import { extractInlinePdfText } from "../../screen/InlinePdfRead.ts";
+import { scanPdfText } from "../../screen/PdfText.ts";
 
 export const MAX_WAIT_FUNCTION_CHARS = 16_384;
 export const PDF_MAX_BYTES = 4 * 1024 * 1024;
@@ -327,8 +327,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       const afterOrigin = liveOriginOf(after.state, after.tab.url);
       if (afterOrigin !== origin || (await fenced(ref, afterOrigin))) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
       // The printed text, where it can be read, is checked again before the bytes leave the desktop.
-      const printedText = extractInlinePdfText(bytes);
-      if (printedText !== null && holdsSecret(printedText)) return refusal("redaction_refused", "The printed page holds a secret; the PDF is withheld.");
+      if (holdsSecret(scanPdfText(bytes))) return refusal("redaction_refused", "The printed page holds a secret; the PDF is withheld.");
       const pages = (bytes.toString("latin1").match(/\/Type\s*\/Page(?![A-Za-z])/g) ?? []).length;
       return { value: { base64: printed.data, pages, bytes: bytes.length } };
     },

@@ -12,6 +12,7 @@ import { readyCdpStub } from "../preview/automation/testing/automationPorts.test
 import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import type { DomSnapshot } from "../preview/automation/ObservationDraftBuilder.ts";
 import { extractInlinePdfText } from "./InlinePdfRead.ts";
+import { scanPdfText } from "./PdfText.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
@@ -205,5 +206,13 @@ test("tab.read() of a page that only embeds a PDF keeps the page's own text", as
   assert.equal(value.contentType, undefined);
   assert.match(value.text, /Welcome to the docs portal/);
   destroy();
+});
+
+
+test("the tab.pdf() secret scan reads Chrome-printed (CID) text and streams no page uses", () => {
+  const scanned = scanPdfText(fixture("chrome-report.pdf"));
+  assert.match(scanned, /Revenue grew 12% to \$4\.2 million/);
+  const orphan = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 31 >>\nstream\nBT (Token Bearer abc.def.ghi) Tj ET\nendstream\nendobj\n%%EOF", "latin1");
+  assert.match(scanPdfText(orphan), /Token Bearer abc\.def\.ghi/);
 });
 

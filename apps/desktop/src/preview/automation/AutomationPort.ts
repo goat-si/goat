@@ -43,18 +43,7 @@ import type { ActionProbeOptions, ActionProbeResult, AutomationWitnessPort } fro
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
 import type { Delivery } from "./DeliverySession.ts";
 import type { Logs, Observation, ObservationLimits } from "./Observation.ts";
-
-/** What a bounded evaluate result left out: string characters past the caps and values past the node or depth caps. */
-export interface EvaluateTruncation {
-  /** Characters of every string value before the caps (object keys not counted). */
-  readonly totalChars: number;
-  /** Characters of those strings that came back (cut markers not counted). */
-  readonly returnedChars: number;
-  /** Strings that came back cut or emptied. */
-  readonly cutStrings: number;
-  /** Array items, object entries and nested values dropped or replaced by null at the node or depth caps. */
-  readonly omittedValues: number;
-}
+import type { EvaluateTruncation } from "./AutomationEvaluateResult.ts";
 
 export const AUTOMATION_PORT_VERSION = 1 as const;
 

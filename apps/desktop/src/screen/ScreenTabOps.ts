@@ -13,6 +13,7 @@ import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./S
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
+import { evaluateTruncationFields } from "../preview/automation/AutomationEvaluateResult.ts";
 import {
   MAX_DRAG_POINTS,
   parsePointArray,
@@ -979,18 +980,9 @@ export async function serveExtendedTabOp(input: {
       if (base.kind !== "ok") return base;
       // V8's side-effect check proved the expression read only: the call did all it was asked, so it reads confirmed.
       // A result cut by the caps says so with its counts (tab.evaluate() then answers an explicit partial envelope).
-      const cut = res.truncation;
       const value = {
         result: res.result ?? null,
-        ...(cut !== undefined
-          ? {
-              truncated: true,
-              totalChars: cut.totalChars,
-              returnedChars: cut.returnedChars,
-              ...(cut.cutStrings > 0 ? { cutStrings: cut.cutStrings } : {}),
-              ...(cut.omittedValues > 0 ? { omittedValues: cut.omittedValues } : {}),
-            }
-          : {}),
+        ...evaluateTruncationFields(res.truncation),
         ...(res.readOnly === true ? { _verification: { verdict: "confirmed", evidence: ["observed:side_effect_free"] } } : {}),
       };
       // Expression already ran on the page: if the serialized reply exceeds maxReplyBytes,
