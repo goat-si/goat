@@ -31,10 +31,12 @@ function expectBranchBesideWorkspace(r: Rects) {
   const info = JSON.stringify(r);
   // One row: machine, workspace and branch packed at the left, a gap of at most one gap-1 plus padding between them.
   expect(Math.abs(r.branch.y - r.workspace.y), info).toBeLessThan(4);
+  expect(r.workspace.x - (r.machine.x + r.machine.width), info).toBeGreaterThanOrEqual(0);
   expect(r.workspace.x - (r.machine.x + r.machine.width), info).toBeLessThan(16);
   expect(r.branch.x - (r.workspace.x + r.workspace.width), info).toBeGreaterThanOrEqual(0);
   expect(r.branch.x - (r.workspace.x + r.workspace.width), info).toBeLessThan(16);
   // The terminal ghost owns the right end; the free space sits between the branch and it.
+  expect(r.strip.x + r.strip.width - (r.terminal.x + r.terminal.width), info).toBeGreaterThanOrEqual(0);
   expect(r.strip.x + r.strip.width - (r.terminal.x + r.terminal.width), info).toBeLessThan(20);
   expect(r.terminal.x - (r.branch.x + r.branch.width), info).toBeGreaterThan(40);
 }
