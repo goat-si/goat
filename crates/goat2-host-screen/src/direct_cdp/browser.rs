@@ -765,6 +765,29 @@ impl Browser {
         Ok((1, tab_id))
     }
 
+    /// Snapshot of tracked tabs for policy enforcement (`(tab_id, external_tab_id, url, agent_owned)`).
+    pub(crate) fn tracked_tabs_for_policy(&self) -> Vec<(String, Option<i64>, String, bool)> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .tabs
+            .values()
+            .map(|t| {
+                (
+                    t.tab_id.clone(),
+                    t.external_tab_id,
+                    t.url.clone(),
+                    t.agent_owned,
+                )
+            })
+            .collect()
+    }
+
+    /// Drops host tracking for an external tab without closing the user's browser tab.
+    pub(crate) fn drop_tracked_tab(&self, tab_id: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.drop_tab(tab_id);
+    }
+
     /// Closes an external or headless tab cleanly.
     ///
     /// Returns `Ok(true)` when confirmed closed, `Ok(false)` when the tab was already absent or

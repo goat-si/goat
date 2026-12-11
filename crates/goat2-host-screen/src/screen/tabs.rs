@@ -368,6 +368,9 @@ async fn call_impl(
             match (url(), open_profile(&args), requested_engine) {
                 (_, Err(refusal), _) => return (refusal, false),
                 (None, _, _) => return (bad_url(), false),
+                (Some(url), Ok(Some(profile)), Some(goat2_contracts::BrowserEngine::Builtin)) => {
+                    (ScreenTabRequest::OpenWithProfile { url, profile }, None)
+                }
                 (Some(_), Ok(Some(_)), Some(goat2_contracts::BrowserEngine::Chrome)) => {
                     return (
                         refused(
@@ -378,7 +381,16 @@ async fn call_impl(
                         false,
                     );
                 }
-                (Some(url), Ok(_), Some(engine)) => (
+                (Some(_), Ok(Some(_)), Some(_)) => {
+                    return (
+                        invalid_arg(
+                            "incognito and profileId are only supported on engine: \"builtin\"; nothing was sent.",
+                            "Pass engine: \"builtin\" (or omit engine) when using incognito or profileId.",
+                        ),
+                        false,
+                    );
+                }
+                (Some(url), Ok(None), Some(engine)) => (
                     ScreenTabRequest::OpenInEngine {
                         url,
                         engine,

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use goat2_contracts::blocked_browser_hosts::url_is_blocked;
 use goat2_contracts::screen_relay::{
     ScreenBrowserPolicy, ScreenRelayTabId, ScreenRelayThreadKey, ScreenRelayValue,
     ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest,
@@ -274,6 +275,19 @@ impl ChromeExtensionEngine {
             event_bridge,
         });
         guard.insert(profile_key, runtime.clone());
+        drop(guard);
+        let blocked_hosts = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .blocked_browser_hosts
+            .clone();
+        if !blocked_hosts.is_empty() {
+            let _ = runtime
+                .lifecycle
+                .sync_blocked_hosts(&blocked_hosts, Instant::now() + Duration::from_secs(2))
+                .await;
+        }
         runtime
     }
 
@@ -313,6 +327,16 @@ impl ChromeExtensionEngine {
         profile: Option<&str>,
         deadline: Instant,
     ) -> TabSend {
+        let current_policy = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !current_policy.agent_access
+            || url_is_blocked(url, &current_policy.blocked_browser_hosts)
+        {
+            return refused_reason(ScreenTabRefusalReason::BlockedHost);
+        }
         let (info, runtime) = match self.resolve_and_get_runtime(profile).await {
             Ok(pair) => pair,
             Err(send) => return send,
@@ -325,11 +349,36 @@ impl ChromeExtensionEngine {
             Ok(summary) => summary,
             Err(err) => return map_lifecycle_error(err, true),
         };
+        let post_policy = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !post_policy.agent_access
+            || url_is_blocked(&summary.url, &post_policy.blocked_browser_hosts)
+        {
+            let _ = runtime
+                .lifecycle
+                .close_tab(
+                    summary.external_tab_id,
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .await;
+            return refused_reason(ScreenTabRefusalReason::BlockedHost);
+        }
         self.register_and_reply(thread_key, &info, &runtime, summary, true)
             .await
     }
 
     async fn handle_list_tabs(&self, profile: Option<&str>, deadline: Instant) -> TabSend {
+        let current_policy = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !current_policy.agent_access {
+            return refused_reason(ScreenTabRefusalReason::BlockedHost);
+        }
         let (info, runtime) = match self.resolve_and_get_runtime(profile).await {
             Ok(pair) => pair,
             Err(send) => return send,
@@ -338,11 +387,13 @@ impl ChromeExtensionEngine {
             Ok(tabs) => tabs,
             Err(err) => return map_lifecycle_error(err, false),
         };
-        // PRD Part 6 §7.4: non-incognito tabs only; omit untrusted page title to mitigate
-        // prompt injection through tab listings.
+        // PRD Part 6 §7.4: non-incognito, non-blocked tabs only; omit untrusted page title to
+        // mitigate prompt injection through tab listings.
         let items: Vec<Value> = tabs
             .into_iter()
-            .filter(|t| !t.incognito)
+            .filter(|t| {
+                !t.incognito && !url_is_blocked(&t.url, &current_policy.blocked_browser_hosts)
+            })
             .map(|t| {
                 let origin = url::Url::parse(&t.url)
                     .ok()
@@ -379,6 +430,19 @@ impl ChromeExtensionEngine {
         expected_url: Option<&str>,
         deadline: Instant,
     ) -> TabSend {
+        let current_policy = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !current_policy.agent_access
+            || expected_url
+                .is_some_and(|u| url_is_blocked(u, &current_policy.blocked_browser_hosts))
+            || expected_origin
+                .is_some_and(|u| url_is_blocked(u, &current_policy.blocked_browser_hosts))
+        {
+            return refused_reason(ScreenTabRefusalReason::BlockedHost);
+        }
         let Some(external_tab_id) = parse_external_tab_id(raw_tab_id) else {
             return refused_reason(ScreenTabRefusalReason::ParamsNotAllowed);
         };
@@ -401,6 +465,26 @@ impl ChromeExtensionEngine {
             Ok(summary) => summary,
             Err(err) => return map_lifecycle_error(err, true),
         };
+        // Defense-in-depth: even if claimTab omitted expectedUrl/expectedOrigin (or raced a
+        // navigation), check summary.url against blocked_browser_hosts BEFORE registering or
+        // returning its URL/origin/tabRef. Detach (never close!) user-owned tabs.
+        let post_policy = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !post_policy.agent_access
+            || url_is_blocked(&summary.url, &post_policy.blocked_browser_hosts)
+        {
+            let _ = runtime
+                .lifecycle
+                .detach_tab(
+                    summary.external_tab_id,
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .await;
+            return refused_reason(ScreenTabRefusalReason::BlockedHost);
+        }
         self.register_and_reply(thread_key, &info, &runtime, summary, false)
             .await
     }
@@ -485,6 +569,17 @@ impl ExternalTabEngine for ChromeExtensionEngine {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend {
+        self.send_with_upload_roots(thread_key, request, deadline, &[])
+            .await
+    }
+
+    async fn send_with_upload_roots(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
         match &request {
             ScreenTabRequest::Open { url } => {
                 self.handle_open(thread_key, url.as_str(), None, deadline)
@@ -540,7 +635,10 @@ impl ExternalTabEngine for ChromeExtensionEngine {
                         refused_reason(ScreenTabRefusalReason::Disconnected)
                     };
                 }
-                let sent = runtime.port.send(thread_key, request, deadline, &[]).await;
+                let sent = runtime
+                    .port
+                    .send(thread_key, request, deadline, upload_roots)
+                    .await;
                 if is_close
                     && matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. }))
                     && let Ok(mut guard) = self.tab_profiles.lock()
@@ -549,6 +647,42 @@ impl ExternalTabEngine for ChromeExtensionEngine {
                 }
                 sent
             }
+        }
+    }
+
+    async fn apply_browser_policy(&self, policy: ScreenBrowserPolicy) {
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy.clone();
+        let runtimes: Vec<Arc<ProfileRuntime>> = {
+            let guard = self.runtimes.lock().await;
+            guard.values().cloned().collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for rt in runtimes {
+            if !rt.transport.is_closed() {
+                let _ = rt
+                    .lifecycle
+                    .sync_blocked_hosts(&policy.blocked_browser_hosts, deadline)
+                    .await;
+                for (tab_id, ext_id, tab_url, agent_owned) in rt.browser.tracked_tabs_for_policy() {
+                    let disallowed = !policy.agent_access
+                        || url_is_blocked(&tab_url, &policy.blocked_browser_hosts);
+                    if !disallowed {
+                        continue;
+                    }
+                    if let Some(ext_id) = ext_id {
+                        if agent_owned {
+                            let _ = rt.lifecycle.close_tab(ext_id, deadline).await;
+                        } else {
+                            let _ = rt.lifecycle.detach_tab(ext_id, deadline).await;
+                        }
+                    }
+                    rt.browser.drop_tracked_tab(&tab_id);
+                    if let Ok(mut guard) = self.tab_profiles.lock() {
+                        guard.remove(&tab_id);
+                    }
+                }
+            }
+            rt.port.set_browser_policy(policy.clone()).await;
         }
     }
 

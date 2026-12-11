@@ -605,3 +605,424 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
 
     broker.shutdown().await;
 }
+
+#[tokio::test]
+async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_tabs() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
+    let (mut stream, _pk) = connect_fake_extension(tmp.path(), INSTANCE_WORK, "Work").await;
+
+    let synced_hosts = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let detached_tabs = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let closed_tabs = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let synced_clone = synced_hosts.clone();
+    let detached_clone = detached_tabs.clone();
+    let closed_clone = closed_tabs.clone();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let ext_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                frame = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES) => {
+                    let Ok(bytes) = frame else { break };
+                    let msg: Value = serde_json::from_slice(&bytes).expect("json");
+                    if msg.get("t").and_then(Value::as_str) != Some("lifecycle.req") {
+                        continue;
+                    }
+                    let req_id = msg.get("reqId").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let op = msg.get("op").and_then(Value::as_str).unwrap_or("");
+                    let payload = msg.get("payload").cloned().unwrap_or_else(|| json!({}));
+                    let res = match op {
+                        "sync_blocked_hosts" => {
+                            let hosts = payload["hosts"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                                .unwrap_or_default();
+                            synced_clone.lock().expect("lock").push(hosts);
+                            json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} })
+                        }
+                        "open_tab" => json!({
+                            "v": PROTOCOL_VERSION,
+                            "t": "lifecycle.res",
+                            "reqId": req_id,
+                            "ok": true,
+                            "result": {
+                                "externalTabId": 301,
+                                "windowId": 1,
+                                "url": payload["url"],
+                                "title": "Portal Agent",
+                                "active": true,
+                                "pinned": false,
+                                "incognito": false,
+                                "discarded": false,
+                                "windowMinimized": false,
+                                "agentOwned": true
+                            }
+                        }),
+                        "claim_user_tab" => {
+                            let id = payload["externalTabId"].as_i64().unwrap_or(0);
+                            let url = if id == 404 {
+                                "https://bank.example/vault"
+                            } else {
+                                "https://portal.test/user"
+                            };
+                            json!({
+                                "v": PROTOCOL_VERSION,
+                                "t": "lifecycle.res",
+                                "reqId": req_id,
+                                "ok": true,
+                                "result": {
+                                    "externalTabId": id,
+                                    "windowId": 1,
+                                    "url": url,
+                                    "title": "User Tab",
+                                    "active": true,
+                                    "pinned": false,
+                                    "incognito": false,
+                                    "discarded": false,
+                                    "windowMinimized": false,
+                                    "agentOwned": false
+                                }
+                            })
+                        }
+                        "detach_tab" => {
+                            if let Some(id) = payload["externalTabId"].as_i64() {
+                                detached_clone.lock().expect("lock").push(id);
+                            }
+                            json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} })
+                        }
+                        "close_tab" => {
+                            if let Some(id) = payload["externalTabId"].as_i64() {
+                                closed_clone.lock().expect("lock").push(id);
+                            }
+                            json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} })
+                        }
+                        _ => json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} }),
+                    };
+                    write_frame_async(
+                        &mut stream,
+                        &serde_json::to_vec(&res).expect("ser res"),
+                        MAX_CLIENT_FRAME_BYTES,
+                    )
+                    .await
+                    .expect("write res");
+                }
+            }
+        }
+    });
+
+    let chrome = Arc::new(ChromeExtensionEngine::new(
+        "mac",
+        Some(broker.handle()),
+        None,
+    ));
+    let thread_key = ScreenRelayThreadKey::new("local:thr-p1-1").expect("key");
+    let deadline = Instant::now() + Duration::from_secs(3);
+
+    // 1) Set initial policy blocking bank.example BEFORE runtime connects -> synced on first connect.
+    chrome
+        .apply_browser_policy(goat2_contracts::screen_relay::ScreenBrowserPolicy {
+            generation: 1,
+            agent_access: true,
+            blocked_browser_hosts: vec!["bank.example".to_owned()],
+        })
+        .await;
+
+    // 2) Claim user tab 404 WITHOUT expectedUrl/expectedOrigin -> live URL is bank.example ->
+    //    MUST refuse BlockedHost, detach_tab(404), and NEVER close_tab(404).
+    let blocked_claim = chrome
+        .send(
+            &thread_key,
+            ScreenTabRequest::ClaimExternalTab {
+                engine: BrowserEngine::Chrome,
+                tab_id: ScreenRelayTabId::new("404").expect("id"),
+                profile: None,
+                expected_origin: None,
+                expected_url: None,
+            },
+            deadline,
+        )
+        .await;
+    assert!(matches!(
+        blocked_claim,
+        TabSend::Answered(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::BlockedHost,
+            ..
+        })
+    ));
+    assert_eq!(
+        synced_hosts.lock().expect("lock").last(),
+        Some(&vec!["bank.example".to_owned()])
+    );
+    assert!(detached_tabs.lock().expect("lock").contains(&404));
+    assert!(!closed_tabs.lock().expect("lock").contains(&404));
+
+    // 3) Open agent tab (301) and claim user tab (302) on portal.test, then dynamically block portal.test:
+    //    agent tab 301 must be closed; user tab 302 must ONLY be detached (never closed).
+    let opened = chrome
+        .send(
+            &thread_key,
+            ScreenTabRequest::OpenInEngine {
+                url: ScreenRelayUrl::new("https://portal.test/agent").expect("url"),
+                engine: BrowserEngine::Chrome,
+                profile: None,
+            },
+            deadline,
+        )
+        .await;
+    assert!(matches!(
+        opened,
+        TabSend::Answered(ScreenTabOutcome::Ok { .. })
+    ));
+
+    let claimed = chrome
+        .send(
+            &thread_key,
+            ScreenTabRequest::ClaimExternalTab {
+                engine: BrowserEngine::Chrome,
+                tab_id: ScreenRelayTabId::new("302").expect("id"),
+                profile: None,
+                expected_origin: None,
+                expected_url: None,
+            },
+            deadline,
+        )
+        .await;
+    assert!(matches!(
+        claimed,
+        TabSend::Answered(ScreenTabOutcome::Ok { .. })
+    ));
+
+    chrome
+        .apply_browser_policy(goat2_contracts::screen_relay::ScreenBrowserPolicy {
+            generation: 2,
+            agent_access: true,
+            blocked_browser_hosts: vec!["bank.example".to_owned(), "portal.test".to_owned()],
+        })
+        .await;
+    assert!(closed_tabs.lock().expect("lock").contains(&301));
+    assert!(detached_tabs.lock().expect("lock").contains(&302));
+    assert!(!closed_tabs.lock().expect("lock").contains(&302));
+
+    let _ = stop_tx.send(());
+    let _ = ext_task.await;
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn review_r1_p1_2_external_only_direct_cdp_port_never_launches_headless_on_disconnect() {
+    use crate::direct_cdp::browser::Browser;
+    use crate::direct_cdp::egress::AgentPolicy;
+    use crate::direct_cdp::lifecycle::HeadlessChromiumLifecycle;
+    use crate::direct_cdp::port::{DirectCdpConfig, DirectCdpTabPort};
+    use crate::direct_cdp::transport::{CdpError, CdpTarget, CdpTransport};
+
+    struct ClosedTransport;
+    #[async_trait]
+    impl CdpTransport for ClosedTransport {
+        async fn call(
+            &self,
+            _target: &CdpTarget,
+            _method: &str,
+            _params: Value,
+            _deadline: Instant,
+        ) -> Result<Value, CdpError> {
+            Err(CdpError::Closed)
+        }
+        fn is_closed(&self) -> bool {
+            true
+        }
+        async fn close(&self) {}
+    }
+
+    let transport: Arc<dyn CdpTransport> = Arc::new(ClosedTransport);
+    let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let browser = Browser::from_external_transport(
+        transport,
+        lifecycle,
+        rx,
+        Arc::new(AgentPolicy::default),
+        false,
+        "chrome".to_owned(),
+        (8, 32),
+    );
+    let port = DirectCdpTabPort::from_browser(
+        browser,
+        DirectCdpConfig::for_host(None, None),
+        goat2_contracts::screen_relay::ScreenBrowserPolicy {
+            generation: 1,
+            agent_access: true,
+            blocked_browser_hosts: Vec::new(),
+        },
+    )
+    .await;
+
+    let tk = ScreenRelayThreadKey::new("local:thr-p1-2").expect("key");
+    let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
+        thread_id: ThreadId::new("local:thr-p1-2"),
+        tab_id: ScreenRelayTabId::new("chrome:1").expect("id"),
+        generation: 1,
+    };
+    let read_res = port
+        .send(
+            &tk,
+            ScreenTabRequest::Status {
+                tab_ref: tab_ref.clone(),
+            },
+            Instant::now() + Duration::from_secs(2),
+            &[],
+        )
+        .await;
+    assert!(matches!(
+        read_res,
+        TabSend::Answered(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::Disconnected,
+            ..
+        })
+    ));
+
+    let write_res = port
+        .send(
+            &tk,
+            ScreenTabRequest::Click {
+                tab_ref,
+                target: ScreenTabTarget::Selector {
+                    selector: goat2_contracts::screen_relay::ScreenRelaySelector::new("button")
+                        .expect("sel"),
+                },
+                button: None,
+                count: None,
+                modifiers: None,
+                timeout_ms: None,
+                checked: None,
+            },
+            Instant::now() + Duration::from_secs(2),
+            &[],
+        )
+        .await;
+    assert!(matches!(
+        write_res,
+        TabSend::Answered(ScreenTabOutcome::Unknown {
+            reason: ScreenTabUnknownReason::LostChannel,
+        })
+    ));
+}
+
+#[tokio::test]
+async fn review_r1_p1_3_routing_tab_port_forwards_upload_roots_to_external_engine() {
+    use std::path::PathBuf;
+
+    struct UploadSpyExternal {
+        seen_roots: Mutex<Vec<Vec<PathBuf>>>,
+    }
+    #[async_trait]
+    impl ExternalTabEngine for UploadSpyExternal {
+        fn engine(&self) -> BrowserEngine {
+            BrowserEngine::Chrome
+        }
+        async fn diagnose(&self) -> goat2_contracts::EngineDiagnosis {
+            goat2_contracts::EngineDiagnosis {
+                device: "mac".to_owned(),
+                engine: BrowserEngine::Chrome,
+                state: EngineDiagnosisState::Ready,
+                next_step: None,
+                checked_at: "2026-12-11T00:00:00Z".to_owned(),
+            }
+        }
+        async fn send(
+            &self,
+            thread_key: &ScreenRelayThreadKey,
+            request: ScreenTabRequest,
+            deadline: Instant,
+        ) -> TabSend {
+            self.send_with_upload_roots(thread_key, request, deadline, &[])
+                .await
+        }
+        async fn send_with_upload_roots(
+            &self,
+            thread_key: &ScreenRelayThreadKey,
+            request: ScreenTabRequest,
+            _deadline: Instant,
+            upload_roots: &[PathBuf],
+        ) -> TabSend {
+            self.seen_roots
+                .lock()
+                .expect("lock")
+                .push(upload_roots.to_vec());
+            match request {
+                ScreenTabRequest::OpenInEngine { .. } => TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: Some(goat2_contracts::screen_relay::ScreenTabRef {
+                        thread_id: ThreadId::new(thread_key.as_str()),
+                        tab_id: ScreenRelayTabId::new("chrome:spy:1").expect("id"),
+                        generation: 1,
+                    }),
+                    value: None,
+                    truncated: false,
+                    receipt: None,
+                }),
+                _ => TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: None,
+                    truncated: false,
+                    receipt: None,
+                }),
+            }
+        }
+    }
+
+    let spy = Arc::new(UploadSpyExternal {
+        seen_roots: Mutex::new(Vec::new()),
+    });
+    let router = RoutingTabPort::new(
+        SpyBuiltinPort::new(),
+        vec![spy.clone()],
+        EngineSelection::Default,
+        "mac",
+    );
+    let thread = ThreadId::new("thr-p1-3");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let opened = router
+        .send(
+            &thread,
+            ScreenTabRequest::OpenInEngine {
+                url: ScreenRelayUrl::new("https://example.test/upload").expect("url"),
+                engine: BrowserEngine::Chrome,
+                profile: None,
+            },
+            deadline,
+        )
+        .await;
+    let tab_ref = match opened {
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref: Some(r), ..
+        }) => r,
+        other => panic!("expected Ok open, got {other:?}"),
+    };
+    let root = PathBuf::from("/tmp/authorized-upload-root");
+    let _ = router
+        .send_with_upload_roots(
+            &thread,
+            ScreenTabRequest::Upload {
+                tab_ref,
+                target: ScreenTabTarget::Selector {
+                    selector: goat2_contracts::screen_relay::ScreenRelaySelector::new(
+                        "input[type=file]",
+                    )
+                    .expect("sel"),
+                },
+                files: vec![
+                    goat2_contracts::screen_relay::ScreenRelayFilePath::new(
+                        "/tmp/authorized-upload-root/doc.txt",
+                    )
+                    .expect("path"),
+                ],
+            },
+            deadline,
+            std::slice::from_ref(&root),
+        )
+        .await;
+    let recorded = spy.seen_roots.lock().expect("lock").clone();
+    assert_eq!(recorded.last(), Some(&vec![root]));
+}

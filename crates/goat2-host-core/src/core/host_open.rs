@@ -503,7 +503,10 @@ impl Host {
                         ))
                         .with_cursor_phases(Some(cursor_phases.clone()))
                         .with_site_notes(Some(site_notes.clone()))
-                        .with_browser_policy(tab_port.install_browser_policy(settings.watch()))
+                        .with_browser_policy(
+                            engine_router
+                                .install_browser_policy(tab_port.clone(), settings.watch()),
+                        )
                         .with_emergency_stop(Some(computer_use_state.subscribe())),
                     ),
                     cell_journals,

@@ -16,29 +16,33 @@ pub(super) fn refusal(
     if hosts.is_empty() {
         return None;
     }
-    let target_url = match request {
+    let blocked_target = match request {
         ScreenTabRequest::Open { url }
         | ScreenTabRequest::OpenWithProfile { url, .. }
         | ScreenTabRequest::OpenInEngine { url, .. }
         | ScreenTabRequest::Navigate { url, .. }
         | ScreenTabRequest::Fetch { url, .. }
-        | ScreenTabRequest::SelectTab { url: Some(url), .. }
-        | ScreenTabRequest::ClaimExternalTab {
-            expected_url: Some(url),
+        | ScreenTabRequest::SelectTab { url: Some(url), .. } => url_is_blocked(url.as_str(), hosts),
+        ScreenTabRequest::ClaimExternalTab {
+            expected_url,
+            expected_origin,
             ..
+        } => {
+            expected_url
+                .as_ref()
+                .is_some_and(|u| url_is_blocked(u.as_str(), hosts))
+                || expected_origin
+                    .as_ref()
+                    .is_some_and(|u| url_is_blocked(u.as_str(), hosts))
         }
-        | ScreenTabRequest::ClaimExternalTab {
-            expected_origin: Some(url),
-            ..
-        } => Some(url.as_str()),
         ScreenTabRequest::FillSecret { origin, .. }
         | ScreenTabRequest::FillLogin { origin, .. }
-        | ScreenTabRequest::FillCard { origin, .. } => Some(origin.as_str()),
-        _ => None,
+        | ScreenTabRequest::FillCard { origin, .. } => url_is_blocked(origin.as_str(), hosts),
+        _ => false,
     };
     let fenced_tab = !matches!(request, ScreenTabRequest::Close { .. })
         && tab_url.is_some_and(|url| url_is_blocked(url, hosts));
-    (target_url.is_some_and(|url| url_is_blocked(url, hosts)) || fenced_tab).then(blocked)
+    (blocked_target || fenced_tab).then(blocked)
 }
 
 /// A person blocked this host; nothing was sent, and retrying or another URL form does not help.
@@ -132,6 +136,18 @@ mod tests {
             "an empty list blocks nothing"
         );
         assert_eq!(blocked_body()["error"]["nothingSent"], json!(true));
+        // ClaimExternalTab must check BOTH expected_url and expected_origin (R1 P1-1).
+        let claim_blocked_origin = ScreenTabRequest::ClaimExternalTab {
+            engine: goat2_contracts::BrowserEngine::Chrome,
+            tab_id: ScreenRelayTabId::new("42").unwrap(),
+            profile: None,
+            expected_url: Some(url("https://allowed.org/page")),
+            expected_origin: Some(url("https://www.example.com")),
+        };
+        assert_eq!(
+            blocked(&claim_blocked_origin, None),
+            Some(json!("blocked_host"))
+        );
     }
 
     fn blocked_body() -> Value {
