@@ -9,11 +9,19 @@ import {
   type TextPreviewResult,
 } from "./largeTextProtocol";
 import VirtualTablePreview from "./VirtualTablePreview";
+import { useWebT, webT } from "~/timeline/webI18n";
 
 const FIRST_SCREEN_BYTES = 16 * 1024;
 
-function countLabel(count: number, noun: string) {
-  return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
+type CountNoun = "row" | "column" | "line";
+const COUNT_KEYS = {
+  row: ["files.preview.rowOne", "files.preview.rowOther"],
+  column: ["files.preview.columnOne", "files.preview.columnOther"],
+  line: ["files.preview.lineOne", "files.preview.lineOther"],
+} as const;
+
+function countLabel(t: ReturnType<typeof useWebT>, count: number, noun: CountNoun) {
+  return t(COUNT_KEYS[noun][count === 1 ? 0 : 1], { count: count.toLocaleString() });
 }
 
 function firstScreen(text: string, delimiter: "," | "\t" | null, complete: boolean) {
@@ -47,6 +55,7 @@ export default function LargeTextViewer(props: {
   /** A preview's own wrap toggle; omitted follows the word wrap setting. */
   readonly wordWrap?: boolean;
 }) {
+  const t = useWebT();
   const [meta, setMeta] = useState<Extract<TextPreviewResult, { type: "meta" }> | null>(null);
   const [pages, setPages] = useState(new Map<number, string[][]>());
   const [error, setError] = useState<string | null>(null);
@@ -136,9 +145,9 @@ export default function LargeTextViewer(props: {
         }
       });
       engine.addEventListener("error", () => {
-        copyPending.current?.reject(new Error("The text viewer stopped."));
+        copyPending.current?.reject(new Error(webT("files.preview.viewerStopped")));
         copyPending.current = null;
-        setError("Could not load the text viewer. Close the file and try again.");
+        setError(webT("files.preview.viewerFailed"));
       });
       engine.postMessage(
         {
@@ -190,7 +199,7 @@ export default function LargeTextViewer(props: {
     } else startWorker();
     return () => {
       controller.abort();
-      copyPending.current?.reject(new Error("Preview closed."));
+      copyPending.current?.reject(new Error(webT("files.preview.previewClosed")));
       copyPending.current = null;
       worker.current?.terminate();
       worker.current = null;
@@ -202,11 +211,11 @@ export default function LargeTextViewer(props: {
     () => () =>
       new Promise<string>((resolve, reject) => {
         if (!worker.current) {
-          reject(new Error("The file is unavailable."));
+          reject(new Error(webT("files.preview.fileUnavailable")));
           return;
         }
         if (copyPending.current) {
-          reject(new Error("Another copy is in progress."));
+          reject(new Error(webT("files.preview.copyBusy")));
           return;
         }
         copyPending.current = { resolve, reject };
@@ -227,21 +236,19 @@ export default function LargeTextViewer(props: {
         role="status"
       >
         {props.delimiter
-          ? `${countLabel(Math.max(0, meta.count - 1), "row")} · ${countLabel(meta.count ? meta.columns : 0, "column")}`
-          : countLabel(meta.count, "line")}
+          ? `${countLabel(t, Math.max(0, meta.count - 1), "row")} · ${countLabel(t, meta.count ? meta.columns : 0, "column")}`
+          : countLabel(t, meta.count, "line")}
         {meta.complete && meta.sizeBytes !== undefined
-          ? ` · ${meta.sizeBytes === 0 ? "0 bytes" : formatAttachmentSize(meta.sizeBytes)}`
-          : " · Indexing…"}
+          ? ` · ${meta.sizeBytes === 0 ? t("files.preview.zeroBytes") : formatAttachmentSize(meta.sizeBytes)}`
+          : ` · ${t("files.preview.indexing")}`}
       </div>
       {!meta.complete ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20">
-          <FileSurfaceNotice>Loading the rest of the file…</FileSurfaceNotice>
+          <FileSurfaceNotice>{t("files.preview.loadingRest")}</FileSurfaceNotice>
         </div>
       ) : null}
       {meta.columnsTruncated ? (
-        <FileSurfaceNotice>
-          Showing the first 1,024 columns. Source and Save retain every column.
-        </FileSurfaceNotice>
+        <FileSurfaceNotice>{t("files.preview.columnsTruncated")}</FileSurfaceNotice>
       ) : null}
       {meta.count > 0 ? (
         <VirtualTablePreview
@@ -262,7 +269,7 @@ export default function LargeTextViewer(props: {
         />
       ) : (
         <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
-          This file is empty.
+          {t("files.preview.empty")}
         </div>
       )}
     </div>
