@@ -142,7 +142,15 @@ pub const ENGINE_IDLE_RECLAIM_FOCUSED_SECS: u64 = 120;
 pub const ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS: u64 = 30;
 /// Part 4 P4-D (PERF-P1-03): a thread actor whose idle engine was stopped, with nothing in flight,
 /// leaves host memory after this many more seconds; its next message starts a fresh one.
-pub const ACTOR_IDLE_RETENTION_SECS: u64 = 10 * 60;
+/// Perf-R2: one minute (was ten): the actor holds no engine by then, and a fresh one is cheap.
+pub const ACTOR_IDLE_RETENTION_SECS: u64 = 60;
+/// Perf-R2: a terminal nobody watches (no live subscriber) compresses its scrollback buffer after
+/// this many seconds without output; the next output or read decompresses it.
+/// `GOAT2_TERMINAL_IDLE_SUSPEND_SECS` overrides it on a machine (`0` turns suspending off).
+pub const TERMINAL_HISTORY_IDLE_SUSPEND_SECS: u64 = 60;
+/// Perf-R2: an ended terminal (its last output kept readable) compresses its scrollback buffer this
+/// many seconds after it ended, watched or not.
+pub const TERMINAL_HISTORY_EXITED_SUSPEND_SECS: u64 = 5;
 /// An opted-in stdio MCP server (`HostSettings.mcp_lazy_start_servers`) is stopped after this many seconds with
 /// nothing in flight, and started again on the next call (PERF-P0-09).
 pub const MCP_LAZY_IDLE_RECLAIM_SECS: u64 = 2 * 60;

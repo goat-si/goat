@@ -568,10 +568,15 @@ pub(crate) async fn run_with(name: &str, glab: Glab) -> Result<(), String> {
             {
                 entries.retain(|entry| entry["kind"] == "gitlab");
             }
-            normalize(&mut actual, &expected);
             if actual.to_string().contains(TOKEN) {
                 problems.push("the answer contains the token".into());
             }
+            if fixture.method == "forge.providers"
+                && let Value::Array(entries) = &mut actual
+            {
+                entries.retain(|entry| entry["kind"] == "gitlab");
+            }
+            normalize(&mut actual, &expected);
             if actual != expected {
                 problems.push(format!(
                     "answer differs:\n native {actual}\n helper {expected}"

@@ -4,8 +4,8 @@
 //!
 //! Mirrors `src/forge/helper/scoped.rs` (`dispatch_list`, `dispatch_operation`),
 //! `src/forge/helper_pr_reads.rs` (`input_for`, `decode`), `src/forge/helper_pr_search.rs` and
-//! `src/forge/helper_repository.rs`. Those are private to the helper module; Forge Track B Step 6
-//! (helper removal) keeps one copy.
+//! `src/forge/helper_repository.rs` @ 82fda87602; Forge Track B Step 6B removed the helper module
+//! and kept this copy.
 
 use std::collections::HashSet;
 
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::forge::credentials::CredentialIdentity;
-use crate::forge::helper::validate_summary;
+use crate::forge::protocol::validate_summary;
 use crate::forge::protocol::{validate_activity, validate_detail, validate_providers};
 use crate::forge::{
     ExecutionContext, ForgeError, ForgeOperation, ForgeRead, PrReadParams, PullRequestListRef,

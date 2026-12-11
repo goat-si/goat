@@ -29,13 +29,15 @@ pub mod credentials;
 pub mod git_actions;
 pub mod gitea_credentials;
 pub mod github_app;
-pub mod helper;
 pub mod host;
 pub mod merge_proof;
 pub mod native;
+pub mod pr_read_decode;
 pub mod pr_watch;
 pub mod protocol;
+pub mod quota;
 mod read_flight;
+pub mod spend;
 pub mod vcs_broadcaster;
 mod vcs_broadcaster_loops;
 mod vcs_noisy_policy;
@@ -230,7 +232,7 @@ pub trait ForgeBackend: Send + Sync + 'static {
 /// fences its completion. Never reread ambient credentials or substitute another account.
 pub trait ScopedForgeBackend: Send + Sync + 'static {
     /// Each credential's quota and pauses as the backend last saw them (host diagnostics).
-    fn quota_report(&self) -> Vec<helper::QuotaReport> {
+    fn quota_report(&self) -> Vec<quota::QuotaReport> {
         Vec::new()
     }
     fn dispatch_repository_parent(
@@ -564,7 +566,7 @@ impl ForgeService {
         matches!(self.backend, Backend::Scoped(_))
     }
     /// Each credential's quota and pauses as the backend last saw them (host diagnostics).
-    pub fn quota_report(&self) -> Vec<helper::QuotaReport> {
+    pub fn quota_report(&self) -> Vec<quota::QuotaReport> {
         match &self.backend {
             Backend::Scoped(backend) => backend.quota_report(),
             _ => Vec::new(),

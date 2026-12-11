@@ -1,4 +1,4 @@
-//! Forge host inputs, configuration, poll cadence, errors and helper process configuration.
+//! Forge host inputs, configuration, poll cadence and errors.
 
 use super::*;
 
@@ -87,11 +87,10 @@ impl Default for ForgePollCadence {
 }
 
 /// Optional host configuration for [`ForgeHost`]. Tests inject fake or scoped backends/drivers
-/// and fast polling cadences without spawning Node or touching the network.
+/// and fast polling cadences without touching the network.
 #[derive(Clone, Default)]
 pub struct ForgeHostConfig {
     pub service: Option<ForgeService>,
-    pub helper: Option<Arc<HelperBackend>>,
     pub pr_driver: Option<Arc<dyn ForgePrDriver>>,
     pub credential_source: Option<Arc<dyn CredentialSource>>,
     pub text_generator: Option<Arc<dyn GitTextGenerator>>,
@@ -103,7 +102,7 @@ pub struct ForgeHostConfig {
     /// The user's Azure CLI / AZURE_DEVOPS_EXT_PAT login for Azure DevOps Services hosts, same rule.
     pub azure_credentials: Option<AzureCredentialConfig>,
     /// The user's tea / Gitea environment login for hosts it names (gitea_credentials.rs). Production
-    /// builds it on the forge helper; test configs inject one here.
+    /// builds it on the native Forgejo backend; test configs inject one here.
     pub gitea_credentials: Option<Arc<GiteaCredentials>>,
     /// GitHub App device sign-in (forge/github_app.rs). Production reads github-app.json and the
     /// build-time client ID; test configs opt in here with a loopback fake GitHub.
@@ -116,7 +115,6 @@ impl std::fmt::Debug for ForgeHostConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ForgeHostConfig")
             .field("service", &self.service.is_some())
-            .field("helper", &self.helper.is_some())
             .field("pr_driver", &self.pr_driver.is_some())
             .field("credential_source", &self.credential_source.is_some())
             .field("text_generator", &self.text_generator.is_some())
@@ -232,72 +230,4 @@ impl From<ForgeError> for ForgeHostError {
             | ForgeError::BackendFailed => Self::Failed(value.to_string()),
         }
     }
-}
-
-/// Optional production `HelperConfig` from `GOAT2_FORGE_HELPER_NODE` + `GOAT2_FORGE_HELPER_ENTRY`
-/// (+ optional `GOAT2_FORGE_HELPER_RUN_AS_NODE=1` for bundled Electron binaries).
-/// Without `GOAT2_FORGE_HELPER_ENTRY` (a headless install: nothing sets it) the helper and Node the
-/// server archive ships beside the host are used (`forge-helper/dist/main.js`, `node/bin/node`); nothing
-/// else is guessed, so a host with neither stays without a forge helper.
-pub(super) fn default_helper_config() -> Option<HelperConfig> {
-    helper_config_from_vars(
-        std::env::var_os("GOAT2_FORGE_HELPER_NODE"),
-        std::env::var_os("GOAT2_FORGE_HELPER_ENTRY"),
-        std::env::var_os("GOAT2_FORGE_HELPER_RUN_AS_NODE"),
-        goat2_engine_api::process::current_exe_dir().as_deref(),
-    )
-}
-
-/// The production helper config with the host's credential context folder in its v1 settings: a
-/// read sent from that folder (credential_context_cwd) names its pull request by URL, and the
-/// helper reads it from the URL's own destination instead of looking for a checkout there. A data
-/// folder that is not UTF-8 is left out, and such reads keep needing a checkout.
-pub(super) fn helper_config_with_credential_context(
-    mut cfg: HelperConfig,
-    data_dir: &Path,
-) -> HelperConfig {
-    if let (Some(init), Some(folder)) = (cfg.initialize.as_object_mut(), data_dir.to_str()) {
-        let settings = init.entry("settings").or_insert_with(|| json!({}));
-        if let Some(settings) = settings.as_object_mut() {
-            settings.insert("credentialContext".to_owned(), json!(folder));
-        }
-    }
-    cfg
-}
-
-/// V8 old-space ceiling of the forge helper, one process per machine (PERF-P1-04). Idle it holds about 10 MB of
-/// heap; pull request lists, details and patches pass through it. Past the ceiling it dies with V8's
-/// out-of-memory error and the supervisor starts it again.
-pub(super) const FORGE_HELPER_HEAP_MB: u32 = 512;
-
-pub(super) fn helper_config_from_vars(
-    node: Option<std::ffi::OsString>,
-    entry: Option<std::ffi::OsString>,
-    run_as_node: Option<std::ffi::OsString>,
-    exe_dir: Option<&Path>,
-) -> Option<HelperConfig> {
-    let node = node.filter(|v| !v.is_empty()).map(PathBuf::from);
-    let (program, entry) = match entry.filter(|v| !v.is_empty()) {
-        Some(entry) => (node?, entry),
-        None => {
-            let dir = exe_dir?;
-            let entry = goat2_engine_api::process::bundled_helper_entry(dir, "forge-helper")?;
-            let program = node.or_else(|| goat2_engine_api::process::bundled_node(dir))?;
-            (program, entry.into_os_string())
-        }
-    };
-    if !program.is_absolute() {
-        return None;
-    }
-    Some(HelperConfig {
-        program,
-        args: vec![
-            goat2_engine_api::process::node_heap_limit_arg(FORGE_HELPER_HEAP_MB),
-            entry,
-        ],
-        initialize: json!({ "protocol": 1, "driver": "v1" }),
-        timeout: Duration::from_secs(30),
-        initialization_timeout: Some(Duration::from_secs(30)),
-        run_as_node: run_as_node.is_some_and(|v| v == "1"),
-    })
 }

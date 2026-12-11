@@ -22,7 +22,7 @@ use crate::forge::{
     PrReadParams, PullRequestListRef, PullRequestRef, PullRequestSearchRef, RepositoryRef,
     ScopedForgeBackend,
     credentials::CredentialIdentity,
-    helper::validate_summary,
+    protocol::validate_summary,
     protocol::{validate_activity, validate_detail, validate_providers},
 };
 use crate::secrets::SecretValue;

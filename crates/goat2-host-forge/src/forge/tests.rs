@@ -747,7 +747,7 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
         "reviewDecision": "future-review", "checksState": "future-check", "mergeability": "future-merge", "rebaseRequired": false,
         "viewerReviewRequested": true, "mergedAt": "2026-12-04T08:00:00Z", "closedAt": "2026-12-04T08:00:00Z"
     });
-    assert!(helper::validate_summary(valid.clone(), &key).is_ok());
+    assert!(protocol::validate_summary(valid.clone(), &key).is_ok());
     let mut variants: Vec<Value> = Vec::new();
     for required in [
         "host",
@@ -827,7 +827,7 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
     variants.push(v);
     for invalid in variants {
         assert_eq!(
-            helper::validate_summary(invalid, &key),
+            protocol::validate_summary(invalid, &key),
             Err(ForgeError::Transport)
         );
     }
@@ -847,7 +847,7 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
     ] {
         optional_absent.as_object_mut().unwrap().remove(field);
     }
-    assert!(helper::validate_summary(optional_absent, &key).is_ok());
+    assert!(protocol::validate_summary(optional_absent, &key).is_ok());
 }
 
 #[tokio::test]
