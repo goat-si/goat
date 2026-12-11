@@ -83,6 +83,7 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing }: 
         onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
         envLocked={false}
         availableEnvironments={environments}
+        packStart
       /></div> : null}
       {trailing}
       </ComposerSurface.ContextStrip>

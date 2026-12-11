@@ -118,6 +118,12 @@ interface BranchToolbarProps {
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
   composerControlsHostRef?: (element: HTMLDivElement | null) => void;
   contextStripVisible?: boolean;
+  /**
+   * GOAT 2: pack the workspace and branch controls at the strip's start. The New chat footer flattens this strip into
+   * its own, whose trailing Open terminal ghost owns the right end (mux.css grows it); v1's grow + ml-auto split the
+   * free space with that ghost and left the branch picker in the middle of the strip.
+   */
+  packStart?: boolean;
 }
 
 function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string) {
@@ -674,6 +680,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   onEnvironmentChange,
   composerControlsHostRef,
   contextStripVisible = true,
+  packStart = false,
 }: BranchToolbarProps) {
   const branchSelectorRef = useRef<BranchToolbarBranchSelectorHandle>(null);
   // Resolved composer context survives bootstrap shell cleanup.
@@ -814,7 +821,7 @@ export const BranchToolbar = memo(function BranchToolbar({
           className={cn(
             "min-h-7 min-w-10 items-center gap-1 sm:min-h-6",
             showGitControls ? "hidden @3xl/composer-surface:flex" : "flex",
-            composerControlsHostRef ? "shrink" : "flex-1",
+            composerControlsHostRef ? "shrink" : packStart ? "flex-initial" : "flex-1",
           )}
         >
           {showEnvironmentIndicator && availableEnvironments && (
@@ -869,7 +876,11 @@ export const BranchToolbar = memo(function BranchToolbar({
         <BranchToolbarBranchSelector
           forceNewWorktree={forceNewWorktree}
           ref={branchSelectorRef}
-          className="min-w-0 flex-initial justify-end @3xl/composer-surface:ml-auto"
+          className={
+            packStart
+              ? "min-w-0 flex-initial"
+              : "min-w-0 flex-initial justify-end @3xl/composer-surface:ml-auto"
+          }
           environmentId={environmentId}
           threadId={threadId}
           {...(draftId ? { draftId } : {})}
