@@ -57,9 +57,26 @@ export function scrubCdpPayload(payload: unknown): unknown {
     if (!Array.isArray(value) && !isPlainObject(value)) return CDP_SCRUBBED;
     ancestors.add(value);
     try {
-      if (Array.isArray(value)) return value.map((item) => walk(item, depth + 1));
+      // Once the budget is spent the rest of a wide array or object collapses into one marker (no per-item work).
+      if (Array.isArray(value)) {
+        const out: unknown[] = [];
+        for (const item of value) {
+          if (budget <= 0) {
+            out.push(CDP_SCRUBBED);
+            break;
+          }
+          out.push(walk(item, depth + 1));
+        }
+        return out;
+      }
       const out: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(value)) {
+      for (const key in value) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+        if (budget <= 0) {
+          out[key] = CDP_SCRUBBED;
+          break;
+        }
+        const item = (value as Record<string, unknown>)[key];
         const lower = key.toLowerCase();
         out[key] = DROPPED_KEYS.has(lower) || SENSITIVE_HEADERS.has(lower) ? CDP_SCRUBBED : walk(item, depth + 1);
       }

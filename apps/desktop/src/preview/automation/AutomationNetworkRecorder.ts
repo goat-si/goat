@@ -103,6 +103,20 @@ export interface NetworkRecorder {
 
 const cut = (text: string, max: number) => (text.length > max ? text.slice(0, max) : text);
 
+/** The Network events feed() records; every other event is ignored before any scrub work. */
+const RECORDED_EVENTS: ReadonlySet<string> = new Set([
+  "Network.requestWillBeSent",
+  "Network.responseReceived",
+  "Network.loadingFinished",
+  "Network.loadingFailed",
+  "Network.webSocketCreated",
+  "Network.webSocketHandshakeResponseReceived",
+  "Network.webSocketFrameSent",
+  "Network.webSocketFrameReceived",
+  "Network.webSocketFrameError",
+  "Network.webSocketClosed",
+]);
+
 /** A URL fit to record: http(s)/ws(s) scrubbed like a log URL; any other scheme (data:, blob:) only by its scheme. */
 export function recordableUrl(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -227,7 +241,7 @@ export function createNetworkRecorder(): NetworkRecorder {
 
   return {
     feed(method, params, now) {
-      if (!method.startsWith("Network.")) return;
+      if (!RECORDED_EVENTS.has(method)) return;
       // Cookie and credential fields never enter the record, at any depth this reader could walk.
       const p = (scrubCdpPayload(params ?? {}) ?? {}) as Record<string, unknown>;
       const requestId = typeof p["requestId"] === "string" ? p["requestId"] : null;

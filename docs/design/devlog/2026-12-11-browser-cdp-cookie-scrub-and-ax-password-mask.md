@@ -72,6 +72,9 @@ Observed on the branch, Linux lane machine:
   launch a real headless Chromium, which exits before it is ready on this machine.
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`, `cargo fmt --check`, `pnpm -r typecheck`,
   `pnpm check:ratchets`, `pnpm check:parity`: pass.
+- Independent review (gpt-6.1-terra, high) of `58cdac2684`: PASS, 0 P0/P1. Its P2 on the scrub budget is fixed
+  forward in the next commit: once the budget is spent the rest of a wide array or object collapses into one
+  marker, and the recorder skips Network events it does not record before any scrub work.
 
 NOT RUN: the 45 real-browser `goat2-host-screen` tests (Chromium cannot start on this machine); macOS and
 Windows runs; a live Chromium check that the AX name of a password field labelled by itself carries one glyph
@@ -83,3 +86,6 @@ per character on each OS (the tests use a synthetic AX tree).
    clearStorage refusal end to end.
 2. Identity-provider sibling subdomains (shared parent-domain cookies) stay clearable, as they stay routable;
    widening both needs a registrable-domain rule.
+3. Review P2, open by choice: a one-character password still shows as a single glyph in a name computed from
+   the field, since single bullets stay to keep separators such as "News • Sports" intact. Closing it needs
+   the glyph tied to a password field (labelledby / describedby resolution) instead of a text rule.

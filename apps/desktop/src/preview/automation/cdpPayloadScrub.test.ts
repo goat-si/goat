@@ -1,7 +1,7 @@
 // Depth-6 recursive scrub of raw CDP payloads (cdpPayloadScrub.ts).
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { CDP_SCRUB_MAX_DEPTH, CDP_SCRUBBED, scrubCdpPayload } from "./cdpPayloadScrub.ts";
+import { CDP_SCRUB_MAX_DEPTH, CDP_SCRUB_MAX_NODES, CDP_SCRUBBED, scrubCdpPayload } from "./cdpPayloadScrub.ts";
 import { COOKIE, nestedNetworkPayload } from "./testing/nestedCdpNetworkPayload.ts";
 
 test("B-1: the depth-6 scrub strips cookie and auth fields at every depth and fails closed below it", () => {
@@ -40,5 +40,13 @@ test("B-1: the scrub is cycle safe, keeps shared subtrees and leaves its input u
   const before = JSON.stringify(input);
   scrubCdpPayload(input);
   assert.equal(JSON.stringify(input), before);
+});
+
+test("B-1: a payload wider than the budget collapses into one marker instead of walking every item", () => {
+  const wide = { requestId: "R1", items: Array.from({ length: CDP_SCRUB_MAX_NODES + 10_000 }, (_, at) => ({ at })) };
+  const scrubbed = scrubCdpPayload(wide) as { requestId: string; items: unknown[] };
+  assert.equal(scrubbed.requestId, "R1");
+  assert.ok(scrubbed.items.length < CDP_SCRUB_MAX_NODES, String(scrubbed.items.length));
+  assert.equal(scrubbed.items.at(-1), CDP_SCRUBBED);
 });
 
