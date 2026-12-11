@@ -128,7 +128,7 @@ describe("daily keyboard shortcuts", () => {
     ).toEqual({ type: "open_command_palette" });
     expect(
       resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ hasOverlay: true })),
-    ).toEqual({ type: "open_command_palette" });
+    ).toBeNull();
 
     // Windows / Linux use Ctrl+K.
     expect(

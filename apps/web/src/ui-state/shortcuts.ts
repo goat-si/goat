@@ -78,6 +78,7 @@ export interface DailyShortcutContext {
   readonly hasOverlay: boolean;
   readonly modelPickerOpen?: boolean | undefined;
   readonly shortcutsHelpOpen?: boolean | undefined;
+  readonly commandPaletteOpen?: boolean | undefined;
   readonly hasOtherOverlay?: boolean | undefined;
   readonly inExpandedCombobox?: boolean | undefined;
   readonly canStopTurn: boolean;
@@ -197,14 +198,9 @@ export function resolveDailyShortcut(
     return { type: "stop_turn" };
   }
 
-  const canToggleModelPicker =
-    !ctx.inTerminal &&
-    !ctx.hasOtherOverlay &&
-    (!ctx.hasOverlay || ctx.modelPickerOpen === true);
-  const canToggleShortcutsHelp =
-    !ctx.inTerminal &&
-    !ctx.hasOtherOverlay &&
-    (!ctx.hasOverlay || ctx.shortcutsHelpOpen === true);
+  const canToggleModelPicker = !ctx.inTerminal && !ctx.hasOtherOverlay && !ctx.shortcutsHelpOpen && !ctx.commandPaletteOpen && (!ctx.hasOverlay || ctx.modelPickerOpen === true);
+  const canToggleShortcutsHelp = !ctx.inTerminal && !ctx.hasOtherOverlay && !ctx.modelPickerOpen && !ctx.commandPaletteOpen && (!ctx.hasOverlay || ctx.shortcutsHelpOpen === true);
+  const canToggleCommandPalette = !ctx.hasOtherOverlay && !ctx.modelPickerOpen && !ctx.shortcutsHelpOpen && (!ctx.hasOverlay || ctx.commandPaletteOpen === true);
 
   if (lookup) {
     const command = lookup.resolveCommand(event, {
@@ -216,9 +212,9 @@ export function resolveDailyShortcut(
     if (command !== null) {
       switch (command) {
         case "commandPalette.toggle":
-          return { type: "open_command_palette" };
+          return canToggleCommandPalette ? { type: "open_command_palette" } : null;
         case "sidebar.toggle": {
-          if (event.ctrlKey && ctx.inTerminal) return null;
+          if (ctx.hasOverlay || (event.ctrlKey && ctx.inTerminal)) return null;
           const isBareModB = mod && !event.shiftKey && !event.altKey && (key === "b" || event.code === "KeyB");
           if (ctx.inContentEditable && isBareModB) return null;
           return { type: "toggle_sidebar" };
@@ -234,10 +230,10 @@ export function resolveDailyShortcut(
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "new_thread" };
         case "diff.toggle":
-          if (ctx.inTerminal) return null;
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "toggle_diff" };
         case "rightPanel.toggle":
-          return { type: "toggle_right_panel" };
+          return ctx.hasOverlay ? null : { type: "toggle_right_panel" };
         case "rightPanel.toggleMaximized":
           if (ctx.hasOverlay) return null;
           return { type: "maximize_right_panel" };
@@ -332,10 +328,8 @@ export function resolveDailyShortcut(
     }
     // Preserve Cmd+\ convenience fallback for rightPanel.toggle while its binding is unchanged.
     if (
-      mod &&
-      !event.shiftKey &&
-      !event.altKey &&
-      !(event.ctrlKey && ctx.inTerminal) &&
+      !ctx.hasOverlay &&
+      mod && !event.shiftKey && !event.altKey && !(event.ctrlKey && ctx.inTerminal) &&
       (key === "\\" || event.code === "Backslash") &&
       (lookup.isDefaultCommandBinding?.("rightPanel.toggle") ?? false)
     ) {
@@ -349,7 +343,7 @@ export function resolveDailyShortcut(
   // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle); Cmd+Alt+U -> toggle Activity/Projects sidebar view;
   // Cmd+Alt+1..9 (Ctrl+Alt+1..9 off macOS) -> the far-left rail's Nth destination.
   if (event.altKey) {
-    if (!event.shiftKey && (key === "b" || event.code === "KeyB")) return { type: "toggle_right_panel" };
+    if (!event.shiftKey && (key === "b" || event.code === "KeyB")) return ctx.hasOverlay ? null : { type: "toggle_right_panel" };
     if (!event.shiftKey && (key === "u" || event.code === "KeyU")) {
       if (ctx.hasOverlay || ctx.inTerminal) return null;
       return { type: "toggle_sidebar_activity" };
@@ -396,20 +390,20 @@ export function resolveDailyShortcut(
     return null;
   }
 
-  // Cmd+K (macOS) / Ctrl+K (Windows/Linux) -> open/toggle command palette globally, including from composer/inputs.
+  // Cmd+K (macOS) / Ctrl+K (Windows/Linux) -> open/toggle command palette globally, gated when another overlay is active.
   if (key === "k" || event.code === "KeyK") {
-    return { type: "open_command_palette" };
+    return canToggleCommandPalette ? { type: "open_command_palette" } : null;
   }
 
-  // Cmd+B -> toggle main sidebar (skip contenteditable rich text bold and Windows/Linux terminal Ctrl+B).
+  // Cmd+B -> toggle main sidebar (skip overlays, contenteditable rich text bold, and Windows/Linux terminal Ctrl+B).
   if (key === "b" || event.code === "KeyB") {
-    if (ctx.inContentEditable || (event.ctrlKey && ctx.inTerminal)) return null;
+    if (ctx.hasOverlay || ctx.inContentEditable || (event.ctrlKey && ctx.inTerminal)) return null;
     return { type: "toggle_sidebar" };
   }
 
-  // Cmd+\ -> toggle right panel (skip Windows/Linux terminal Ctrl+\ SIGQUIT).
+  // Cmd+\ -> toggle right panel (skip overlays and Windows/Linux terminal Ctrl+\ SIGQUIT).
   if (key === "\\" || event.code === "Backslash") {
-    if (event.ctrlKey && ctx.inTerminal) return null;
+    if (ctx.hasOverlay || (event.ctrlKey && ctx.inTerminal)) return null;
     return { type: "toggle_right_panel" };
   }
 
@@ -436,9 +430,9 @@ export function resolveDailyShortcut(
     return { type: "new_thread" };
   }
 
-  // Cmd+D -> toggle diff/changes pane (v1 diff.toggle).
+  // Cmd+D -> toggle diff/changes pane (v1 diff.toggle; guarded while modal/overlay is open).
   if (key === "d" || event.code === "KeyD") {
-    return { type: "toggle_diff" };
+    return ctx.hasOverlay ? null : { type: "toggle_diff" };
   }
 
   // Cmd+W -> close active closable tab/panel without closing the app window (guarded while modal/confirm dialog is open).
@@ -514,8 +508,7 @@ export function readDomShortcutContext(
   const inTerminal = Boolean(target?.closest?.(TERMINAL_SELECTOR));
   const inKeybindingCapture = Boolean(target?.closest?.("[data-keybinding-capture]"));
   const inExpandedCombobox = Boolean(target?.closest?.('[role="combobox"][aria-expanded="true"]'));
-  let modelPickerOpen = false;
-  let shortcutsHelpOpen = false;
+  let modelPickerOpen = false, shortcutsHelpOpen = false, commandPaletteOpen = false;
   let hasOtherOverlay = opts.confirmDialogActive;
   const classifyOverlay = (el: Element) => {
     if (typeof el.hasAttribute === "function" && el.hasAttribute("data-model-panel")) {
@@ -525,39 +518,27 @@ export function readDomShortcutContext(
       (typeof el.closest === "function" && el.closest("[data-shortcuts-cheatsheet]") !== null)
     ) {
       shortcutsHelpOpen = true;
+    } else if (
+      typeof el.getAttribute === "function" &&
+      (el.getAttribute("data-command-palette") === "true" || el.getAttribute("data-slot") === "command-dialog-popup")
+    ) {
+      commandPaletteOpen = true;
     } else {
       hasOtherOverlay = true;
     }
   };
   if (doc && typeof doc.querySelectorAll === "function") {
-    const overlays = doc.querySelectorAll(MODAL_OR_POPOVER_SELECTOR);
-    for (const el of overlays) {
-      if (isNonBlockingOverlay(el)) continue;
-      classifyOverlay(el);
-    }
+    for (const el of doc.querySelectorAll(MODAL_OR_POPOVER_SELECTOR)) if (!isNonBlockingOverlay(el)) classifyOverlay(el);
   } else if (doc && typeof doc.querySelector === "function") {
     const found = doc.querySelector(MODAL_OR_POPOVER_SELECTOR);
-    if (found && !isNonBlockingOverlay(found)) {
-      classifyOverlay(found);
-    }
+    if (found && !isNonBlockingOverlay(found)) classifyOverlay(found);
   }
-  const hasOverlay = hasOtherOverlay || modelPickerOpen || shortcutsHelpOpen;
+  const hasOverlay = hasOtherOverlay || modelPickerOpen || shortcutsHelpOpen || commandPaletteOpen;
   const platform = opts.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "");
   return {
-    platform,
-    inTerminal,
-    inEditable,
-    inNonComposerInput,
-    inContentEditable,
-    inSideChat,
-    inBrowserSurface,
-    inKeybindingCapture,
-    hasOverlay,
-    modelPickerOpen,
-    shortcutsHelpOpen,
-    hasOtherOverlay,
-    inExpandedCombobox,
-    canStopTurn: opts.canStopTurn,
+    platform, inTerminal, inEditable, inNonComposerInput, inContentEditable, inSideChat, inBrowserSurface,
+    inKeybindingCapture, hasOverlay, modelPickerOpen, shortcutsHelpOpen, commandPaletteOpen, hasOtherOverlay,
+    inExpandedCombobox, canStopTurn: opts.canStopTurn,
   };
 }
 
