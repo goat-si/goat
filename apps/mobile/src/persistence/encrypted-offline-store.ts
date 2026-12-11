@@ -1,0 +1,223 @@
+/**
+ * Durable storage for one host's offline outbox (Part 9 P9-2).
+ *
+ * The native outbox (`pen/mobile/offline_outbox.go`) exports its whole state sealed with AES-256-GCM
+ * under a 32-byte data key. This store keeps the sealed state in a file and the data key in the
+ * Keychain, so neither alone reveals anything. A tombstone file (plain JSON, no secrets) records
+ * a revocation or key loss; it is written before anything is deleted, so a crash mid-wipe still
+ * leaves the environment refused. An active tombstone refuses every load and save until the phone
+ * is paired again; its time stays as the floor below which a stale approval never comes back.
+ */
+
+export type OfflineTombstoneReason =
+  | "ws-4401"
+  | "room-revoked"
+  | "sealed-key-lost"
+  | "environment-removed";
+
+export interface OfflineTombstone {
+  readonly reason: OfflineTombstoneReason;
+  /** Approvals decided at or before this time are refused from now on. */
+  readonly atMs: number;
+  /** The environment is refused outright until it is paired again. */
+  readonly active: boolean;
+}
+
+export type OfflineStoreLoad =
+  | { readonly kind: "empty"; readonly floorMs: number }
+  | {
+      readonly kind: "sealed";
+      readonly sealed: string;
+      readonly dek: string;
+      readonly floorMs: number;
+    }
+  /** The sealed state is there but its data key is gone: the caller wipes and fails closed. */
+  | { readonly kind: "key-lost" }
+  | { readonly kind: "tombstoned"; readonly tombstone: OfflineTombstone };
+
+/** Plain files outside the client cache (clearing caches must not resurrect or drop approvals). */
+export interface OfflineFiles {
+  readonly read: (name: string) => Promise<string | null>;
+  readonly write: (name: string, contents: string) => Promise<void>;
+  readonly remove: (name: string) => Promise<void>;
+}
+
+/** The Keychain. */
+export interface OfflineKeyStore {
+  readonly getItem: (key: string) => Promise<string | null>;
+  readonly setItem: (key: string, value: string) => Promise<void>;
+  readonly removeItem: (key: string) => Promise<void>;
+}
+
+/** 256 entries of 64 KiB plus envelope overhead, base64 encoded, plus room for the state around them. */
+export const MAX_SEALED_STATE_CHARS = Math.ceil((256 * (64 * 1024 + 1024) * 4) / 3) + 256 * 1024;
+
+const DEK_BYTES = 32;
+
+export class OfflineStoreRefusedError extends Error {
+  readonly tombstone: OfflineTombstone;
+  constructor(tombstone: OfflineTombstone) {
+    super(`The offline outbox for this machine is refused (${tombstone.reason}).`);
+    this.name = "OfflineStoreRefusedError";
+    this.tombstone = tombstone;
+  }
+}
+
+const fileStem = (environmentId: string) => `offline-outbox/${encodeURIComponent(environmentId)}`;
+export const sealedFileName = (environmentId: string) => `${fileStem(environmentId)}.sealed`;
+export const tombstoneFileName = (environmentId: string) =>
+  `${fileStem(environmentId)}.tombstone.json`;
+export const dekKeyName = (environmentId: string) =>
+  `goat.offline-outbox.dek.${encodeURIComponent(environmentId)}`;
+
+const REASONS: ReadonlyArray<OfflineTombstoneReason> = [
+  "ws-4401",
+  "room-revoked",
+  "sealed-key-lost",
+  "environment-removed",
+];
+
+function parseTombstone(raw: string | null): OfflineTombstone | null {
+  if (raw === null) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (typeof value === "object" && value !== null) {
+      const { reason, atMs, active } = value as Record<string, unknown>;
+      if (
+        typeof reason === "string" &&
+        (REASONS as ReadonlyArray<string>).includes(reason) &&
+        typeof atMs === "number" &&
+        Number.isFinite(atMs) &&
+        typeof active === "boolean"
+      ) {
+        return { reason: reason as OfflineTombstoneReason, atMs, active };
+      }
+    }
+  } catch {}
+  // a tombstone that does not read is the strictest one: refused, nothing older comes back
+  return { reason: "ws-4401", atMs: Number.MAX_SAFE_INTEGER, active: true };
+}
+
+function toHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const b of bytes) out += b.toString(16).padStart(2, "0");
+  return out;
+}
+
+export interface EncryptedOfflineStore {
+  readonly load: (environmentId: string) => Promise<OfflineStoreLoad>;
+  /** The environment's data key (hex), made on first use. Refused while tombstoned. */
+  readonly ensureDek: (environmentId: string) => Promise<string>;
+  /** Saves the native outbox's sealed state (base64). Refused while tombstoned. */
+  readonly save: (environmentId: string, sealed: string) => Promise<void>;
+  /** Writes the tombstone, then deletes the sealed state and the data key. */
+  readonly wipe: (
+    environmentId: string,
+    reason: OfflineTombstoneReason,
+    atMs: number,
+    options: { readonly active: boolean },
+  ) => Promise<OfflineTombstone>;
+  readonly tombstone: (environmentId: string) => Promise<OfflineTombstone | null>;
+  /** Paired again: lifts the refusal and keeps the floor. */
+  readonly reinstate: (environmentId: string) => Promise<void>;
+}
+
+export function makeEncryptedOfflineStore(deps: {
+  readonly files: OfflineFiles;
+  readonly keys: OfflineKeyStore;
+  readonly randomBytes: (count: number) => Promise<Uint8Array>;
+}): EncryptedOfflineStore {
+  const { files, keys } = deps;
+  const tombstone = async (environmentId: string) =>
+    parseTombstone(await files.read(tombstoneFileName(environmentId)));
+  const refuseIfActive = async (environmentId: string) => {
+    const current = await tombstone(environmentId);
+    if (current?.active) throw new OfflineStoreRefusedError(current);
+    return current;
+  };
+  return {
+    load: async (environmentId) => {
+      const current = await tombstone(environmentId);
+      if (current?.active) return { kind: "tombstoned", tombstone: current };
+      const floorMs = current?.atMs ?? 0;
+      const sealed = await files.read(sealedFileName(environmentId));
+      if (sealed === null || sealed === "") return { kind: "empty", floorMs };
+      const dek = await keys.getItem(dekKeyName(environmentId));
+      if (dek === null || !/^[0-9a-f]{64}$/.test(dek)) return { kind: "key-lost" };
+      return { kind: "sealed", sealed, dek, floorMs };
+    },
+    ensureDek: async (environmentId) => {
+      await refuseIfActive(environmentId);
+      const existing = await keys.getItem(dekKeyName(environmentId));
+      if (existing !== null && /^[0-9a-f]{64}$/.test(existing)) return existing;
+      const bytes = await deps.randomBytes(DEK_BYTES);
+      if (bytes.length !== DEK_BYTES)
+        throw new Error("The random source returned a short data key.");
+      const dek = toHex(bytes);
+      bytes.fill(0);
+      await keys.setItem(dekKeyName(environmentId), dek);
+      return dek;
+    },
+    save: async (environmentId, sealed) => {
+      await refuseIfActive(environmentId);
+      if (sealed.length === 0 || sealed.length > MAX_SEALED_STATE_CHARS) {
+        throw new RangeError("The sealed offline outbox state is empty or over its cap.");
+      }
+      await files.write(sealedFileName(environmentId), sealed);
+    },
+    wipe: async (environmentId, reason, atMs, { active }) => {
+      const previous = await tombstone(environmentId);
+      const next: OfflineTombstone = {
+        reason,
+        atMs: Math.max(atMs, previous?.atMs ?? 0),
+        active,
+      };
+      await files.write(tombstoneFileName(environmentId), JSON.stringify(next));
+      await Promise.all([
+        files.remove(sealedFileName(environmentId)),
+        keys.removeItem(dekKeyName(environmentId)),
+      ]);
+      return next;
+    },
+    tombstone,
+    reinstate: async (environmentId) => {
+      const current = await tombstone(environmentId);
+      if (current === null || !current.active) return;
+      await files.write(
+        tombstoneFileName(environmentId),
+        JSON.stringify({ ...current, active: false }),
+      );
+    },
+  };
+}
+
+/** The app's store: files under the document directory, the data key in the Keychain. */
+export const encryptedOfflineStore: EncryptedOfflineStore = makeEncryptedOfflineStore({
+  files: {
+    read: async (name) => {
+      const { File, Paths } = await import("expo-file-system");
+      const file = new File(Paths.document, name);
+      return file.exists ? await file.text() : null;
+    },
+    write: async (name, contents) => {
+      const [{ File, Paths }, { writeFileAtomically }] = await Promise.all([
+        import("expo-file-system"),
+        import("../lib/atomic-file"),
+      ]);
+      await writeFileAtomically(new File(Paths.document, name), contents);
+    },
+    remove: async (name) => {
+      const { File, Paths } = await import("expo-file-system");
+      const file = new File(Paths.document, name);
+      if (file.exists) file.delete();
+    },
+  },
+  keys: {
+    getItem: async (key) => (await import("./namespaced-secure-store")).secureStore.getItem(key),
+    setItem: async (key, value) =>
+      (await import("./namespaced-secure-store")).secureStore.setItem(key, value),
+    removeItem: async (key) =>
+      (await import("./namespaced-secure-store")).secureStore.removeItem(key),
+  },
+  randomBytes: async (count) => (await import("expo-crypto")).getRandomBytes(count),
+});

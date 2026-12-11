@@ -1,0 +1,359 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  makeEncryptedOfflineStore,
+  type OfflineFiles,
+  tombstoneFileName,
+} from "../persistence/encrypted-offline-store";
+import {
+  adoptEncryptedApprovalOutbox,
+  MAX_OFFLINE_APPROVAL_BYTES,
+  MAX_OFFLINE_APPROVALS,
+  offlineErrorCode,
+  type OfflineOutboxNative,
+  openEncryptedApprovalOutbox,
+} from "./encrypted-approval-outbox";
+
+const ENV = "env-a";
+
+class CodedError extends Error {
+  constructor(readonly code: string) {
+    super(`${code}: native refused`);
+  }
+}
+
+/**
+ * A stand-in for the goat-pen OfflineOutbox handle with the bridge's behavior: first reply wins,
+ * 256 entries, 64 KiB, expiry, leases, sealed export that only its own data key opens, revoke.
+ */
+function fakeNative(sealedKeys: Map<string, string>) {
+  type Entry = {
+    sequence: number;
+    requestId: string;
+    expiresMs: number;
+    token?: string;
+    until?: number;
+  };
+  let entries: Entry[] = [];
+  const answered = new Set<string>();
+  let next = 1;
+  let revoked = false;
+  const native: OfflineOutboxNative & { revokedWith?: string } = {
+    enqueueApproval: async (requestId, payload, ttlMs, nowMs) => {
+      if (revoked) throw new CodedError("ERR_OFFLINE_REVOKED");
+      if (payload.byteLength > MAX_OFFLINE_APPROVAL_BYTES)
+        throw new CodedError("ERR_OFFLINE_PAYLOAD_TOO_LARGE");
+      if (answered.has(requestId)) throw new CodedError("ERR_OFFLINE_ALREADY_ANSWERED");
+      if (entries.length >= MAX_OFFLINE_APPROVALS) throw new CodedError("ERR_OFFLINE_QUEUE_FULL");
+      answered.add(requestId);
+      entries.push({ sequence: next, requestId, expiresMs: nowMs + ttlMs });
+      return next++;
+    },
+    leaseJSON: async (max, leaseMs, nowMs) => {
+      const token = `t${nowMs}`;
+      const items = entries
+        .filter((e) => e.token === undefined || (e.until ?? 0) <= nowMs)
+        .slice(0, max)
+        .map((e) => {
+          e.token = token;
+          e.until = nowMs + leaseMs;
+          return { sequence: e.sequence, requestId: e.requestId, envelope: `sealed-${e.sequence}` };
+        });
+      return JSON.stringify({ token, items });
+    },
+    ack: async (token, csv, nowMs) => {
+      const want = new Set(csv.split(",").map(Number));
+      const before = entries.length;
+      entries = entries.filter(
+        (e) => !(want.has(e.sequence) && e.token === token && (e.until ?? 0) > nowMs),
+      );
+      return before - entries.length;
+    },
+    purge: async (nowMs) => {
+      const before = entries.length;
+      entries = entries.filter((e) => e.expiresMs > nowMs);
+      return before - entries.length;
+    },
+    pendingCount: async () => entries.length,
+    exportSealedState: async (dek) => {
+      const sealed = `sealed:${entries.length}:${sealedKeys.size}`;
+      sealedKeys.set(sealed, dek);
+      return sealed;
+    },
+    revoke: async (reason) => {
+      revoked = true;
+      entries = [];
+      native.revokedWith = reason;
+      return JSON.stringify({ reason });
+    },
+  };
+  return native;
+}
+
+function setup(start = 1_000_000) {
+  const files = new Map<string, string>();
+  const keys = new Map<string, string>();
+  const fileStore: OfflineFiles = {
+    read: async (n) => files.get(n) ?? null,
+    write: async (n, c) => void files.set(n, c),
+    remove: async (n) => void files.delete(n),
+  };
+  const store = makeEncryptedOfflineStore({
+    files: fileStore,
+    keys: {
+      getItem: async (k) => keys.get(k) ?? null,
+      setItem: async (k, v) => void keys.set(k, v),
+      removeItem: async (k) => void keys.delete(k),
+    },
+    randomBytes: async (n) => new Uint8Array(n).fill(7),
+  });
+  const sealedKeys = new Map<string, string>();
+  let clock = start;
+  const now = () => clock;
+  const advance = (ms: number) => {
+    clock += ms;
+  };
+  const natives: Array<ReturnType<typeof fakeNative>> = [];
+  const factory = {
+    restore: async (sealed: string, dek: string) => {
+      if (sealedKeys.get(sealed) !== dek) throw new CodedError("ERR_SEALED_KEY_LOST");
+      const n = fakeNative(sealedKeys);
+      natives.push(n);
+      return n;
+    },
+  };
+  return { store, files, keys, sealedKeys, now, advance, factory, natives };
+}
+
+const bytes = (s: string) => new TextEncoder().encode(s);
+
+describe("encrypted approval outbox", () => {
+  it("queues once per request, saves sealed, and delivers by lease and ack", async () => {
+    const s = setup();
+    const native = fakeNative(s.sealedKeys);
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native,
+      now: s.now,
+    });
+    expect(
+      await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() }),
+    ).toEqual({
+      kind: "queued",
+      sequence: 1,
+    });
+    expect(
+      await outbox.answer({ requestId: "req-1", payload: bytes("deny"), decidedAtMs: s.now() }),
+    ).toEqual({
+      kind: "already-answered",
+    });
+    const loaded = await s.store.load(ENV);
+    expect(loaded.kind).toBe("sealed");
+
+    // a send that fails acks nothing; the lease runs out and the approval goes again
+    expect(await outbox.deliver(async () => [])).toBe(0);
+    s.advance(30_000);
+    const sent: string[] = [];
+    expect(
+      await outbox.deliver(async (items) => {
+        sent.push(...items.map((i) => i.requestId));
+        return items.map((i) => i.sequence);
+      }),
+    ).toBe(1);
+    expect(sent).toEqual(["req-1"]);
+    expect(await outbox.pendingCount()).toBe(0);
+  });
+
+  it("caps entries and payload size", async () => {
+    const s = setup();
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native: fakeNative(s.sealedKeys),
+      now: s.now,
+    });
+    expect(
+      await outbox.answer({
+        requestId: "big",
+        payload: new Uint8Array(MAX_OFFLINE_APPROVAL_BYTES + 1),
+        decidedAtMs: s.now(),
+      }),
+    ).toEqual({ kind: "too-large" });
+    for (let i = 0; i < MAX_OFFLINE_APPROVALS; i += 1) {
+      expect(
+        (await outbox.answer({ requestId: `r${i}`, payload: bytes("ok"), decidedAtMs: s.now() }))
+          .kind,
+      ).toBe("queued");
+    }
+    expect(
+      await outbox.answer({ requestId: "one-more", payload: bytes("ok"), decidedAtMs: s.now() }),
+    ).toEqual({
+      kind: "queue-full",
+    });
+  });
+
+  it("expires approvals before delivery", async () => {
+    const s = setup();
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native: fakeNative(s.sealedKeys),
+      now: s.now,
+    });
+    await outbox.answer({
+      requestId: "short",
+      payload: bytes("ok"),
+      decidedAtMs: s.now(),
+      ttlMs: 1_000,
+    });
+    s.advance(1_000);
+    const sent: string[] = [];
+    await outbox.deliver(async (items) => {
+      sent.push(...items.map((i) => i.requestId));
+      return [];
+    });
+    expect(sent).toEqual([]);
+    expect(await outbox.pendingCount()).toBe(0);
+  });
+
+  it("a lost data key fails closed on open and stale approvals never come back", async () => {
+    const s = setup();
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native: fakeNative(s.sealedKeys),
+      now: s.now,
+    });
+    const decidedBefore = s.now();
+    await outbox.answer({
+      requestId: "req-1",
+      payload: bytes("accept"),
+      decidedAtMs: decidedBefore,
+    });
+    s.keys.clear(); // the Keychain lost the data key
+    s.advance(10);
+    const opened = await openEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      factory: s.factory,
+      now: s.now,
+    });
+    expect(opened).toEqual({
+      kind: "refused",
+      tombstone: { reason: "sealed-key-lost", atMs: s.now(), active: false },
+    });
+    expect(await s.store.load(ENV)).toEqual({ kind: "empty", floorMs: s.now() });
+
+    // a fresh outbox after re-keying refuses the approval decided before the loss
+    s.advance(10);
+    const fresh = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native: fakeNative(s.sealedKeys),
+      now: s.now,
+    });
+    expect(
+      await fresh.answer({
+        requestId: "req-1",
+        payload: bytes("accept"),
+        decidedAtMs: decidedBefore,
+      }),
+    ).toEqual({
+      kind: "stale",
+    });
+    expect(
+      (await fresh.answer({ requestId: "req-2", payload: bytes("ok"), decidedAtMs: s.now() })).kind,
+    ).toBe("queued");
+  });
+
+  it("a data key that does not open the sealed state is a lost key", async () => {
+    const s = setup();
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native: fakeNative(s.sealedKeys),
+      now: s.now,
+    });
+    await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+    s.sealedKeys.clear(); // the native side no longer opens it with this key
+    const opened = await openEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      factory: s.factory,
+      now: s.now,
+    });
+    expect(opened.kind).toBe("refused");
+    expect(s.natives).toHaveLength(0);
+  });
+
+  it("restores across a restart with its data key", async () => {
+    const s = setup();
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native: fakeNative(s.sealedKeys),
+      now: s.now,
+    });
+    await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+    const opened = await openEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      factory: s.factory,
+      now: s.now,
+    });
+    expect(opened.kind).toBe("open");
+  });
+
+  it("revocation zeroes the native outbox, tombstones and refuses", async () => {
+    const s = setup();
+    const native = fakeNative(s.sealedKeys);
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native,
+      now: s.now,
+    });
+    await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+    const tombstone = await outbox.failClosed("ws-4401");
+    expect(tombstone).toEqual({ reason: "ws-4401", atMs: s.now(), active: true });
+    expect(native.revokedWith).toBe("ws-4401");
+    expect(await native.pendingCount()).toBe(0);
+    expect(s.files.get(tombstoneFileName(ENV))).toBe(JSON.stringify(tombstone));
+    expect(
+      await outbox.answer({ requestId: "req-2", payload: bytes("ok"), decidedAtMs: s.now() + 1 }),
+    ).toEqual({
+      kind: "refused",
+      tombstone,
+    });
+    expect(await outbox.deliver(async () => [1])).toBe(0);
+    expect(
+      await openEncryptedApprovalOutbox({
+        environmentId: ENV,
+        store: s.store,
+        factory: s.factory,
+        now: s.now,
+      }),
+    ).toEqual({
+      kind: "refused",
+      tombstone,
+    });
+    await expect(
+      adoptEncryptedApprovalOutbox({
+        environmentId: ENV,
+        store: s.store,
+        native: fakeNative(s.sealedKeys),
+        now: s.now,
+      }),
+    ).rejects.toThrow(/refused/);
+  });
+
+  it("reads bridge error codes from CodedError and from the message", () => {
+    expect(offlineErrorCode(new CodedError("ERR_SEALED_KEY_LOST"))).toBe("ERR_SEALED_KEY_LOST");
+    expect(offlineErrorCode(new Error("ERR_OFFLINE_REVOKED: mobile: offline outbox revoked"))).toBe(
+      "ERR_OFFLINE_REVOKED",
+    );
+    expect(offlineErrorCode(new Error("plain"))).toBeNull();
+    expect(offlineErrorCode("x")).toBeNull();
+  });
+});
