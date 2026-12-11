@@ -392,6 +392,115 @@ impl Actor {
                     text: d.delta,
                 });
             }
+            Notification::PlanDelta(d)
+                if self.owned.as_ref().is_some_and(|o| o.turn_id == d.turn_id) =>
+            {
+                self.emit(EngineEvent::ContentDelta {
+                    turn_id: d.turn_id,
+                    item_id: ItemId::new(d.item_id),
+                    stream_kind: goat2_contracts::ContentStreamKind::PlanText,
+                    text: d.delta,
+                });
+            }
+            Notification::ReasoningSummaryDelta(d)
+                if self.owned.as_ref().is_some_and(|o| o.turn_id == d.turn_id) =>
+            {
+                self.emit(EngineEvent::ContentDelta {
+                    turn_id: d.turn_id,
+                    item_id: ItemId::new(d.item_id),
+                    stream_kind: goat2_contracts::ContentStreamKind::ReasoningSummaryText,
+                    text: d.delta,
+                });
+            }
+            Notification::ReasoningTextDelta(d)
+                if self.owned.as_ref().is_some_and(|o| o.turn_id == d.turn_id) =>
+            {
+                self.emit(EngineEvent::ContentDelta {
+                    turn_id: d.turn_id,
+                    item_id: ItemId::new(d.item_id),
+                    stream_kind: goat2_contracts::ContentStreamKind::ReasoningText,
+                    text: d.delta,
+                });
+            }
+            Notification::TurnPlanUpdated(n)
+                if self.owned.as_ref().is_some_and(|o| o.turn_id == n.turn_id) =>
+            {
+                let plan_item_key = format!("plan:{}", n.turn_id);
+                let now = now_ms();
+                let (ordinal, started_at_ms) = {
+                    let Some(owned) = self.owned.as_mut() else {
+                        return;
+                    };
+                    if let Some(&(ord, started)) = owned.positions.get(&plan_item_key) {
+                        (ord, started)
+                    } else {
+                        let ord = owned.ordinal;
+                        owned.ordinal += 1;
+                        owned
+                            .positions
+                            .insert(plan_item_key.clone(), (ord, Some(now)));
+                        (ord, Some(now))
+                    }
+                };
+                let steps = n
+                    .plan
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, step)| {
+                        let status = match step.status.as_str() {
+                            "completed" => goat2_contracts::PlanStepStatus::Completed,
+                            "inProgress" | "in_progress" | "running" => {
+                                goat2_contracts::PlanStepStatus::Running
+                            }
+                            _ => goat2_contracts::PlanStepStatus::Pending,
+                        };
+                        goat2_contracts::PlanStep {
+                            id: format!("plan-{}-{}", n.turn_id, idx + 1),
+                            text: step.step,
+                            status,
+                            duration_anchor_at: None,
+                            duration_ms: None,
+                        }
+                    })
+                    .collect();
+                let explanation = n
+                    .explanation
+                    .map(|e| e.trim().to_owned())
+                    .filter(|e| !e.is_empty());
+                let ts = approvals::timestamp(now);
+                let started_at = started_at_ms.map(approvals::timestamp);
+                let item = goat2_contracts::TurnItem {
+                    id: ItemId::new(plan_item_key.clone()),
+                    thread_id: self.spec_thread.clone(),
+                    run_id: None,
+                    provider_thread_id: Some(self.codex_thread.clone()),
+                    provider_turn_id: Some(n.turn_id.clone()),
+                    native_item_ref: Some(goat2_contracts::NativeItemRef {
+                        driver: "codex".into(),
+                        native_id: Some(plan_item_key.clone()),
+                        strength: goat2_contracts::NativeRefStrength::Strong,
+                        fingerprint: None,
+                        ordinal: None,
+                    }),
+                    parent_item_id: None,
+                    ordinal,
+                    status: goat2_contracts::TurnItemStatus::Completed,
+                    title: None,
+                    started_at,
+                    completed_at: Some(ts.clone()),
+                    updated_at: ts,
+                    body: goat2_contracts::TurnItemBody::TodoList {
+                        plan_id: goat2_contracts::PlanId::from(plan_item_key),
+                        steps,
+                        explanation,
+                    },
+                };
+                self.emit(EngineEvent::ItemCompleted {
+                    turn_id: n.turn_id,
+                    item: Box::new(item),
+                    locator: None,
+                });
+            }
             // v1 CodexAdapterV2.ts item/commandExecution/outputDelta (916b5ccc1b2): a running
             // command's output streams live under its item id (never stored; the completed item
             // keeps no output). v1 has no file-change output stream (Codex no longer sends one).

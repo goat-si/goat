@@ -306,6 +306,7 @@ struct Shared {
     /// open until Pi answers that compact (Pi may still run it), then fails with this reason.
     deferred_failure: Option<String>,
     abort_pending: bool,
+    abort_generation: u64,
     barriers: HashMap<String, oneshot::Sender<bool>>,
     translator: Translator,
 }

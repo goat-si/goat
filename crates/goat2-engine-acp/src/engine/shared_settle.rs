@@ -14,6 +14,16 @@ impl Shared {
         prompt_seq: u64,
         result: Result<Value, String>,
     ) -> bool {
+        self.settle_with_closing(turn_id, prompt_seq, result, false)
+    }
+
+    pub(super) fn settle_with_closing(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        result: Result<Value, String>,
+        mark_closing: bool,
+    ) -> bool {
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
@@ -161,7 +171,7 @@ impl Shared {
                 }
             }
         }
-        self.finalize(turn_id, prompt_seq, result)
+        self.finalize_with_closing(turn_id, prompt_seq, result, mark_closing)
     }
 
     /// v1 `makeRearmDeferredFinalize` / `makeDeferredFinalizeScheduler` (deferredBackground.ts:
@@ -680,7 +690,7 @@ impl Shared {
         generation: u64,
         result: Result<Value, String>,
     ) -> bool {
-        self.finalize_checked(turn_id, prompt_seq, Some(generation), result)
+        self.finalize_checked(turn_id, prompt_seq, Some(generation), result, false)
     }
 
     pub(super) fn finalize(
@@ -689,7 +699,17 @@ impl Shared {
         prompt_seq: u64,
         result: Result<Value, String>,
     ) -> bool {
-        self.finalize_checked(turn_id, prompt_seq, None, result)
+        self.finalize_checked(turn_id, prompt_seq, None, result, false)
+    }
+
+    pub(super) fn finalize_with_closing(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        result: Result<Value, String>,
+        mark_closing: bool,
+    ) -> bool {
+        self.finalize_checked(turn_id, prompt_seq, None, result, mark_closing)
     }
 
     pub(super) fn finalize_checked(
@@ -698,6 +718,7 @@ impl Shared {
         prompt_seq: u64,
         generation: Option<u64>,
         result: Result<Value, String>,
+        mark_closing: bool,
     ) -> bool {
         let mut out = Vec::new();
         let mut restart = false;
@@ -767,6 +788,9 @@ impl Shared {
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
             self.cancel_pending(state, &mut out);
+            if mark_closing {
+                self.closing.store(true, Ordering::SeqCst);
+            }
             if interrupted && self.flavor.restart_after_interrupt() && !preserve_runtime {
                 restart = true;
                 self.closing.store(true, Ordering::SeqCst);

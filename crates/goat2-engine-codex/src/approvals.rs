@@ -159,6 +159,67 @@ pub fn full_access_accepts_command(mode: RuntimeMode, p: &CommandApprovalParams)
         && p.proposed_network_policy_amendments
             .as_ref()
             .is_none_or(Vec::is_empty)
+        && p.kind.as_deref() != Some("humanCommand")
+        && p.available_decisions
+            .as_ref()
+            .is_none_or(|d| d.contains(&CommandDecision::Accept))
+}
+
+/// Whether a command approval may be satisfied by or recorded into `SessionAllowance`.
+/// Network approvals, `humanCommand` approvals, and requests whose `availableDecisions`
+/// exclude `acceptForSession` must always prompt explicitly and never broaden session scope.
+pub fn command_allows_session_allowance(p: &CommandApprovalParams) -> bool {
+    p.network_approval_context.is_none()
+        && p.proposed_network_policy_amendments
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+        && p.kind.as_deref() != Some("humanCommand")
+        && p.available_decisions
+            .as_ref()
+            .is_none_or(|d| d.contains(&CommandDecision::AcceptForSession))
+}
+
+/// Explicit UI approval options when `availableDecisions` is provided or session-wide
+/// approval is disallowed (network / humanCommand). Returns `None` for standard unrestricted
+/// command approvals so the default UI option set applies.
+pub fn command_options(p: &CommandApprovalParams) -> Option<Vec<ApprovalOption>> {
+    let allow_session = command_allows_session_allowance(p);
+    let make = |decision: ApprovalDecision, label: &str| ApprovalOption {
+        decision,
+        label: label.to_owned(),
+        warning: None,
+    };
+    if let Some(available) = p.available_decisions.as_deref() {
+        let mut out = Vec::new();
+        for decision in available {
+            let opt = match decision {
+                CommandDecision::Accept => Some(make(ApprovalDecision::Accept, "Allow")),
+                CommandDecision::AcceptForSession if allow_session => Some(make(
+                    ApprovalDecision::AcceptForSession,
+                    "Allow for session",
+                )),
+                CommandDecision::Decline => Some(make(ApprovalDecision::Decline, "Decline")),
+                CommandDecision::Cancel => Some(make(ApprovalDecision::Cancel, "Cancel")),
+                _ => None,
+            };
+            if let Some(opt) = opt
+                && !out
+                    .iter()
+                    .any(|existing: &ApprovalOption| existing.decision == opt.decision)
+            {
+                out.push(opt);
+            }
+        }
+        return (!out.is_empty()).then_some(out);
+    }
+    if !allow_session {
+        return Some(vec![
+            make(ApprovalDecision::Accept, "Allow"),
+            make(ApprovalDecision::Decline, "Decline"),
+            make(ApprovalDecision::Cancel, "Cancel"),
+        ]);
+    }
+    None
 }
 
 /// Codex's MCP tool approval question id prefix (codex-rs `core/src/mcp_tool_call.rs`
@@ -221,6 +282,28 @@ pub fn command_decision(o: RequestOutcome) -> Result<CommandDecision, AnswerErro
         RequestOutcome::Cancel => CommandDecision::Cancel,
         _ => unreachable!(),
     })
+}
+
+/// Maps `o` to a wire `CommandDecision` respecting `allow_session` and `available_decisions`.
+pub fn command_decision_for(
+    o: RequestOutcome,
+    allow_session: bool,
+    available_decisions: Option<&[CommandDecision]>,
+) -> Result<CommandDecision, AnswerError> {
+    let decision = command_decision(o)?;
+    if decision == CommandDecision::AcceptForSession && !allow_session {
+        return Err(AnswerError::Mismatch(
+            "acceptForSession is not allowed for this command approval".into(),
+        ));
+    }
+    if let Some(available) = available_decisions
+        && !available.contains(&decision)
+    {
+        return Err(AnswerError::Mismatch(format!(
+            "decision {decision:?} is not in availableDecisions"
+        )));
+    }
+    Ok(decision)
 }
 // GOAT v1 apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:4980-4994
 pub fn file_change_decision(o: RequestOutcome) -> Result<FileChangeDecision, AnswerError> {
@@ -733,7 +816,7 @@ pub struct WaitingCtx<'a> {
     pub now_ms: i64,
 }
 // Convert Unix milliseconds to the v1 ISO-8601 UTC timestamp.
-fn timestamp(ms: i64) -> String {
+pub(crate) fn timestamp(ms: i64) -> String {
     let days = ms.div_euclid(86_400_000);
     let rem = ms.rem_euclid(86_400_000);
     let z = days + 719468;

@@ -812,10 +812,19 @@ async fn run_terminal_sign_in(
     );
     let secrets = Arc::new(secrets);
 
+    struct KillTerminalOnDrop(Option<Arc<pty::Terminal>>);
+    impl Drop for KillTerminalOnDrop {
+        fn drop(&mut self) {
+            if let Some(terminal) = self.0.take() {
+                terminal.kill();
+            }
+        }
+    }
     let terminal = Arc::new(
         pty::Terminal::spawn(&launch)
             .map_err(|_| "Could not open the provider sign-in terminal.".to_owned())?,
     );
+    let mut terminal_guard = KillTerminalOnDrop(Some(Arc::clone(&terminal)));
     if !flow.set_terminal_waiting(Arc::clone(&terminal)) {
         return Err(NOT_ACTIVE.to_owned());
     }
@@ -893,6 +902,7 @@ async fn run_terminal_sign_in(
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
+    terminal_guard.0 = None;
     let final_output = tokio::time::timeout(Duration::from_secs(5), output_closed)
         .await
         .ok()
@@ -1532,7 +1542,7 @@ impl FlowHandle {
     /// The flow's last state: succeeded, or failed with the detail (secrets replaced). The flow
     /// is removed, so its sender drops (v1 providerAuthFlow.ts:360-391).
     fn finish(&self, result: Result<(), String>) {
-        let flow = {
+        let mut flow = {
             let mut flows = self.flows.lock();
             if flows
                 .get(&self.instance_id)
@@ -1542,6 +1552,9 @@ impl FlowHandle {
             }
             flows.remove(&self.instance_id).expect("checked")
         };
+        if let Some(Waiting::Terminal { terminal, .. }) = flow.waiting.take() {
+            terminal.kill();
+        }
         let (phase, message, interaction) = match result {
             Ok(()) => (
                 ProviderAuthPhase::Succeeded,

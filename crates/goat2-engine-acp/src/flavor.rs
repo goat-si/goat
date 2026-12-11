@@ -388,6 +388,15 @@ pub enum SubagentSessionEvent {
         status: TurnItemStatus,
         result: Option<String>,
     },
+    /// Optional title/description metadata update (with optional status transition) from a
+    /// `subagent_update` frame where `title`/`description` is present or `state` is omitted/null.
+    Metadata {
+        child_session_id: String,
+        parent_session_id: Option<String>,
+        status: Option<TurnItemStatus>,
+        title: Option<String>,
+        result: Option<String>,
+    },
     /// The parent handed the child its prompt; `delegation_id` is the parent's Agent/Task tool id.
     Delegation {
         child_session_id: String,
@@ -856,8 +865,8 @@ pub trait AcpFlavor: Send + Sync + 'static {
         false
     }
     /// v1 `extractSubagentSessionEvent`. `params` is the whole `session/update` params object.
-    fn extract_subagent_session_event(&self, _params: &Value) -> Option<SubagentSessionEvent> {
-        None
+    fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
+        crate::registry::agents::claude::extract_claude_subagent_session_event(params)
     }
     /// The agent reports its child sessions in its own `session/update` frames on ACP v1 too
     /// (cursor-agent's `subagent_spawned` / `subagent_state_update`), so

@@ -366,3 +366,47 @@ async fn declares_that_unread_steers_are_taken_back_if_the_session_dies() {
     assert!(session.unread_steers_cancelled_on_exit());
     session.shutdown().await;
 }
+
+#[tokio::test]
+async fn question_tool_completion_does_not_break_session() {
+    let fake = Fake::new().await;
+    let (sink, session) = open(&fake).await;
+    assert_eq!(
+        status(
+            &session
+                .start_turn(input("in-1", "ask me"), settings())
+                .await
+        ),
+        "accepted"
+    );
+    fake.emit("session.execution.started", json!({"sessionID": me()}));
+    fake.emit(
+        "session.tool.input.started",
+        json!({"sessionID": me(), "assistantMessageID": "m1", "ordinal": 0, "id": "tool-q1", "name": "question"}),
+    );
+    fake.emit(
+        "session.tool.called",
+        json!({"sessionID": me(), "assistantMessageID": "m1", "ordinal": 0, "id": "tool-q1", "name": "question", "input": {"question": "Proceed?"}}),
+    );
+    fake.emit(
+        "session.tool.success",
+        json!({"sessionID": me(), "assistantMessageID": "m1", "ordinal": 0, "id": "tool-q1", "name": "question", "output": "yes"}),
+    );
+    fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
+    assert!(
+        sink.wait_until(|s| s.finished() == ["done"]).await,
+        "{:?}",
+        sink.events()
+    );
+    assert!(
+        sink.of("tool_started").is_empty(),
+        "question tool should not emit a normal tool_started event: {:?}",
+        sink.events()
+    );
+    assert!(
+        sink.of("session_status").is_empty(),
+        "session must not break on question tool completion: {:?}",
+        sink.events()
+    );
+    session.shutdown().await;
+}

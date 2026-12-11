@@ -91,7 +91,7 @@ function runtimeMode(): RuntimeMode {
     value === "auto" ||
     value === "full-access"
     ? value
-    : "full-access";
+    : "approval-required";
 }
 
 function interactionMode(): "default" | "plan" {
@@ -356,6 +356,7 @@ export function createStdioMcpClient(
     const current = spawn(spec.command, spec.args, {
       env: { ...baseEnv, ...spec.env },
       stdio: ["pipe", "pipe", "ignore"],
+      detached: process.platform !== "win32",
     });
     current.stdin?.on("error", () => {});
     child = current;
@@ -509,7 +510,39 @@ export function createStdioMcpClient(
       startPromise = undefined;
       const current = child;
       child = undefined;
-      current?.kill();
+      if (current !== undefined) {
+        const pid = current.pid;
+        if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
+          try {
+            process.kill(-pid, "SIGTERM");
+          } catch {
+            try {
+              current.kill("SIGTERM");
+            } catch {}
+          }
+          const escalate = setTimeout(() => {
+            try {
+              process.kill(-pid, "SIGKILL");
+            } catch {
+              if (current.exitCode === null && current.signalCode === null) {
+                try {
+                  current.kill("SIGKILL");
+                } catch {}
+              }
+            }
+          }, 2_000);
+          escalate.unref();
+          current.once("exit", () => {
+            try {
+              process.kill(-pid, 0);
+            } catch {
+              clearTimeout(escalate);
+            }
+          });
+        } else {
+          current.kill();
+        }
+      }
       failAll(new Error(`${label} stopped. Call the tool again to start a new session.`));
     },
   };

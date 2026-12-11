@@ -365,11 +365,11 @@ impl EngineSession for AcpSession {
                 }
                 let _ = shared.notify("session/cancel", json_or_null(&cancel));
             }
-            shared.finalize(turn_id, prompt_seq, result);
-            if !preserve
+            let will_restart = !preserve
                 && shared.flavor.restart_after_interrupt()
-                && !shared.exited.load(Ordering::SeqCst)
-            {
+                && !shared.exited.load(Ordering::SeqCst);
+            shared.finalize_with_closing(turn_id, prompt_seq, result, will_restart);
+            if will_restart {
                 shared.force_stop("restart after interrupt".into()).await;
             }
             return Ok(());
@@ -458,7 +458,7 @@ impl EngineSession for AcpSession {
                 }
             };
             if let Some(seq) = prompt_seq {
-                shared.settle(turn_id, seq, Err("cancel timed out".into()));
+                shared.settle_with_closing(turn_id, seq, Err("cancel timed out".into()), true);
             }
             shared
                 .force_stop("the agent did not stop after session/cancel".into())
@@ -763,7 +763,7 @@ impl EngineSession for AcpSession {
             return true;
         }
         let state = self.shared.state.lock().expect("state");
-        state.turn.is_some() || state.wake.is_some()
+        state.turn.is_some() || state.wake.is_some() || state.subagents.has_running()
     }
 
     async fn shutdown(&self) {

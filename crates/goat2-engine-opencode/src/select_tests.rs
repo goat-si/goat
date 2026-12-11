@@ -152,3 +152,18 @@ async fn external_refuses_redirects_and_oversized_bodies() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn external_preserves_insecure_credentials_error_for_remote_http() {
+    let err = external(&ExternalServer {
+        url: "http://10.0.0.5:4096".into(),
+        password: "secret-password".into(),
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("https://"),
+        "expected HTTPS guidance, got: {err}"
+    );
+    assert!(!err.contains("secret-password"));
+}
