@@ -13,6 +13,10 @@
       "max": 0,
       "description": "Rust todo! and unimplemented! outside tests"
     },
+    "rust-production-unwrap-expect": {
+      "max": 2113,
+      "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
+    },
     "unwired-stub-placeholders": {
       "max": 35,
       "description": "Unwired placeholder text and null snapshots"
@@ -20,6 +24,10 @@
     "file-lines-over-1000": {
       "max": 0,
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
+    },
+    "mobile-file-lines-over-1000": {
+      "max": 27,
+      "description": "Production TS/JS files in apps/mobile/src exceeding 1000 lines (tests, .d.ts and generated files excluded): the count only goes down"
     },
     "non-null-assertions": {
       "max": 0,
