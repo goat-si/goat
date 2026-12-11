@@ -7,9 +7,10 @@ import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import { createAgentRouteKeeper, type AgentRouteFields } from "./AutomationRoutes.ts";
 import type { AgentEgressOptions } from "./egressGuard.ts";
 
-/** Fields an agent tab carries for its agent-scoped state; lastEffectAt is the agent's latest action on the tab. */
+/** Fields an agent tab carries for its agent-scoped state; lastEffectAt is the latest step and lastEffectStartedAt marks action start for download waits. */
 export interface AgentScopeFields extends AgentEmulationFields, AgentRouteFields {
   lastEffectAt?: number;
+  lastEffectStartedAt?: number;
 }
 
 interface ScopedTab extends AgentScopeFields {

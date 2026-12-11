@@ -28,6 +28,11 @@ import {
   type UsageLedgerRange,
 } from "./ledgerChart.ts";
 import { deriveQuarter90dBucket } from "./ledgerQuarter90d.ts";
+import {
+  buildLedgerHeatmapWithResolver,
+  buildLedgerHourlyChartSeriesWithResolver,
+  type LedgerHeatmap,
+} from "./ledgerTimeline.ts";
 import { isSafeOverrideKey } from "./priceOverrides.ts";
 import {
   availableUsageProviders,
@@ -181,6 +186,22 @@ export function buildLedgerDailyChartSeries(
     nowMs,
     timeZone,
   );
+}
+
+/** The today bucket by hour of the day ("00".."23"), or null when the host sent no hourly rows. */
+export function buildLedgerHourlyChartSeries(
+  bucket: UsageLedgerBucket,
+  hiddenProviders: ReadonlySet<UsageProviderKind> = new Set(),
+): LedgerChartSeries | null {
+  return buildLedgerHourlyChartSeriesWithResolver(bucket, ledgerProviderToUsageProviderKind, hiddenProviders);
+}
+
+/** The bucket's days as a contribution calendar (30 days or all time). */
+export function buildLedgerHeatmap(
+  bucket: UsageLedgerBucket,
+  options: Parameters<typeof buildLedgerHeatmapWithResolver>[2],
+): LedgerHeatmap {
+  return buildLedgerHeatmapWithResolver(bucket, ledgerProviderToUsageProviderKind, options);
 }
 
 interface PricedAggregateResult {

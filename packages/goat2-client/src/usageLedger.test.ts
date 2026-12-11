@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "./usageLedger.ts";
+import {
+  parseScopedUsageLedgerCommandValue,
+  parseUsageLedgerCommandValue,
+  parseUsageLedgerScopeReport,
+  parseUsageLedgerSnapshot,
+} from "./usageLedger.ts";
 
 const aggregate = (over: Record<string, unknown> = {}) => ({
   eventCount: 1, inputTokens: 10, cacheReadTokens: 2, cacheWriteTokens: 0, outputTokens: 5, reasoningTokens: 0, totalTokens: 15,
@@ -75,5 +80,45 @@ describe("parseUsageLedgerCommandValue", () => {
     for (const value of [null, undefined, [], "x", {}, { usageLedger: null }, { usageLedger: ledger({ all: null }) }]) {
       expect(parseUsageLedgerCommandValue(value)).toBeNull();
     }
+  });
+});
+
+describe("scoped usage ledger answers", () => {
+  const report = (over: Record<string, unknown> = {}) => ({
+    machines: [
+      { machine: { nodeId: "here", name: "here" }, status: "reporting", generatedAt: "t", totals: { today: aggregate(), week7d: aggregate(), month30d: aggregate(), all: aggregate() } },
+      { machine: { nodeId: "studio", name: "studio" }, status: "unreachable", detail: "timed out" },
+    ],
+    omittedMachines: 1,
+    ...over,
+  });
+
+  it("reads the ledger and its scope report together", () => {
+    const value = { usageLedger: ledger(), usageLedgerScope: report() };
+    const parsed = parseScopedUsageLedgerCommandValue(value);
+    expect(parsed?.snapshot).toBe(value.usageLedger);
+    expect(parsed?.scope.machines.map((machine) => machine.status)).toEqual(["reporting", "unreachable"]);
+    expect(parsed?.scope.omittedMachines).toBe(1);
+    expect(parseUsageLedgerScopeReport(report({ omittedMachines: undefined }))?.omittedMachines).toBe(0);
+  });
+
+  it("never takes a ledger without its report for another machine's (an older host answering with its own)", () => {
+    expect(parseScopedUsageLedgerCommandValue({ usageLedger: ledger() })).toBeNull();
+    expect(parseScopedUsageLedgerCommandValue({ usageLedgerScope: report() })).toBeNull();
+    expect(parseScopedUsageLedgerCommandValue(null)).toBeNull();
+  });
+
+  it("refuses a malformed report", () => {
+    expect(parseUsageLedgerScopeReport(report({ machines: [{ machine: { nodeId: 1, name: "x" }, status: "reporting" }] }))).toBeNull();
+    expect(parseUsageLedgerScopeReport(report({ machines: [{ machine: { nodeId: "x", name: "x" }, status: "reporting", totals: { today: aggregate() } }] }))).toBeNull();
+    expect(parseUsageLedgerScopeReport(report({ omittedMachines: -1 }))).toBeNull();
+    expect(parseUsageLedgerScopeReport({ machines: "x" })).toBeNull();
+  });
+
+  it("checks hourly rows when a host sends them", () => {
+    const hourly = [{ provider: "codex", hour: "2026-12-01T09", sessionCount: 2, aggregate: aggregate() }];
+    expect(parseUsageLedgerSnapshot(ledger({ today: bucket("today", { byHour: hourly }) }))).not.toBeNull();
+    expect(parseUsageLedgerSnapshot(ledger({ today: bucket("today", { byHour: [{ provider: "codex", hour: 9, sessionCount: 1, aggregate: aggregate() }] }) }))).toBeNull();
+    expect(parseUsageLedgerSnapshot(ledger({ today: bucket("today", { byHour: [{ provider: "codex", hour: "x", aggregate: aggregate() }] }) }))).toBeNull();
   });
 });

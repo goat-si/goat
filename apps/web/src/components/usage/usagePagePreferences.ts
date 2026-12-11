@@ -8,6 +8,10 @@ const UsagePagePreferencesSchema = Schema.Struct({
   metric: Schema.Literals(["cost", "tokens", "limits"]),
   windowDays: Schema.Literals([1, 7, 30, 90]),
   hiddenProviders: Schema.optional(Schema.Array(UsageProviderKind)),
+  /** Tokens & cost time series drawn as stacked bars or lines. */
+  chartKind: Schema.optional(Schema.Literals(["bar", "line"])),
+  /** 30D and All open on the contribution calendar, or on the time series. */
+  longRangeView: Schema.optional(Schema.Literals(["heatmap", "chart"])),
 });
 export type UsagePagePreferences = typeof UsagePagePreferencesSchema.Type;
 

@@ -316,7 +316,7 @@ describe("AccountQuotaDistribution in V1UsageScreen", () => {
     );
     expect(
       remoteTokensHost.querySelector('[data-usage-remote-tokens-notice="cc-08"]')?.textContent,
-    ).toContain("local host");
+    ).toContain("cannot read other machines");
   });
 
   it("shows a selected offline machine's last fleet usage readings under its offline notice (P3-2)", () => {

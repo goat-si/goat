@@ -18,13 +18,22 @@ import { usePrimarySettings } from "../hooks/useSettings";
 import { cn } from "../lib/utils";
 import { AccountQuotaDistribution } from "./AccountQuotaDistribution";
 import { RemainingView } from "./RemainingView";
-import { TokensCostView, type TokensMetric } from "./TokensCostView";
+import {
+  TokensCostView,
+  type TokensMetric,
+  type UsageChartView,
+  type UsageLongRangeView,
+} from "./TokensCostView";
+import type { UsageChartKind } from "./UsageDailyChart";
+import { FleetLedgerMachines } from "./FleetLedgerMachines";
 import { UsageHeader, type UsageTab } from "./UsageHeader";
 import { refreshUsageLimits } from "./limitsRefresh";
 import {
   aggregateLedgerBucket,
   availableUsageProvidersWithLedger,
   buildLedgerDailyChartSeries,
+  buildLedgerHeatmap,
+  buildLedgerHourlyChartSeries,
   buildQuotaView,
   isSafeOverrideKey,
   readLocalPriceOverrides,
@@ -136,6 +145,10 @@ export function V1UsageScreen({
     readUsagePagePreferences().metric === "cost" ? "cost" : "tokens",
   );
   const [range, setRange] = useState<UsageLedgerRange>("7d");
+  const [chartKind, setChartKind] = useState<UsageChartKind>(() => readUsagePagePreferences().chartKind ?? "bar");
+  const [longRangeView, setLongRangeView] = useState<UsageLongRangeView>(
+    () => readUsagePagePreferences().longRangeView ?? "heatmap",
+  );
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
     () => new Set(readUsagePagePreferences().hiddenProviders ?? []),
   );
@@ -158,6 +171,19 @@ export function V1UsageScreen({
   const handleTokensMetricChange = (nextMetric: TokensMetric) => {
     setTokensMetric(nextMetric);
     persistUsagePreferences(tab, nextMetric, hiddenProviders);
+  };
+
+  // Line or Bar is remembered for every range; picking either on 30D or All also leaves the calendar for the chart.
+  const handleChartViewChange = (view: UsageChartView) => {
+    const nextLongRange: UsageLongRangeView = view === "heatmap" ? "heatmap" : "chart";
+    const nextKind: UsageChartKind = view === "heatmap" ? chartKind : view;
+    if (range === "30d" || range === "all") setLongRangeView(nextLongRange);
+    setChartKind(nextKind);
+    saveUsagePagePreferences({
+      ...readUsagePagePreferences(),
+      chartKind: nextKind,
+      ...(range === "30d" || range === "all" ? { longRangeView: nextLongRange } : {}),
+    });
   };
 
   const handleToggleProvider = (kind: UsageProviderKind) => {
@@ -232,8 +258,27 @@ export function V1UsageScreen({
     writeLocalPriceOverrides({});
   };
 
-  const hasLedger = usageLedger !== null;
-  const presentProviders = availableUsageProvidersWithLedger(entries, cards, usageLedger);
+  // Another machine's ledger, or All machines merged, when the host read it (UsageMode); otherwise this host's own feed.
+  const scoped = usageScope?.scopedLedger ?? null;
+  const selectedRemote = usageScope?.selectedMachineIsRemote === true ? (usageScope.selectedMachine ?? null) : null;
+  const scopedReport = scoped?.status === "ready" ? (scoped.ledger?.scope ?? null) : null;
+  const remoteEntry =
+    selectedRemote !== null
+      ? (scopedReport?.machines.find((machine) => machine.machine.nodeId === selectedRemote.nodeId) ?? null)
+      : null;
+  const remoteReporting = remoteEntry?.status === "reporting";
+  const fleetReport = selectedRemote === null && scopedReport !== null ? scopedReport : null;
+  const activeLedger: UsageLedgerSnapshot | null =
+    selectedRemote !== null
+      ? remoteReporting
+        ? (scoped?.ledger?.snapshot ?? null)
+        : null
+      : fleetReport !== null
+        ? (scoped?.ledger?.snapshot ?? usageLedger)
+        : usageLedger;
+  const activeLedgerUnavailable = selectedRemote !== null ? false : usageLedgerUnavailable;
+  const hasLedger = activeLedger !== null;
+  const presentProviders = availableUsageProvidersWithLedger(entries, cards, activeLedger);
   const effectiveHiddenProviders: ReadonlySet<UsageProviderKind> =
     usageScope !== null
       ? usageScope.selectedProvider !== null
@@ -250,11 +295,11 @@ export function V1UsageScreen({
       ? usageScope.selectedProvider !== null
       : presentProviders.some((kind) => effectiveHiddenProviders.has(kind));
   const quotaView = buildQuotaView(entries ?? [], now, effectiveHiddenProviders);
-  const ledgerBucket = hasLedger ? selectLedgerBucket(usageLedger, range) : null;
+  const ledgerBucket = hasLedger ? selectLedgerBucket(activeLedger, range) : null;
   // Tokens and cost come from the CLI history only (GOAT 1 apps/server/src/usage/UsageService.ts:96-102 @
   // 916b5ccc1b2): GOAT-run turns are in that history already, so the cards' contextUsage is never summed as a
   // stand-in while the history loads (v1 apps/web/src/state/usage.ts:216, :243-254) or when it fails (:79).
-  const tokenStatus = hasLedger ? "ready" : usageLedgerUnavailable ? "unavailable" : "loading";
+  const tokenStatus = hasLedger ? "ready" : activeLedgerUnavailable ? "unavailable" : "loading";
   const breakdown = ledgerBucket
     ? aggregateLedgerBucket({
         bucket: ledgerBucket,
@@ -264,7 +309,7 @@ export function V1UsageScreen({
       })
     : null;
   const parsedLedgerGeneratedAt =
-    usageLedger?.generatedAt !== undefined ? Date.parse(usageLedger.generatedAt) : Number.NaN;
+    activeLedger?.generatedAt !== undefined ? Date.parse(activeLedger.generatedAt) : Number.NaN;
   const chartNow =
     fixedNow !== undefined
       ? fixedNow
@@ -280,6 +325,44 @@ export function V1UsageScreen({
         fixedNow !== undefined ? "UTC" : timeZone,
       )
     : null;
+  const hourlySeries =
+    range === "today" && activeLedger !== null
+      ? buildLedgerHourlyChartSeries(activeLedger.today, effectiveHiddenProviders)
+      : null;
+  const heatmap =
+    (range === "30d" || range === "all") && ledgerBucket !== null
+      ? buildLedgerHeatmap(ledgerBucket, {
+          range,
+          metric: tokensMetric,
+          hiddenProviders: effectiveHiddenProviders,
+          nowMs: chartNow,
+          timeZone: fixedNow !== undefined ? "UTC" : timeZone,
+        })
+      : null;
+
+  const fleetNote =
+    selectedRemote === null && usageScope?.scopedLedger !== undefined && scoped !== null && scoped.status !== "local"
+      ? scoped.status === "loading"
+        ? t("usage.fleet.readingMachines")
+        : scoped.status === "unsupported"
+          ? t("usage.fleet.fleetUnsupported")
+          : scoped.status === "failed"
+            ? t("usage.fleet.fleetFailed")
+            : null
+      : null;
+  const machineBreakdown =
+    fleetReport !== null ? (
+      <FleetLedgerMachines
+        report={fleetReport}
+        range={range}
+        metric={tokensMetric}
+        onSelectMachine={usageScope ? (nodeId) => usageScope.onSelectMachine(nodeId) : undefined}
+      />
+    ) : fleetNote !== null ? (
+      <p role="status" data-usage-fleet-ledger-status={scoped?.status} className="text-xs text-muted-foreground">
+        {fleetNote}
+      </p>
+    ) : null;
 
   const isFleetAllMachines =
     usageScope !== null &&
@@ -448,16 +531,34 @@ export function V1UsageScreen({
                 onOpenProviderSettings={onOpenProviderSettings}
               />
             )
-          ) : usageScope?.selectedMachineIsRemote && selectedMachine ? (
+          ) : selectedRemote !== null && usageScope && !remoteReporting ? (
             <div
               role="status"
-              data-usage-remote-tokens-notice={selectedMachine.nodeId}
+              data-usage-remote-tokens-notice={selectedRemote.nodeId}
+              data-usage-remote-ledger-status={remoteEntry?.status ?? scoped?.status ?? "unsupported"}
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
             >
-              <span>{t("usage.fleet.remoteTokensNotice", { machine: selectedMachine.name })}</span>
-              <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
-                {t("usage.fleet.returnAllMachines")}
-              </Button>
+              <span>
+                {scoped === null || scoped.status === "unsupported" || scoped.status === "local"
+                  ? t("usage.fleet.remoteTokensNotice", { machine: selectedRemote.name })
+                  : scoped.status === "loading"
+                    ? t("usage.fleet.ledgerReading", { machine: selectedRemote.name })
+                    : scoped.status === "failed"
+                      ? t("usage.fleet.ledgerFailed", { machine: selectedRemote.name })
+                      : remoteEntry?.status === "unsupported"
+                        ? t("usage.fleet.ledgerUnsupported", { machine: selectedRemote.name })
+                        : t("usage.fleet.ledgerUnreachable", { machine: selectedRemote.name })}
+              </span>
+              <div className="flex items-center gap-2">
+                {scoped !== null && (scoped.status === "failed" || remoteEntry?.status === "unreachable") ? (
+                  <Button size="xs" variant="outline" onClick={() => void scoped.refresh()}>
+                    {t("usage.fleet.retry")}
+                  </Button>
+                ) : null}
+                <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
+                  {t("usage.fleet.returnAllMachines")}
+                </Button>
+              </div>
             </div>
           ) : breakdown === null ? (
             <div role="status" data-usage-ledger-status={tokenStatus} className="py-6 text-sm text-muted-foreground">
@@ -465,7 +566,7 @@ export function V1UsageScreen({
             </div>
           ) : (
             <>
-            {usageLedgerUnavailable ? (
+            {activeLedgerUnavailable ? (
               // The last history answer stays on screen, marked as no longer current (v1 state/usage.ts:73-80, :218-246).
               <div role="status" data-usage-ledger-status="unavailable" className="text-xs text-muted-foreground">
                 {t("usage.tokens.unavailable")}
@@ -478,7 +579,13 @@ export function V1UsageScreen({
               range={range}
               onRangeChange={setRange}
               chartSeries={chartSeries}
-              ledgerGeneratedAt={usageLedger?.generatedAt ?? null}
+              hourlySeries={hourlySeries}
+              heatmap={heatmap}
+              chartKind={chartKind}
+              longRangeView={longRangeView}
+              onChartViewChange={handleChartViewChange}
+              machineBreakdown={machineBreakdown}
+              ledgerGeneratedAt={activeLedger?.generatedAt ?? null}
               timestampFormat={timestampFormat}
               timeZone={fixedNow !== undefined ? "UTC" : timeZone}
               hiddenProviders={effectiveHiddenProviders}

@@ -6,7 +6,8 @@
 //! `(provider, session_id)` with deterministic ordering.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 
@@ -14,8 +15,8 @@ use super::pricing::calculate_cost;
 use super::pricing_catalog::PricingCatalog;
 pub use super::pricing_catalog::calculate_cost_with_catalog;
 use super::types::{
-    DailyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate,
-    UsageBucketReport, UsageEvent, UsageLedgerSnapshot, UsageProvider, UsageWindow,
+    DailyUsageRow, HourlyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow,
+    UsageAggregate, UsageBucketReport, UsageEvent, UsageLedgerSnapshot, UsageProvider, UsageWindow,
 };
 
 fn start_of_utc_day(now: DateTime<Utc>) -> DateTime<Utc> {
@@ -344,13 +345,43 @@ impl SessionAcc {
     }
 }
 
+/// One `(day or hour, provider)` slot: its aggregate and the distinct sessions that used it. Sessions
+/// are kept as 64-bit hashes of their ids, so a long history holds no copies of the id strings.
+#[derive(Debug, Default)]
+struct SlotAcc {
+    aggregate: AggregateAcc,
+    sessions: HashSet<u64>,
+}
+
+fn session_hash(session_id: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    session_id.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn local_day_key<Tz: TimeZone>(ts: DateTime<Utc>, tz: &Tz) -> String {
+    ts.with_timezone(tz)
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+fn local_hour_key<Tz: TimeZone>(ts: DateTime<Utc>, tz: &Tz) -> String {
+    ts.with_timezone(tz)
+        .naive_local()
+        .format("%Y-%m-%dT%H")
+        .to_string()
+}
+
 #[derive(Debug)]
 struct BucketAcc {
     window: UsageWindow,
     totals: AggregateAcc,
     by_provider: BTreeMap<UsageProvider, AggregateAcc>,
     by_model: BTreeMap<UsageProvider, BTreeMap<String, AggregateAcc>>,
-    by_day: BTreeMap<(String, UsageProvider), AggregateAcc>,
+    by_day: BTreeMap<(String, UsageProvider), SlotAcc>,
+    /// Filled for [UsageWindow::Today] only: the hours of the current local day.
+    by_hour: BTreeMap<(String, UsageProvider), SlotAcc>,
     by_session: BTreeMap<UsageProvider, BTreeMap<String, SessionAcc>>,
 }
 
@@ -362,8 +393,13 @@ impl BucketAcc {
             by_provider: BTreeMap::new(),
             by_model: BTreeMap::new(),
             by_day: BTreeMap::new(),
+            by_hour: BTreeMap::new(),
             by_session: BTreeMap::new(),
         }
+    }
+
+    fn hourly(&self) -> bool {
+        self.window == UsageWindow::Today
     }
 
     fn add<Tz: TimeZone>(&mut self, event: &UsageEvent, cost: EventCost, tz: &Tz) {
@@ -383,15 +419,21 @@ impl BucketAcc {
         }
 
         if let Some(ts) = event.timestamp {
-            let day = ts
-                .with_timezone(tz)
-                .date_naive()
-                .format("%Y-%m-%d")
-                .to_string();
-            self.by_day
-                .entry((day, event.provider))
-                .or_default()
-                .add(event, cost);
+            let session = session_hash(&event.session_id);
+            let slot = self
+                .by_day
+                .entry((local_day_key(ts, tz), event.provider))
+                .or_default();
+            slot.aggregate.add(event, cost);
+            slot.sessions.insert(session);
+            if self.hourly() {
+                let slot = self
+                    .by_hour
+                    .entry((local_hour_key(ts, tz), event.provider))
+                    .or_default();
+                slot.aggregate.add(event, cost);
+                slot.sessions.insert(session);
+            }
         }
 
         let sessions = self.by_session.entry(event.provider).or_default();
@@ -421,15 +463,21 @@ impl BucketAcc {
         }
 
         if let Some(ts) = row.first_seen {
-            let day = ts
-                .with_timezone(tz)
-                .date_naive()
-                .format("%Y-%m-%d")
-                .to_string();
-            self.by_day
-                .entry((day, row.provider))
-                .or_default()
-                .add_rollup(row);
+            let session = session_hash(&row.session_id);
+            let slot = self
+                .by_day
+                .entry((local_day_key(ts, tz), row.provider))
+                .or_default();
+            slot.aggregate.add_rollup(row);
+            slot.sessions.insert(session);
+            if self.hourly() {
+                let slot = self
+                    .by_hour
+                    .entry((local_hour_key(ts, tz), row.provider))
+                    .or_default();
+                slot.aggregate.add_rollup(row);
+                slot.sessions.insert(session);
+            }
         }
 
         let sessions = self.by_session.entry(row.provider).or_default();
@@ -504,10 +552,22 @@ impl BucketAcc {
         let by_day: Vec<DailyUsageRow> = self
             .by_day
             .into_iter()
-            .map(|((day, provider), acc)| DailyUsageRow {
+            .map(|((day, provider), slot)| DailyUsageRow {
                 day,
                 provider,
-                aggregate: acc.finalize(),
+                session_count: slot.sessions.len() as u64,
+                aggregate: slot.aggregate.finalize(),
+            })
+            .collect();
+
+        let by_hour: Vec<HourlyUsageRow> = self
+            .by_hour
+            .into_iter()
+            .map(|((hour, provider), slot)| HourlyUsageRow {
+                hour,
+                provider,
+                session_count: slot.sessions.len() as u64,
+                aggregate: slot.aggregate.finalize(),
             })
             .collect();
 
@@ -518,6 +578,7 @@ impl BucketAcc {
             by_model,
             by_day,
             by_session,
+            by_hour,
         }
     }
 }

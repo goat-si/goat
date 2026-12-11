@@ -1278,6 +1278,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_bots: false,
         remote_secrets: false,
         remote_fleet_routing: false,
+        remote_usage_ledger: false,
         keybindings: false,
         appearance_sync: false,
         storage_measure: false,

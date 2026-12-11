@@ -1,7 +1,8 @@
 use goat2_contracts::{
-    ClientFrame, CommandValue, HostFrame, UsageLedgerAggregate, UsageLedgerBucket,
-    UsageLedgerDailyRow, UsageLedgerModelRow, UsageLedgerProvider, UsageLedgerProviderRow,
-    UsageLedgerSessionRow, UsageLedgerSnapshot, UsageLedgerWindow,
+    ClientFrame, CommandValue, HostFrame, MachineRef, UsageLedgerAggregate, UsageLedgerBucket,
+    UsageLedgerDailyRow, UsageLedgerHourlyRow, UsageLedgerMachineReport, UsageLedgerMachineStatus,
+    UsageLedgerModelRow, UsageLedgerProvider, UsageLedgerProviderRow, UsageLedgerScopeReport,
+    UsageLedgerSessionRow, UsageLedgerSnapshot, UsageLedgerWindow, UsageLedgerWindowTotals,
 };
 use serde_json::json;
 
@@ -31,6 +32,7 @@ fn empty_bucket(window: UsageLedgerWindow) -> UsageLedgerBucket {
         by_model: Vec::new(),
         by_day: Vec::new(),
         by_session: Vec::new(),
+        by_hour: Vec::new(),
     }
 }
 
@@ -67,6 +69,13 @@ fn sample_snapshot() -> UsageLedgerSnapshot {
             by_day: vec![UsageLedgerDailyRow {
                 day: "2026-12-01".to_owned(),
                 provider: UsageLedgerProvider::Codex,
+                session_count: Some(1),
+                aggregate: agg.clone(),
+            }],
+            by_hour: vec![UsageLedgerHourlyRow {
+                hour: "2026-12-01T17".to_owned(),
+                provider: UsageLedgerProvider::Codex,
+                session_count: 1,
                 aggregate: agg.clone(),
             }],
             by_session: vec![UsageLedgerSessionRow {
@@ -100,6 +109,8 @@ fn usage_ledger_ws_frames_and_wire_names_round_trip() {
     let query = ClientFrame::QueryUsage {
         req_id: "req-1".to_owned(),
         refresh: Some(true),
+        machine: None,
+        fleet: None,
     };
     let query_val = serde_json::to_value(&query).unwrap();
     assert_eq!(
@@ -150,9 +161,150 @@ fn usage_ledger_ws_frames_and_wire_names_round_trip() {
     let cmd_val = serde_json::to_value(&cmd_res).unwrap();
     assert_eq!(cmd_val["type"], json!("command_result"));
     assert!(cmd_val["value"]["usageLedger"].is_object());
+    assert!(cmd_val["value"].get("usageLedgerScope").is_none());
     assert_eq!(
         serde_json::from_value::<HostFrame>(cmd_val).unwrap(),
         cmd_res
+    );
+}
+
+#[test]
+fn usage_ledger_hourly_rows_and_session_counts_are_additive() {
+    let snap = sample_snapshot();
+    let val = serde_json::to_value(&snap).unwrap();
+    assert_eq!(
+        val["today"]["byHour"],
+        json!([{
+            "hour": "2026-12-01T17",
+            "provider": "codex",
+            "sessionCount": 1,
+            "aggregate": serde_json::to_value(&snap.today.totals).unwrap(),
+        }])
+    );
+    assert_eq!(val["today"]["byDay"][0]["sessionCount"], json!(1));
+    // Empty hourly rows are omitted, so older readers see the same shape as before.
+    assert!(val["week7d"].get("byHour").is_none());
+    assert_eq!(
+        serde_json::from_value::<UsageLedgerSnapshot>(val).unwrap(),
+        snap
+    );
+
+    // A ledger from an older host (no byHour, no sessionCount) still reads.
+    let mut legacy = serde_json::to_value(&snap).unwrap();
+    legacy["today"].as_object_mut().unwrap().remove("byHour");
+    legacy["today"]["byDay"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionCount");
+    let read: UsageLedgerSnapshot = serde_json::from_value(legacy).unwrap();
+    assert!(read.today.by_hour.is_empty());
+    assert_eq!(read.today.by_day[0].session_count, None);
+}
+
+#[test]
+fn scoped_query_usage_frames_and_scope_report_round_trip() {
+    let machine = MachineRef {
+        node_id: "node-b".to_owned(),
+        name: "studio".to_owned(),
+    };
+    let query = ClientFrame::QueryUsage {
+        req_id: "req-2".to_owned(),
+        refresh: None,
+        machine: Some(machine.clone()),
+        fleet: None,
+    };
+    let query_val = serde_json::to_value(&query).unwrap();
+    assert_eq!(
+        query_val,
+        json!({"type": "query_usage", "reqId": "req-2", "machine": {"nodeId": "node-b", "name": "studio"}})
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(query_val).unwrap(),
+        query
+    );
+
+    let fleet = ClientFrame::QueryUsage {
+        req_id: "req-3".to_owned(),
+        refresh: Some(false),
+        machine: None,
+        fleet: Some(true),
+    };
+    let fleet_val = serde_json::to_value(&fleet).unwrap();
+    assert_eq!(fleet_val["fleet"], json!(true));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(fleet_val).unwrap(),
+        fleet
+    );
+    assert!(
+        serde_json::from_value::<ClientFrame>(
+            json!({"type": "query_usage", "reqId": "req-3", "fleet": null})
+        )
+        .is_err()
+    );
+    // A machine ref with extra keys is refused (closed shape).
+    assert!(
+        serde_json::from_value::<ClientFrame>(json!({
+            "type": "query_usage", "reqId": "req-4",
+            "machine": {"nodeId": "node-b", "name": "studio", "extra": 1}
+        }))
+        .is_err()
+    );
+
+    let snap = sample_snapshot();
+    let totals = UsageLedgerWindowTotals {
+        today: snap.today.totals.clone(),
+        week_7d: snap.week_7d.totals.clone(),
+        month_30d: snap.month_30d.totals.clone(),
+        quarter_90d: None,
+        all: snap.all.totals.clone(),
+    };
+    let scope = UsageLedgerScopeReport {
+        machines: vec![
+            UsageLedgerMachineReport {
+                machine: machine.clone(),
+                status: UsageLedgerMachineStatus::Reporting,
+                generated_at: Some(snap.generated_at.clone()),
+                totals: Some(totals),
+                detail: None,
+            },
+            UsageLedgerMachineReport {
+                machine: MachineRef {
+                    node_id: "node-c".to_owned(),
+                    name: "laptop".to_owned(),
+                },
+                status: UsageLedgerMachineStatus::Unreachable,
+                generated_at: None,
+                totals: None,
+                detail: Some("remote host usage request timed out".to_owned()),
+            },
+        ],
+        omitted_machines: 2,
+    };
+    let result = HostFrame::CommandResult {
+        req_id: "req-2".to_owned(),
+        ok: true,
+        value: Some(CommandValue {
+            usage_ledger: Some(Box::new(snap)),
+            usage_ledger_scope: Some(Box::new(scope)),
+            ..CommandValue::default()
+        }),
+        error: None,
+    };
+    let val = serde_json::to_value(&result).unwrap();
+    let report = &val["value"]["usageLedgerScope"];
+    assert_eq!(report["omittedMachines"], json!(2));
+    assert_eq!(report["machines"][0]["status"], json!("reporting"));
+    assert!(report["machines"][0]["totals"]["week7d"].is_object());
+    assert!(report["machines"][0]["totals"].get("quarter90d").is_none());
+    assert_eq!(report["machines"][1]["status"], json!("unreachable"));
+    assert!(report["machines"][1].get("totals").is_none());
+    assert_eq!(serde_json::from_value::<HostFrame>(val).unwrap(), result);
+
+    // A status this build does not know survives as an unknown value.
+    let future: UsageLedgerMachineStatus = serde_json::from_value(json!("paused")).unwrap();
+    assert_eq!(
+        future,
+        UsageLedgerMachineStatus::Unknown("paused".to_owned())
     );
 }
 

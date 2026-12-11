@@ -11,13 +11,32 @@ use super::*;
 pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
     let FrameCx { app, tx, subs, push_policy, phone, .. } = cx;
     match frame {
-        ClientFrame::QueryUsage { req_id, refresh } => {
+        ClientFrame::QueryUsage { req_id, refresh, machine, fleet } => {
             let host = app.host.clone();
             let tx = tx.clone();
             let refresh = refresh.unwrap_or(false);
+            let fleet = fleet == Some(true);
+            if fleet && machine.is_some() {
+                send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidRequest, "query_usage takes machine or fleet, not both")));
+                return;
+            }
             tokio::spawn(async move {
                 // The usage ledger starts once restart recovery ended (P4-B).
                 let _ = host.wait_operational().await;
+                // Another machine's ledger or the whole fleet's (host status remoteUsageLedger): read over Pen 2 and
+                // answered with the report naming the machines it covers.
+                if fleet || machine.is_some() {
+                    let reply = match host.query_usage_scoped(machine, refresh).await {
+                        Ok((snapshot, scope)) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
+                            usage_ledger: Some(Box::new(snapshot)),
+                            usage_ledger_scope: Some(Box::new(scope)),
+                            ..goat2_contracts::CommandValue::default()
+                        }),
+                        Err(error) => HostFrame::command_err(req_id, error),
+                    };
+                    send(&tx, reply);
+                    return;
+                }
                 match host.query_usage(refresh).await {
                     Some(snapshot) => {
                         send(

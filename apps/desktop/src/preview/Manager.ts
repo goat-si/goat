@@ -12,7 +12,7 @@ import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers, type SessionLookup } from "./automation/AutomationDomHelpers.ts";
 import { createInPageRunner } from "./automation/AutomationPageWitness.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
-import { createAutomationPorts } from "./automation/AutomationPorts.ts";
+import { createAutomationPorts, parseThreadKey } from "./automation/AutomationPorts.ts";
 import type { AgentEgressOptions } from "./automation/egressGuard.ts";
 import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
 import {
@@ -201,6 +201,21 @@ export const createPreviewManager = (
     mustStayAwake,
   });
   const oopifRouter = createOopifRouter();
+  const MAX_RECENT_POPUP_DOWNLOAD_OWNERS = 32;
+  const recentPopupWebContentsByOpener = new Map<string, Set<number>>();
+  const recordPopupWebContents = (openerTabId: string, webContentsId: number): void => {
+    let set = recentPopupWebContentsByOpener.get(openerTabId);
+    if (!set) {
+      set = new Set<number>();
+      recentPopupWebContentsByOpener.set(openerTabId, set);
+    }
+    set.add(webContentsId);
+    while (set.size > MAX_RECENT_POPUP_DOWNLOAD_OWNERS) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  };
   const tabs = createTabLife({
     port,
     store,
@@ -209,6 +224,7 @@ export const createPreviewManager = (
     screencast,
     mainWindow: () => currentMainWindow,
     popupRegistry: createManagedPopupRegistry({
+      onRegister: (record) => recordPopupWebContents(record.openerTabId, record.webContents.id),
       onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
     }),
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
@@ -365,8 +381,20 @@ export const createPreviewManager = (
       } : {}),
       ...(options?.downloads ? {
         downloadsFor: (tabId: string) => {
+          const ids = new Set<number>();
           const webContentsId = store.get().get(tabId)?.webContentsId;
-          return webContentsId == null ? [] : (options.downloads?.() ?? []).filter((record) => record.webContentsId === webContentsId);
+          if (webContentsId != null) ids.add(webContentsId);
+          const ownPopup = tabs.getPopup(tabId);
+          if (ownPopup) ids.add(ownPopup.webContents.id);
+          for (const childPopup of tabs.listPopups(tabId)) {
+            ids.add(childPopup.webContents.id);
+          }
+          const recentPopups = recentPopupWebContentsByOpener.get(tabId);
+          if (recentPopups) {
+            for (const id of recentPopups) ids.add(id);
+          }
+          if (ids.size === 0) return [];
+          return (options.downloads?.() ?? []).filter((record) => record.webContentsId !== null && ids.has(record.webContentsId));
         },
       } : {}),
       getPopup: tabs.getPopup,
@@ -654,6 +682,7 @@ export const createPreviewManager = (
   const closeTab = async (tabId: string): Promise<void> => {
     clearAgentActivity(tabId);
     oopifRouter.clearTab(tabId);
+    recentPopupWebContentsByOpener.delete(tabId);
     annotation.tabClosed(tabId);
     detachFindListener(tabId);
     await tabs.closeTab(tabId);
@@ -670,6 +699,7 @@ export const createPreviewManager = (
     unsubscribeFindCleanup();
     for (const tabId of [...findAttachments.keys()]) detachFindListener(tabId);
     findResultListeners.clear();
+    recentPopupWebContentsByOpener.clear();
     automation.destroy();
     agentTabListeners.clear();
     await recordings.stopAllRecordings().catch(() => undefined);
@@ -781,7 +811,27 @@ export const createPreviewManager = (
         if (controller === "human") return false;
         if (automation.isAgentTab(tabId) || controller === "agent") return true;
       }
-      return tabs.listPopups().some((popup) => popup.hidden && popup.webContents.id === webContentsId);
+      const popup = tabs.listPopups().find((entry) => entry.webContents.id === webContentsId);
+      if (popup) {
+        if (popup.hidden) return true;
+        const opener = popup.openerTabId;
+        if (input.isExplicitHumanTakeover(opener) || store.get().get(opener)?.controller === "human") return false;
+        if (automation.isAgentTab(popup.tabId) || automation.isAgentTab(opener) || store.get().get(opener)?.controller === "agent") return true;
+      }
+      return false;
+    },
+    agentDownloadThreadId: (webContentsId: number): string | null => {
+      const tabId = store.tabIdForWebContents(webContentsId);
+      if (tabId !== null) {
+        const key = automation.agentThreadKey(tabId);
+        return key !== null ? (parseThreadKey(key)?.threadId ?? null) : null;
+      }
+      const popup = tabs.listPopups().find((entry) => entry.webContents.id === webContentsId);
+      if (popup) {
+        const key = automation.agentThreadKey(popup.tabId) ?? automation.agentThreadKey(popup.openerTabId);
+        return key !== null ? (parseThreadKey(key)?.threadId ?? null) : null;
+      }
+      return null;
     },
     listPopups: tabs.listPopups,
     getPopup: tabs.getPopup,
