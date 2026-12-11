@@ -320,6 +320,10 @@ fn numeric_keysyms_cannot_bypass_the_shortcut_guard() {
             ("0x1008ff2a", &[]),
             ("ctrl+alt+keysym:0xffff", &[]),
             ("keysym:0xff1b", &["ctrl", "shift"]),
+            ("U+0020", &["cmd"]),
+            ("U0020", &["super"]),
+            ("0x1000020", &["cmd"]),
+            ("U+007F", &["ctrl", "alt"]),
         ] {
             assert!(blocked_on(os, key, mods), "{os:?} {key:?} {mods:?}");
         }

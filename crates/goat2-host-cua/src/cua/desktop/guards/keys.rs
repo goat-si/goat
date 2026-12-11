@@ -117,8 +117,14 @@ fn numeric_keysym(token: &str) -> Option<String> {
         0x21..=0x7e | 0xa0..=0xff => {
             return char::from_u32(value).map(|c| c.to_lowercase().collect());
         }
-        0x0100_0021..=0x0110_ffff => {
-            return char::from_u32(value - 0x0100_0000).map(|c| c.to_lowercase().collect());
+        // Unicode keysyms name a character: a space or control character names its key.
+        0x0100_0000..=0x0110_ffff => {
+            let c = char::from_u32(value - 0x0100_0000)?;
+            return Some(match (c, control_key(c)) {
+                (_, Some(name)) => name.to_owned(),
+                (' ', None) => "space".to_owned(),
+                (c, None) => c.to_lowercase().collect(),
+            });
         }
         _ => return None,
     };
