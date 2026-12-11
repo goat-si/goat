@@ -24,8 +24,14 @@ func refreshLive(t *testing.T) (*live, ed25519.PrivateKey) {
 
 func refreshToken(t *testing.T, priv ed25519.PrivateKey, id *ident.Identity, account string, exp time.Time, relayAllowed bool) string {
 	t.Helper()
+	return refreshTokenJTI(t, priv, id, account, "", exp, relayAllowed)
+}
+
+func refreshTokenJTI(t *testing.T, priv ed25519.PrivateKey, id *ident.Identity, account, jti string, exp time.Time, relayAllowed bool) string {
+	t.Helper()
 	tok, err := SignEntitlement(priv, "k1", Entitlement{
 		AccountID:    account,
+		JTI:          jti,
 		Tier:         "pro",
 		RelayAllowed: relayAllowed,
 		NodeID:       id.NodeID(),
@@ -36,6 +42,13 @@ func refreshToken(t *testing.T, priv ed25519.PrivateKey, id *ident.Identity, acc
 		t.Fatal(err)
 	}
 	return tok
+}
+
+// noRenewalLimit lets a test send renewals back to back.
+func noRenewalLimit(t *testing.T) {
+	old := authRefreshEvery
+	authRefreshEvery = 0
+	t.Cleanup(func() { authRefreshEvery = old })
 }
 
 // nextText is the next text message other than pong the relay sends n.
@@ -102,6 +115,7 @@ func TestAnUplinkRenewsItsEntitlementInBandAndOutlivesTheOldExpiry(t *testing.T)
 // expiry that is not later, a token that turns relaying off or a forged one. The uplink stays up until its own token
 // runs out, then ends 4403 as before.
 func TestAnInBandRenewalTheRelayCannotTakeIsRefusedAndChangesNothing(t *testing.T) {
+	noRenewalLimit(t)
 	lv, priv := refreshLive(t)
 	id, other := newID(t), newID(t)
 	oldExp := time.Now().Add(2 * time.Second)
@@ -116,17 +130,17 @@ func TestAnInBandRenewalTheRelayCannotTakeIsRefusedAndChangesNothing(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for seq, tok := range []string{
-		refreshToken(t, priv, id, "acct_other", later, true),
-		refreshToken(t, priv, other, "acct_inband", later, true),
-		refreshToken(t, priv, id, "acct_inband", oldExp, true),
-		refreshToken(t, priv, id, "acct_inband", later, false),
-		forged,
-		"not-a-jwt",
+	for seq, c := range []struct{ tok, reason string }{
+		{refreshToken(t, priv, id, "acct_other", later, true), "entitlement account mismatch"},
+		{refreshToken(t, priv, other, "acct_inband", later, true), "entitlement node mismatch"},
+		{refreshToken(t, priv, id, "acct_inband", oldExp, true), "entitlement not later"},
+		{refreshToken(t, priv, id, "acct_inband", later, false), "relay disabled for entitlement"},
+		{forged, "invalid entitlement"},
+		{"not-a-jwt", "invalid entitlement"},
 	} {
-		n.sendText(t, "auth:"+strconv.Itoa(seq)+":"+tok)
-		if got := n.nextText(t); !strings.HasPrefix(got, "auth-no:"+strconv.Itoa(seq)+":") {
-			t.Fatalf("refresh %d answered %q, want auth-no", seq, got)
+		n.sendText(t, "auth:"+strconv.Itoa(seq)+":"+c.tok)
+		if got, want := n.nextText(t), "auth-no:"+strconv.Itoa(seq)+":"+c.reason; got != want {
+			t.Fatalf("refresh %d answered %q, want %q", seq, got, want)
 		}
 	}
 	if !lv.s.Online(id.NodeID()) {
@@ -159,5 +173,53 @@ func TestARelayWithoutInBandRenewalAdvertisesNothing(t *testing.T) {
 	case s := <-n.texts:
 		t.Fatalf("relay without the renewal sent %q", s)
 	default:
+	}
+}
+
+// Renewals are taken at most once a second per uplink; one sooner is refused without a signature check.
+func TestInBandRenewalsAreRateLimited(t *testing.T) {
+	lv, priv := refreshLive(t)
+	id := newID(t)
+	n := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+refreshToken(t, priv, id, "acct_inband", time.Now().Add(time.Hour), true), "")
+	if got := n.nextText(t); got != AuthRefreshCap {
+		t.Fatalf("relay sent %q, want %q", got, AuthRefreshCap)
+	}
+	n.sendText(t, "auth:1:"+refreshToken(t, priv, id, "acct_inband", time.Now().Add(2*time.Hour), true))
+	if got := n.nextText(t); !strings.HasPrefix(got, "auth-ok:1:") {
+		t.Fatalf("first renewal answered %q", got)
+	}
+	n.sendText(t, "auth:2:"+refreshToken(t, priv, id, "acct_inband", time.Now().Add(3*time.Hour), true))
+	if got := n.nextText(t); got != "auth-no:2:too soon" {
+		t.Fatalf("second renewal within a second answered %q, want auth-no:2:too soon", got)
+	}
+}
+
+// A revocation of the renewed token that lands between the renewal's checks and its swap is never lost: the renewal
+// sees it and refuses, so a revoked token cannot become an uplink's entitlement. A revocation of the token the
+// uplink ran on, once a renewal replaced it, no longer ends the uplink.
+func TestARevocationDuringAnInBandRenewalIsNotLost(t *testing.T) {
+	noRenewalLimit(t)
+	lv, priv := refreshLive(t)
+	id := newID(t)
+	n := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+refreshTokenJTI(t, priv, id, "acct_inband", "jti_old", time.Now().Add(time.Hour), true), "")
+	if got := n.nextText(t); got != AuthRefreshCap {
+		t.Fatalf("relay sent %q, want %q", got, AuthRefreshCap)
+	}
+	lv.s.Hooks.beforeAuthSwap = func() { lv.s.RevokeEntitlement("jti_revoked", time.Now().Add(time.Hour)) }
+	n.sendText(t, "auth:1:"+refreshTokenJTI(t, priv, id, "acct_inband", "jti_revoked", time.Now().Add(2*time.Hour), true))
+	if got := n.nextText(t); got != "auth-no:1:relay entitlement revoked" {
+		t.Fatalf("renewal revoked mid-way answered %q, want auth-no:1:relay entitlement revoked", got)
+	}
+	lv.s.Hooks.beforeAuthSwap = nil
+
+	n.sendText(t, "auth:2:"+refreshTokenJTI(t, priv, id, "acct_inband", "jti_new", time.Now().Add(3*time.Hour), true))
+	if got := n.nextText(t); !strings.HasPrefix(got, "auth-ok:2:") {
+		t.Fatalf("renewal answered %q", got)
+	}
+	if kicked := lv.s.RevokeEntitlement("jti_old", time.Now().Add(time.Hour)); kicked != 0 {
+		t.Fatalf("revoking the replaced token ended %d sockets", kicked)
+	}
+	if kicked := lv.s.RevokeEntitlement("jti_new", time.Now().Add(time.Hour)); kicked != 1 {
+		t.Fatalf("revoking the uplink's current token ended %d sockets, want 1", kicked)
 	}
 }

@@ -129,3 +129,44 @@ Independent review (Codex `gpt-6.1-terra`, high), two rounds:
    zero, and `activeRelayUrl` returning to the primary within a few minutes of a primary blip.
 3. Pooled phone HTTP sessions are kept idle for at most 30 s, so they re-race soon after a blip, but a session that
    stays busy keeps its relay. They were left as they are.
+
+## Follow-up on the same PR (coordinator packet, 2026-12-11)
+
+A coordinator thread sent a packet of findings from four read-only audits. Each claim was checked against the code
+before anything changed; every change below has a test that failed first.
+
+- **In-band entitlement renewal** (contract v1.21, "Entitlement renewal on the uplink"). After authentication the Go
+  relay sends `cap:1:auth-refresh`. The node then sends `auth:<seq>:<token>` on the live uplink. The relay verifies
+  it as on an upgrade, requires the same node and account and a later expiry, swaps the uplink's entitlement under the
+  room and server locks, re-arms its expiry timer behind a generation guard, and answers `auth-ok` or `auth-no`. The
+  socket and its sessions stay, so on relays that run this code Open Gap 1 is closed. Relays without the capability
+  (the workers.dev relays) keep the one-relay-at-a-time socket rollover. The capability is not offered when a separate
+  JWT check (`JWTVerifier`) also bounds the uplink.
+  Tests: `authrefresh_internal_test.go` (RED: the uplink ended 4403 at the old expiry), `relay/authrefresh_test.go`
+  and `TestAllowedEntitlementRefreshRenewsUplinksInBandWithoutNewSockets` (RED: the relay saw a new uplink).
+- **Default relay order**: the dedicated relay now comes first in `pen/internal/relays/{release,dev}.txt`.
+  `goat2-pen up --default-relays` copies that order, so new nodes had a workers.dev relay as their primary.
+  Existing configs are unchanged.
+- **One relay per origin**: `wire.RelayKey` (https and wss, case, `:443` and a trailing slash do not tell relays
+  apart) keys the race's dedup, the phone's fallback list and dial list, the tunnel support table and the phone
+  fail-back check. Before, a phone's `wss://` saved relay never matched the `https://` allowlist, so it got no
+  fallbacks and raced the same relay twice. The fail-back monitor also took the primary under the other spelling for
+  "another relay" and would have redialed in a loop.
+- **4403 and sleep**: an uplink the relay closes with 4403 asks for a fresh entitlement before it redials, and a wake
+  from sleep pokes the refresh loop.
+- **No `relayAllowed: false` token on uplinks** (issue #4252, as clients already do).
+
+Declined, with reasons:
+
+- **Clock-skew refresh storm**: not reachable. The refresh request's proof of possession only accepts ±2 minutes of
+  skew (`login.ForgetWindow`). A storm needs a skew larger than the token's life minus the lead (25 minutes for
+  30-minute tokens); a node that far off gets no token at all.
+- **Fixed-sleep and close items already covered**: `DialRace`'s done branch and every `runOnce` return already
+  close their socket through the reader's `CloseNow` (`fa475764bb`).
+- **Out of this PR's scope** (separate areas, some owned by the companion PRs): exposing the phone socket's relay
+  origin to JS (needs native and JS wiring; a Go-only method would be an unwired stub), `legacy_no_mux` in the Rust
+  host mux, `service.dial` with mDNS candidates, a TTL on `relayWinners`, the pathrace handshake context,
+  write deadlines on the uplink pinger, a tunnel silence watchdog, and diffing unchanged URLs in `startUplinks` (not
+  on the refresh path).
+- **Renewal order** (backups first): with in-band renewal the order does not matter on relays that offer it, and the
+  socket rollover keeps every relay online in either order.

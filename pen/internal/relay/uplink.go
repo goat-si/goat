@@ -514,6 +514,9 @@ func (c *muxConn) Close(code uint16) error {
 // relay from before contract v1.21): the caller renews by replacing the socket instead.
 var ErrAuthRefreshUnsupported = errors.New("relay: no in-band entitlement renewal on this uplink")
 
+// authRefreshWriteTimeout bounds the write of an in-band renewal.
+const authRefreshWriteTimeout = 10 * time.Second
+
 // AuthRefreshOffered reports whether the uplink's current socket may renew its entitlement in band.
 func (u *Uplink) AuthRefreshOffered() bool {
 	u.mu.Lock()
@@ -547,7 +550,12 @@ func (u *Uplink) RefreshAuth(ctx context.Context, token string) error {
 		delete(m.authWait, seq)
 		m.mu.Unlock()
 	}()
-	if err := m.ws.Write(m.ctx, websocket.MessageText, []byte(wire.AuthRefreshPrefix+seq+":"+token)); err != nil {
+	// The write gets its own bound, tied to the socket and not to the caller: a write that cannot go out in that time
+	// finds the socket dead (coder/websocket closes it), while a caller that gives up early must not close it.
+	wctx, wcancel := context.WithTimeout(m.ctx, authRefreshWriteTimeout)
+	err := m.ws.Write(wctx, websocket.MessageText, []byte(wire.AuthRefreshPrefix+seq+":"+token))
+	wcancel()
+	if err != nil {
 		return fmt.Errorf("relay: entitlement renewal: %w", err)
 	}
 	select {

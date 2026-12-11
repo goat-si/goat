@@ -25,11 +25,13 @@ const AuthRefreshCap = wire.AuthRefreshCap
 
 const (
 	authRefreshPrefix = wire.AuthRefreshPrefix
-	// authRefreshEvery is the least time between two renewals of one uplink: a node renews minutes before expiry.
-	authRefreshEvery = time.Second
 	// maxAuthRefreshSeq bounds the sequence number's digits.
 	maxAuthRefreshSeq = 20
 )
+
+// authRefreshEvery is the least time between two renewal attempts of one uplink (a node renews minutes before expiry;
+// each attempt costs a signature check). A variable for tests.
+var authRefreshEvery = time.Second
 
 // authRefreshOffered reports whether k, an uplink, may renew its entitlement in band: the relay checks entitlements,
 // k authenticated with one, and no separate JWT expiry (JWTVerifier) bounds k, which a renewal would not move.
@@ -72,12 +74,19 @@ func (rm *room) renewUplinkAuth(k *sock, text string) {
 	case ent.ExpiresAt <= k.ent.ExpiresAt:
 		no("entitlement not later")
 		return
-	case s.Entitlements.isRevokedAt(ent, now):
+	}
+	if f := s.Hooks.beforeAuthSwap; f != nil {
+		f()
+	}
+	// kickEntitlements reads k.ent under s.mu alone, sessions under rm.mu: the swap holds both. The revocation check
+	// is inside the same s.mu section: a revoker records its revocation before it looks for sockets under s.mu, so
+	// either this check sees the revocation, or the revoker's look comes after the swap and finds the new token.
+	s.mu.Lock()
+	if s.Entitlements.isRevokedAt(ent, s.entitlementNow()) {
+		s.mu.Unlock()
 		no("relay entitlement revoked")
 		return
 	}
-	// kickEntitlements reads k.ent under s.mu alone, sessions under rm.mu: the swap holds both.
-	s.mu.Lock()
 	k.ent = ent
 	s.bindRoomQuotaLocked(rm, ent)
 	s.mu.Unlock()

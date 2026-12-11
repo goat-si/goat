@@ -100,6 +100,9 @@ type Hooks struct {
 	// afterAccept, when set, runs right after websocket.Accept returns and before s.mu.Lock()
 	// registers the socket (lets internal tests reproduce handshake-window races deterministically).
 	afterAccept func(nodeID, role string)
+	// beforeAuthSwap, when set, runs in an in-band entitlement renewal after the token was verified and before the
+	// revocation recheck and swap under s.mu (rm.mu held), so internal tests can revoke in that window.
+	beforeAuthSwap func()
 }
 
 // Server is a relay. It is an http.Handler.
@@ -1147,7 +1150,9 @@ func (s *Server) kickEntitlements(match func(*Entitlement) bool) int {
 				continue
 			}
 			t.rm.mu.Lock()
-			if !t.k.closed {
+			// An in-band renewal may have replaced the entitlement the snapshot matched (authrefresh.go): only one that
+			// still matches is ended.
+			if !t.k.closed && match(t.k.ent) {
 				t.rm.fail(t.k, wire.CodeRelayAuth)
 				kicked++
 			}

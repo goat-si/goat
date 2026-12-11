@@ -426,14 +426,15 @@ func fallbackFor(allowed, direct, saved []string) []string {
 		return nil
 	}
 	have := map[string]bool{}
-	for _, list := range [][]string{direct, saved} {
-		for _, u := range list {
-			have[wire.RelayKey(u)] = true
-		}
+	for _, u := range direct {
+		have[strings.TrimRight(u, "/")] = true
+	}
+	for _, u := range saved {
+		have[wire.RelayKey(u)] = true
 	}
 	var out []string
 	for _, u := range allowed {
-		if k := wire.RelayKey(u); !have[k] {
+		if k := wire.RelayKey(u); !have[k] && !have[strings.TrimRight(u, "/")] {
 			have[k] = true
 			out = append(out, u)
 		}
