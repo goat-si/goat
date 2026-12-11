@@ -170,3 +170,21 @@ Declined, with reasons:
   on the refresh path).
 - **Renewal order** (backups first): with in-band renewal the order does not matter on relays that offer it, and the
   socket rollover keeps every relay online in either order.
+
+Review of the follow-up (Codex `gpt-6.1-terra`, high), two rounds:
+
+- Round 1 (at `29e58b8f18`) found these, fixed in `8e7d08a2eb`:
+  - P1: a revocation landing between a renewal's checks and its swap could be lost. The revocation check now runs
+    inside the swap's `s.mu` section. `TestARevocationDuringAnInBandRenewalIsNotLost` drives the interleaving
+    deterministically through a relay hook; RED before.
+  - P2: a revocation of the replaced token could end the renewed uplink; the kick now re-checks the match under the
+    room lock.
+  - P2: the origin dedup had merged a direct candidate into a relay on the same origin; direct candidates keep exact
+    URLs again (`TestADirectCandidateAndARelayOnOneOriginAreBothDialed`, RED before).
+  - P2: the renewal write had no bound of its own; it now has one tied to the socket.
+  - P2: the refusal test's later cases passed on the rate limit alone; it now asserts each reason, and the rate limit
+    has its own test.
+- Round 2 (at `8e7d08a2eb`): no P0/P1. Fix forward:
+  - P2, behaviour that predates this PR: a relay whose URL is identical to a direct candidate is raced only as the
+    direct candidate.
+  - P3: a renewal write stuck on a dying socket can hold a superseding renewal for up to 10 s.

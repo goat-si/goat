@@ -44,7 +44,6 @@ func TestARelayNamedUnderTwoSpellingsIsRacedOnce(t *testing.T) {
 	}
 }
 
-
 // A direct candidate and a relay on the same origin are two paths (the direct dial carries no credentials and follows
 // no redirect): both are dialed.
 func TestADirectCandidateAndARelayOnOneOriginAreBothDialed(t *testing.T) {
