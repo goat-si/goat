@@ -340,8 +340,9 @@ export interface FoldPage {
 
 /**
  * The read_page that loads the part of a folded turn's omitted range below `before` (newest first, at most
- * FOLDED_TURN_PAGE_LINES lines), or null once `before` reaches `fromSeq`. The reqId names the run and the seq, so
- * its answer is told apart from scroll-back pages and detached history pages.
+ * FOLDED_TURN_PAGE_LINES lines), or null once `before` reaches `fromSeq`. The reqId names the thread (its machine
+ * too), the run and the seq, so its answer is told apart from scroll-back pages, detached history pages and the same
+ * run copied into another thread.
  */
 export function foldedTurnReadPage(input: {
   readonly threadKey: string;
@@ -353,7 +354,7 @@ export function foldedTurnReadPage(input: {
   if (before <= digest.fromSeq) return null;
   const parts = threadKeyParts(threadKey);
   return {
-    type: "read_page", reqId: `fold:${digest.runId}:${before}`, threadId: parts?.threadId ?? threadKey, before,
+    type: "read_page", reqId: `fold:${threadKey}:${digest.runId}:${before}`, threadId: parts?.threadId ?? threadKey, before,
     limit: Math.min(before - digest.fromSeq, FOLDED_TURN_PAGE_LINES),
     ...(parts && machine ? { machine } : {}),
   };

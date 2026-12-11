@@ -44,8 +44,8 @@ import {
   type CoalescedNotificationState,
   type EncodedTurnItem,
 } from "./childSubagentRows.ts";
-// The timeline draws the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
-export { hostFoldedTurnsByRunId } from "./messages-timeline/turnFolds.ts";
+// The timeline draws and finds in the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
+export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
 
 export interface Goat2ThreadInput {
   readonly threadId: string;

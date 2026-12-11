@@ -272,10 +272,10 @@ describe("folded turn pages (Perf-R6a)", () => {
   it("reads a folded range newest first, at most FOLDED_TURN_PAGE_LINES lines a page, and names a remote machine", () => {
     expect(FOLDED_TURN_PAGE_LINES).toBe(500);
     expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: digest.toSeq + 1 })).toEqual({
-      type: "read_page", reqId: "fold:r1:710", threadId: "t", before: 710, limit: 500,
+      type: "read_page", reqId: "fold:t:r1:710", threadId: "t", before: 710, limit: 500,
     });
     expect(foldedTurnReadPage({ threadKey: threadKey("t", studio), machine: studio, digest, before: 210 })).toMatchObject({
-      reqId: "fold:r1:210", threadId: "t", before: 210, limit: 200, machine: studio,
+      reqId: `fold:${threadKey("t", studio)}:r1:210`, threadId: "t", before: 210, limit: 200, machine: studio,
     });
     expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: 10 })).toBeNull();
   });
