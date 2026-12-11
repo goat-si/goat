@@ -27,6 +27,8 @@ mod linux;
 pub enum ClipboardPlatform {
     /// `NSPasteboard.changeCount`: one copy is one `clearContents` followed by one write of every
     /// representation, so the counter moves by exactly 1 however many formats the app puts up.
+    /// Measured on macOS with Chrome 157 (CDP `commands: ["copy"]`, as `tab.press("cmd+c")`
+    /// sends it): +1 per copy with HTML, plain text and Chromium source types on the pasteboard.
     MacOs,
     /// `GetClipboardSequenceNumber()`: every `SetClipboardData` format of one copy can bump it.
     Windows,
