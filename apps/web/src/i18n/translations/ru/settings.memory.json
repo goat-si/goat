@@ -359,7 +359,7 @@
   "settings.memory.v3.errorUnknown": "Этого источника больше не существует.",
   "settings.memory.v3.external": "Внешние источники",
   "settings.memory.v3.fileCount": "{count} файлы",
-  "settings.memory.v3.journal": "Дневник",
+  "settings.memory.v3.journal": "Ежедневные заметки",
   "settings.memory.v3.label": "Этикетка (необязательно)",
   "settings.memory.v3.lastIndexed": "Последнее индексирование: {time}",
   "settings.memory.v3.me": "Я",

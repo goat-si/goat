@@ -359,7 +359,7 @@
   "settings.memory.v3.errorUnknown": "这个来源已经不存在了。",
   "settings.memory.v3.external": "外部来源",
   "settings.memory.v3.fileCount": "{count} 文件",
-  "settings.memory.v3.journal": "日记",
+  "settings.memory.v3.journal": "每日笔记",
   "settings.memory.v3.label": "标签（可选）",
   "settings.memory.v3.lastIndexed": "最后索引：{time}",
   "settings.memory.v3.me": "我",

@@ -359,7 +359,7 @@
   "settings.memory.v3.errorUnknown": "This source no longer exists.",
   "settings.memory.v3.external": "External Sources",
   "settings.memory.v3.fileCount": "{count} files",
-  "settings.memory.v3.journal": "Journal",
+  "settings.memory.v3.journal": "Daily notes",
   "settings.memory.v3.label": "Label (optional)",
   "settings.memory.v3.lastIndexed": "Last indexed: {time}",
   "settings.memory.v3.me": "Me",

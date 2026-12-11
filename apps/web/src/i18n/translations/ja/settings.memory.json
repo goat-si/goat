@@ -359,7 +359,7 @@
   "settings.memory.v3.errorUnknown": "このソースはもう存在しません。",
   "settings.memory.v3.external": "外部ソース",
   "settings.memory.v3.fileCount": "{count} ファイル",
-  "settings.memory.v3.journal": "日誌",
+  "settings.memory.v3.journal": "日次メモ",
   "settings.memory.v3.label": "ラベル (オプション)",
   "settings.memory.v3.lastIndexed": "最終インデックス: {time}",
   "settings.memory.v3.me": "自分",

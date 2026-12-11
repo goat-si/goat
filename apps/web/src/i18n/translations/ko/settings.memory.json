@@ -359,7 +359,7 @@
   "settings.memory.v3.errorUnknown": "이 소스는 더 이상 존재하지 않습니다.",
   "settings.memory.v3.external": "외부 소스",
   "settings.memory.v3.fileCount": "{count} 파일",
-  "settings.memory.v3.journal": "일지",
+  "settings.memory.v3.journal": "일별 메모",
   "settings.memory.v3.label": "라벨(선택사항)",
   "settings.memory.v3.lastIndexed": "마지막 색인 생성: {time}",
   "settings.memory.v3.me": "나",

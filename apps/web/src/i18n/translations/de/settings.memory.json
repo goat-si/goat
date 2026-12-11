@@ -359,7 +359,7 @@
   "settings.memory.v3.errorUnknown": "Diese Quelle existiert nicht mehr.",
   "settings.memory.v3.external": "Externe Quellen",
   "settings.memory.v3.fileCount": "{count}-Dateien",
-  "settings.memory.v3.journal": "Journal",
+  "settings.memory.v3.journal": "Tägliche Notizen",
   "settings.memory.v3.label": "Etikett (optional)",
   "settings.memory.v3.lastIndexed": "Zuletzt indiziert: {time}",
   "settings.memory.v3.me": "Ich",
