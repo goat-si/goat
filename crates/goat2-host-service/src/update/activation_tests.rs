@@ -29,6 +29,80 @@ fn prefix_with(versions: &[&str]) -> Prefix {
     }
 }
 
+#[test]
+fn update_refuses_a_locked_prefix_before_recovery() {
+    let p = prefix_with(&["v1"]);
+    let journal = Journal {
+        pid: std::process::id(),
+        started_ms: now_ms(),
+        target: p.prefix.join("versions/v1"),
+        previous: snapshot_launchers(&p.bin).unwrap(),
+        on_crash: OnCrash::Restore,
+    };
+    let path = p.prefix.join("versions").join(JOURNAL);
+    let bytes = serde_json::to_vec(&journal).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let lock = fs::File::create(p.prefix.join("update.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let options = crate::update::Options {
+        archive: Some(p.prefix.join("missing")),
+        sha256: None,
+        signature: None,
+        public_key: None,
+        mldsa65_signature: None,
+        mldsa65_public_key: None,
+        mldsa65_policy: None,
+        base_url: None,
+        version: "v1".into(),
+        prefix: p.prefix.clone(),
+        data_dir: p.prefix.join("data"),
+        yes: false,
+        stage_only: false,
+        restart_unmanaged: false,
+        not_after_ms: None,
+        go_file: None,
+        fence_file: None,
+        target_policy: Default::default(),
+        interrupt_running: false,
+    };
+    let err = crate::update::run(&options).unwrap_err();
+    assert!(err.contains("another update"), "{err}");
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn commit_never_deletes_another_activations_journal() {
+    completion_preserves_foreign_journal(false);
+}
+
+#[test]
+fn rollback_never_deletes_another_activations_journal() {
+    completion_preserves_foreign_journal(true);
+}
+
+fn completion_preserves_foreign_journal(rollback: bool) {
+    let p = prefix_with(&["v1"]);
+    let activation = Activation::switch(
+        &p.prefix,
+        &p.bin,
+        &p.prefix.join("versions/v1"),
+        OnCrash::Restore,
+        || Ok(()),
+    )
+    .unwrap();
+    let path = p.prefix.join("versions").join(JOURNAL);
+    let mut foreign: Journal = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    foreign.started_ms = foreign.started_ms.wrapping_add(1);
+    let bytes = serde_json::to_vec(&foreign).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    if rollback {
+        let _ = activation.roll_back();
+    } else {
+        activation.commit();
+    }
+    assert_eq!(fs::read(path).unwrap(), bytes, "rollback={rollback}");
+}
+
 #[cfg(unix)]
 fn link(p: &Prefix, name: &str, version: &str) {
     let path = launcher_file(&p.bin, name);
