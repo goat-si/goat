@@ -41,8 +41,11 @@ it("offers recovery only for the offline row and opens guidance from its menu", 
   const dialog = document.querySelector('[role="dialog"]');
   expect(dialog?.textContent).toContain("Peer A");
   expect(dialog?.textContent).toContain("2026-12-01");
-  expect(dialog?.textContent).toContain("goat2 service status");
-  expect(dialog?.textContent).toMatch(/restart/i);
+  expect(dialog?.textContent).toContain("goat2-host service status");
+  expect(dialog?.textContent).toContain("goat2-host service restart");
+  expect(dialog?.textContent).toContain("ssh <user>@<address>");
+  expect(dialog?.textContent).toMatch(/app-owned host/i);
+  expect(dialog?.textContent).toMatch(/service-installed host/i);
   act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

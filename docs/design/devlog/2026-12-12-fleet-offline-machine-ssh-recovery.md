@@ -22,3 +22,18 @@ NOT RUN: implementation, final slice gate, typecheck, ratchets, i18n, discipline
 
 ## Open Gaps
 Implement the action, accessible dialog, translations and safe installation-specific guidance; then complete the requested gates and captures.
+
+## Implementation and verification
+The offline row menu opens guidance, with machine name and last-seen time, a user-filled SSH command, separate app-owned and service-installed host instructions, and a copy result for each command. No connection or restart is performed by the app. Status and restart are parsed by `crates/goat2-host-service/src/service/systemd.rs:33` and `:49`; `--data-dir` and the `GOAT2_DATA_DIR` override are parsed at `:38-43`, with the home default at `:59-61`. The actual executable is `goat2-host`, so the original RED assertion spelling was corrected without changing its intended service-status check.
+
+- RED: `pnpm --filter @goat2/web exec vitest run --project unit src/fleet/FleetMachineSshRecovery.test.tsx`: 3 failed due to absent recovery action before implementation.
+- `pnpm --filter @goat2/web exec vitest run --project unit src/fleet/FleetMachineSshRecovery.test.tsx`: 3 passed.
+- `pnpm --filter @goat2/web exec vitest run --project unit src/fleet/FleetMachineSshRecovery.test.tsx src/fleet/machineActions.i18n.test.tsx`: 4 passed.
+- `pnpm --filter @goat2/web exec vitest run --project browser src/fleet/FleetMachinesTable.browser.test.tsx`: 4 passed.
+- `pnpm --filter @goat2/web exec playwright test e2e/fleet-ssh-recovery.spec.ts`: 2 passed; Vite reported ResizeObserver loop notifications in both runs.
+- `pnpm run check:i18n`: 9 languages, 0 missing, 0 problems, 0 new hard-coded strings.
+- `pnpm run check:ratchets`: passed after removing a new manual memo hook.
+- `pnpm -r typecheck`: passed once; final run pending.
+- Light/dark fake-host captures checked visually; initial transparent dialog was corrected and recaptured.
+
+NOT RUN: remote SSH or live service restart; this slice provides guidance only. CI and PR creation are owned by the coordinator.
