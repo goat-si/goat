@@ -276,3 +276,25 @@ export function updateMobileNotificationFatigueHostSettings(
 ): void {
   sharedNotificationFatiguePolicy.updateHostSettings(settings);
 }
+
+/** A local GOAT Bot alert as the policy reads it: an ask when it carries a request, a reply otherwise. */
+export function botAttentionFatigueInput(event: {
+  readonly environmentId: string;
+  readonly eventId: string;
+  readonly botId: string;
+  readonly taskId: string;
+  readonly requestId?: string;
+}): FatigueAlertInput {
+  return {
+    eventId: `${event.environmentId}:${event.eventId}`,
+    kind: event.requestId === undefined ? "bot_reply" : "needs_you",
+    environmentId: event.environmentId,
+    threadId: `bot:${event.botId}:${event.taskId}`,
+    ...(event.requestId !== undefined ? { requestId: event.requestId } : {}),
+  };
+}
+
+/** Whether a local alert is posted at all: a coalesced, repeated or held one is not. */
+export function shouldPostLocalAlert(decision: FatigueDecision): boolean {
+  return decision.verdict === "deliver" || decision.verdict === "deliver_quiet";
+}

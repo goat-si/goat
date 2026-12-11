@@ -1,7 +1,11 @@
 import { DEFAULT_HOST_NOTIFICATION_SETTINGS } from "@goat2/client/notifications";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createNotificationFatiguePolicy } from "./notificationFatiguePolicy";
+import {
+  botAttentionFatigueInput,
+  createNotificationFatiguePolicy,
+  shouldPostLocalAlert,
+} from "./notificationFatiguePolicy";
 
 describe("notificationFatiguePolicy", () => {
   it("coalesces rapid non-urgent alerts per thread and deduplicates duplicate eventIds", () => {
@@ -164,5 +168,35 @@ describe("notificationFatiguePolicy", () => {
     // Never repeats escalation for the same request.
     nowMs += 60_000;
     expect(policy.evaluatePendingEscalations()).toEqual([]);
+  });
+});
+
+describe("local GOAT Bot alerts and the fatigue policy (P9-3)", () => {
+  it("reads a bot attention event as an ask when it carries a request, a reply otherwise", () => {
+    expect(
+      botAttentionFatigueInput({ environmentId: "env-1", eventId: "ev-1", botId: "main", taskId: "task-1", requestId: "req-1" }),
+    ).toEqual({ eventId: "env-1:ev-1", kind: "needs_you", environmentId: "env-1", threadId: "bot:main:task-1", requestId: "req-1" });
+    expect(botAttentionFatigueInput({ environmentId: "env-1", eventId: "ev-2", botId: "main", taskId: "task-1" })).toEqual({
+      eventId: "env-1:ev-2",
+      kind: "bot_reply",
+      environmentId: "env-1",
+      threadId: "bot:main:task-1",
+    });
+  });
+
+  it("posts a local alert only when the policy delivers it", () => {
+    let nowMs = 5_000_000;
+    const policy = createNotificationFatiguePolicy({ now: () => nowMs });
+    const reply = (eventId: string) =>
+      shouldPostLocalAlert(policy.evaluate(botAttentionFatigueInput({ environmentId: "env-1", eventId, botId: "main", taskId: "t" })));
+    expect(reply("a")).toBe(true);
+    expect(reply("a")).toBe(false);
+    nowMs += 1_000;
+    expect(reply("b")).toBe(false);
+    expect(
+      shouldPostLocalAlert(
+        policy.evaluate(botAttentionFatigueInput({ environmentId: "env-1", eventId: "c", botId: "main", taskId: "t", requestId: "r" })),
+      ),
+    ).toBe(true);
   });
 });

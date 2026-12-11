@@ -21,6 +21,7 @@ import { isHomeInboxTabActive } from "../workspace/connection-surface";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
+import { sharedNotificationFatiguePolicy } from "./notificationFatiguePolicy";
 import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./mobilePresence";
 import { startMobileNotificationDismissSync } from "./mobileNotificationDismissRuntime";
 import { startLocalAgentActivityLazily } from "./localAgentActivityRuntime";
@@ -101,6 +102,7 @@ export function useAgentNotificationNavigation(
             deepLinkOnScreen.current,
             AppState.currentState === "active",
             onInboxScreen,
+            sharedNotificationFatiguePolicy,
           ),
         );
       },
