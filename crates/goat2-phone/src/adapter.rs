@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Value, json};
@@ -22,12 +23,54 @@ use crate::protocol::{
     SecretAccessScope, SecretProvider, SnapshotId, SwipeMotion,
 };
 use crate::sidecar::{
-    PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider, SidecarTransport,
+    PhysicalIosSidecarHandle, SidecarCapabilities, SidecarConfig, SidecarDaemonProvider,
+    SidecarInstanceKey, SidecarTransport, UdsPeerIdentity,
 };
 use crate::swipe::{
     CachedObservationGuard, apply_cached_observation_to_describe, build_paced_swipe_events,
-    parse_cached_observation, point_in_box, swipe_error_code,
+    parse_cached_observation, segment_intersects_box, swipe_error_code,
 };
+
+type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
+
+/// Pending contact-release confirmation tracked when an in-flight `live_input` gesture is
+/// cancelled or ends with an ambiguous `TouchBegin` outcome.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingContactRelease {
+    /// `None` while the cleanup `TouchCancel` is in flight;
+    /// `Some(Ok(released_at_gen))` once `TouchCancel` returned `ActionEffect::Done`;
+    /// `Some(Err(()))` if `TouchCancel` failed, returned non-Done, or could not spawn.
+    pub status: tokio::sync::watch::Receiver<Option<Result<u64, ()>>>,
+    pub control_epoch: u64,
+    pub contact_id: u8,
+    pub expected_fg: Option<String>,
+    pub expected_peer: Option<UdsPeerIdentity>,
+    pub use_sidecar: bool,
+}
+
+/// Verified foreground bundle and bound peer socket identity returned by
+/// `verify_sidecar_mutation_foreground` so dispatch verifies the connected daemon before writing.
+#[derive(Debug, Clone)]
+pub(super) struct VerifiedSidecarForeground {
+    pub bundle: Option<String>,
+    pub expected_peer: Option<UdsPeerIdentity>,
+}
+
+/// Fail-closed taint record stamped at the exact moment a session becomes tainted.
+#[derive(Debug, Clone)]
+pub(super) struct AdapterTaint {
+    /// Unique monotonic identifier for this taint instance (used for compare-and-update
+    /// so concurrent taints/recoveries never erase a newer taint or pending contact release).
+    pub taint_id: u64,
+    /// Monotonic observation generation active at taint time (observations with `gen <= tainted_at_gen`
+    /// cannot clear this taint).
+    pub tainted_at_gen: u64,
+    /// Snapshot ID active at taint time (when any).
+    pub snapshot_id: Option<SnapshotId>,
+    /// All outstanding unconfirmed / in-flight contact releases that must complete before recovery
+    /// admits new input (never dropped when a newer taint is recorded).
+    pub pending_releases: Vec<PendingContactRelease>,
+}
 
 /// Configuration for [`Goat2PhoneAdapter`].
 #[derive(Default)]
@@ -68,10 +111,17 @@ pub struct Goat2PhoneAdapter {
     sidecar: Arc<SidecarTransport>,
     ios_handle: PhysicalIosSidecarHandle,
     /// Fail-closed taint shadow for multi-step paced swipes interrupted after `TouchBegin`.
-    adapter_tainted: StdMutex<BTreeMap<String, Option<SnapshotId>>>,
+    adapter_tainted: Arc<StdMutex<BTreeMap<String, AdapterTaint>>>,
+    /// Monotonic identifier generator for [`AdapterTaint`] compare-and-update ordering.
+    taint_seq: Arc<AtomicU64>,
+    /// Monotonic sequence stamped at observation capture start and taint/release completion so
+    /// observations started before taint or contact release can never clear taint.
+    obs_seq: Arc<AtomicU64>,
+    /// Bounded history of interactive observation generations per `(device_id, snapshot_id)`.
+    observed_snapshot_gens: Arc<StdMutex<SnapshotGenMap>>,
     /// Latest observation summary cached on `observe()` for pre-TouchBegin secure-screen
     /// and endpoint AX hit-test screening.
-    last_observed: StdMutex<BTreeMap<String, CachedObservationGuard>>,
+    last_observed: Arc<StdMutex<BTreeMap<String, CachedObservationGuard>>>,
     /// Sidecar device IDs observed/listed/claimed through this adapter so `emergency_stop_all`
     /// followed by a per-device `resume` can demote the global curtain onto still-stopped devices.
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
@@ -79,8 +129,10 @@ pub struct Goat2PhoneAdapter {
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
-    /// Cached probe of whether the attached sidecar advertises `capabilities.foregroundBinding`.
-    sidecar_fg_binding_cap: StdMutex<Option<bool>>,
+    /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
+    sidecar_caps: StdMutex<Option<(SidecarInstanceKey, SidecarCapabilities)>>,
+    /// Per-device serialization lock for mutating input admission and taint/release recovery.
+    device_recovery_locks: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
     /// `capabilities.foregroundBinding: true` (Wave 3 `AI-4` strict enforcement mode).
     require_device_foreground_binding: bool,
@@ -127,12 +179,16 @@ impl Goat2PhoneAdapter {
             policy_guard,
             sidecar,
             ios_handle,
-            adapter_tainted: StdMutex::new(BTreeMap::new()),
-            last_observed: StdMutex::new(BTreeMap::new()),
+            adapter_tainted: Arc::new(StdMutex::new(BTreeMap::new())),
+            taint_seq: Arc::new(AtomicU64::new(0)),
+            obs_seq: Arc::new(AtomicU64::new(0)),
+            observed_snapshot_gens: Arc::new(StdMutex::new(BTreeMap::new())),
+            last_observed: Arc::new(StdMutex::new(BTreeMap::new())),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
-            sidecar_fg_binding_cap: StdMutex::new(None),
+            sidecar_caps: StdMutex::new(None),
+            device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
         }
     }
@@ -186,12 +242,16 @@ impl Goat2PhoneAdapter {
             policy_guard,
             sidecar,
             ios_handle,
-            adapter_tainted: StdMutex::new(BTreeMap::new()),
-            last_observed: StdMutex::new(BTreeMap::new()),
+            adapter_tainted: Arc::new(StdMutex::new(BTreeMap::new())),
+            taint_seq: Arc::new(AtomicU64::new(0)),
+            obs_seq: Arc::new(AtomicU64::new(0)),
+            observed_snapshot_gens: Arc::new(StdMutex::new(BTreeMap::new())),
+            last_observed: Arc::new(StdMutex::new(BTreeMap::new())),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
-            sidecar_fg_binding_cap: StdMutex::new(None),
+            sidecar_caps: StdMutex::new(None),
+            device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
         }
     }

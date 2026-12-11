@@ -9,6 +9,21 @@ impl Goat2PhoneAdapter {
         command: PhoneCommand,
         secret_override: Option<Arc<dyn SecretProvider>>,
     ) -> CommandReceipt {
+        let needs_lock = command.is_mutating() || matches!(command, PhoneCommand::ReleaseHid);
+        if needs_lock {
+            let dev_lock = self.device_recovery_lock(&target.device_id);
+            let _recovery_guard = dev_lock.lock().await;
+            return self.act_with_locked(target, command, secret_override).await;
+        }
+        self.act_with_locked(target, command, secret_override).await
+    }
+
+    pub(super) async fn act_with_locked(
+        &self,
+        target: CommandTarget,
+        command: PhoneCommand,
+        secret_override: Option<Arc<dyn SecretProvider>>,
+    ) -> CommandReceipt {
         if command.is_mutating() && self.is_adapter_tainted(&target.device_id) {
             return CommandReceipt {
                 verdict: CommandVerdict::Refused,
@@ -45,6 +60,11 @@ impl Goat2PhoneAdapter {
             .await;
         }
         let is_observe = matches!(command, PhoneCommand::Observe);
+        let observe_started_gen = if is_observe {
+            self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            0
+        };
         let is_mutating = command.is_mutating();
         // Releasing the HID session is not an input (it stays allowed on a tainted session), but
         // once it is dispatched its outcome is as uncertain as any input: classify transport
@@ -117,7 +137,7 @@ impl Goat2PhoneAdapter {
                     };
                 };
                 let verified_fg = match self
-                    .verify_sidecar_mutation_foreground(&target, method, None)
+                    .verify_sidecar_mutation_foreground(&target, method, None, false)
                     .await
                 {
                     Ok(fg) => fg,
@@ -125,12 +145,13 @@ impl Goat2PhoneAdapter {
                 };
                 let prepared = match self
                     .sidecar
-                    .prepare_fill_secret(
+                    .prepare_fill_secret_bound(
                         &target,
                         obs_snap.as_str(),
                         ref_id.as_deref(),
-                        verified_fg.as_deref(),
+                        verified_fg.bundle.as_deref(),
                         mode,
+                        verified_fg.expected_peer,
                     )
                     .await
                 {
@@ -169,7 +190,7 @@ impl Goat2PhoneAdapter {
                 let scope = SecretAccessScope {
                     device_id: device_id.clone(),
                     platform: Platform::PhysicalIos,
-                    foreground_bundle: verified_fg.clone(),
+                    foreground_bundle: verified_fg.bundle.clone(),
                     operation: "fill_secret".to_owned(),
                     target_field: ref_id.clone(),
                 };
@@ -188,11 +209,12 @@ impl Goat2PhoneAdapter {
                 };
                 let commit_res = self
                     .sidecar
-                    .commit_fill_secret(
+                    .commit_fill_secret_bound(
                         &target,
                         &prepared.prepare_token,
                         secret.expose_for_driver(),
                         mode,
+                        verified_fg.expected_peer,
                     )
                     .await;
                 let receipt = match commit_res {
@@ -269,29 +291,81 @@ impl Goat2PhoneAdapter {
             // Tier-A fresh foreground verification on mutating sidecar calls (`P1-3`):
             // probes live foreground (or validates OpenApp target bundle) before dispatching,
             // failing closed on denied apps, unknown foreground, or foreground switch.
-            let expected_fg = if is_mutating {
+            let verified_fg = if is_mutating {
                 let open_bundle = match &command {
                     PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.as_str()),
                     _ => None,
                 };
+                let require_fresh_boxes = matches!(command, PhoneCommand::Swipe { .. });
                 match self
-                    .verify_sidecar_mutation_foreground(&target, method, open_bundle)
+                    .verify_sidecar_mutation_foreground(
+                        &target,
+                        method,
+                        open_bundle,
+                        require_fresh_boxes,
+                    )
                     .await
                 {
-                    Ok(fg) => fg,
+                    Ok(fg) => Some(fg),
                     Err(refusal) => return refusal,
                 }
             } else {
                 None
             };
+            // If an unnegotiated legacy foreground probe invalidated the cached snapshot after
+            // we bound an implicit/cached ref snapshot above, fail closed instead of sending a
+            // stale snapshot ID to the daemon.
+            if let PhoneCommand::Tap {
+                snapshot_id: Some(bound),
+                ..
+            }
+            | PhoneCommand::Fill {
+                snapshot_id: Some(bound),
+                ..
+            } = &command
+                && cached_snapshot.as_ref() == Some(bound)
+                && self.cached_snapshot_id(&device_id).is_none()
+            {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("stale_snapshot".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": method,
+                        "reason": "legacy foreground probe invalidated cached snapshot; re-observe before targeting an @eN ref",
+                    }),
+                };
+            }
+            // Re-screen swipe trajectories against the freshly probed security state so a secure
+            // element that appeared since the last caller observation cannot be crossed.
+            if let PhoneCommand::Swipe {
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                ..
+            } = &command
+                && let Some(refusal) = self.check_cached_swipe_security_coords(
+                    &device_id,
+                    f64::from(*start_x),
+                    f64::from(*start_y),
+                    f64::from(*end_x),
+                    f64::from(*end_y),
+                )
+            {
+                return refusal;
+            }
             let act_fg = if matches!(command, PhoneCommand::OpenApp { .. }) {
                 None
             } else {
-                expected_fg.as_deref()
+                verified_fg.as_ref().and_then(|v| v.bundle.as_deref())
             };
+            let expected_peer = verified_fg.as_ref().and_then(|v| v.expected_peer);
             match self
                 .sidecar
-                .act_with_foreground(&target, &command, act_fg)
+                .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
                 .await
             {
                 Ok(r) => {
@@ -320,10 +394,7 @@ impl Goat2PhoneAdapter {
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
-            self.last_observed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(device_id, guard);
+            self.record_observed_snapshot(&device_id, guard, observe_started_gen);
         }
         receipt
     }
@@ -413,9 +484,28 @@ impl Goat2PhoneAdapter {
                     }],
                 };
             }
-            if request.steps.iter().any(is_wait_step) {
-                // sidecar.batch would hand the waits to the daemon unguarded; run the steps here in
-                // order instead, each through act (which polls waits), with the engine's batch rules.
+            let has_swipe_step = request
+                .steps
+                .iter()
+                .any(|s| matches!(s, PhoneCommand::Swipe { .. }));
+            // Capture the exact peer verified to support atomic trajectory screening so a daemon
+            // replacement before foreground verification cannot slip an unscreened swipe batch
+            // through to a less capable daemon.
+            let swipe_atomic_peer = if has_swipe_step {
+                let (caps, peer) = self.sidecar_capabilities_with_peer().await;
+                if caps.atomic_swipe_secure_screening {
+                    peer
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let needs_stepwise_swipe_screening = has_swipe_step && swipe_atomic_peer.is_none();
+            if request.steps.iter().any(is_wait_step) || needs_stepwise_swipe_screening {
+                // Waits cannot run unguarded in one daemon batch, and swipes on a sidecar without
+                // atomic trajectory screening must probe fresh secure boxes before each swipe step
+                // (since earlier steps can change the screen). Run steps in order through `act`.
                 let mut batch =
                     crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
                         self.act(target.clone(), step)
@@ -424,7 +514,31 @@ impl Goat2PhoneAdapter {
                 redact_batch_receipts(&mut batch);
                 return batch;
             }
-            let batch_expected_fg = if has_mutating {
+            let dev_lock = has_effect.then(|| self.device_recovery_lock(&target.device_id));
+            let recovery_guard = match &dev_lock {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            if has_mutating && self.is_adapter_tainted(&target.device_id) {
+                return BatchActionReceipt {
+                    completed_steps: 0,
+                    total_steps: request.steps.len(),
+                    halted: true,
+                    final_verdict: CommandVerdict::Refused,
+                    receipts: vec![CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("tainted_session".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({
+                            "method": "phone.batch",
+                            "reason": "session is tainted; observe and clear_taint before batch",
+                        }),
+                    }],
+                };
+            }
+            let batch_verified = if has_mutating {
                 for step in &request.steps {
                     if let PhoneCommand::OpenApp { bundle_id } = step
                         && let Err(refusal) = self
@@ -432,6 +546,7 @@ impl Goat2PhoneAdapter {
                                 &target,
                                 "phone.open_app",
                                 Some(bundle_id.as_str()),
+                                false,
                             )
                             .await
                     {
@@ -450,10 +565,15 @@ impl Goat2PhoneAdapter {
                     .any(|s| s.is_mutating() && !matches!(s, PhoneCommand::OpenApp { .. }));
                 if has_non_open_mutation {
                     match self
-                        .verify_sidecar_mutation_foreground(&target, "phone.batch", None)
+                        .verify_sidecar_mutation_foreground(
+                            &target,
+                            "phone.batch",
+                            None,
+                            has_swipe_step,
+                        )
                         .await
                     {
-                        Ok(fg) => fg,
+                        Ok(fg) => Some(fg),
                         Err(refusal) => {
                             return BatchActionReceipt {
                                 completed_steps: 0,
@@ -470,9 +590,29 @@ impl Goat2PhoneAdapter {
             } else {
                 None
             };
+            let batch_expected_fg = batch_verified.as_ref().and_then(|v| v.bundle.as_deref());
+            let batch_expected_peer = batch_verified.as_ref().and_then(|v| v.expected_peer);
+            if has_swipe_step && batch_expected_peer != swipe_atomic_peer {
+                // Daemon changed between the atomic-screening check and foreground verification:
+                // drop the batch-level recovery lock and run stepwise so every swipe step is
+                // freshly screened against the active daemon's capabilities and secure boxes.
+                drop(recovery_guard);
+                let mut batch =
+                    crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
+                        self.act(target.clone(), step)
+                    })
+                    .await;
+                redact_batch_receipts(&mut batch);
+                return batch;
+            }
             let mut batch = match self
                 .sidecar
-                .batch_with_foreground(&target, &request, batch_expected_fg.as_deref())
+                .batch_with_foreground_bound(
+                    &target,
+                    &request,
+                    batch_expected_fg,
+                    batch_expected_peer,
+                )
                 .await
             {
                 Ok(r) => {
@@ -498,6 +638,30 @@ impl Goat2PhoneAdapter {
             };
             redact_batch_receipts(&mut batch);
             return batch;
+        }
+        let dev_lock = has_effect.then(|| self.device_recovery_lock(&target.device_id));
+        let _recovery_guard = match &dev_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        if has_mutating && self.is_adapter_tainted(&target.device_id) {
+            return BatchActionReceipt {
+                completed_steps: 0,
+                total_steps: request.steps.len(),
+                halted: true,
+                final_verdict: CommandVerdict::Refused,
+                receipts: vec![CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("tainted_session".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.batch",
+                        "reason": "session is tainted; observe and clear_taint before batch",
+                    }),
+                }],
+            };
         }
         let mut batch = self.engine.execute_batch(target, request).await;
         redact_batch_receipts(&mut batch);

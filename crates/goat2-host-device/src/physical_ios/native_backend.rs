@@ -436,6 +436,8 @@ impl NativeRustIosBackend {
                         end_x: req.end_x.round() as i32,
                         end_y: req.end_y.round() as i32,
                         duration_ms: req.duration_ms.clamp(60, 5_000),
+                        motion: req.motion,
+                        edge: req.edge,
                     },
                 )
                 .await
