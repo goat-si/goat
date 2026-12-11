@@ -96,6 +96,12 @@ fn serves_acp(args: &[String]) -> bool {
                     "antigravity-acp"
                 ]
         ),
+        // Grok: `[--permission-mode <mode>] agent [--always-approve] stdio` (agents/grok.rs:88).
+        Ok("grok") => matches!(
+            words.as_slice(),
+            ["agent", "--always-approve", "stdio"]
+                | ["--permission-mode", "auto" | "default", "agent", "stdio"]
+        ),
         _ => words == ["acp"],
     }
 }

@@ -83,9 +83,9 @@ pub enum Engine {
     Acp { flavor: AcpFlavor },
 }
 /// GOAT 2's built-in ACP providers the runner can stand in for (goat2-host-engines
-/// engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`). Grok, Antigravity and
-/// registry agents follow: Grok's probe opens an ACP session of its own and its launch needs
-/// isolated auth slots, so the replay agent cannot stand in for it unchanged.
+/// engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`, and the replay agent learns
+/// which flavor it plays from `GOAT2_PARITY_ACP_FLAVOR` to accept that flavor's launch arguments).
+/// Registry agents follow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AcpFlavor {

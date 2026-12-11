@@ -22,5 +22,27 @@
         "reason": "No recorded antigravity session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's antigravity driver sends and what the provider answers; a recorded session replaces this file."
       }
     }
+  },
+  "grok": {
+    "engine": {
+      "acp": {
+        "flavor": "grok"
+      }
+    },
+    "transcript": "transcripts/grok.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/interrupt_ack_then_terminal/transcripts/grok.ndjson",
+      "commit": "none",
+      "sourceSha256": "3ebb5cf0c425f22acd23b7f200e6eb119beb64659a8ce4d8132edac1e34dbe7a",
+      "sha256": "3ebb5cf0c425f22acd23b7f200e6eb119beb64659a8ce4d8132edac1e34dbe7a",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-acp/src/agents/grok.rs:88",
+          "crates/goat2-engine-acp/src/agents/grok.rs:471"
+        ],
+        "reason": "No recorded grok session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's grok driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
   }
 }

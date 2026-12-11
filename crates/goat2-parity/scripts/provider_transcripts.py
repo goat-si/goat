@@ -91,6 +91,27 @@ ACP = {
             emit("mode", resp("session/set_config_option", {"configOptions": []})),
         ],
     },
+    "grok": {
+        "version": "grok (written for GOAT 2)",
+        "session": "grok-parity-1",
+        "restarts_after_interrupt": True,
+        "follows": [
+            "crates/goat2-engine-acp/src/agents/grok.rs:88",
+            "crates/goat2-engine-acp/src/agents/grok.rs:471",
+        ],
+        "setup": lambda s: [
+            expect("initialize", req("initialize")),
+            emit("initialize", resp("initialize", {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": False, "promptCapabilities": {}, "mcpCapabilities": {"http": True, "sse": False}},
+                "authMethods": [],
+            })),
+            expect("session/new", req("session/new")),
+            emit("session/new", resp("session/new", {"sessionId": s})),
+            expect("model", req("session/set_model", {"sessionId": s, "modelId": MODEL})),
+            emit("model", resp("session/set_model", {})),
+        ],
+    },
 }
 
 

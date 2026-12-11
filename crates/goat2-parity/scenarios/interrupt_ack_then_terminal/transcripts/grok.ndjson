@@ -1,0 +1,11 @@
+{"type":"transcript_start","provider":"grok","protocol":"acp","version":"grok (written for GOAT 2)","scenario":"interrupt_ack_then_terminal","metadata":{"model":"parity-replay","description":"interrupt_ack_then_terminal over the grok ACP driver: the provider's session setup, then the scenario's turns.","engine":{"acp":{"flavor":"grok"}},"authored":{"date":"2026-12-12","follows":["crates/goat2-engine-acp/src/agents/grok.rs:88","crates/goat2-engine-acp/src/agents/grok.rs:471"],"reason":"No recorded grok session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's grok driver sends and what the provider answers; a recorded session replaces this file."}}}
+{"type":"expect_outbound","label":"initialize","frame":{"kind":"request","method":"initialize","params":"<any>"}}
+{"type":"emit_inbound","label":"initialize","frame":{"kind":"response","method":"initialize","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{},"mcpCapabilities":{"http":true,"sse":false}},"authMethods":[]}}}
+{"type":"expect_outbound","label":"session/new","frame":{"kind":"request","method":"session/new","params":"<any>"}}
+{"type":"emit_inbound","label":"session/new","frame":{"kind":"response","method":"session/new","result":{"sessionId":"grok-parity-1"}}}
+{"type":"expect_outbound","label":"model","frame":{"kind":"request","method":"session/set_model","params":{"sessionId":"grok-parity-1","modelId":"parity-replay"}}}
+{"type":"emit_inbound","label":"model","frame":{"kind":"response","method":"session/set_model","result":{}}}
+{"type":"expect_outbound","label":"session/prompt","frame":{"kind":"request","method":"session/prompt","params":"<any>"},"textContains":["Do not answer immediately. First run the local shell command `sleep 30`, then respond with exactly: interrupt fixture should not finish naturally."]}
+{"type":"process_may_stop","reason":"the driver restarts the agent right after session/cancel (restart_after_interrupt), so the cancel may not be read before the process stops"}
+{"type":"expect_outbound","label":"session/cancel","frame":{"kind":"notification","method":"session/cancel","params":{"sessionId":"grok-parity-1"}}}
+{"type":"emit_inbound","label":"session/prompt","frame":{"kind":"response","method":"session/prompt","result":{"stopReason":"cancelled"}}}
