@@ -118,19 +118,22 @@ async fn authorization_server_metadata(
     issuer: &str,
 ) -> Result<Option<Value>, McpOAuthErrorCode> {
     let parsed = Url::parse(issuer).map_err(|_| McpOAuthErrorCode::Discovery)?;
-    let mut candidates = well_known(&parsed, "oauth-authorization-server");
-    candidates.extend(well_known(&parsed, "openid-configuration"));
+    let mut candidates = authorization_server_candidates(&parsed);
     candidates.push(format!(
         "{}/.well-known/openid-configuration",
         issuer.trim_end_matches('/')
     ));
     candidates.dedup();
+    // A document for another issuer is never used (RFC 8414 section 3.3), but it does not hide
+    // this issuer's own document at a later location.
+    let mut foreign = false;
     for candidate in candidates {
         match fetch::get_json(guard, policy, &candidate).await {
             Ok(Some(meta)) => {
                 let advertised = meta.get("issuer").and_then(Value::as_str).unwrap_or("");
                 if !same_ignoring_trailing_slash(advertised, issuer) {
-                    return Err(McpOAuthErrorCode::Discovery);
+                    foreign = true;
+                    continue;
                 }
                 return Ok(Some(meta));
             }
@@ -143,7 +146,21 @@ async fn authorization_server_metadata(
             }
         }
     }
+    if foreign {
+        return Err(McpOAuthErrorCode::Discovery);
+    }
     Ok(None)
+}
+
+/// RFC 8414 section 3.1 and OpenID Discovery locations for `issuer`: the well-known suffix goes
+/// between the origin and the issuer's path. Only an issuer without a path uses the root.
+fn authorization_server_candidates(issuer: &Url) -> Vec<String> {
+    let origin = issuer.origin().ascii_serialization();
+    let path = issuer.path().trim_end_matches('/');
+    ["oauth-authorization-server", "openid-configuration"]
+        .iter()
+        .map(|suffix| format!("{origin}/.well-known/{suffix}{path}"))
+        .collect()
 }
 
 /// Discovers and validates the OAuth configuration of the MCP server at `server_url`.
@@ -273,7 +290,7 @@ pub async fn discover(guard: &NetGuard, server_url: &str) -> Result<Discovered, 
 
 #[cfg(test)]
 mod tests {
-    use super::resource_matches;
+    use super::*;
 
     #[test]
     fn resource_must_be_the_server_or_a_same_origin_prefix() {
@@ -286,5 +303,75 @@ mod tests {
         assert!(!resource_matches("https://evil.example.com/v1/mcp", s));
         assert!(!resource_matches("http://mcp.example.com/v1/mcp", s));
         assert!(!resource_matches("https://mcp.example.com:444/v1/mcp", s));
+    }
+
+    /// An issuer with a path whose metadata sits only at the OpenID path-appended location,
+    /// while the root well-known document belongs to another issuer on the same origin.
+    #[tokio::test]
+    async fn a_path_issuer_skips_another_issuers_root_metadata() {
+        use axum::routing::get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let issuer = format!("{base}/tenant");
+        let root_issuer = base.clone();
+        let tenant_issuer = issuer.clone();
+        let root_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = root_hits.clone();
+        let app = axum::Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let root_issuer = root_issuer.clone();
+                    async move { axum::Json(serde_json::json!({ "issuer": root_issuer })) }
+                }),
+            )
+            .route(
+                "/tenant/.well-known/openid-configuration",
+                get(move || {
+                    let tenant_issuer = tenant_issuer.clone();
+                    async move { axum::Json(serde_json::json!({ "issuer": tenant_issuer })) }
+                }),
+            );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let policy = EndpointPolicy::for_server_class(IpClass::Loopback);
+        let meta = authorization_server_metadata(&NetGuard::system(), policy, &issuer)
+            .await
+            .expect("the tenant's metadata is found")
+            .expect("metadata present");
+        assert_eq!(meta["issuer"], serde_json::json!(issuer));
+        assert_eq!(
+            root_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "RFC 8414 section 3.1: a path issuer's metadata is never read from the root"
+        );
+        server.abort();
+    }
+
+    /// A document for another issuer at a queried location is never used: with no matching
+    /// document discovery fails instead of reporting the server as OAuth-less.
+    #[tokio::test]
+    async fn only_a_foreign_issuer_document_fails_discovery() {
+        use axum::routing::get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let issuer = format!("{base}/tenant");
+        let app = axum::Router::new().route(
+            "/.well-known/oauth-authorization-server/tenant",
+            get(|| async { axum::Json(serde_json::json!({ "issuer": "https://other.example" })) }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let policy = EndpointPolicy::for_server_class(IpClass::Loopback);
+        assert_eq!(
+            authorization_server_metadata(&NetGuard::system(), policy, &issuer)
+                .await
+                .unwrap_err(),
+            McpOAuthErrorCode::Discovery
+        );
+        server.abort();
     }
 }
