@@ -306,7 +306,8 @@ impl AppEngine for CuaAppEngine {
 impl CuaAppEngine {
     /// [AppEngine::readiness], waiting on the permission check as `wait` says. With
     /// [ProbeWait::Peek](crate::cua::status::ProbeWait::Peek) a check that has not answered reads
-    /// as [PERMISSION_PENDING_CODE], is never cached and changes no engine state.
+    /// as [PERMISSION_PENDING_CODE] and changes no engine state. Only a
+    /// [ProbeWait::Full](crate::cua::status::ProbeWait::Full) answer is cached for app calls.
     pub(super) async fn readiness_waiting(
         &self,
         wait: crate::cua::status::ProbeWait,
@@ -446,7 +447,8 @@ impl CuaAppEngine {
             crate::cua::status::read_waiting(probe, self.is_enabled(), diagnostic, wait).await;
         if probed.check_pending {
             // Nothing was read: no grant, no Input Monitoring answer and no cache entry. The
-            // check goes on in its slot; the next readiness takes its answer.
+            // check goes on in its slot: the next status answer takes its result, an app call
+            // joins it or checks again.
             return AppReadiness::NotReady {
                 code: PERMISSION_PENDING_CODE,
                 next_step: PERMISSION_PENDING_NEXT_STEP,
@@ -524,8 +526,12 @@ impl CuaAppEngine {
                 next_step: "Quit and reopen GOAT 2, then make a new request.",
             },
         };
-        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((std::time::Instant::now(), ready.clone()));
+        // Only an answer read for this call is reused by app calls: a peek may have taken a
+        // result recorded after its caller left, older than the reuse window (PR-074 review).
+        if wait == crate::cua::status::ProbeWait::Full {
+            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((std::time::Instant::now(), ready.clone()));
+        }
         ready
     }
 }

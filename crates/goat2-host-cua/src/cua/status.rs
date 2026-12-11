@@ -153,7 +153,8 @@ pub enum ProbeWait {
     Peek,
     /// Up to [PROBE_SOFT_DEADLINE], then answer that the check is still running (Settings).
     Soft,
-    /// Until the check answers or reaches its hard deadline (computer use readiness).
+    /// Until the check answers or reaches its hard deadline (computer use readiness). Never takes
+    /// a late result: the answer is read after the caller asked ([ProbeSlot::run_fresh]).
     Full,
 }
 
@@ -321,7 +322,8 @@ fn launch_slot(launch: &DriverLaunch) -> ProbeSlot<Probe> {
         .clone()
 }
 
-/// Runs (or joins) the driver check in `slot`, waiting on it as `wait` says.
+/// Runs (or joins) the driver check in `slot`, waiting on it as `wait` says. Only
+/// [ProbeWait::Peek] and [ProbeWait::Soft] (status answers) take a late result.
 async fn driver_check<F, Fut>(
     slot: &ProbeSlot<Probe>,
     wait: ProbeWait,
@@ -332,12 +334,15 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Probe> + Send + 'static,
 {
-    let waited = match wait {
-        ProbeWait::Peek => Duration::ZERO,
-        ProbeWait::Soft => PROBE_DEADLINES.soft,
-        ProbeWait::Full => PROBE_DEADLINES.hard,
+    let answer = match wait {
+        ProbeWait::Peek => slot.run(PROBE_DEADLINES, Duration::ZERO, start).await,
+        ProbeWait::Soft => slot.run(PROBE_DEADLINES, PROBE_DEADLINES.soft, start).await,
+        ProbeWait::Full => {
+            slot.run_fresh(PROBE_DEADLINES, PROBE_DEADLINES.hard, start)
+                .await
+        }
     };
-    bounded_driver_probe(slot, PROBE_DEADLINES, waited, through_helper, start).await
+    typed_probe(answer, PROBE_DEADLINES, through_helper)
 }
 
 /// Runs (or joins) the check in `slot` and turns a check that has not answered into a typed
@@ -354,7 +359,16 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Probe> + Send + 'static,
 {
-    match slot.run(deadlines, wait, start).await {
+    typed_probe(
+        slot.run(deadlines, wait, start).await,
+        deadlines,
+        through_helper,
+    )
+}
+
+/// A slot answer as a [Probe] (see [bounded_driver_probe]).
+fn typed_probe(answer: Bounded<Probe>, deadlines: Deadlines, through_helper: bool) -> Probe {
+    match answer {
         Bounded::Ready(probe) => probe,
         Bounded::Pending { waited } => {
             tracing::info!(target: "goat2_host::cua::status", "permissions check: still running after {}s", waited.as_secs());

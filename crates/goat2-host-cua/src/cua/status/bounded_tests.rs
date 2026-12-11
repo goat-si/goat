@@ -170,6 +170,46 @@ async fn a_stale_late_result_is_not_reused() {
     assert_eq!(slot.started_probes(), 2);
 }
 
+/// A fresh caller (an app action's readiness) never takes a late result, yet still reuses a
+/// stuck probe instead of starting a second one.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_caller_skips_a_late_result_but_reuses_a_stuck_probe() {
+    let slot = ProbeSlot::new();
+    let (probe, started, release) = held_probe(7);
+    pending_at_soft_deadline(&slot, probe, started).await;
+    release.send(()).expect("release the probe");
+    slot.settled().await;
+    let (stuck, stuck_started, _hold) = held_probe(8);
+    let before = Instant::now();
+    let fresh = tokio::spawn({
+        let slot = slot.clone();
+        async move { slot.run_fresh(DEADLINES, HARD, move || stuck).await }
+    });
+    stuck_started.await.expect("a fresh probe started");
+    assert_eq!(
+        Instant::now(),
+        before,
+        "the probe started before the clock moved"
+    );
+    assert_eq!(slot.started_probes(), 2, "the late result was not taken");
+    tokio::time::advance(HARD).await;
+    assert!(
+        matches!(fresh.await.unwrap(), Bounded::TimedOut { after } if after >= HARD),
+        "a stuck probe never answers"
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let again = slot
+        .run_fresh(DEADLINES, HARD, || counted(&calls, 99))
+        .await;
+    assert!(matches!(again, Bounded::TimedOut { .. }), "{again:?}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "no second probe while one is stuck"
+    );
+    assert_eq!(slot.started_probes(), 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn concurrent_checks_share_one_probe() {
     let slot = ProbeSlot::new();

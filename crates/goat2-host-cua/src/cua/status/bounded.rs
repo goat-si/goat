@@ -13,6 +13,9 @@
 //!   never start a second one.
 //! - A probe that finishes after every waiter gave up records its result; the next caller (within
 //!   [Deadlines::late_result_ttl]) takes it once instead of starting another probe.
+//! - [ProbeSlot::run_fresh] (computer use readiness for an app action) never takes such a late
+//!   result: it joins a running probe or starts one, so a grant read for an earlier status
+//!   answer is never an action's answer.
 //!
 //! Neither [Bounded::Pending] nor [Bounded::TimedOut] carries a value, so no caller can read a
 //! grant out of a probe that has not answered.
@@ -155,6 +158,35 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T> + Send + 'static,
     {
+        self.run_taking(deadlines, wait, true, start).await
+    }
+
+    /// Like [Self::run], but a late result never answers: the caller joins the running probe or
+    /// starts one (replacing the late result), so its answer was read after it asked.
+    pub(crate) async fn run_fresh<F, Fut>(
+        &self,
+        deadlines: Deadlines,
+        wait: Duration,
+        start: F,
+    ) -> Bounded<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        self.run_taking(deadlines, wait, false, start).await
+    }
+
+    async fn run_taking<F, Fut>(
+        &self,
+        deadlines: Deadlines,
+        wait: Duration,
+        take_late: bool,
+        start: F,
+    ) -> Bounded<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T> + Send + 'static,
+    {
         let now = Instant::now();
         let (run, started, mut done) = {
             let mut inner = self.lock();
@@ -164,7 +196,9 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
                     at,
                     delivered: false,
                     ..
-                } if now.saturating_duration_since(*at) <= deadlines.late_result_ttl => {
+                } if take_late
+                    && now.saturating_duration_since(*at) <= deadlines.late_result_ttl =>
+                {
                     let value = value.clone();
                     inner.state = State::Idle;
                     return Bounded::Ready(value);
