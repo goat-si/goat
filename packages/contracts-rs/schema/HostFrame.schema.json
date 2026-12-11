@@ -24479,6 +24479,21 @@
         }
       ]
     },
+    "SignInChangeKind": {
+      "description": "Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP\nserver (`/api/mcp/oauth/*`) or the GitHub App device sign-in (`forge_github_app`).",
+      "oneOf": [
+        {
+          "const": "mcpOAuth",
+          "description": "An MCP server sign-in started, finished, failed or was signed out: read\n`GET /api/mcp/oauth/status` again.",
+          "type": "string"
+        },
+        {
+          "const": "githubApp",
+          "description": "A GitHub App sign-in started, finished, failed, was cancelled or signed out: read\n`forge_github_app` action `status` again.",
+          "type": "string"
+        }
+      ]
+    },
     "SkillSource": {
       "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
       "enum": [
@@ -34041,6 +34056,23 @@
       "required": [
         "type",
         "rules"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A sign-in this machine runs changed state (started, finished, failed, cancelled or\nsigned out), pushed at once to this machine's own UI sockets so an open Settings page\nshows the result without a reload. Never sent to phones or peers. It carries no\naccount, server or token data: a client reads the status again (`kind` says which).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SignInChangeKind"
+        },
+        "type": {
+          "const": "sign_in_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "kind"
       ],
       "type": "object"
     },

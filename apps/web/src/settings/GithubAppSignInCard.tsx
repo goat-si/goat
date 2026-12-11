@@ -1,7 +1,8 @@
 // Settings › Source Control: GitHub App device sign-in on this host (forge lane L2,
 // docs/design/forge-github-app.md). The host runs the device flow and keeps the token fresh; this card
 // shows the code, polls the host's status while a sign-in is pending, and signs out.
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
+import { registerSignInReconciler } from "../auth/signInReconcile.ts";
 import type { ForgeGithubAppAction, ForgeGithubAppHostStatus, ForgeGithubAppStatus, MachineRef } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
@@ -107,6 +108,13 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
   }, [client, blocked, machine?.nodeId]);
 
   const pending = status?.hosts.some((h) => h.state === "pending") ?? false;
+  const reconcileStatus = useEffectEvent(() => run("status"));
+  const hasPending = useEffectEvent(() => pending);
+  // oxlint-disable-next-line goat/react-effect-budget -- reconcile a pending sign-in when the window becomes active
+  useEffect(() => {
+    if (blocked) return;
+    return registerSignInReconciler("githubApp", reconcileStatus, hasPending);
+  }, [blocked, client, machine?.nodeId]);
   // oxlint-disable-next-line goat/react-effect-budget -- poll the host while a device sign-in waits for the user on GitHub; stops when it ends
   useEffect(() => {
     if (!pending || blocked) return;

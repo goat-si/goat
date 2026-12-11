@@ -67,6 +67,8 @@ pub struct McpOAuthBroker {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
+    /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl std::fmt::Debug for McpOAuthBroker {
@@ -87,7 +89,18 @@ impl McpOAuthBroker {
             refresh_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
+            changes: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    /// Every sign-in state change from now on: a login started, a callback ended a pending login
+    /// (signed in or failed), or a sign-out. The value is only a counter.
+    pub fn watch_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn note_change(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Opens the sealed store in `<data_dir>/secrets` with the system resolver.

@@ -34,6 +34,7 @@ export interface PendingRestartAction {
 
 export interface DesktopUpdatesSnapshot {
   readonly state: DesktopUpdateState | null;
+  readonly checking: boolean;
   readonly pendingAction: PendingRestartAction | null;
   readonly actionError: string | null;
 }
@@ -348,15 +349,16 @@ export function createDesktopUpdatesStore(
   let activeSeq = -1;
   const retiredEpochs = new Set<string>();
   let pendingAction: PendingRestartAction | null = null;
+  let checksPending = 0;
   let actionError: string | null = null;
   let nextRequestGen = 0;
-  let snapshot: DesktopUpdatesSnapshot = { state: null, pendingAction: null, actionError: null };
+  let snapshot: DesktopUpdatesSnapshot = { state: null, checking: false, pendingAction: null, actionError: null };
   const listeners = new Set<() => void>();
   let unsubscribeBridge: (() => void) | null = null;
   let localCounter = 0;
 
   const emit = (): void => {
-    snapshot = { state, pendingAction, actionError };
+    snapshot = { state, checking: checksPending > 0, pendingAction, actionError };
     for (const listener of [...listeners]) {
       listener();
     }
@@ -467,6 +469,8 @@ export function createDesktopUpdatesStore(
     const bridge = getBridge();
     if (!bridge?.checkForUpdate) return null;
     const reqEpoch = activeEpoch;
+    checksPending += 1;
+    emit();
     try {
       actionError = null;
       const result = await bridge.checkForUpdate();
@@ -476,6 +480,9 @@ export function createDesktopUpdatesStore(
       actionError = error instanceof Error ? error.message : String(error);
       emit();
       return null;
+    } finally {
+      checksPending -= 1;
+      emit();
     }
   };
 
@@ -661,7 +668,7 @@ export function useDesktopUpdates(
     snap.pendingAction !== null || isRestartingDesktopUpdateStatus(snap.state?.status);
   return {
     state: snap.state,
-    summary: describeDesktopUpdateStatus(snap.state, locale, restartingPending),
+    summary: describeDesktopUpdateStatus(snap.checking && snap.state ? { ...snap.state, status: "checking" } : snap.state, locale, restartingPending),
     restartingPending,
     actionError: snap.actionError,
     checkForUpdate: store.checkForUpdate,

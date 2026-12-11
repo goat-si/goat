@@ -46,6 +46,19 @@ afterEach(() => {
 });
 
 describe("AboutSettingsScreen", () => {
+  it("shows version, progress, release notes and the ready actions", () => {
+    const later = vi.fn();
+    const el = mountScreen({ description: "Update ready", actionLabel: "Restart to update", busy: false, onAction: vi.fn(), onLater: later, versionDelta: "1.0.0 → 1.1.0", downloadPercent: 45, releaseNotes: [{ version: "1.1.0", items: ["Fix"], totalItems: 1 }] });
+    expect(el.textContent).toContain("1.0.0 → 1.1.0");
+    expect(el.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("45");
+    expect(el.textContent).toContain("45%");
+    expect(el.querySelector('[role="region"]')?.textContent).toContain("Fix");
+    const button = [...el.querySelectorAll("button")].find((item) => item.textContent === "Later");
+    expect(button).toBeDefined();
+    act(() => button?.click());
+    expect(later).toHaveBeenCalledOnce();
+  });
+
   it("formats buildDescription in EN and KO without Dev build metacopy", () => {
     expect(buildDescription(null, "en")).toBe("Build details are unavailable outside the desktop app.");
     expect(buildDescription(null, "ko")).toBe("데스크톱 앱 외부에서는 빌드 정보를 확인할 수 없어요.");

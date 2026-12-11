@@ -234,6 +234,12 @@ export abstract class HostClientFrames extends HostClientConnection {
       for (const cb of [...this.keybindingsWatchers]) cb(frame.rules);
       return;
     }
+    if (frame.type === "sign_in_changed") {
+      for (const cb of [...this.signInChangedWatchers]) {
+        try { cb(frame.kind); } catch (error) { this.platform.warn("[goat2] sign-in change watcher failed", error); }
+      }
+      return;
+    }
     if (frame.type === "appearance_updated") {
       this.lastAppearance = frame.appearance;
       for (const cb of [...this.appearanceWatchers]) cb(frame.appearance);
