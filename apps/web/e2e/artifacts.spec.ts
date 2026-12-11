@@ -5,7 +5,7 @@
 // The demo render route (vite.config.ts) sends the same frame headers as goat2-host's /api/artifacts/render route.
 import { expect, test, type Page } from "@playwright/test";
 
-const SHOTS = "/Users/jun/.cache/goat2/scratch/artifacts-ux2/gate-artifacts";
+const SHOTS = "e2e/.results/artifacts";
 
 /** CSP violations that touch an artifact frame: reported inside one (its URL) or naming its URL. The chat view has an
  * unrelated "Framing ''" report from before this lane (scene v1-rich-blocks shows it too), so it is not counted here. */
@@ -204,6 +204,36 @@ test("an artifact chip under a turn opens that version in the thread's right pan
   await page.waitForTimeout(300);
   await page.screenshot({ path: SHOTS + "-chip-panel-light.png" });
   expect(violations).toEqual([]);
+});
+
+// Beside the chat the panel is narrow (a 1024px window leaves it under 400px): the artifact header keeps its title, never
+// runs past the panel, and moves the secondary actions into More instead of squeezing the title out.
+test("a narrow thread panel keeps the artifact title and reaches every action from More", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("/?fake=artifacts");
+  await openSettledThread(page, "goat2-local:t-art-report");
+  await scrollTimelineTo(page, "[data-turn-artifact-cards]");
+  const chip = page.locator("[data-turn-artifact-cards] [data-artifact-chip]").first();
+  await chip.scrollIntoViewIfNeeded();
+  await chip.click();
+  const panel = page.locator('[data-right-panel="artifact"]');
+  await expect(panel.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
+  const layout = await panel.evaluate((root) => {
+    const edge = root.getBoundingClientRect().right;
+    const header = root.querySelector(".artifact-viewer-title-row");
+    const shown = (el: Element) => el.getBoundingClientRect().width > 0;
+    return {
+      title: root.querySelector("[data-artifact-title]")?.getBoundingClientRect().width ?? 0,
+      segments: [...root.querySelectorAll("[data-artifact-tab]")].map((segment) => Math.round(segment.getBoundingClientRect().height)),
+      past: [...(header?.querySelectorAll("button, summary, select") ?? [])].filter((el) => shown(el) && el.getBoundingClientRect().right > edge + 0.5).length,
+    };
+  });
+  expect(layout.title).toBeGreaterThanOrEqual(48);
+  for (const height of layout.segments) expect(height).toBeLessThanOrEqual(26);
+  expect(layout.past).toBe(0);
+  await panel.locator(".artifact-viewer-title-row .artifact-actions-menu summary").click();
+  for (const name of ["Star", "Copy source", "Download"]) await expect(panel.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
 });
 
 test("a chip in another machine's thread opens its artifact through the host, and says when that machine is offline", async ({ page }) => {

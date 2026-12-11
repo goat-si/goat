@@ -53,6 +53,28 @@ test("a single artifact has no tab strip and closing it shows recent artifacts",
   await expect(page.locator("[data-artifacts-recent] button")).toHaveCount(4);
 });
 
+// Opening an artifact moves focus into the panel; it lands on the content, so a mouse click leaves no focus ring on the
+// version picker and the keyboard continues from the artifact itself.
+test("opening an artifact from the list focuses its content, not the version picker", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await expect(page.locator("[data-artifact-title]")).toHaveText("Fleet load dashboard");
+  await page.locator("[data-artifact-row]").filter({ hasText: "Release checklist" }).click();
+  await expect(page.locator("[data-artifact-title]")).toHaveText("Release checklist");
+  await expect(page.locator("[data-artifact-viewer] [data-artifact-body]")).toBeFocused();
+  await expect(page.locator("[data-artifact-version-picker]")).not.toBeFocused();
+});
+
+test("the Recent list shows each artifact's version, age and machine", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.getByRole("button", { name: "Close artifact" }).click();
+  const recent = page.locator("[data-artifacts-recent]");
+  await expect(recent.locator("button").filter({ hasText: "Release checklist" })).toContainText("v2 · yesterday");
+  await expect(recent.locator("button").filter({ hasText: "Fleet load dashboard" })).toContainText("Mac Studio");
+});
+
 test("bulk delete uses the destructive confirmation and cancelling keeps the artifacts", async ({ page }) => {
   await page.goto("/?fake=artifacts");
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();

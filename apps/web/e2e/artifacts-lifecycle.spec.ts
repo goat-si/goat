@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { readFile } from "node:fs/promises";
+
+const SHOTS = "e2e/.results/artifacts-lifecycle";
 
 test("filter popover is anchored, compact and restores focus on Escape", async ({ page }) => {
   await page.goto("/?fake=artifacts");
@@ -73,7 +73,6 @@ test("starred rows show an indicator and unstarred rows do not", async ({ page }
 });
 
 for (const theme of ["light", "dark"] as const) test(`artifact filters and viewer actions in ${theme}`, async ({ page }) => {
-  const destination = join(homedir(), ".cache/goat2/scratch/artifacts-ux3");
   await page.emulateMedia({ colorScheme: theme });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=artifacts");
@@ -81,12 +80,12 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   const sidebar = page.locator("[data-artifacts-sidebar]");
   await expect(sidebar).toContainText("Sidebar flicker report");
   await page.mouse.move(1000, 800);
-  await page.screenshot({ path: join(destination, `lifecycle-studio-${theme}.png`), animations: "disabled" });
+  await page.screenshot({ path: `${SHOTS}-studio-${theme}.png`, animations: "disabled" });
   await sidebar.getByRole("button", { name: /Release checklist/ }).click();
   const viewer = page.locator("[data-artifact-viewer]");
   await expect(viewer.locator("[data-artifact-title]")).toHaveText("Release checklist");
   await page.mouse.move(1000, 800);
-  await page.screenshot({ path: join(destination, `viewer-${theme}.png`), animations: "disabled" });
+  await page.screenshot({ path: `${SHOTS}-viewer-${theme}.png`, animations: "disabled" });
   await viewer.locator(".artifact-actions-menu summary").click();
   await viewer.getByRole("button", { name: "Rename", exact: true }).click();
   await expect(viewer.locator("[data-artifact-rename-input]")).toBeVisible();
@@ -94,7 +93,7 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   await viewer.locator("[data-artifact-delete]").click();
   await expect(page.getByRole("alertdialog")).toContainText("Release checklist");
   await page.mouse.move(1000, 800);
-  await page.screenshot({ path: join(destination, `rename-delete-${theme}.png`), animations: "disabled" });
+  await page.screenshot({ path: `${SHOTS}-rename-delete-${theme}.png`, animations: "disabled" });
 });
 
 for (const locale of ["ko", "ja"] as const) test(`Studio fits ${locale} text`, async ({ page }) => {
@@ -110,7 +109,7 @@ for (const locale of ["ko", "ja"] as const) test(`Studio fits ${locale} text`, a
   const overflow = await page.locator("[data-artifacts-sidebar]").evaluate((sidebar) => [...sidebar.querySelectorAll("[data-artifact-kind-filter], [data-artifact-row]")].some((item) => item.getBoundingClientRect().right > sidebar.getBoundingClientRect().right || item.scrollWidth > item.clientWidth));
   expect(overflow).toBe(false);
   await page.mouse.move(1000, 800);
-  await page.screenshot({ path: join(homedir(), `.cache/goat2/scratch/artifacts-ux3/fit-${locale}-light.png`), animations: "disabled" });
+  await page.screenshot({ path: `${SHOTS}-fit-${locale}-light.png`, animations: "disabled" });
 });
 
 test("bulk selection confirms one delete for selected artifacts", async ({ page }) => {
@@ -193,6 +192,31 @@ test("viewer saves a new version and confirms workspace overwrite", async ({ pag
   await expect(viewer.getByRole("alert")).toContainText("already exists");
   await viewer.getByRole("button", { name: "Overwrite", exact: true }).click();
   await expect(viewer.locator("[data-artifact-notice]")).toContainText("Saved to");
+});
+
+// A version written elsewhere while editing: one "Open latest" at a time (the header notice, then the conflict), and
+// none once the latest text is on screen beside the draft.
+test("an edit conflict offers one way to open the latest version", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.locator("[data-artifact-row]").filter({ hasText: "Release checklist" }).click();
+  const viewer = page.locator("[data-artifact-viewer]");
+  await viewer.locator('[data-artifact-tab="code"]').click();
+  await viewer.locator("[data-artifact-edit]").click();
+  await viewer.locator("[data-artifact-draft]").fill("# Release checklist\n\n- [ ] My edit\n");
+  const artifactId = await viewer.getAttribute("data-artifact-id");
+  await page.evaluate((id) => {
+    const fake = (window as unknown as { __goat2Fake: { artifactsStore: { command(frame: Record<string, unknown>, origin: string): unknown } } }).__goat2Fake;
+    fake.artifactsStore.command({ type: "artifact_update", clientRequestId: "elsewhere-1", artifactId: id, expectedVersion: 2, text: "# Release checklist\n\n- [x] Written elsewhere\n" }, location.origin);
+  }, artifactId);
+  const openLatest = viewer.getByRole("button", { name: "Open latest", exact: true });
+  await expect(openLatest).toHaveCount(1);
+  await viewer.locator("[data-artifact-save]").click();
+  await expect(viewer.locator("[data-artifact-conflict]")).toBeVisible();
+  await expect(openLatest).toHaveCount(1);
+  await openLatest.click();
+  await expect(viewer.locator("[data-artifact-latest]")).toContainText("Written elsewhere");
+  await expect(openLatest).toHaveCount(0);
 });
 
 test("revision opens the source composer with an untrusted artifact reference", async ({ page }) => {
