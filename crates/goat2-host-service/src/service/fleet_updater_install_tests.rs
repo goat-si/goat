@@ -1659,3 +1659,24 @@ async fn a_slow_update_is_reported_inside_the_apply_limit() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+/// The install fixtures run beside tests that claim this process's server updater (one at a time,
+/// `CLAIM_TEST_LOCK`): a claim held by an unrelated test never refuses a fixture's update.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_updater_claimed_by_another_test_does_not_refuse_fixture_updates() {
+    let _serial = crate::service::auto_update::CLAIM_TEST_LOCK.lock().await;
+    let claim = crate::service::auto_update::claim_server_updater().unwrap();
+    let m = Machine::new();
+    let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    m.role(
+        &npm_bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
+        Some("{}"),
+    );
+    m.record(&[&npm_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let cli = entry(&rows, OPENCODEX_RUNTIME);
+    let applied = live.apply_runtime_update(&local(), cli).await;
+    drop(claim);
+    applied.unwrap();
+}
