@@ -23,7 +23,6 @@ import {
   GitPullRequestArrowIcon,
   InfoIcon,
   LayersIcon,
-  LoaderCircleIcon,
   MessagesSquareIcon,
   PackageIcon,
   RotateCcwIcon,
@@ -36,6 +35,7 @@ import {
   type IconComponent,
 } from "../components/solar";
 import { Badge } from "../components/ui/badge";
+import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
 import {
   SKILL_SOURCE_LABELS,
@@ -488,7 +488,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                 data-composer-trigger-empty="true"
                 className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"
               >
-                <LoaderCircleIcon className="size-3.5 animate-spin shrink-0" aria-hidden="true" />
+                <Spinner size="sm" className="shrink-0" role={undefined} aria-label={undefined} aria-hidden="true" />
                 <span>{searchingLabel}</span>
               </div>
             ) : emptyMessage === "" ? (
@@ -720,7 +720,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                 role="status"
                 className="flex items-center gap-1.5 border-t border-border/60 px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground"
               >
-                <LoaderCircleIcon className="size-3 animate-spin shrink-0" aria-hidden="true" />
+                <Spinner size="xs" className="shrink-0" role={undefined} aria-label={undefined} aria-hidden="true" />
                 <span>{triggerKind === "pull-request" ? t("composer.pr.searching") : t("pulls.loadingMore")}</span>
               </div>
             ) : null}

@@ -196,7 +196,10 @@ export function V1PullRequestsSurface({
       scopeRef.current = currentScope;
       setThreadPrEntry({ scope: currentScope, prs: [], error: null });
     }
-    if (!enabled || !visible) return;
+    if (!enabled || !visible) {
+      setLoading(false);
+      return;
+    }
     if (!threadId) {
       setThreadPrEntry({ scope: currentScope, prs: [], error: null });
       setLoading(false);

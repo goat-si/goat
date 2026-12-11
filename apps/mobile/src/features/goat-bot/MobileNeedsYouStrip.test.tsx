@@ -254,7 +254,13 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({
+    children,
+    maxFontSizeMultiplier,
+  }: {
+    children?: ReactNode;
+    maxFontSizeMultiplier?: number;
+  }) => <span data-max-scale={maxFontSizeMultiplier}>{children}</span>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => <span /> }));
 vi.mock("../../components/ui/Button", () => ({
@@ -778,4 +784,25 @@ it("reopens the read-only Bots roster and ask counts offline, then removes them 
   await act(async () => refuseConnection(registry, environmentId));
   expect(container.textContent).not.toMatch(/Scout|As of|Needs you · 1/);
   expect(values.size).toBe(0);
+});
+
+it("keeps the one-line Needs you row from growing past the chrome font limit, and lets the asks grow", async () => {
+  registry = AtomRegistry.make();
+  await showRoster(true);
+  serve(read([ask("quiet", "task-q", "Approve the deploy?", "2026-11-11T10:05:00.000Z")]));
+  await act(async () => {});
+  const collapsed = [...(stripButton()?.querySelectorAll("span[data-max-scale]") ?? [])];
+  expect(collapsed.map((node) => node.getAttribute("data-max-scale"))).toEqual(["1.4", "1.4", "1.4"]);
+  await act(async () => stripButton()?.click());
+  const askRow = container.querySelector('button[aria-label="Quiet, 10:05: Approve the deploy?"]');
+  expect(askRow?.querySelectorAll("span[data-max-scale]")).toHaveLength(0);
+});
+
+it("guard: the bot roster, chat switcher and Needs you strip draw text only through AppText", async () => {
+  const { readFileSync } = await import("node:fs");
+  for (const file of ["MobileBotChatSwitcher.tsx", "MobileBotRosterView.tsx", "MobileNeedsYouStrip.tsx"]) {
+    const source = readFileSync(`${import.meta.dirname}/${file}`, "utf8");
+    expect(source, file).not.toMatch(/<Text[\s>]/);
+    expect(source, file).not.toMatch(/import \{[^}]*\bText\b[^}]*\} from "react-native"/);
+  }
 });

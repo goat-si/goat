@@ -5,6 +5,7 @@ import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { formatFilePathForClipboard } from "@goat2/client-runtime/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import { webT } from "~/timeline/webI18n";
 import { ComposerContextLabel } from "./ComposerContextLabel";
 import { scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
 import type { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
@@ -132,7 +133,7 @@ function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string)
   event.preventDefault();
   event.stopPropagation();
   void api.contextMenu
-    .show([{ id: "copy-path", label: "Copy full path", icon: "copy" }], {
+    .show([{ id: "copy-path", label: webT("sidebar.workspace.copyFullPath"), icon: "copy" }], {
       x: event.clientX,
       y: event.clientY,
     })
@@ -144,7 +145,7 @@ function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string)
           if (didCopy) {
             toastManager.add({
               type: "success",
-              title: "Path copied",
+              title: webT("sidebar.copied.path"),
               description: clipboardPath,
             });
           }
@@ -153,8 +154,9 @@ function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string)
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: "Failed to copy path",
-              description: error instanceof Error ? error.message : "An error occurred.",
+              title: webT("sidebar.workspace.copyPathFailed"),
+              description:
+                error instanceof Error ? error.message : webT("sidebar.workspace.copyErrorFallback"),
             }),
           );
         },

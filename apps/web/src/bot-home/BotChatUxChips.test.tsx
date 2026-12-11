@@ -67,6 +67,21 @@ import {
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const THREAD = "t-bot-ux-1";
+describe("bot home typography", () => {
+  it("uses the shared sans font and gives pinned names room for CJK text", () => {
+    for (const file of ["botHome.css", "botChatPolish.css", "BotOverviewRoutines.tsx", "BotOverviewTasks.tsx", "BotChatPolish.tsx"]) {
+      const source = fs.readFileSync(path.join(__dirname, file), "utf8");
+      expect(source).toContain("var(--font-sans)");
+      if (file.endsWith(".css")) {
+        for (const declaration of source.matchAll(/font-family:\s*([^;]+);/g)) {
+          expect(declaration[1]?.trim()).toBe("var(--font-sans)");
+        }
+      }
+    }
+    const css = fs.readFileSync(path.join(__dirname, "botHome.css"), "utf8");
+    expect(css).toMatch(/\.bh-tile-name\s*\{[^}]*line-height:\s*1\.5\s*;/s);
+  });
+});
 const AT = (s: number) => new Date(Date.UTC(2026, 11, 5, 9, 0, s)).toISOString();
 let teardown: Array<() => void> = [];
 let writeText: ReturnType<typeof vi.fn>;

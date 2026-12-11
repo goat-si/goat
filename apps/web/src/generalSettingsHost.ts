@@ -137,7 +137,7 @@ export interface HostGeneralSettingsState {
 }
 
 /** Subscribes to HostClient connection state and watchSettings, exposing safe save helpers for GeneralSettingsScreen. */
-export function useHostGeneralSettings(): HostGeneralSettingsState {
+export function useHostGeneralSettings(options?: { readonly localOnly?: boolean }): HostGeneralSettingsState {
   const [saving, setSaving] = useState<Partial<Record<HostGeneralSettingsField, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<HostGeneralSettingsField, string>>>({});
   /** Global monotonic save ID generator (never resets across scope switches, preventing A->B->A seq collisions). */
@@ -156,6 +156,7 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
     scopeGeneration,
     savePatch,
   } = useHostSettingsFeed({
+    localOnly: options?.localOnly === true,
     onReset: () => {
       saveSeqRef.current = {};
       setSaving({});

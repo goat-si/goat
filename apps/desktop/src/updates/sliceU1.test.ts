@@ -438,6 +438,41 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
     assert.equal(await releaseSwapLock(updatesDir, "gen-new"), true);
   });
 
+  it("passes process kill mode to the systemd update unit", async () => {
+    const root = await tempDir("update-systemd-");
+    const stagingDir = join(root, "staging");
+    const targetPath = join(root, "app.AppImage");
+    const stagedPath = join(root, "new.AppImage");
+    await mkdir(stagingDir);
+    await writeFile(join(root, "systemd-run"), "fake", { mode: 0o755 });
+    await writeFile(targetPath, "old");
+    await writeFile(stagedPath, "new");
+    const targetStat = await lstat(targetPath);
+    const stagedStat = await lstat(stagedPath);
+    const manifest = await computeTreeManifestSha256(stagedPath);
+    const result = await handoffPreparedUpdate({
+      version: "2", downloadedFile: stagedPath, method: "linux-appimage", targetPath,
+      targetDevIno: targetStat, stagedPath, stagedDevIno: stagedStat, stagingDir,
+      backupPath: join(root, "backup"), keepBackup: false, relaunchKind: "exec", relaunchPath: targetPath,
+      expectedSealSha256: manifest, expectedTreeManifestSha256: manifest, preStaged: true,
+      preparedAtMs: Date.now(), releaseStagingClaim: () => {},
+    }, {
+      platform: "linux", downloadedFile: stagedPath, updatesDir: root, processId: process.pid,
+      isPackaged: true, execPath: targetPath, env: { XDG_RUNTIME_DIR: root, PATH: root },
+    }, {
+      execFile: async () => ({ stdout: "", stderr: "" }), pathExists: async () => true,
+      spawnDetached: async (file, args) => {
+        assert.equal(file, "systemd-run");
+        assert.ok(args.includes("--property=KillMode=process"));
+        const gen = args[args.indexOf("goat2-update-helper") + 16];
+        await writeFile(join(stagingDir, "helper.ready"), `${gen}:77777`);
+        return 99999;
+      },
+    });
+    assert.equal(result.kind, "helper-spawned");
+    if (result.kind === "helper-spawned") assert.equal(result.helperPid, 77777);
+  });
+
   it("P1#3: handoffPreparedUpdate resolves real helper PID from helper.ready (not transient systemd-run PID) and fails closed if missing", async () => {
     const root = await tempDir("goat2-u1-ready-pid-");
     const updatesDir = join(root, "updates");
@@ -464,6 +499,7 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
       keepBackup: false,
       relaunchKind: "exec" as const,
       relaunchPath: targetPath,
+      oldRelaunchPath: targetPath,
       expectedSealSha256: manifest,
       expectedTreeManifestSha256: manifest,
       preStaged: true,

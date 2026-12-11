@@ -85,6 +85,7 @@
   "chat.openSubagent": "Unteragent öffnen: {title}",
   "chat.openThread": "Thread öffnen: {title}",
   "chat.openWith": "Öffnen mit",
+  "chat.outputDisplayTruncated": "Angezeigt wird das Ende der Ausgabe (insgesamt {size} Bytes). Der Anfang ist ausgeblendet; über die Kopierschaltfläche lässt sich alles kopieren.",
   "chat.outputLoadError": "Ausgabe konnte nicht geladen werden: {error}",
   "chat.outputNotKept": "Die Ausgabe dieses Laufs wurde nicht beibehalten.",
   "chat.parallelCall": "Parallelanruf",

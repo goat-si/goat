@@ -2,7 +2,8 @@
 // Memory-only session store: extracts & immediately scrubs `#web_auth=<webCode>` from the URL fragment,
 // generates ephemeral Ed25519 + X25519 keypairs via `@goat2/pen-protocol`, exchanges for an EdDSA relay
 // entitlement + same-account `login.Assertion` + host list at `https://auth.trygoat.ai/v1/web/session/exchange`.
-// Zero localStorage/sessionStorage or query-string secret persistence.
+// Zero localStorage or query-string secret persistence; sessionStorage holds only a one-shot, tab-scoped
+// "sign-in started" expiry marker (no code, key or token) that binds the `#web_auth` return to this tab.
 import { useSyncExternalStore } from "react";
 import { fromBase64Url, toBase64Url } from "@goat2/pen-protocol/client/bytes";
 import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
@@ -21,6 +22,14 @@ import {
 export const DEFAULT_HOSTED_AUTH_ORIGIN = "https://auth.trygoat.ai";
 export const DEFAULT_HOSTED_RELAY_ORIGIN = "https://158-180-76-7.sslip.io";
 const WEB_AUTH_CODE_RE = /^[A-Za-z0-9_-]{16,128}$/;
+/**
+ * Tab-scoped, one-shot marker written when this tab starts hosted sign-in. A `#web_auth` return is exchanged only
+ * when the marker is present and fresh, so a crafted link carrying someone else's code cannot sign this browser into
+ * that account (login CSRF). It holds only an expiry time, never a code or key; sessionStorage is per tab and origin.
+ */
+const HOSTED_SIGN_IN_STATE_KEY = "goat2.hostedAuth.signInStarted";
+const HOSTED_SIGN_IN_STATE_TTL_MS = 10 * 60_000;
+const SIGN_IN_NOT_STARTED_ERROR = "This sign-in link was not started from this tab. Sign in again.";
 
 export type HostedAuthProvider = "google" | "github";
 export type HostedAuthStatus = "idle" | "loading" | "unauthenticated" | "tier_gated" | "authenticated";
@@ -83,6 +92,40 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function hostedSessionStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function armHostedSignInState(): void {
+  try {
+    hostedSessionStorage()?.setItem(
+      HOSTED_SIGN_IN_STATE_KEY,
+      JSON.stringify({ v: 1, exp: Date.now() + HOSTED_SIGN_IN_STATE_TTL_MS }),
+    );
+  } catch {
+    // Storage unavailable (private mode quota): the return is refused and the user sees the sign-in error.
+  }
+}
+
+/** Reads and always removes the marker; true only for a fresh marker this tab wrote. */
+function consumeHostedSignInState(): boolean {
+  const storage = hostedSessionStorage();
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(HOSTED_SIGN_IN_STATE_KEY);
+    storage.removeItem(HOSTED_SIGN_IN_STATE_KEY);
+    if (raw === null) return false;
+    const rec = asRecord(JSON.parse(raw));
+    return rec?.v === 1 && typeof rec.exp === "number" && Date.now() < rec.exp;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -239,6 +282,8 @@ const INITIAL_HOSTED_AUTH_STATE: HostedAuthSnapshot = {
 let authState: HostedAuthSnapshot = INITIAL_HOSTED_AUTH_STATE;
 const authListeners = new Set<() => void>();
 let bootstrapped = false;
+/** Bumped on sign-out and reset; an exchange started under an older generation never publishes its result. */
+let authGeneration = 0;
 let testFetchOverride: FetchLike | undefined;
 let testRandomOverride: Random | undefined;
 let testNavigateOverride: ((url: string) => void) | undefined;
@@ -291,7 +336,12 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
     emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: null });
     return null;
   }
+  if (!consumeHostedSignInState()) {
+    emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: SIGN_IN_NOT_STARTED_ERROR });
+    return null;
+  }
 
+  const generation = authGeneration;
   emitAuth({ status: "loading", session: null, activeNodeId: null, error: null });
   return exchangeHostedWebAuthCode({
     webCode,
@@ -301,6 +351,7 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
     hostedOrigin,
   })
     .then((session) => {
+      if (generation !== authGeneration) return null;
       const preferredNodeId = pickPreferredHostedNodeId(session.hosts);
       if (!session.account.browserWorkspace) {
         syncHostedLiveWorkspace({
@@ -328,6 +379,7 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
       return session;
     })
     .catch((err: unknown) => {
+      if (generation !== authGeneration) return null;
       const message = err instanceof Error ? err.message : "Could not complete sign-in";
       emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: message });
       return null;
@@ -338,6 +390,7 @@ export function startHostedProviderSignIn(provider: HostedAuthProvider = "google
   const origin =
     typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://nightly.app.trygoat.ai";
   const url = buildHostedWebOAuthStartUrl(provider, origin, testAuthOriginOverride ?? DEFAULT_HOSTED_AUTH_ORIGIN);
+  armHostedSignInState();
   if (testNavigateOverride) {
     testNavigateOverride(url);
     return;
@@ -355,6 +408,7 @@ export function selectHostedAuthNode(nodeId: string): void {
 }
 
 export function signOutHostedAuth(): void {
+  authGeneration += 1;
   clearHostedAssetBlobs();
   resetHostedLiveWorkspace();
   emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: null });
@@ -384,6 +438,7 @@ export function __resetHostedAuthStoreForTests(opts?: {
   readonly navigate?: (url: string) => void;
   readonly authOrigin?: string;
 }): void {
+  authGeneration += 1;
   bootstrapped = opts?.bootstrapped ?? false;
   testFetchOverride = opts?.fetchImpl;
   testRandomOverride = opts?.random;

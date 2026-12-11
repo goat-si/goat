@@ -11,6 +11,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { remoteBotsClient } from "../host/remoteBotsClient.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
+import { RemoteBotsScope } from "./bot/RemoteBotsScope.tsx";
 import { BotsChannelsSettingsMain } from "./BotsChannelsSettingsPage.tsx";
 import { SETTINGS_BOTS_CHANNELS_PATH } from "./SettingsMode.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
@@ -167,5 +168,74 @@ describe("Settings > Bots & Channels on another machine", () => {
     expect(macB.find((b) => b.botId === "bot_b_scribe")?.name).toBe("Scribe 2");
     expect(changed).toBe(1);
     client.close();
+  });
+
+  it("rebinds RemoteBotsScope to the new host client when HostProvider swaps clients", async () => {
+    const hostA = makeHost(true);
+    const hostB = makeHost(true);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push(async () => {
+      await act(async () => { root.unmount(); });
+      container.remove();
+      hostA.client.close();
+      hostB.client.close();
+    });
+
+    const renderHost = async (host: ReturnType<typeof makeHost>) => {
+      await act(async () => {
+        root.render(createElement(HostProvider, {
+          value: { client: host.client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => host.transport.send(f), transport: host.transport, rawTransport: host.transport },
+          children: createElement(RemoteBotsScope, {
+            machine: MAC_B,
+            children: createElement("div", { "data-remote-bots-child": "" }),
+          }),
+        } as never));
+        await flush();
+      });
+    };
+
+    await renderHost(hostA);
+    expect(forMacB(hostA.sent).some((f) => f.type === "list_bots")).toBe(true);
+    const sentA = forMacB(hostA.sent).filter((f) => f.type === "list_bots").length;
+
+    await renderHost(hostB);
+    expect(forMacB(hostB.sent).some((f) => f.type === "list_bots")).toBe(true);
+    expect(forMacB(hostA.sent).filter((f) => f.type === "list_bots").length).toBe(sentA);
+  });
+
+  it("does not show an infinite loading state when offline on cold start", async () => {
+    const frameCbs = new Set<(frame: HostFrame) => void>();
+    const stateCbs = new Set<(state: ConnectionState) => void>();
+    const transport: Transport = {
+      state: "closed",
+      onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
+      onState(cb) { stateCbs.add(cb); cb("closed"); return () => stateCbs.delete(cb); },
+      close() {},
+      send() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push(async () => {
+      await act(async () => { root.unmount(); });
+      container.remove();
+      client.close();
+    });
+
+    await act(async () => {
+      root.render(createElement(HostProvider, {
+        value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), desktop: false, build: null } as never,
+        children: createElement(BotsChannelsSettingsMain, {
+          botId: "bot_missing", channel: null, availableBots: [], onSelectBot: () => {}, onOpenChannel: () => {},
+          onOpenSettings: () => {}, onBotDeleted: () => {},
+        }),
+      }));
+      await flush();
+    });
+    expect(container.querySelector("[data-offline-banner]")).not.toBeNull();
+    expect(container.querySelector("[data-bot-settings-loading]")).toBeNull();
   });
 });

@@ -9,6 +9,7 @@ import {
 } from "./TimelineListFooter";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useDeferredWorkLoading } from "./useDeferredWorkLoading";
+import type { HostFoldedTurn } from "../../timeline/messages-timeline/turnFolds";
 import { liveAnswerPreview, useTimelineDisplay } from "./MessagesTimeline.toolCallVisibility";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import type { OpenThreadOptions } from "../../lib/sentFromNavigation";
@@ -276,6 +277,10 @@ interface MessagesTimelineProps {
   emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
   historyControls?: MessagesTimelineHistoryControls | undefined;
+  /** Settled turns the host's replay folded (Perf-R6a), by run: each keeps a fold row that loads its work on open. */
+  hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
+  /** Loads one host-folded turn's work (HostClient.expandFoldedTurn). */
+  onExpandHostFoldedTurn?: ((runId: RunId) => void) | undefined;
   findExpanded?: boolean;
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
@@ -374,6 +379,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  hostFoldedTurns,
+  onExpandHostFoldedTurn,
 }: MessagesTimelineProps) {
   const webLocale = useWebLocale();
   const canvas = useChatCanvas();
@@ -689,6 +696,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     usageLimitRunId,
     runningRunId,
     expandedRunIds: visibleExpandedRunIds,
+    hostFoldedTurns,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds,
     isWorking,
@@ -1130,6 +1138,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onForkFromRun: onForkFromRun ? stableForkFromRun : undefined,
     onRollbackCheckpoint: stableRollbackCheckpoint,
     onToggleTurnFold,
+    onExpandHostFoldedTurn: onExpandHostFoldedTurn ?? null,
     onToggleAttemptFold,
     onToggleWorkGroup,
     onToggleWorkEntry: (anchorKey, collapsed, entryId) =>

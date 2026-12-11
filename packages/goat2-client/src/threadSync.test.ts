@@ -1,21 +1,26 @@
-import { COMMAND_OUTPUT_TAIL_UTF16, type LogLine, type TurnItem } from "@goat2/contracts-rs";
+import { COMMAND_OUTPUT_TAIL_UTF16, type FoldedTurnDigest, type LogLine, type TurnItem } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
   FINISHED_OUTPUTS_KEPT,
+  FOLDED_TURN_PAGE_LINES,
   appendStream,
   applyTextAppendUpdate,
   completedInNewestRun,
   finishToolOutputMap,
+  foldedTurnReadPage,
+  foldedTurnsFrom,
   hasCompletedItem,
   isToolOutputKind,
   keepTail,
   mergeLines,
   newestRunId,
+  nextFoldedTurnBefore,
   outputPersisted,
   reopenedNative,
   threadCursorEquals,
   type ToolOutput,
 } from "./threadSync.ts";
+import { threadKey } from "./threadIdentity.ts";
 
 const runStarted = (seq: number, runId: string): LogLine =>
   ({ v: 1, seq, at: "2026-12-08T00:00:00Z", type: "run.started", runId, inputIds: [] }) as unknown as LogLine;
@@ -257,5 +262,38 @@ describe("finishToolOutputMap & applyTextAppendUpdate", () => {
         { itemId: "msg", offset: 5, text: "x" },
       ),
     ).toEqual({ kind: "resync" });
+  });
+});
+
+describe("folded turn pages (Perf-R6a)", () => {
+  const digest = { turnIndex: 0, runId: "r1", fromSeq: 10, toSeq: 709, omittedItems: 650, omittedBytes: 90_000 } as FoldedTurnDigest;
+  const studio = { nodeId: "n-studio", name: "Studio" };
+
+  it("reads a folded range newest first, at most FOLDED_TURN_PAGE_LINES lines a page, and names a remote machine", () => {
+    expect(FOLDED_TURN_PAGE_LINES).toBe(500);
+    expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: digest.toSeq + 1, reqId: "q1" })).toEqual({
+      type: "read_page", reqId: "q1", threadId: "t", before: 710, limit: 500,
+    });
+    expect(foldedTurnReadPage({ threadKey: threadKey("t", studio), machine: studio, digest, before: 210, reqId: "q2" })).toMatchObject({
+      reqId: "q2", threadId: "t", before: 210, limit: 200, machine: studio,
+    });
+    expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: 10, reqId: "q3" })).toBeNull();
+  });
+
+  it("continues below the lowest line a page returned until the range is loaded", () => {
+    const lines = [itemCompleted(210, "r1", { type: "reasoning", id: "a" } as unknown as TurnItem), runStarted(400, "r1")];
+    expect(nextFoldedTurnBefore(digest, lines, true)).toBe(210);
+    expect(nextFoldedTurnBefore(digest, [itemCompleted(10, "r1", { type: "reasoning", id: "b" } as unknown as TurnItem)], true)).toBeNull();
+    // Nothing older on the host, or an empty answer: the range is as loaded as it will get.
+    expect(nextFoldedTurnBefore(digest, lines, false)).toBeNull();
+    expect(nextFoldedTurnBefore(digest, [], true)).toBeNull();
+  });
+
+  it("keeps the digests whose range reaches the cached lines", () => {
+    const older = { ...digest, runId: "r0", fromSeq: 2, toSeq: 8 };
+    expect(foldedTurnsFrom([older, digest], 9)).toEqual([digest]);
+    expect(foldedTurnsFrom([older, digest], 8)).toEqual([older, digest]);
+    expect(foldedTurnsFrom([older], 9)).toBeUndefined();
+    expect(foldedTurnsFrom(undefined, 1)).toBeUndefined();
   });
 });

@@ -9,6 +9,7 @@ import type {
   AppearanceThemeAction,
   EnvironmentThemeRecord,
   FleetSnapshot,
+  FoldedTurnDigest,
   GitActionProgressEvent,
   HostFrame,
   InboxUnreadable,
@@ -127,6 +128,8 @@ export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** The host replay rule each thread's lines were kept under (thread_caught_up replayRule; G28). A thread with lines
    * and no entry was saved before the rule was kept, which reads as rule 0. */
   replayRules?: Record<string, number>;
+  /** Folded-turn digests that reach each thread's cached lines (Perf-R6a): a cursor resume never resends their work. */
+  foldedTurns?: Record<string, FoldedTurnDigest[]>;
 }
 export interface CacheStorage {
   load(): CacheSnapshot | null;

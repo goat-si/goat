@@ -38,7 +38,7 @@ vi.mock("@legendapp/list/react", () => ({
 
 import { BotChat } from "../App.tsx";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { botRow, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId, type BotChatTestTransport } from "./botChatTestHarness.tsx";
 
@@ -141,6 +141,28 @@ describe("BotChat model dock (S5c-C2)", () => {
       await emitLines(transport, "t-bot-1", refusedRun({ reason: "unknown", selection: SELECTION }));
       expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toBe("연결과 모델 확인 중");
       expect(primary(host)?.textContent).toBe("다시 확인");
+    } finally {
+      setWebLocaleForTest(null);
+    }
+  });
+
+  // Wave 6 PR-045: every web language gets the dock in its own words; it used to fall back to English for all but Korean.
+  it.each([
+    ["ja", "接続とモデルを確認中", "もう一度確認", "codex のサインインが必要です", "サインイン"],
+    ["de", "Verbindung und Modell werden geprüft", "Erneut prüfen", "codex ist abgemeldet", "Anmelden"],
+    ["zh", "正在检查连接和模型", "重新检查", "codex 已退出登录", "登录"],
+  ] as const)("%s: the dock speaks the app's language", async (lang, checkingTitle, checkAgain, signedOutTitle, signIn) => {
+    await loadWebLocale(lang);
+    setWebLocaleForTest(lang);
+    try {
+      const { transport, host } = mountBot(makeBotCard("t-bot-1"));
+      await hostStatus(transport, { botModelPolicy: true });
+      await emitLines(transport, "t-bot-1", refusedRun({ reason: "unknown", selection: SELECTION }));
+      expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toBe(checkingTitle);
+      expect(primary(host)?.textContent).toBe(checkAgain);
+      await emitLines(transport, "t-bot-1", refusedRun({ reason: "unauthenticated", selection: SELECTION }));
+      expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toBe(signedOutTitle);
+      expect(primary(host)?.textContent).toBe(signIn);
     } finally {
       setWebLocaleForTest(null);
     }

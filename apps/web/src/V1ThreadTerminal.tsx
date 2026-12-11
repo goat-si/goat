@@ -220,7 +220,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
     <div style={{ flexShrink: 0 }}>
       <V1Boundary>
         {runError.error !== null && (
-          <div role="alert" data-project-script-error="" className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
+          <div role="alert" data-project-script-error="" className="flex items-center gap-2 px-3 py-1 text-xs text-destructive-foreground">
             <span className="min-w-0 flex-1 truncate">{runError.error}</span>
             <button type="button" className="text-muted-foreground hover:text-foreground" onClick={runError.dismiss}>{t("dock.approval.dismiss")}</button>
           </div>

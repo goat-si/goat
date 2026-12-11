@@ -124,7 +124,7 @@ describe("planThreadSubscribe", () => {
   it("subscribes with the cursor and batches, naming a remote thread's machine", () => {
     const view = { ...emptyThread(remoteKey, "s1"), cursor: "c5" as never };
     const plan = planThreadSubscribe(view, cards);
-    expect(plan.frame).toEqual({ type: "subscribe_thread", subId: "s1", threadId: "t1", after: "c5", includeInherited: true, acceptBatches: true, machine: studio });
+    expect(plan.frame).toEqual({ type: "subscribe_thread", subId: "s1", threadId: "t1", after: "c5", includeInherited: true, acceptBatches: true, foldSettledTurns: true, machine: studio });
     expect(plan.resumed).toBe("s1");
   });
 

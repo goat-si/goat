@@ -23,6 +23,7 @@ import type { ChatMessage, ProposedPlan, TurnDiffSummary } from "../../types";
 import type { TurnArtifactTarget } from "../../components/chat/turnArtifactTargets";
 import type { TimelineLatestRun } from "../../components/chat/timelineLatestRun";
 import type { TurnThreadTarget } from "../../components/chat/turnThreadTargets";
+import type { HostFoldedTurn } from "./turnFolds";
 
 export interface TimelineDurationMessage {
   id: string;
@@ -128,6 +129,8 @@ type MessagesTimelineRowContent =
       kind: "turn-fold";
       memoryUserRow?: Extract<MessagesTimelineRowContent, { kind: "message" }>;
       deferredWorkItemIds?: ReadonlyArray<string>;
+      /** The host's replay left this turn's work out (Perf-R6a): opening the row loads it. */
+      hostFold?: { readonly loading: boolean; readonly error: string | null };
       id: string;
       createdAt: string;
       runId: RunId;
@@ -254,6 +257,8 @@ export type MessagesTimelineRowsInput = {
   usageLimitRunId?: RunId | null;
   runningRunId?: RunId | null;
   expandedRunIds?: ReadonlySet<RunId>;
+  /** Settled turns the host's replay folded (Perf-R6a), by run: their fold rows show and load the work on open. */
+  hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
   expandedAttemptIds?: ReadonlySet<RunAttemptId>;
   expandedWorkGroupIds?: ReadonlySet<string>;
   isWorking: boolean;

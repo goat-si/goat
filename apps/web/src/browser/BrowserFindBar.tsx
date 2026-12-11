@@ -6,6 +6,7 @@ import { useLatestRef } from "../lib/useLatest";
 import type { DesktopPreviewFindResult } from "@goat2/contracts";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { previewBridge } from "../components/preview/previewBridge";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
@@ -95,6 +96,7 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
 
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
+      if (isImeComposingEvent(event)) return;
       event.preventDefault();
       event.stopPropagation();
       handleClose();
@@ -103,7 +105,7 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (isImeComposingEvent(event)) return;
       event.preventDefault();
       step(!event.shiftKey);
     }

@@ -135,7 +135,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
 }: ComposerPrimaryActionsProps) {
   const t = useWebT();
   const stop = useComposerStopState(runId, canInterrupt, canOperateThread);
-  const stopLabel = stop.phase === "pending" ? "Stopping" : "Stop generation";
+  const stopLabel =
+    stop.phase === "pending" ? t("composer.actions.stopping") : t("composer.actions.stopGeneration");
   const pointerFocusProps = preserveComposerFocusOnPointerDown
     ? { onPointerDown: preventPointerFocus }
     : undefined;
@@ -187,7 +188,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       >
         <SquareIcon className="size-3.5 fill-current" aria-hidden="true" />
       </TooltipTrigger>
-      <TooltipPopup>{stop.phase === "pending" ? "Stopping…" : "Interrupt"}</TooltipPopup>
+      <TooltipPopup>
+        {stop.phase === "pending"
+          ? t("composer.actions.stoppingTooltip")
+          : t("composer.actions.interrupt")}
+      </TooltipPopup>
     </Tooltip>
   );
 
@@ -202,7 +207,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               {...pointerFocusProps}
               onClick={onPreviousPendingQuestion}
               disabled={pendingAction.isResponding}
-              aria-label="Previous question"
+              aria-label={t("composer.actions.previousQuestion")}
             >
               <ChevronLeftIcon className="size-3.5" />
             </Button>
@@ -214,7 +219,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               onClick={onPreviousPendingQuestion}
               disabled={pendingAction.isResponding}
             >
-              Previous
+              {t("composer.actions.previous")}
             </Button>
           )
         ) : null}
@@ -258,7 +263,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             {...pointerFocusProps}
             disabled={isSendBusy || isSendDisabled || isConnecting || isEnvironmentUnavailable}
           >
-            {isConnecting || isSendBusy ? "Sending..." : "Refine"}
+            {isConnecting || isSendBusy ? t("composer.actions.sending") : t("composer.actions.refine")}
           </button>
           {stop.phase === "pending" || stop.phase === "timedOut"
             ? renderStopGenerationButton()
@@ -277,7 +282,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             {...pointerFocusProps}
             disabled={isSendBusy || isSendDisabled || isConnecting || isEnvironmentUnavailable}
           >
-            {isConnecting || isSendBusy ? "Sending..." : "Implement"}
+            {isConnecting || isSendBusy
+              ? t("composer.actions.sending")
+              : t("composer.actions.implement")}
           </button>
           <Menu>
             <MenuTrigger
@@ -288,7 +295,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
                     messageActionPillClassName,
                     "rounded-l-none border-l border-message-action-foreground/20 px-2",
                   )}
-                  aria-label="Implementation actions"
+                  aria-label={t("composer.actions.implementationActions")}
                   onMouseDown={
                     preserveComposerFocusOnPointerDown
                       ? (event) => event.preventDefault()
@@ -309,7 +316,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
                   if (canOperateThread) onImplementPlanInNewThread();
                 }}
               >
-                Implement in a new thread
+                {t("composer.actions.implementNewThread")}
               </MenuItem>
             </MenuPopup>
           </Menu>
@@ -343,34 +350,52 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const compactsBeforeSend = compactTokens !== null && !keepFullHistory;
 
   const submitLabel = showResume
-    ? "Resume thread"
+    ? t("composer.actions.resume")
     : isEditingQueuedMessage
-      ? "Update queued message"
+      ? t("composer.actions.updateQueued")
       : compactsBeforeSend
-        ? "Compact and send"
+        ? t("composer.actions.compactAndSend")
         : isQueuing
-          ? "Queue message"
+          ? t("composer.actions.queue")
           : isRunning
-            ? "Steer message"
-            : "Submit message";
+            ? t("composer.actions.steer")
+            : t("composer.actions.submit");
   const submitStatus = isEnvironmentUnavailable
-    ? "Environment disconnected"
+    ? t("composer.actions.envDisconnected")
     : (sendDisabledReason ??
       (isConnecting
-        ? "Connecting"
+        ? t("composer.actions.connecting")
         : isPreparingWorktree
-          ? "Preparing worktree"
+          ? t("composer.actions.preparingWorktree")
           : isSendBusy
             ? isEditingQueuedMessage
-              ? "Updating queued message"
-              : "Submitting message"
+              ? t("composer.actions.updatingQueued")
+              : t("composer.actions.submitting")
             : null));
+  const dispatchVerb = (action: typeof alternateAction) =>
+    t(
+      action === "queue"
+        ? "composer.actions.verbQueue"
+        : action === "restart"
+          ? "composer.actions.verbRestart"
+          : "composer.actions.verbSteer",
+    );
+  const dispatchHintParams = {
+    primary: dispatchVerb(followUpBehavior),
+    modifier: isMacPlatform(navigator.platform) ? "⌘" : "Ctrl",
+    alternate: dispatchVerb(alternateAction),
+  };
   const submitTooltip =
     submitStatus ??
     (compactsBeforeSend
-      ? `Summarize ${compactTokens} tokens of history, then send`
+      ? t("composer.actions.summarizeThenSend", { tokens: compactTokens ?? "" })
       : isRunning && !isEditingQueuedMessage && canSteer
-        ? `Click to ${followUpBehavior}, ${isMacPlatform(navigator.platform) ? "⌘" : "Ctrl"}-click${alternateShortcutLabel ? ` or ${alternateShortcutLabel}` : ""} to ${alternateAction}`
+        ? alternateShortcutLabel
+          ? t("composer.actions.clickHintShortcut", {
+              ...dispatchHintParams,
+              shortcut: alternateShortcutLabel,
+            })
+          : t("composer.actions.clickHint", dispatchHintParams)
         : submitLabel);
 
   const sendButton = (
@@ -455,7 +480,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               }
               {...pointerFocusProps}
               aria-pressed={!keepFullHistory}
-              aria-label={`Compact ${compactTokens} tokens of history before sending`}
+              aria-label={t("composer.actions.compactAria", { tokens: compactTokens })}
               disabled={!canOperateThread}
               onClick={onToggleKeepFullHistory}
             />
@@ -464,20 +489,24 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           <Minimize2Icon aria-hidden="true" />
           {redesign
             ? keepFullHistory
-              ? "Keep full"
-              : "Compact next"
+              ? t("composer.actions.keepFull")
+              : t("composer.actions.compactNext")
             : keepFullHistory
-              ? "Full"
-              : "Compact"}
+              ? t("composer.actions.full")
+              : t("composer.actions.compact")}
           <span>{compactTokens}</span>
         </TooltipTrigger>
         <TooltipPopup>
           <div>
             {keepFullHistory
-              ? `Next send keeps all ${compactTokens} tokens.`
-              : `Next send compacts ${compactTokens} tokens first.`}
+              ? t("composer.actions.nextKeeps", { tokens: compactTokens })
+              : t("composer.actions.nextCompacts", { tokens: compactTokens })}
           </div>
-          <div>{keepFullHistory ? "Click to compact first" : "Click to keep full history"}</div>
+          <div>
+            {keepFullHistory
+              ? t("composer.actions.clickToCompact")
+              : t("composer.actions.clickToKeepFull")}
+          </div>
         </TooltipPopup>
       </Tooltip>
       {submit}

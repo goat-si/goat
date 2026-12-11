@@ -43,6 +43,35 @@ function stateWith(cards: ThreadCard[]): HostState {
 }
 
 describe("cardSelectors workerThreads & bot task priority", () => {
+  it("preserves projections across unrelated publications and updates them for relevant cards", () => {
+    const state = stateWith([
+      makeCard("bot", { kind: "bot", botId: "x" }),
+      makeCard("worker", { parent: { threadId: "parent", byItemId: "1" } }),
+      makeCard("other"),
+    ]);
+    const rows = botRows(state);
+    const workers = workerThreads(state, "parent");
+    expect(botRows(state)).toBe(rows);
+    expect(workerThreads(state, "parent")).toBe(workers);
+    const cards = { ...state.cards, other: makeCard("other", { title: "changed" }) };
+    publishCardRevision(state.cards, cards, new Set(["other"]));
+    const next = { ...state, cards };
+    expect(botRows(next)).toBe(rows);
+    expect(workerThreads(next, "parent")).toBe(workers);
+    const changed = { ...cards, bot: makeCard("bot", { kind: "bot", botId: "x", title: "new" }), worker: makeCard("worker", { parent: { threadId: "parent", byItemId: "1" }, title: "new worker" }) };
+    publishCardRevision(cards, changed, new Set(["bot", "worker"]));
+    const final = { ...state, cards: changed };
+    expect(botRows(final)).not.toBe(rows);
+    expect(botRows(final)[0]?.name).toBe("new");
+    expect(workerThreads(final, "parent")).not.toBe(workers);
+    expect(workerThreads(final, "parent")[0]?.title).toBe("new worker");
+  });
+  it("keeps each worker projection stable when local node arguments alternate", () => {
+    const state = stateWith([makeCard("worker", { parent: { threadId: "parent", byItemId: "1" } })]);
+    const first = workerThreads(state, "parent", "local");
+    workerThreads(state, "parent", "other");
+    expect(workerThreads(state, "parent", "local")).toBe(first);
+  });
   it("does not enumerate cards in botRows for an unrelated direct replacement", () => {
     const first = stateWith([makeCard("earlier", { kind: "bot" }), makeCard("bot", { kind: "bot" }), makeCard("plain")]);
     botRows(first);

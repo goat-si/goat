@@ -6,7 +6,7 @@
 //    Chromium HarfBuzz quadratic kerning reshape stalls on long tokens (base64/JWT/minified code).
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { splitPastedThreadLinks } from "@goat2/client/thread-link-paste";
@@ -67,32 +67,59 @@ export function isSelectionInCodeBlock(state: EditorState): boolean {
 
 const UNKERNED_RUNS_KEY = new PluginKey<DecorationSet>("goat2-unkerned-long-runs");
 
-function buildUnkernedDecorations(doc: ProseMirrorNode): DecorationSet {
-  const decorations: Decoration[] = [];
-  doc.descendants((node, pos) => {
-    if (!node.isText || !node.text || node.text.length <= UNKERNED_RUN_MIN_CHARS) return;
-    const text = node.text;
-    let runStart = -1;
-    for (let i = 0; i <= text.length; i += 1) {
-      const ch = i < text.length ? text.charCodeAt(i) : 32;
-      const isWhitespace =
-        ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 0x00a0;
-      if (!isWhitespace) {
-        if (runStart < 0) runStart = i;
-      } else if (runStart >= 0) {
-        if (i - runStart > UNKERNED_RUN_MIN_CHARS) {
-          decorations.push(
-            Decoration.inline(pos + runStart, pos + i, {
-              style: "font-kerning: none",
-              "data-unkerned-run": "true",
-            }),
-          );
-        }
-        runStart = -1;
+function scanUnkernedText(node: ProseMirrorNode, pos: number, decorations: Decoration[]): void {
+  if (!node.isText || !node.text || node.text.length <= UNKERNED_RUN_MIN_CHARS) return;
+  const text = node.text;
+  let runStart = -1;
+  for (let i = 0; i <= text.length; i += 1) {
+    const ch = i < text.length ? text.charCodeAt(i) : 32;
+    const isWhitespace = ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 0x00a0;
+    if (!isWhitespace) {
+      if (runStart < 0) runStart = i;
+    } else if (runStart >= 0) {
+      if (i - runStart > UNKERNED_RUN_MIN_CHARS) {
+        decorations.push(Decoration.inline(pos + runStart, pos + i, {
+          style: "font-kerning: none", "data-unkerned-run": "true",
+        }));
       }
+      runStart = -1;
     }
+  }
+}
+
+export function buildUnkernedDecorations(doc: ProseMirrorNode): DecorationSet {
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => scanUnkernedText(node, pos, decorations));
+  return DecorationSet.create(doc, decorations);
+}
+
+function updateUnkernedDecorations(tr: Transaction, previous: DecorationSet): DecorationSet {
+  const doc = tr.doc;
+  const blocks = new Map<number, ProseMirrorNode>();
+  let unknownChange = false;
+  tr.mapping.maps.forEach((map, index) => {
+    let hasRange = false;
+    map.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      hasRange = true;
+      const later = tr.mapping.slice(index + 1);
+      const from = later.map(newStart, -1);
+      const to = later.map(newEnd, 1);
+      doc.nodesBetween(Math.max(0, from - 1), Math.min(doc.content.size, to + 1), (node, pos) => {
+        if (node.isTextblock) { blocks.set(pos, node); return false; }
+        return true;
+      });
+    });
+    if (!hasRange) unknownChange = true;
   });
-  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
+  // Mark-only steps have empty maps, but can split or merge text nodes.
+  if (unknownChange) return buildUnkernedDecorations(doc);
+  let mapped = previous.map(tr.mapping, doc);
+  const additions: Decoration[] = [];
+  for (const [pos, block] of blocks) {
+    mapped = mapped.remove(mapped.find(pos, pos + block.nodeSize));
+    block.descendants((node, offset) => scanUnkernedText(node, pos + 1 + offset, additions));
+  }
+  return mapped.add(doc, additions);
 }
 
 /**
@@ -108,10 +135,10 @@ export const UnkernedLongRunsExtension = Extension.create({
           init(_, state) {
             return buildUnkernedDecorations(state.doc);
           },
-          apply(tr, prev, _, nextState) {
+          apply(tr, prev) {
             if (!tr.docChanged) return prev;
             if (tr.getMeta("composition")) return prev.map(tr.mapping, tr.doc);
-            return buildUnkernedDecorations(nextState.doc);
+            return updateUnkernedDecorations(tr, prev);
           },
         },
         props: {

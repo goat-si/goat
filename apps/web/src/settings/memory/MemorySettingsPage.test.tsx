@@ -185,7 +185,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     const { container, fake } = await renderMemoryPage();
     expect(fake.received.some((f) => f.type === "subscribe_memory")).toBe(true);
     expect(container.querySelector("[data-memory-unavailable]")).not.toBeNull();
-    expect(container.textContent).toContain("Memory is not available on this host yet.");
+    expect(container.textContent).toContain("Memory couldn't be loaded from this host. If it runs an older GOAT, update it to use Memory.");
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
   });
 
@@ -238,7 +238,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
 
     // Header switch toggles HostSettings.memoryEnabled via update_settings
     const enableSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="Use GOAT memory in conversations"]',
+      'button[role="switch"][aria-label="Use memory in conversations"]',
     );
     expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
@@ -501,9 +501,9 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
     expect(writeText).toHaveBeenCalledWith("/Users/demo/.goat/memory");
 
-    // Dream in progress banner visible on Overview
+    // Dreaming in progress banner visible on Overview
     expect(container.querySelector("[data-memory-dream-banner]")?.textContent).toContain(
-      "Dream in progress",
+      "Dreaming in progress",
     );
 
     // Permanent Forget modal shows .git warning when hasGitDir is true

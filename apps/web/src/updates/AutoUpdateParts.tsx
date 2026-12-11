@@ -54,7 +54,7 @@ export function AutoUpdateLine({ state }: { readonly state: FleetAutoUpdateState
  * server switch is always this machine's own: the host never ties its server to the Home. */
 export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateState | null }) {
   const t = useWebT();
-  const host = useHostGeneralSettings();
+  const host = useHostGeneralSettings({ localOnly: true });
   const follows = local?.followsHome;
   const live = host.status === "live";
   // On the desktop app the same switch also governs the app's own updater: off pauses its
@@ -121,7 +121,7 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
  * Mounted once, in the rail's update trigger.
  */
 export function AutoUpdateDesktopSync() {
-  const host = useHostGeneralSettings();
+  const host = useHostGeneralSettings({ localOnly: true });
   const desktop = useDesktopUpdates();
   const off = host.status === "live" && host.settings.automaticServerUpdates === false;
   const app = desktop.state !== null && desktop.state.enabled ? desktop.state : null;

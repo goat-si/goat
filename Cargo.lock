@@ -1765,6 +1765,7 @@ name = "goat2-host-diagnostics"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "flate2",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-host-kit",
@@ -1779,6 +1780,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -2507,6 +2509,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zip",
  "zstd",
 ]
 

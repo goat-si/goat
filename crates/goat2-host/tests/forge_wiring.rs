@@ -4503,6 +4503,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_viewed_files",
         "pull_request_diff",
         "pull_request_diff_file_contents",
+        "pull_request_diff_merge_proof",
         "pull_request_linked_threads",
         "pull_request_list_filters",
         "pull_request_list_advanced_filters_v2",

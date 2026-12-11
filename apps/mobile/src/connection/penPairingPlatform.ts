@@ -90,7 +90,11 @@ export function subscribePenNetworkPath(
 }
 export type MobilePenMachines = Pick<
   Awaited<ReturnType<typeof createMobilePenPairing>>,
-  "completeMachineIdentity" | "noteMachineSession" | "recoverMachineIdentities" | "registerAccountApprovedMachine"
+  | "completeMachineIdentity"
+  | "noteMachineSession"
+  | "recoverMachineIdentities"
+  | "registerAccountApprovedMachine"
+  | "removeAccountApprovedMachines"
 > & Awaited<ReturnType<typeof createMobilePenPairing>>["machines"];
 let mobilePenMachines: Promise<MobilePenMachines> | undefined;
 /**
@@ -109,6 +113,7 @@ export function getMobilePenMachines(): Promise<MobilePenMachines> {
       noteMachineSession: pairing.noteMachineSession,
       recoverMachineIdentities: pairing.recoverMachineIdentities,
       registerAccountApprovedMachine: pairing.registerAccountApprovedMachine,
+      removeAccountApprovedMachines: pairing.removeAccountApprovedMachines,
       list: pairing.machines.list,
       load: pairing.machines.load,
       setManualDirect: pairing.machines.setManualDirect,

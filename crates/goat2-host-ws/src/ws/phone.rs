@@ -505,6 +505,9 @@ pub async fn serve_phones(streams: mpsc::Receiver<(PeerIo, ServiceClient)>, rout
     .await;
 }
 
+/// The scope a pairing needs for host-wide phone alerts (they name threads, bots and requests).
+pub(super) const PHONE_ALERTS_SCOPE: &str = "orchestration:read";
+
 /// Live state held by [super::connection] for an authenticated phone stream.
 pub(super) struct PhoneSession {
     client: Arc<ServiceClient>,
@@ -521,6 +524,18 @@ fn still_active(gate: &watch::Receiver<bool>, phones: &Phones, client: &ServiceC
 }
 
 impl PhoneSession {
+    /// Whether this pairing may get a host-wide phone alert (thread, bot and request ids) now, checked by the alert
+    /// forwarder for every alert: the session is still admitted and its pairing's current grant holds
+    /// [PHONE_ALERTS_SCOPE].
+    pub(super) fn alert_reader(&self) -> super::notification_dismiss::AlertReader {
+        let (gate, phones, client) = (self.gate.clone(), self.phones.clone(), self.client.clone());
+        std::sync::Arc::new(move || {
+            still_active(&gate, &phones, &client)
+                && client_session_grant(&phones, &client)
+                    .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == PHONE_ALERTS_SCOPE))
+        })
+    }
+
     /// Live membership, gate, and host-authoritative scope check.
     pub(super) fn frame_allowed(&self, frame: &ClientFrame) -> bool {
         if *self.gate.borrow() {
@@ -694,6 +709,12 @@ async fn phone_connection(
                     .capabilities
                     .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
             }
+            // This host decides phone alerts and sends them on this socket (phone_alert frames).
+            if app.options.phone_alerts.is_some() {
+                hello
+                    .capabilities
+                    .push(goat2_contracts::PHONE_ALERTS_CAPABILITY.to_owned());
+            }
             if client.account_verified
                 && app.mobile_live_view == MobileLiveView::BrowserView
                 && !hello.capabilities.iter().any(|c| c == "live_view_control")
@@ -739,6 +760,10 @@ mod scope_tests;
 #[cfg(test)]
 #[path = "phone_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "phone_alerts_tests.rs"]
+mod phone_alerts_tests;
 
 #[cfg(test)]
 #[path = "phone_mobile_live_view_mode_tests.rs"]

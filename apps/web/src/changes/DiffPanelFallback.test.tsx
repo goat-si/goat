@@ -7,6 +7,7 @@ import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/i
 import type { DiffList } from "../host/wire.ts";
 import { useDiffPanelStore } from "../diffPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 const mockState = vi.hoisted(() => ({
   hostList: null as DiffList | null,
@@ -83,6 +84,7 @@ let cleanup: (() => void) | null = null;
 
 afterEach(() => {
   cleanup?.();
+  setWebLocaleForTest(null);
   cleanup = null;
   mockState.hostList = null;
   useDiffPanelStore.setState({ byThreadKey: {}, branchBaseRefByThreadKey: {} });
@@ -121,6 +123,16 @@ function mountDiffPanel(threadId: string) {
 }
 
 describe("DiffPanel non-git and unavailable-branch fallbacks", () => {
+  it("localizes the non-git fallback in Japanese", async () => {
+    await loadWebLocale("ja");
+    setWebLocaleForTest("ja");
+    mockState.hostList = {
+      scope: "branch", state: "not_repository", files: [],
+      totals: { count: 0, additions: 0, deletions: 0 }, turns: [],
+    };
+    const { host } = mountDiffPanel("t-not-git-ja");
+    expect(host.querySelector("[data-diff-panel-not-git]")?.textContent).toContain("Gitリポジトリではありません");
+  });
   it("renders a clean non-git fallback when host reports not_repository", () => {
     mockState.hostList = {
       scope: "branch",

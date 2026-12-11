@@ -1,5 +1,6 @@
 import { DiffFilePathCopyButton } from "../DiffFilePathCopyButton";
 import { DiffFileStatus } from "./DiffFileStatus";
+import { useWebT } from "~/timeline/webI18n";
 
 export function DiffFileHeaderSuffix({
   filePath,
@@ -16,9 +17,10 @@ export function DiffFileHeaderSuffix({
   unknownChangeType?: boolean;
   onRetry: (path: string) => void;
 }) {
+  const t = useWebT();
   return (
     <>
-      {unknownChangeType ? <span>Unknown change type</span> : null}
+      {unknownChangeType ? <span>{t("changes.panel.unknownChangeType")}</span> : null}
       <span data-diff-copy-path className="inline-flex">
         <DiffFilePathCopyButton filePath={filePath} />
       </span>

@@ -295,3 +295,127 @@ describe("indexed tail-page query and SQLite LRU cache pruner", () => {
     ),
   );
 });
+
+describe("SQLite maintenance and space reclamation", () => {
+  const environmentId = "maintained-environment" as import("@goat2/contracts").EnvironmentId;
+
+  async function fileDatabase() {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { mkdtempSync, rmSync, statSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const folder = mkdtempSync(join(tmpdir(), "goat-mobile-db-"));
+    const file = join(folder, "cache.db");
+    const sqlite = new DatabaseSync(file);
+    sqlite.exec("PRAGMA user_version = 1");
+    const statements: string[] = [];
+    const database = {
+      execAsync: async (sql: string) => {
+        statements.push(sql);
+        sqlite.exec(sql);
+      },
+      runAsync: async (sql: string, ...args: Array<string | number>) =>
+        sqlite.prepare(sql).run(...args),
+      getFirstAsync: async (sql: string, ...args: Array<string | number>) =>
+        sqlite.prepare(sql).get(...args),
+      getAllAsync: async (sql: string, ...args: Array<string | number>) =>
+        sqlite.prepare(sql).all(...args),
+      withExclusiveTransactionAsync: async (run: (transaction: unknown) => Promise<void>) => {
+        await run(database);
+      },
+      closeAsync: async () => {
+        sqlite.close();
+      },
+    };
+    openDatabaseAsync.mockResolvedValueOnce(database);
+    const size = (path: string) => (existsSync(path) ? statSync(path).size : 0);
+    return {
+      statements,
+      database,
+      path: file,
+      databaseBytes: () => size(file),
+      walBytes: () => size(`${file}-wal`),
+      remove: () => rmSync(folder, { recursive: true, force: true }),
+    };
+  }
+
+  it.effect("plans query statistics when it opens, and checkpoints the WAL when it closes", () =>
+    Effect.gen(function* () {
+      const files = yield* Effect.promise(fileDatabase);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* MobileDatabase.make;
+          expect(files.statements.some((sql) => /PRAGMA optimize\s*=\s*0x10002/.test(sql))).toBe(true);
+        }),
+      );
+      const closing = files.statements.at(-1) ?? "";
+      expect(closing).toMatch(/PRAGMA optimize;/);
+      expect(closing).toMatch(/PRAGMA wal_checkpoint\(TRUNCATE\)/);
+      files.remove();
+    }),
+  );
+
+  it.effect("closes the connection even when the closing maintenance fails", () =>
+    Effect.gen(function* () {
+      const files = yield* Effect.promise(fileDatabase);
+      const close = files.database.closeAsync;
+      const closeAsync = vi.fn(close);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* MobileDatabase.make;
+          files.database.execAsync = async () => {
+            throw new Error("disk I/O error");
+          };
+          files.database.closeAsync = closeAsync;
+        }),
+      );
+      expect(closeAsync).toHaveBeenCalledTimes(1);
+      files.remove();
+    }),
+  );
+
+  it.effect("reports a reclaim that a reader on another connection blocked", () =>
+    Effect.gen(function* () {
+      const files = yield* Effect.promise(fileDatabase);
+      const { DatabaseSync } = yield* Effect.promise(() => import("node:sqlite"));
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const database = yield* MobileDatabase.make;
+          yield* database.saveCache(environmentId, "thread", "thread-1", 1, "x".repeat(4096));
+          const reader = new DatabaseSync(files.path);
+          reader.exec("BEGIN");
+          reader.prepare("SELECT COUNT(*) FROM client_cache").get();
+          const result = yield* database.reclaimSpace!.pipe(Effect.result);
+          reader.exec("COMMIT");
+          reader.close();
+          expect(result._tag).toBe("Failure");
+        }),
+      );
+      files.remove();
+    }),
+  );
+
+  it.effect("gives the space of cleared caches back to the phone", () =>
+    Effect.gen(function* () {
+      const files = yield* Effect.promise(fileDatabase);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const database = yield* MobileDatabase.make;
+          const payload = "x".repeat(4096);
+          for (let index = 0; index < 400; index += 1) {
+            yield* database.saveCache(environmentId, "thread", `thread-${index}`, 1, payload);
+          }
+          yield* database.clearAllCaches;
+          const before = files.databaseBytes() + files.walBytes();
+          expect(database.reclaimSpace).toBeDefined();
+          yield* database.reclaimSpace!;
+          expect(files.walBytes()).toBe(0);
+          expect(files.databaseBytes()).toBeLessThan(before / 4);
+          expect((yield* database.loadCache(environmentId, "thread", "thread-1"))._tag).toBe("None");
+        }),
+      );
+      files.remove();
+    }),
+  );
+});
+

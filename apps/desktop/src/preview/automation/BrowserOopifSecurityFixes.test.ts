@@ -327,21 +327,35 @@ test("P0-2 (Inline PDF redaction & DeliverySession): redacts static + dynamic se
   ports.destroy();
 });
 
-test("P1-3 (ReDoS): extractInlinePdfText handles 20,000 repeated unclosed BT tokens in < 50ms", () => {
+/**
+ * P1-3 timing: the median of three runs after a warm-up, so one scheduling spike on a busy shared CI runner does not
+ * decide the result. The parser is linear (about 7 ms for 20,000 tokens on a laptop and 10x the input costs about 7x the
+ * time; ci:full saw 55 ms on a loaded Linux runner), while the backtracking parser this guards against froze the event
+ * loop on these inputs, so a 500 ms ceiling still fails that regression by a wide margin.
+ */
+const P1_3_CEILING_MS = 500;
+function medianParseMs(input: string): number {
+  extractInlinePdfText(input);
+  const runs: number[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const started = performance.now();
+    extractInlinePdfText(input);
+    runs.push(performance.now() - started);
+  }
+  return runs.sort((a, b) => a - b)[1]!;
+}
+
+test("P1-3 (ReDoS): extractInlinePdfText stays linear on 20,000 repeated unclosed BT tokens and '<' hex tokens", () => {
   const hostilePdf = `%PDF-1.4\n1 0 obj << >> stream\n${"BT ".repeat(20_000)}\nendstream\n%%EOF`;
-  const started = performance.now();
-  const out = extractInlinePdfText(hostilePdf);
-  const elapsedMs = performance.now() - started;
-  assert.equal(out, null);
-  assert.ok(elapsedMs < 50, `extractInlinePdfText must run in O(N) (< 50ms), took ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(extractInlinePdfText(hostilePdf), null);
+  const elapsedMs = medianParseMs(hostilePdf);
+  assert.ok(elapsedMs < P1_3_CEILING_MS, `extractInlinePdfText must run in O(N) (< ${P1_3_CEILING_MS}ms), took ${elapsedMs.toFixed(1)}ms`);
 
   // Also test hostile unclosed '<' hex tokens inside BT ... ET
   const hostileHexPdf = `%PDF-1.4\n1 0 obj << >> stream\nBT ${"<".repeat(20_000)} ET\nendstream\n%%EOF`;
-  const startedHex = performance.now();
-  const outHex = extractInlinePdfText(hostileHexPdf);
-  const elapsedHexMs = performance.now() - startedHex;
-  assert.equal(outHex, null);
-  assert.ok(elapsedHexMs < 50, `extractInlinePdfText unclosed '<' must run in O(N) (< 50ms), took ${elapsedHexMs.toFixed(1)}ms`);
+  assert.equal(extractInlinePdfText(hostileHexPdf), null);
+  const elapsedHexMs = medianParseMs(hostileHexPdf);
+  assert.ok(elapsedHexMs < P1_3_CEILING_MS, `extractInlinePdfText unclosed '<' must run in O(N) (< ${P1_3_CEILING_MS}ms), took ${elapsedHexMs.toFixed(1)}ms`);
 });
 
 test("P1-4 (OopifRouting): fails closed on unknown/detached/sensitive frameId, detaches sessions on drop/clear/replace, and does not retry stale backendNodeId", async () => {

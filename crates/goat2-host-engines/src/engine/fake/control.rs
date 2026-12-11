@@ -454,6 +454,13 @@ impl FakeEngine {
         ProbeHold(open)
     }
 
+    /// From now on auth_start counts the call, then waits until the returned hold is released.
+    pub fn hold_auth_start(&self) -> ProbeHold {
+        let (open, held) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").auth_start_hold = Some(held);
+        ProbeHold(open)
+    }
+
     /// How many auth_logout calls arrived.
     pub fn logouts(&self) -> usize {
         self.shared.lock().expect("fake").logouts
