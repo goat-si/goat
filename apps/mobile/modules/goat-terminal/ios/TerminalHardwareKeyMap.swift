@@ -34,6 +34,16 @@ enum TerminalHardwareKeyMap {
   /// Characters registered with Option+Shift; they send ESC and the uppercase letter.
   static let metaShiftInputs = "abcdefghijklmnopqrstuvwxyz"
 
+  /// Every character chord GoatTerminalView registers as a key command, with its modifiers.
+  static let characterChords: [(characters: String, modifiers: TerminalHardwareKeyModifiers)] = [
+    (controlInputs, .control),
+    (controlInputs, [.control, .shift]),
+    (metaInputs, .alternate),
+    (metaShiftInputs, [.alternate, .shift]),
+    // Control+Option sends ESC and the control byte.
+    (controlInputs, [.control, .alternate]),
+  ]
+
   static func sequence(for key: TerminalHardwareKey, modifiers: TerminalHardwareKeyModifiers) -> String? {
     switch key {
     case .escape:

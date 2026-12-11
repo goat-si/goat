@@ -32,6 +32,17 @@ harness could not reach it.
 - Gates: `pnpm --filter @goat/mobile typecheck` exit 0; `pnpm check:ratchets` exit 0;
   `node scripts/check-discipline.ts origin/goat2 HEAD` prints `discipline: 0 finding(s)`.
 
-NOT RUN: an Xcode or EAS build of the module (only the Command Line Tools are on the build machine, so
-`GoatTerminalView.swift` was not compiled against the iOS SDK).
+- Review round 1 (independent): PASS, 0 P0/P1. Its P2 that Control+Option was mapped but never registered is fixed:
+  `TerminalHardwareKeyMap.characterChords` lists every character chord the view registers (Control, Control+Shift,
+  Option, Option+Shift, Control+Option), `GoatTerminalView` registers from it, and the harness checks that every
+  registered chord sends bytes and that each chord kind is registered (that check failed to compile before the list
+  existed). Fix-forward P2s: Home/End always send the normal cursor-mode sequences (`ESC [H`/`ESC [F`), not the
+  `ESC O H`/`ESC O F` an application in cursor-key mode expects; Option chords take priority over keyboard-layout
+  Option characters (accented letters) while the terminal has focus, with no setting to choose.
+- The UIKit encoder (`TerminalHardwareKeyEncoder`) was typechecked with
+  `swiftc -typecheck -target <arch>-apple-ios16.1-macabi` against the macOS SDK's iOSSupport UIKit, together with
+  `TerminalHardwareKeyMap.swift`: no errors.
+
+NOT RUN: an Xcode or EAS build of the whole module (no reachable lane machine has full Xcode; the rest of
+`GoatTerminalView.swift` is unchanged).
 NOT RUN: hardware keyboard presses on an iPad or iOS Simulator.

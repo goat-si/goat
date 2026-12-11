@@ -135,6 +135,24 @@ for character in TerminalHardwareKeyMap.metaShiftInputs {
   )
 }
 
+// Registration: every chord GoatTerminalView registers sends bytes, and each mapped chord kind is registered.
+private func registered(_ modifiers: TerminalHardwareKeyModifiers) -> String {
+  TerminalHardwareKeyMap.characterChords.filter { $0.modifiers == modifiers }.map(\.characters).joined()
+}
+for chord in TerminalHardwareKeyMap.characterChords {
+  for character in chord.characters
+  where TerminalHardwareKeyMap.sequence(for: .character(String(character)), modifiers: chord.modifiers) == nil {
+    failures += 1
+    print("FAIL registered chord \(character) with modifiers \(chord.modifiers.rawValue) sends nothing")
+  }
+}
+expect(registered(.control), TerminalHardwareKeyMap.controlInputs, "control chords are registered")
+expect(registered([.control, .shift]), TerminalHardwareKeyMap.controlInputs, "control shift chords are registered")
+expect(registered(.alternate), TerminalHardwareKeyMap.metaInputs, "meta chords are registered")
+expect(registered([.alternate, .shift]), TerminalHardwareKeyMap.metaShiftInputs, "meta shift chords are registered")
+expect(registered([.control, .alternate]), TerminalHardwareKeyMap.controlInputs, "control meta chords are registered")
+expect(key(.character("w"), [.control, .alternate]), esc + "\u{17}", "ctrl alt w is ESC ctrl w")
+
 if failures > 0 {
   print("\(failures) failure(s)")
   exit(1)

@@ -47,23 +47,22 @@ private enum TerminalHardwareKeyEncoder {
     }
     commands.append(makeCommand(input: "\t", modifierFlags: .shift, action: action))
 
-    for character in TerminalHardwareKeyMap.controlInputs {
-      commands.append(makeCommand(input: String(character), modifierFlags: .control, action: action))
-      commands.append(
-        makeCommand(input: String(character), modifierFlags: [.control, .shift], action: action)
-      )
-    }
-
-    for character in TerminalHardwareKeyMap.metaInputs {
-      commands.append(makeCommand(input: String(character), modifierFlags: .alternate, action: action))
-    }
-    for character in TerminalHardwareKeyMap.metaShiftInputs {
-      commands.append(
-        makeCommand(input: String(character), modifierFlags: [.alternate, .shift], action: action)
-      )
+    for chord in TerminalHardwareKeyMap.characterChords {
+      let flags = modifierFlags(for: chord.modifiers)
+      for character in chord.characters {
+        commands.append(makeCommand(input: String(character), modifierFlags: flags, action: action))
+      }
     }
 
     return commands
+  }
+
+  private static func modifierFlags(for modifiers: TerminalHardwareKeyModifiers) -> UIKeyModifierFlags {
+    var flags: UIKeyModifierFlags = []
+    if modifiers.contains(.shift) { flags.insert(.shift) }
+    if modifiers.contains(.control) { flags.insert(.control) }
+    if modifiers.contains(.alternate) { flags.insert(.alternate) }
+    return flags
   }
 
   private static func makeCommand(
