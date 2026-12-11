@@ -55,15 +55,20 @@ impl UnifiedBotChannelsManager {
             Ok(Some(b)) if !b.bot_token.trim().is_empty() => b,
             Ok(_) => {
                 let msg = "Missing Slack OAuth bot token".to_owned();
-                let _ = self.slack.record_error_status(
-                    cid,
-                    SlackConnectionStatus::Error,
-                    &msg,
-                );
+                let _ = self
+                    .slack
+                    .record_error_status(cid, SlackConnectionStatus::Error, &msg);
                 u.status = ChannelConnectionStatus::Error;
                 u.last_error = Some(msg.clone());
                 return Ok((
-                    make_ping(&u, false, false, ChannelConnectionStatus::Error, msg, started),
+                    make_ping(
+                        &u,
+                        false,
+                        false,
+                        ChannelConnectionStatus::Error,
+                        msg,
+                        started,
+                    ),
                     u,
                 ));
             }
@@ -72,7 +77,14 @@ impl UnifiedBotChannelsManager {
                 u.status = ChannelConnectionStatus::Error;
                 u.last_error = Some(msg.clone());
                 return Ok((
-                    make_ping(&u, false, false, ChannelConnectionStatus::Error, msg, started),
+                    make_ping(
+                        &u,
+                        false,
+                        false,
+                        ChannelConnectionStatus::Error,
+                        msg,
+                        started,
+                    ),
                     u,
                 ));
             }
@@ -103,11 +115,9 @@ impl UnifiedBotChannelsManager {
             }
             Err(err) => {
                 let redacted = redact_slack_error(&err.to_string(), &[&bundle.bot_token]);
-                let _ = self.slack.record_error_status(
-                    cid,
-                    SlackConnectionStatus::Error,
-                    &redacted,
-                );
+                let _ =
+                    self.slack
+                        .record_error_status(cid, SlackConnectionStatus::Error, &redacted);
                 u.status = ChannelConnectionStatus::Error;
                 u.last_error = Some(redacted.clone());
                 Ok((

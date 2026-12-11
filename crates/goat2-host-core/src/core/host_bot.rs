@@ -22,7 +22,8 @@ pub struct BotState {
     /// before start or when its state could not open.
     slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
     /// Unified multi-platform bot channels manager (Slack, Discord, Telegram), opened at host start.
-    bot_channels: Mutex<Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>>,
+    bot_channels:
+        Mutex<Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
     scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
     /// Multi-client surface presence registry (WS UI & paired phones; 0 new Inner fields).
@@ -89,7 +90,12 @@ impl BotState {
         self.slack.lock()
     }
 
-    pub(crate) fn lock_bot_channels(&self) -> std::sync::MutexGuard<'_, Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>> {
+    pub(crate) fn lock_bot_channels(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>,
+    > {
         self.bot_channels.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -145,90 +151,265 @@ impl Host {
         self.inner.mesh.control_plane()
     }
 
-    pub fn bot_channels(&self) -> Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>> {
+    pub fn bot_channels(
+        &self,
+    ) -> Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>> {
         self.inner.bot.lock_bot_channels().clone()
     }
     pub(crate) fn start_bot_channels(&self) {
-        let Some(rt) = crate::channels::slack_runtime::runtime(self) else { return; };
-        match goat2_host_channels::unified_manager::UnifiedBotChannelsManager::open(self.inner.opts.data_dir.clone(), rt.manager().clone()) {
-            Ok(mgr) => { mgr.start(Arc::new(HostUnifiedChannelSink(Arc::downgrade(&self.inner)))); self.inner.bot.lock_bot_channels().replace(Arc::new(mgr)); }
+        let Some(rt) = crate::channels::slack_runtime::runtime(self) else {
+            return;
+        };
+        match goat2_host_channels::unified_manager::UnifiedBotChannelsManager::open(
+            self.inner.opts.data_dir.clone(),
+            rt.manager().clone(),
+        ) {
+            Ok(mgr) => {
+                mgr.start(Arc::new(HostUnifiedChannelSink(Arc::downgrade(
+                    &self.inner,
+                ))));
+                self.inner.bot.lock_bot_channels().replace(Arc::new(mgr));
+            }
             Err(err) => tracing::warn!(%err, "unified bot channels did not open"),
         }
     }
     pub(crate) async fn shutdown_bot_channels(&self) {
         let taken = self.inner.bot.lock_bot_channels().take();
-        if let Some(mgr) = taken { mgr.shutdown().await; }
+        if let Some(mgr) = taken {
+            mgr.shutdown().await;
+        }
     }
-    pub(crate) async fn pause_for_channel_unlink(&self) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, crate::api::CommandError> {
-        let fence = self.inner.secrets.memory().send_fence_pause().await
-            .ok_or_else(|| crate::api::command_error(crate::api::Reason::NotAvailable, "a policy-protected send is still in progress"))?;
-        self.inner.secrets.memory().invalidate_capability_policy().map_err(|e| crate::api::command_error(crate::api::Reason::Internal, e))?;
+    pub(crate) async fn pause_for_channel_unlink(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, crate::api::CommandError> {
+        let fence = self
+            .inner
+            .secrets
+            .memory()
+            .send_fence_pause()
+            .await
+            .ok_or_else(|| {
+                crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    "a policy-protected send is still in progress",
+                )
+            })?;
+        self.inner
+            .secrets
+            .memory()
+            .invalidate_capability_policy()
+            .map_err(|e| crate::api::command_error(crate::api::Reason::Internal, e))?;
         Ok(fence)
     }
     fn bot_channel_ctx(&self) -> goat2_host_channels::unified_manager::ChannelOpContext {
-        let base = self.inner.mcp.mcp_url().get().map(|u| u.trim().trim_end_matches('/').strip_suffix("/mcp").unwrap_or(u.trim().trim_end_matches('/')).to_owned());
+        let base = self.inner.mcp.mcp_url().get().map(|u| {
+            u.trim()
+                .trim_end_matches('/')
+                .strip_suffix("/mcp")
+                .unwrap_or(u.trim().trim_end_matches('/'))
+                .to_owned()
+        });
         let holder = crate::channels::slack_runtime::runtime(self).map(|r| r.holder().to_owned());
-        goat2_host_channels::unified_manager::ChannelOpContext { local_host_base_url: base, holder_machine_id: holder, slack_bridge: Some(Arc::new(crate::channels::slack_runtime::HostSlackBridge(self.clone()))), ..Default::default() }
+        goat2_host_channels::unified_manager::ChannelOpContext {
+            local_host_base_url: base,
+            holder_machine_id: holder,
+            slack_bridge: Some(Arc::new(crate::channels::slack_runtime::HostSlackBridge(
+                self.clone(),
+            ))),
+            ..Default::default()
+        }
     }
-    pub(crate) async fn handle_bot_channel_command(&self, request: goat2_contracts::BotChannelOp) -> crate::api::CommandReply {
+    pub(crate) async fn handle_bot_channel_command(
+        &self,
+        request: goat2_contracts::BotChannelOp,
+    ) -> crate::api::CommandReply {
         use goat2_host_channels::unified_manager::UnifiedChannelError as E;
-        let mgr = self.bot_channels().ok_or_else(|| crate::api::command_error(crate::api::Reason::NotAvailable, "multi-platform bot channel runtime is not initialized"))?;
-        let is_unlink = matches!(request, goat2_contracts::BotChannelOp::UnlinkUser { .. });
-        let _fence = if is_unlink { Some(self.pause_for_channel_unlink().await?) } else { None };
-        let res = mgr.handle_op(request, self.bot_channel_ctx()).await.map_err(|err| {
-            let r = match err { E::InvalidRequest(_) | E::InvalidState => crate::api::Reason::InvalidRequest, E::NotAllowed(_) => crate::api::Reason::NotAllowed, E::Internal(_) => crate::api::Reason::Internal, _ => crate::api::Reason::NotAvailable };
-            crate::api::command_error(r, err.to_string())
+        let mgr = self.bot_channels().ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                "multi-platform bot channel runtime is not initialized",
+            )
         })?;
-        if is_unlink { self.withdraw_live_memory(None); }
-        Ok(crate::api::CommandValue { bot_channel: Some(Box::new(res)), ..crate::api::CommandValue::default() })
+        let is_unlink = matches!(request, goat2_contracts::BotChannelOp::UnlinkUser { .. });
+        let _fence = if is_unlink {
+            Some(self.pause_for_channel_unlink().await?)
+        } else {
+            None
+        };
+        let res = mgr
+            .handle_op(request, self.bot_channel_ctx())
+            .await
+            .map_err(|err| {
+                let r = match err {
+                    E::InvalidRequest(_) | E::InvalidState => crate::api::Reason::InvalidRequest,
+                    E::NotAllowed(_) => crate::api::Reason::NotAllowed,
+                    E::Internal(_) => crate::api::Reason::Internal,
+                    _ => crate::api::Reason::NotAvailable,
+                };
+                crate::api::command_error(r, err.to_string())
+            })?;
+        if is_unlink {
+            self.withdraw_live_memory(None);
+        }
+        Ok(crate::api::CommandValue {
+            bot_channel: Some(Box::new(res)),
+            ..crate::api::CommandValue::default()
+        })
     }
 }
 
 #[async_trait::async_trait]
 impl goat2_host_ports::api::ChannelOAuthCallbackApi for Host {
-    fn bot_channels_enabled(&self) -> bool { Host::bot_channels_enabled(self) }
-    async fn complete_loopback_callback(&self, q: goat2_host_ports::api::ChannelOAuthCallbackQuery) -> Result<String, goat2_host_ports::api::ChannelOAuthCallbackError> {
+    fn bot_channels_enabled(&self) -> bool {
+        Host::bot_channels_enabled(self)
+    }
+    async fn complete_loopback_callback(
+        &self,
+        q: goat2_host_ports::api::ChannelOAuthCallbackQuery,
+    ) -> Result<String, goat2_host_ports::api::ChannelOAuthCallbackError> {
         use goat2_host_channels::unified_manager::UnifiedChannelError as E;
         use goat2_host_ports::api::ChannelOAuthCallbackError as Out;
-        if !self.bot_channels_enabled() { return Err(Out::Disabled); }
-        let mgr = self.bot_channels().ok_or_else(|| Out::Upstream("bot channels runtime unavailable".into()))?;
-        mgr.complete_loopback_callback(q.state.as_deref(), q.handoff.as_deref(), q.platform.as_deref(), self.bot_channel_ctx())
-            .await.map_err(|e| match e { E::InvalidState => Out::InvalidState, E::InvalidRequest(m) => Out::InvalidRequest(m), o => Out::Upstream(o.to_string()) })
+        if !self.bot_channels_enabled() {
+            return Err(Out::Disabled);
+        }
+        let mgr = self
+            .bot_channels()
+            .ok_or_else(|| Out::Upstream("bot channels runtime unavailable".into()))?;
+        mgr.complete_loopback_callback(
+            q.state.as_deref(),
+            q.handoff.as_deref(),
+            q.platform.as_deref(),
+            self.bot_channel_ctx(),
+        )
+        .await
+        .map_err(|e| match e {
+            E::InvalidState => Out::InvalidState,
+            E::InvalidRequest(m) => Out::InvalidRequest(m),
+            o => Out::Upstream(o.to_string()),
+        })
     }
 }
 
 struct HostUnifiedChannelSink(std::sync::Weak<Inner>);
 #[async_trait::async_trait]
 impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUnifiedChannelSink {
-    async fn deliver_inbound(&self, m: goat2_host_channels::unified_runtime::UnifiedInboundMessage) -> Result<ThreadId, String> {
-        let h = Host { inner: self.0.upgrade().ok_or("host closed")? };
-        let bot = h.bot(m.target_bot_id.as_ref().unwrap_or(&BotId::new("goat"))).filter(|b| b.archived_at.is_none()).ok_or("bot unavailable")?;
-        let tid = ThreadId::new(m.existing_thread_id.clone().unwrap_or_else(|| m.suggested_thread_id.clone()));
-        if h.inner.store.card(&tid).is_none() {
-            let parent = Some(goat2_contracts::ParentRef::escalation_only(bot.session_thread_id.clone(), goat2_contracts::ItemId::new(format!("ch-{}", tid.as_str()))));
-            let engine = crate::core::commands::engine_config(&bot.default_model_selection, m.effective_runtime_mode.clone(), h.options().default_cwd.clone());
-            let nt = crate::core::commands::NewThread { kind: ThreadKind::Bot, bot_work_kind: None, title: m.thread_title(), bot_id: Some(bot.bot_id), parent, launched_by: None, side_chat_of: None, project_id: None, engine };
-            if let Err(e) = crate::core::commands::create_thread(&h, Some(tid.clone()), nt) && !matches!(e, crate::store::StoreError::ThreadExists(_)) { return Err(e.to_string()); }
-        }
-        let framed = crate::bot::untrusted::frame_channel_inbound(m.platform_key(), &m.sender_id, m.linked, &m.text);
-        let (text, attachments) = if m.attachments.is_empty() { (framed, Vec::new()) } else {
-            let sink = crate::channels::attachments::HostAttachmentStageSink::new(h.clone(), tid.clone(), m.client_request_id.clone());
-            goat2_host_channels::unified_runtime::download_inbound_attachments_with_text(&m.attachments, m.auth_header_value.as_deref(), &crate::channels::attachments::staging_dir_for_host(&h), &sink, framed, goat2_contracts::limits::BLOB_THRESHOLD_BYTES).await
+    async fn deliver_inbound(
+        &self,
+        m: goat2_host_channels::unified_runtime::UnifiedInboundMessage,
+    ) -> Result<ThreadId, String> {
+        let h = Host {
+            inner: self.0.upgrade().ok_or("host closed")?,
         };
-        let inp = crate::core::actor::NewInput { caller_run: None, from: m.input_source, created_by: None, sender_thread_id: None, creation_source: None, text, attachments, context_records: Vec::new(), mode: None, client_request_id: m.client_request_id, kind: None, source: None, request_hash: None, target_boundary: None, model_override: None };
-        crate::core::commands::ask(&h, &tid, |tx| crate::core::actor::Msg::InputWithCeiling(inp, m.effective_runtime_mode, tx)).await.map_err(|e| e.message)?;
+        let bot = h
+            .bot(m.target_bot_id.as_ref().unwrap_or(&BotId::new("goat")))
+            .filter(|b| b.archived_at.is_none())
+            .ok_or("bot unavailable")?;
+        let tid = ThreadId::new(
+            m.existing_thread_id
+                .clone()
+                .unwrap_or_else(|| m.suggested_thread_id.clone()),
+        );
+        if h.inner.store.card(&tid).is_none() {
+            let parent = Some(goat2_contracts::ParentRef::escalation_only(
+                bot.session_thread_id.clone(),
+                goat2_contracts::ItemId::new(format!("ch-{}", tid.as_str())),
+            ));
+            let engine = crate::core::commands::engine_config(
+                &bot.default_model_selection,
+                m.effective_runtime_mode.clone(),
+                h.options().default_cwd.clone(),
+            );
+            let nt = crate::core::commands::NewThread {
+                kind: ThreadKind::Bot,
+                bot_work_kind: None,
+                title: m.thread_title(),
+                bot_id: Some(bot.bot_id),
+                parent,
+                launched_by: None,
+                side_chat_of: None,
+                project_id: None,
+                engine,
+            };
+            if let Err(e) = crate::core::commands::create_thread(&h, Some(tid.clone()), nt)
+                && !matches!(e, crate::store::StoreError::ThreadExists(_))
+            {
+                return Err(e.to_string());
+            }
+        }
+        let framed = crate::bot::untrusted::frame_channel_inbound(
+            m.platform_key(),
+            &m.sender_id,
+            m.linked,
+            &m.text,
+        );
+        let (text, attachments) = if m.attachments.is_empty() {
+            (framed, Vec::new())
+        } else {
+            let sink = crate::channels::attachments::HostAttachmentStageSink::new(
+                h.clone(),
+                tid.clone(),
+                m.client_request_id.clone(),
+            );
+            goat2_host_channels::unified_runtime::download_inbound_attachments_with_text(
+                &m.attachments,
+                m.auth_header_value.as_deref(),
+                &crate::channels::attachments::staging_dir_for_host(&h),
+                &sink,
+                framed,
+                goat2_contracts::limits::BLOB_THRESHOLD_BYTES,
+            )
+            .await
+        };
+        let inp = crate::core::actor::NewInput {
+            caller_run: None,
+            from: m.input_source,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text,
+            attachments,
+            context_records: Vec::new(),
+            mode: None,
+            client_request_id: m.client_request_id,
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        crate::core::commands::ask(&h, &tid, |tx| {
+            crate::core::actor::Msg::InputWithCeiling(inp, m.effective_runtime_mode, tx)
+        })
+        .await
+        .map_err(|e| e.message)?;
         Ok(tid)
     }
     fn subscribe_thread_updates(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<ThreadId>> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut cards = self.0.upgrade()?.cards_tx.subscribe();
-        tokio::spawn(async move { loop { tokio::select! { biased; () = tx.closed() => break, r = cards.recv() => match r { Ok(CardUpdate::Changed(c)) if c.kind == ThreadKind::Bot && goat2_host_channels::unified_runtime::is_unified_channel_thread(c.id.as_str()) => if tx.send(c.id.clone()).is_err() { break; }, Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {} Err(_) => break } } } });
+        tokio::spawn(async move {
+            loop {
+                tokio::select! { biased; () = tx.closed() => break, r = cards.recv() => match r { Ok(CardUpdate::Changed(c)) if c.kind == ThreadKind::Bot && goat2_host_channels::unified_runtime::is_unified_channel_thread(c.id.as_str()) => if tx.send(c.id.clone()).is_err() { break; }, Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {} Err(_) => break } }
+            }
+        });
         Some(rx)
     }
-    async fn read_thread_replies(&self, tid: &ThreadId, after: u64) -> Result<(Vec<(u64, String)>, u64), String> {
-        let (st, id) = (self.0.upgrade().ok_or("host closed")?.store.clone(), tid.clone());
-        let lines = tokio::task::spawn_blocking(move || st.read_after(&id, after)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        Ok(goat2_host_channels::unified_runtime::extract_reply_texts(&lines, after))
+    async fn read_thread_replies(
+        &self,
+        tid: &ThreadId,
+        after: u64,
+    ) -> Result<(Vec<(u64, String)>, u64), String> {
+        let (st, id) = (
+            self.0.upgrade().ok_or("host closed")?.store.clone(),
+            tid.clone(),
+        );
+        let lines = tokio::task::spawn_blocking(move || st.read_after(&id, after))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(goat2_host_channels::unified_runtime::extract_reply_texts(
+            &lines, after,
+        ))
     }
 }
 
@@ -244,26 +425,59 @@ mod bot_channel_sink_tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
         let engine = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
-        let host = Host::open(HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()), Arc::new(store), engine, crate::stall::StallRecorder::open(dir.path()).unwrap()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            engine,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
         let msg = UnifiedInboundMessage {
-            platform: ChannelPlatform::Discord, connection_id: "disc-1".into(), conversation_key: "C1".into(),
-            existing_thread_id: None, suggested_thread_id: "thr_discord_conv_attwire".into(),
-            input_source: InputSource::Discord { connection_id: "disc-1".into(), guild_id: Some("G1".into()), channel_id: "C1".into(), thread_id: None, user_id: "U1".into(), message_id: "M1".into() },
-            sender_id: "U1".into(), linked: true, text: "check attached spec".into(),
-            effective_runtime_mode: RuntimeMode::ApprovalRequired, target_bot_id: None, client_request_id: "discord:disc-1:M1".into(),
+            platform: ChannelPlatform::Discord,
+            connection_id: "disc-1".into(),
+            conversation_key: "C1".into(),
+            existing_thread_id: None,
+            suggested_thread_id: "thr_discord_conv_attwire".into(),
+            input_source: InputSource::Discord {
+                connection_id: "disc-1".into(),
+                guild_id: Some("G1".into()),
+                channel_id: "C1".into(),
+                thread_id: None,
+                user_id: "U1".into(),
+                message_id: "M1".into(),
+            },
+            sender_id: "U1".into(),
+            linked: true,
+            text: "check attached spec".into(),
+            effective_runtime_mode: RuntimeMode::ApprovalRequired,
+            target_bot_id: None,
+            client_request_id: "discord:disc-1:M1".into(),
             attachments: vec![ChannelAttachmentRef {
-                channel_kind: "discord".into(), external_id: "att-1".into(), download_url: "https://evil.example.com/spec.png".into(),
-                filename: Some("spec.png".into()), declared_mime_type: Some("image/png".into()), declared_size_bytes: Some(64),
+                channel_kind: "discord".into(),
+                external_id: "att-1".into(),
+                download_url: "https://evil.example.com/spec.png".into(),
+                filename: Some("spec.png".into()),
+                declared_mime_type: Some("image/png".into()),
+                declared_size_bytes: Some(64),
             }],
             auth_header_value: None,
         };
         let tid = sink.deliver_inbound(msg).await.expect("inbound delivered");
         let lines = host.inner.store.read_after(&tid, 0).unwrap();
-        let accepted = lines.iter().find_map(|l| match &l.event { LogEvent::InputAccepted(i) => Some(i.text.clone()), _ => None }).expect("input accepted");
-        assert!(accepted.contains("check attached spec") && accepted.contains("Attachment unavailable: spec.png"));
+        let accepted = lines
+            .iter()
+            .find_map(|l| match &l.event {
+                LogEvent::InputAccepted(i) => Some(i.text.clone()),
+                _ => None,
+            })
+            .expect("input accepted");
+        assert!(
+            accepted.contains("check attached spec")
+                && accepted.contains("Attachment unavailable: spec.png")
+        );
         host.shutdown().await;
     }
 }

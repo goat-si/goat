@@ -62,7 +62,10 @@ impl TelegramLeaseCoordinator {
             },
         )?;
         match resp {
-            Response::LeaseGranted { fence, expires_at_ms } => {
+            Response::LeaseGranted {
+                fence,
+                expires_at_ms,
+            } => {
                 self.record_highest(connection_id, fence);
                 Ok(TelegramLeaseState {
                     connection_id: connection_id.to_owned(),
@@ -73,7 +76,11 @@ impl TelegramLeaseCoordinator {
                     active: true,
                 })
             }
-            Response::LeaseHeld { holder, fence, expires_at_ms } => {
+            Response::LeaseHeld {
+                holder,
+                fence,
+                expires_at_ms,
+            } => {
                 self.record_highest(connection_id, fence);
                 Err(LeaseError::HeldByOther {
                     holder,
@@ -81,7 +88,9 @@ impl TelegramLeaseCoordinator {
                     expires_at_ms,
                 })
             }
-            other => Err(LeaseError::Backend(format!("unexpected LeaseAcquire response: {other:?}"))),
+            other => Err(LeaseError::Backend(format!(
+                "unexpected LeaseAcquire response: {other:?}"
+            ))),
         }
     }
 
@@ -111,7 +120,10 @@ impl TelegramLeaseCoordinator {
             },
         )?;
         match resp {
-            Response::LeaseGranted { fence, expires_at_ms } => {
+            Response::LeaseGranted {
+                fence,
+                expires_at_ms,
+            } => {
                 self.record_highest(connection_id, fence);
                 Ok(TelegramLeaseState {
                     connection_id: connection_id.to_owned(),
@@ -131,7 +143,9 @@ impl TelegramLeaseCoordinator {
                     current: current.or_else(|| self.highest_fence(connection_id)),
                 })
             }
-            other => Err(LeaseError::Backend(format!("unexpected LeaseRenew response: {other:?}"))),
+            other => Err(LeaseError::Backend(format!(
+                "unexpected LeaseRenew response: {other:?}"
+            ))),
         }
     }
 
@@ -160,9 +174,14 @@ impl TelegramLeaseCoordinator {
                 if let Some(c) = current {
                     self.record_highest(connection_id, c);
                 }
-                Err(LeaseError::StaleFence { expected: lease_seq, current })
+                Err(LeaseError::StaleFence {
+                    expected: lease_seq,
+                    current,
+                })
             }
-            other => Err(LeaseError::Backend(format!("unexpected LeaseRelease response: {other:?}"))),
+            other => Err(LeaseError::Backend(format!(
+                "unexpected LeaseRelease response: {other:?}"
+            ))),
         }
     }
 
@@ -190,7 +209,10 @@ impl TelegramLeaseCoordinator {
         let key = telegram_connection_lease_key(connection_id);
         let Some(lease) = self.backend.current_lease(&key)? else {
             return Err(match self.highest_fence(connection_id) {
-                Some(h) => LeaseError::StaleFence { expected: lease_seq, current: Some(h) },
+                Some(h) => LeaseError::StaleFence {
+                    expected: lease_seq,
+                    current: Some(h),
+                },
                 None => LeaseError::NotHeld,
             });
         };

@@ -60,7 +60,11 @@ async fn helper_exited(host: &Host, rt: &Rt, reason: &str) {
     rt.slot.forget().await;
     let _ops = rt.bridge_ops.lock().await;
     for cid in rt.running() {
-        let rem = rt.bridges.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid);
+        let rem = rt
+            .bridges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&cid);
         rt.retire(rem.into_iter().flat_map(|b| b.tasks));
         let (m, id, w) = (rt.manager.clone(), cid.clone(), reason.to_owned());
         let f =

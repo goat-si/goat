@@ -152,7 +152,10 @@ impl TelegramConfigStore {
             ],
         )?;
         self.maybe_maintain_locked(&conn);
-        Ok(IssuedTelegramLinkCode { code, expires_at_ms })
+        Ok(IssuedTelegramLinkCode {
+            code,
+            expires_at_ms,
+        })
     }
 
     /// Atomically redeems a link code in an `IMMEDIATE` transaction, enforcing a strict 5-attempt

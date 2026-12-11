@@ -101,29 +101,48 @@ fn rand_b64(rng: &SystemRandom) -> Result<String, BridgeError> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PendingOAuthAck { pub connection_id: String, pub handoff_code: String, pub ack_state: String }
+pub struct PendingOAuthAck {
+    pub connection_id: String,
+    pub handoff_code: String,
+    pub ack_state: String,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PendingChannelOAuth {
-    pub state: String, pub platform: ChannelPlatform, pub connection_id: String,
-    pub target_bot_id: Option<BotId>, pub callback_target: String,
-    pub code_verifier: Option<String>, pub code_challenge: Option<String>,
-    pub bridge_nonce: Option<String>, #[serde(default)] pub committed_ack: Option<PendingOAuthAck>,
+    pub state: String,
+    pub platform: ChannelPlatform,
+    pub connection_id: String,
+    pub target_bot_id: Option<BotId>,
+    pub callback_target: String,
+    pub code_verifier: Option<String>,
+    pub code_challenge: Option<String>,
+    pub bridge_nonce: Option<String>,
+    #[serde(default)]
+    pub committed_ack: Option<PendingOAuthAck>,
     pub expires_at_ms: u64,
 }
 impl std::fmt::Debug for PendingChannelOAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "PendingChannelOAuth({:?}, {})", self.platform, self.connection_id)
+        write!(
+            f,
+            "PendingChannelOAuth({:?}, {})",
+            self.platform, self.connection_id
+        )
     }
 }
 
 /// Bounded pending OAuth/deep-link state store (max 16 entries, 10-min TTL, optional atomic disk persistence).
 pub struct PendingChannelOAuthStore {
-    entries: Mutex<VecDeque<PendingChannelOAuth>>, persist_path: Option<PathBuf>,
-    rng: SystemRandom, max_entries: usize, ttl_ms: u64,
+    entries: Mutex<VecDeque<PendingChannelOAuth>>,
+    persist_path: Option<PathBuf>,
+    rng: SystemRandom,
+    max_entries: usize,
+    ttl_ms: u64,
 }
 impl Default for PendingChannelOAuthStore {
-    fn default() -> Self { Self::new(MAX_PENDING_CHANNEL_OAUTH, PENDING_CHANNEL_OAUTH_TTL_MS) }
+    fn default() -> Self {
+        Self::new(MAX_PENDING_CHANNEL_OAUTH, PENDING_CHANNEL_OAUTH_TTL_MS)
+    }
 }
 impl PendingChannelOAuthStore {
     pub fn new(max_entries: usize, ttl_ms: u64) -> Self {
@@ -141,7 +160,11 @@ impl PendingChannelOAuthStore {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|e| BridgeError::Storage(format!("corrupt pending OAuth store: {e}")))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => VecDeque::new(),
-            Err(e) => return Err(BridgeError::Storage(format!("read pending OAuth store: {e}"))),
+            Err(e) => {
+                return Err(BridgeError::Storage(format!(
+                    "read pending OAuth store: {e}"
+                )));
+            }
         };
         let orig_len = loaded.len();
         loaded.retain(|v| v.expires_at_ms > now);
@@ -183,12 +206,16 @@ impl PendingChannelOAuthStore {
         if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
             drop(file);
             let _ = std::fs::remove_file(&tmp);
-            return Err(BridgeError::Storage(format!("write pending OAuth store: {e}")));
+            return Err(BridgeError::Storage(format!(
+                "write pending OAuth store: {e}"
+            )));
         }
         drop(file);
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(BridgeError::Storage(format!("rename pending OAuth store: {e}")));
+            return Err(BridgeError::Storage(format!(
+                "rename pending OAuth store: {e}"
+            )));
         }
         Ok(())
     }
@@ -250,7 +277,10 @@ impl PendingChannelOAuthStore {
     pub fn mark_committed_ack(&self, state: &str, ack: PendingOAuthAck) -> Result<(), BridgeError> {
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let mut next = g.clone();
-        let entry = next.iter_mut().find(|e| e.state == state).ok_or(BridgeError::OAuthStateNotFound)?;
+        let entry = next
+            .iter_mut()
+            .find(|e| e.state == state)
+            .ok_or(BridgeError::OAuthStateNotFound)?;
         entry.committed_ack = Some(ack);
         self.persist_locked(&next)?;
         *g = next;
@@ -259,7 +289,11 @@ impl PendingChannelOAuthStore {
     pub fn pending_acks(&self) -> Vec<(String, ChannelPlatform, PendingOAuthAck)> {
         let g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         g.iter()
-            .filter_map(|e| e.committed_ack.clone().map(|a| (e.state.clone(), e.platform, a)))
+            .filter_map(|e| {
+                e.committed_ack
+                    .clone()
+                    .map(|a| (e.state.clone(), e.platform, a))
+            })
             .collect()
     }
     pub fn peek(&self, s: &str, exp: ChannelPlatform) -> Result<PendingChannelOAuth, BridgeError> {
@@ -542,48 +576,99 @@ impl BridgeHttpClient {
         })
     }
     pub async fn redeem_oauth(
-        &self, jwt: &str, node: &str, plat: ChannelPlatform, code: &str, state: &str, verifier: Option<&str>,
+        &self,
+        jwt: &str,
+        node: &str,
+        plat: ChannelPlatform,
+        code: &str,
+        state: &str,
+        verifier: Option<&str>,
     ) -> Result<RedeemedOAuthGrant, BridgeError> {
-        let mut body = json!({ "platform": plat_str(plat), "handoffCode": code, "hostState": state });
-        if let Some(v) = verifier { body["codeVerifier"] = json!(v); }
-        let resp = self.post("/v1/channels/oauth/redeem", jwt, node, body).await?;
+        let mut body =
+            json!({ "platform": plat_str(plat), "handoffCode": code, "hostState": state });
+        if let Some(v) = verifier {
+            body["codeVerifier"] = json!(v);
+        }
+        let resp = self
+            .post("/v1/channels/oauth/redeem", jwt, node, body)
+            .await?;
         let h = resp.get("handoff").unwrap_or(&resp);
         if jstr(h, "platform").as_deref() != Some(plat_str(plat)) {
-            return Err(BridgeError::InvalidResponse("redeem platform mismatch".into()));
+            return Err(BridgeError::InvalidResponse(
+                "redeem platform mismatch".into(),
+            ));
         }
-        let (conn, bv) = (jstr(h, "connectionId").unwrap_or_default(), h.get("bindingVersion").and_then(Value::as_u64));
+        let (conn, bv) = (
+            jstr(h, "connectionId").unwrap_or_default(),
+            h.get("bindingVersion").and_then(Value::as_u64),
+        );
         match plat {
             ChannelPlatform::Slack => {
-                let exp_in = h.get("expiresIn").and_then(Value::as_u64).map(|s| now_ms().saturating_add(s * 1000));
+                let exp_in = h
+                    .get("expiresIn")
+                    .and_then(Value::as_u64)
+                    .map(|s| now_ms().saturating_add(s * 1000));
                 let expires_at_ms = h.get("expiresAtMs").and_then(Value::as_u64).or(exp_in);
-                let scopes = jstr(h, "scope").unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                let scopes = jstr(h, "scope")
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
                 Ok(RedeemedOAuthGrant::Slack {
-                    connection_id: conn, team_id: jreq(h, "teamId")?, team_name: jstr(h, "teamName"),
-                    bot_user_id: jstr(h, "botUserId"), bot_token: jreq(h, "botToken")?,
-                    refresh_token: jstr(h, "refreshToken"), expires_at_ms, scopes, binding_version: bv,
+                    connection_id: conn,
+                    team_id: jreq(h, "teamId")?,
+                    team_name: jstr(h, "teamName"),
+                    bot_user_id: jstr(h, "botUserId"),
+                    bot_token: jreq(h, "botToken")?,
+                    refresh_token: jstr(h, "refreshToken"),
+                    expires_at_ms,
+                    scopes,
+                    binding_version: bv,
                 })
             }
             ChannelPlatform::Discord => Ok(RedeemedOAuthGrant::Discord {
-                connection_id: conn, guild_id: jreq(h, "guildId")?, guild_name: jstr(h, "guildName"),
-                bot_user_id: jstr(h, "botUserId"), binding_version: bv,
+                connection_id: conn,
+                guild_id: jreq(h, "guildId")?,
+                guild_name: jstr(h, "guildName"),
+                bot_user_id: jstr(h, "botUserId"),
+                binding_version: bv,
             }),
             ChannelPlatform::Telegram => {
-                let id_str = |k: &str| jstr(h, k).or_else(|| h.get(k).and_then(Value::as_i64).map(|n| n.to_string()));
-                let chat_id = id_str("chatId").or_else(|| id_str("externalScopeId"))
+                let id_str = |k: &str| {
+                    jstr(h, k).or_else(|| h.get(k).and_then(Value::as_i64).map(|n| n.to_string()))
+                };
+                let chat_id = id_str("chatId")
+                    .or_else(|| id_str("externalScopeId"))
                     .ok_or_else(|| BridgeError::InvalidResponse("missing chatId".into()))?;
-                let telegram_user_id = id_str("telegramUserId").or_else(|| id_str("externalUserId")).or_else(|| id_str("userId"));
+                let telegram_user_id = id_str("telegramUserId")
+                    .or_else(|| id_str("externalUserId"))
+                    .or_else(|| id_str("userId"));
                 Ok(RedeemedOAuthGrant::Telegram {
-                    connection_id: conn, chat_id, telegram_user_id, chat_title: jstr(h, "chatTitle"),
-                    bot_id: id_str("botId"), bot_username: jstr(h, "botUsername"), binding_version: bv,
+                    connection_id: conn,
+                    chat_id,
+                    telegram_user_id,
+                    chat_title: jstr(h, "chatTitle"),
+                    bot_id: id_str("botId"),
+                    bot_username: jstr(h, "botUsername"),
+                    binding_version: bv,
                 })
             }
         }
     }
     pub async fn ack_oauth(
-        &self, jwt: &str, node: &str, plat: ChannelPlatform, code: &str, state: &str,
+        &self,
+        jwt: &str,
+        node: &str,
+        plat: ChannelPlatform,
+        code: &str,
+        state: &str,
     ) -> Result<(), BridgeError> {
         let body = json!({ "platform": plat_str(plat), "handoffCode": code, "hostState": state });
-        self.post("/v1/channels/oauth/ack", jwt, node, body).await.map(|_| ())
+        self.post("/v1/channels/oauth/ack", jwt, node, body)
+            .await
+            .map(|_| ())
     }
     pub async fn start_telegram_deeplink(
         &self,
@@ -657,9 +742,18 @@ pub trait BridgeInboundHandler: Send + Sync + 'static {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BridgeWsState { Disconnected, Connecting, Connected, Backoff, Revoked }
+pub enum BridgeWsState {
+    Disconnected,
+    Connecting,
+    Connected,
+    Backoff,
+    Revoked,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BridgeWsExit { Shutdown, Revoked }
+pub enum BridgeWsExit {
+    Shutdown,
+    Revoked,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "frameKind", rename_all = "snake_case")]
@@ -667,17 +761,29 @@ pub enum BridgeInboundFrame {
     SlackEvent(Value),
     DiscordInteraction(Value),
     TelegramUpdate(Value),
-    TelegramDeeplinkBound { connection_id: String, chat_id: String, bot_id: Option<String>, raw: Value },
+    TelegramDeeplinkBound {
+        connection_id: String,
+        chat_id: String,
+        bot_id: Option<String>,
+        raw: Value,
+    },
 }
 
 fn jwt_exp_secs(jwt: &str) -> Option<u64> {
     serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?)
-        .ok()?.get("exp")?.as_u64()
+        .ok()?
+        .get("exp")?
+        .as_u64()
 }
 
 pub fn backoff_with_jitter(attempt: u32, base: Duration, max: Duration) -> Duration {
-    let ms = base.saturating_mul(1u32.checked_shl(attempt.min(16)).unwrap_or(u32::MAX)).min(max).as_millis() as u64;
-    if ms <= 1 { return Duration::from_millis(ms); }
+    let ms = base
+        .saturating_mul(1u32.checked_shl(attempt.min(16)).unwrap_or(u32::MAX))
+        .min(max)
+        .as_millis() as u64;
+    if ms <= 1 {
+        return Duration::from_millis(ms);
+    }
     let half = ms / 2;
     Duration::from_millis(half.saturating_add(rand::rng().random_range(0..=half)))
 }
@@ -686,16 +792,22 @@ fn parse_inbound_frame(v: &Value) -> Option<(Option<String>, Option<String>, Bri
     use BridgeInboundFrame::*;
     let tg = |o: &Value, k: &str| TelegramDeeplinkBound {
         connection_id: jstr(o, "connectionId").unwrap_or_default(),
-        chat_id: jstr(o, k).or_else(|| jstr(o, "externalScopeId")).unwrap_or_default(),
+        chat_id: jstr(o, k)
+            .or_else(|| jstr(o, "externalScopeId"))
+            .unwrap_or_default(),
         bot_id: jstr(o, "botId"),
         raw: o.clone(),
     };
     let dk = jstr(v, "dedupKey");
-    let did = jstr(v, "deliveryId").or_else(|| v.get("event").and_then(|ev| jstr(ev, "deliveryId")));
+    let did =
+        jstr(v, "deliveryId").or_else(|| v.get("event").and_then(|ev| jstr(ev, "deliveryId")));
     match v.get("type")?.as_str()? {
         "inbound_event" => {
             let ev = v.get("event")?;
-            let f = match (ev.get("platform")?.as_str()?, ev.get("kind").and_then(Value::as_str)) {
+            let f = match (
+                ev.get("platform")?.as_str()?,
+                ev.get("kind").and_then(Value::as_str),
+            ) {
                 ("telegram", Some("telegram_bound")) => tg(ev, "externalScopeId"),
                 ("slack", _) => SlackEvent(ev.clone()),
                 ("discord", _) => DiscordInteraction(ev.clone()),
@@ -726,26 +838,43 @@ pub struct BridgeWsRunner {
 
 impl BridgeWsRunner {
     pub fn new(
-        config: BridgeClientConfig, node_id: impl Into<String>,
-        jwt_provider: Arc<dyn BridgeJwtProvider>, handler: Arc<dyn BridgeInboundHandler>,
+        config: BridgeClientConfig,
+        node_id: impl Into<String>,
+        jwt_provider: Arc<dyn BridgeJwtProvider>,
+        handler: Arc<dyn BridgeInboundHandler>,
     ) -> (Self, watch::Receiver<BridgeWsState>) {
         let (state_tx, state_rx) = watch::channel(BridgeWsState::Disconnected);
         let me = Self {
-            config, node_id: node_id.into(), jwt_provider, handler, state_tx,
-            ping_interval: Duration::from_secs(25), backoff_base: Duration::from_millis(500),
-            backoff_max: Duration::from_secs(60), lead_secs: 60,
+            config,
+            node_id: node_id.into(),
+            jwt_provider,
+            handler,
+            state_tx,
+            ping_interval: Duration::from_secs(25),
+            backoff_base: Duration::from_millis(500),
+            backoff_max: Duration::from_secs(60),
+            lead_secs: 60,
         };
         (me, state_rx)
     }
 
     pub async fn run(&self, mut rx: watch::Receiver<bool>) -> BridgeWsExit {
         let (mut attempt, max) = (0u32, Some(512 * 1024));
-        let cfg = WebSocketConfig::default().max_message_size(max).max_frame_size(max);
+        let cfg = WebSocketConfig::default()
+            .max_message_size(max)
+            .max_frame_size(max);
         loop {
-            if *rx.borrow() { let _ = self.state_tx.send(BridgeWsState::Disconnected); return BridgeWsExit::Shutdown; }
+            if *rx.borrow() {
+                let _ = self.state_tx.send(BridgeWsState::Disconnected);
+                return BridgeWsExit::Shutdown;
+            }
             let _ = self.state_tx.send(BridgeWsState::Connecting);
             if let Err(exit) = self.step(&mut rx, &mut attempt, cfg).await {
-                let st = if exit == BridgeWsExit::Revoked { BridgeWsState::Revoked } else { BridgeWsState::Disconnected };
+                let st = if exit == BridgeWsExit::Revoked {
+                    BridgeWsState::Revoked
+                } else {
+                    BridgeWsState::Disconnected
+                };
                 let _ = self.state_tx.send(st);
                 return exit;
             }
@@ -760,40 +889,67 @@ impl BridgeWsRunner {
         }
     }
 
-    async fn step(&self, rx: &mut watch::Receiver<bool>, attempt: &mut u32, cfg: WebSocketConfig) -> Result<(), BridgeWsExit> {
+    async fn step(
+        &self,
+        rx: &mut watch::Receiver<bool>,
+        attempt: &mut u32,
+        cfg: WebSocketConfig,
+    ) -> Result<(), BridgeWsExit> {
         use BridgeWsExit::{Revoked, Shutdown};
-        let Some(tok) = self.jwt_provider.current_jwt().await else { return Ok(()); };
-        let Ok(mut req) = self.config.ws_url.as_str().into_client_request() else { return Err(Shutdown); };
-        let Ok(auth) = HeaderValue::from_str(&format!("Bearer {tok}")) else { return Err(Revoked); };
+        let Some(tok) = self.jwt_provider.current_jwt().await else {
+            return Ok(());
+        };
+        let Ok(mut req) = self.config.ws_url.as_str().into_client_request() else {
+            return Err(Shutdown);
+        };
+        let Ok(auth) = HeaderValue::from_str(&format!("Bearer {tok}")) else {
+            return Err(Revoked);
+        };
         req.headers_mut().insert("authorization", auth);
-        if let Ok(nid) = HeaderValue::from_str(&self.node_id) { req.headers_mut().insert("x-goat-node-id", nid); }
+        if let Ok(nid) = HeaderValue::from_str(&self.node_id) {
+            req.headers_mut().insert("x-goat-node-id", nid);
+        }
         let dial = tokio_tungstenite::connect_async_with_config(req, Some(cfg), false);
         let conn = tokio::select! { biased; r = rx.changed() => return if r.is_err() || *rx.borrow() { Err(Shutdown) } else { Ok(()) }, r = tokio::time::timeout(Duration::from_secs(10), dial) => r };
         match conn {
-            Ok(Ok((ws, _))) => { *attempt = 0; let _ = self.state_tx.send(BridgeWsState::Connected); self.serve_session(ws, &tok, rx).await }
+            Ok(Ok((ws, _))) => {
+                *attempt = 0;
+                let _ = self.state_tx.send(BridgeWsState::Connected);
+                self.serve_session(ws, &tok, rx).await
+            }
             Ok(Err(WsErr::Http(r))) if matches!(r.status().as_u16(), 401 | 403) => Err(Revoked),
             _ => Ok(()),
         }
     }
 
     async fn serve_session<S>(
-        &self, ws: tokio_tungstenite::WebSocketStream<S>, initial_jwt: &str, shutdown_rx: &mut watch::Receiver<bool>,
+        &self,
+        ws: tokio_tungstenite::WebSocketStream<S>,
+        initial_jwt: &str,
+        shutdown_rx: &mut watch::Receiver<bool>,
     ) -> Result<(), BridgeWsExit>
-    where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let (mut sink, mut stream) = ws.split();
         let (mut active_jwt, lead) = (initial_jwt.to_owned(), self.lead_secs);
         let mut refresh_at = jwt_exp_secs(initial_jwt).map(|e| e.saturating_sub(lead));
         let mut ping = tokio::time::interval(self.ping_interval);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping.tick().await;
-        let (work_tx, mut work_rx) = mpsc::channel::<(Option<String>, Option<String>, BridgeInboundFrame)>(64);
+        let (work_tx, mut work_rx) =
+            mpsc::channel::<(Option<String>, Option<String>, BridgeInboundFrame)>(64);
         let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<(Option<String>, Option<String>)>();
         let handler = self.handler.clone();
         tokio::spawn(async move {
             while let Some((dk, did, frame)) = work_rx.recv().await {
                 match handler.handle_frame(frame).await {
-                    Ok(()) => { let _ = ack_tx.send((dk, did)); }
-                    Err(err) => tracing::warn!(error = %sanitize(&err, &[]), "bridge inbound handler failed; skipping ack"),
+                    Ok(()) => {
+                        let _ = ack_tx.send((dk, did));
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %sanitize(&err, &[]), "bridge inbound handler failed; skipping ack")
+                    }
                 }
             }
         });
@@ -844,31 +1000,60 @@ mod tests {
     use axum::{Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
+    fn j(s: &str) -> Value {
+        serde_json::from_str(s).unwrap()
+    }
     fn fake_jwt(exp: u64) -> String {
         let b = |s: &str| URL_SAFE_NO_PAD.encode(s);
-        format!("{}.{}.sig", b(r#"{"alg":"EdDSA"}"#), b(&format!(r#"{{"exp":{exp}}}"#)))
+        format!(
+            "{}.{}.sig",
+            b(r#"{"alg":"EdDSA"}"#),
+            b(&format!(r#"{{"exp":{exp}}}"#))
+        )
     }
     async fn spawn(app: Router) -> BridgeClientConfig {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        tokio::spawn(async move { let _ = axum::serve(l, app).await; });
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
         BridgeClientConfig::from_base_url(&format!("http://{addr}")).unwrap()
     }
 
     #[test]
     fn pkce_and_pending_oauth_store() {
-        assert_eq!(pkce_s256_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(
+            pkce_s256_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
         let st = PendingChannelOAuthStore::new(16, 600_000);
         let p = st.issue(S, "s1", None, "cb", true).unwrap();
-        assert!(p.code_challenge.is_some() && matches!(st.take(&p.state, D), Err(OAuthPlatformMismatch)));
-        assert!(st.take(&p.state, S).is_ok() && matches!(st.take(&p.state, S), Err(OAuthStateNotFound)));
+        assert!(
+            p.code_challenge.is_some()
+                && matches!(st.take(&p.state, D), Err(OAuthPlatformMismatch))
+        );
+        assert!(
+            st.take(&p.state, S).is_ok() && matches!(st.take(&p.state, S), Err(OAuthStateNotFound))
+        );
         let z = PendingChannelOAuthStore::new(16, 0);
         let e = z.issue(D, "d1", None, "manual", false).unwrap();
         assert!(matches!(z.take(&e.state, D), Err(OAuthStateExpired)));
         let mut ks = Vec::new();
-        for i in 0..18 { ks.push(st.issue(S, &format!("c{i}"), None, "m", false).unwrap().state); }
-        assert_eq!((st.len(), st.take(&ks[0], S).is_err(), st.take(&ks[17], S).is_ok()), (16, true, true));
+        for i in 0..18 {
+            ks.push(
+                st.issue(S, &format!("c{i}"), None, "m", false)
+                    .unwrap()
+                    .state,
+            );
+        }
+        assert_eq!(
+            (
+                st.len(),
+                st.take(&ks[0], S).is_err(),
+                st.take(&ks[17], S).is_ok()
+            ),
+            (16, true, true)
+        );
     }
 
     #[tokio::test]
@@ -877,48 +1062,95 @@ mod tests {
             assert_eq!(hdr["authorization"], "Bearer j");
             assert_eq!(hdr["x-goat-node-id"], "n1");
             Json(j(match uri.path() {
-                "/v1/channels/slack/oauth/init" => r#"{"authorizeUrl":"https://slack.com/o","expiresAt":1800000000}"#,
-                "/v1/channels/oauth/redeem" if b["platform"] == "slack" && b["handoffCode"] == "hs" && b["hostState"] == "host-state-0123456789" => {
+                "/v1/channels/slack/oauth/init" => {
+                    r#"{"authorizeUrl":"https://slack.com/o","expiresAt":1800000000}"#
+                }
+                "/v1/channels/oauth/redeem"
+                    if b["platform"] == "slack"
+                        && b["handoffCode"] == "hs"
+                        && b["hostState"] == "host-state-0123456789" =>
+                {
                     r#"{"handoff":{"platform":"slack","connectionId":"s1","teamId":"T1","botToken":"xoxb-CANARY","expiresIn":60}}"#
                 }
-                "/v1/channels/oauth/redeem" if b["platform"] == "discord" && b["handoffCode"] == "hd" && b["hostState"] == "host-state-0123456789" => {
+                "/v1/channels/oauth/redeem"
+                    if b["platform"] == "discord"
+                        && b["handoffCode"] == "hd"
+                        && b["hostState"] == "host-state-0123456789" =>
+                {
                     r#"{"handoff":{"platform":"discord","connectionId":"d1","guildId":"G7"}}"#
                 }
-                "/v1/channels/oauth/redeem" if b["platform"] == "telegram" && b["handoffCode"] == "ht" && b["hostState"] == "n1" => {
+                "/v1/channels/oauth/redeem"
+                    if b["platform"] == "telegram"
+                        && b["handoffCode"] == "ht"
+                        && b["hostState"] == "n1" =>
+                {
                     r#"{"handoff":{"platform":"telegram","connectionId":"tg-1","chatId":"9988","telegramUserId":"55"}}"#
                 }
-                "/v1/channels/telegram/deeplink/start" => r#"{"deepLinkUrl":"https://t.me/GoatDevBot?start=n1","nonce":"n1","expiresAt":1800000000}"#,
+                "/v1/channels/telegram/deeplink/start" => {
+                    r#"{"deepLinkUrl":"https://t.me/GoatDevBot?start=n1","nonce":"n1","expiresAt":1800000000}"#
+                }
                 "/v1/channels/discord/send" => r#"{"ok":true,"messageId":"m1"}"#,
                 _ => r#"{"ok":true}"#,
             }))
         }
         let cfg = spawn(Router::new().fallback(post(h))).await;
         let (c, st) = (BridgeHttpClient::new(cfg).unwrap(), "host-state-0123456789");
-        let r0 = c.init_oauth("j", "n1", S, "s1", st, "manual", None).await.unwrap();
+        let r0 = c
+            .init_oauth("j", "n1", S, "s1", st, "manual", None)
+            .await
+            .unwrap();
         let sg = c.redeem_oauth("j", "n1", S, "hs", st, None).await.unwrap();
-        let dg = c.redeem_oauth("j", "n1", D, "hd", st, Some("v1")).await.unwrap();
-        let tg = c.start_telegram_deeplink("j", "n1", "tg-1", Some("g")).await.unwrap();
-        let tgr = c.redeem_oauth("j", "n1", T, "ht", &tg.state, None).await.unwrap();
+        let dg = c
+            .redeem_oauth("j", "n1", D, "hd", st, Some("v1"))
+            .await
+            .unwrap();
+        let tg = c
+            .start_telegram_deeplink("j", "n1", "tg-1", Some("g"))
+            .await
+            .unwrap();
+        let tgr = c
+            .redeem_oauth("j", "n1", T, "ht", &tg.state, None)
+            .await
+            .unwrap();
         c.unbind_scope("j", "n1", S, "T1").await.unwrap();
-        let out = c.send_managed_outbound("j", "n1", D, json!({"c":"hi"})).await.unwrap();
+        let out = c
+            .send_managed_outbound("j", "n1", D, json!({"c":"hi"}))
+            .await
+            .unwrap();
         assert!(r0.authorize_url.contains("slack.com") && !format!("{sg:?}").contains("CANARY"));
         assert!(matches!(sg, RedeemedOAuthGrant::Slack { ref team_id, .. } if team_id == "T1"));
         assert!(matches!(dg, RedeemedOAuthGrant::Discord { ref guild_id, .. } if guild_id == "G7"));
-        assert!(matches!(tgr, RedeemedOAuthGrant::Telegram { ref chat_id, .. } if chat_id == "9988"));
-        assert_eq!((tg.deep_link_bot_handle.as_deref(), out["messageId"].as_str()), (Some("GoatDevBot"), Some("m1")));
+        assert!(
+            matches!(tgr, RedeemedOAuthGrant::Telegram { ref chat_id, .. } if chat_id == "9988")
+        );
+        assert_eq!(
+            (
+                tg.deep_link_bot_handle.as_deref(),
+                out["messageId"].as_str()
+            ),
+            (Some("GoatDevBot"), Some("m1"))
+        );
         assert!(BridgeClientConfig::from_base_url("http://evil.example.com").is_err());
     }
 
     #[async_trait]
     impl BridgeJwtProvider for Mutex<String> {
-        async fn current_jwt(&self) -> Option<String> { Some(self.lock().unwrap().clone()) }
+        async fn current_jwt(&self) -> Option<String> {
+            Some(self.lock().unwrap().clone())
+        }
     }
 
-    struct RecordingHandler { tx: mpsc::Sender<BridgeInboundFrame>, fail_text: Option<&'static str> }
+    struct RecordingHandler {
+        tx: mpsc::Sender<BridgeInboundFrame>,
+        fail_text: Option<&'static str>,
+    }
     #[async_trait]
     impl BridgeInboundHandler for RecordingHandler {
         async fn handle_frame(&self, frame: BridgeInboundFrame) -> Result<(), String> {
-            if let Some(needle) = self.fail_text && let BridgeInboundFrame::SlackEvent(ref v) = frame && v["text"] == needle {
+            if let Some(needle) = self.fail_text
+                && let BridgeInboundFrame::SlackEvent(ref v) = frame
+                && v["text"] == needle
+            {
                 return Err("transient delivery error".into());
             }
             let _ = self.tx.send(frame).await;
@@ -972,7 +1204,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(16);
         let (_stx, srx) = watch::channel(false);
         let ms = Duration::from_millis;
-        let handler = Arc::new(RecordingHandler { tx, fail_text: Some("FAIL_ME") });
+        let handler = Arc::new(RecordingHandler {
+            tx,
+            fail_text: Some("FAIL_ME"),
+        });
         let (mut runner, s_rx) = BridgeWsRunner::new(spawn(app).await, "n1", jwt, handler);
         (runner.backoff_base, runner.backoff_max, runner.lead_secs) = (ms(20), ms(50), 5);
         let (exit, st) = (runner.run(srx).await, *s_rx.borrow());
@@ -981,6 +1216,8 @@ mod tests {
         assert_eq!((exit, st), (BridgeWsExit::Revoked, BridgeWsState::Revoked));
         assert_eq!([ld(0), ld(1), ld(2), ld(3), ld(4)], [2, 1, 1, 2, 0]);
         assert!(matches!(f1, BridgeInboundFrame::SlackEvent(_)));
-        assert!(matches!(f2, BridgeInboundFrame::TelegramDeeplinkBound { ref chat_id, .. } if chat_id == "9988"));
+        assert!(
+            matches!(f2, BridgeInboundFrame::TelegramDeeplinkBound { ref chat_id, .. } if chat_id == "9988")
+        );
     }
 }

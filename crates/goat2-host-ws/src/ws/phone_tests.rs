@@ -192,10 +192,7 @@ fn phone_bot_channel_ops_enforce_read_write_and_local_ui_only() {
     };
 
     let scoped = [
-        (
-            json!({ "op": "list_connections" }),
-            "orchestration:read",
-        ),
+        (json!({ "op": "list_connections" }), "orchestration:read"),
         (
             json!({ "op": "get_connection", "platform": "discord", "connectionId": "d1" }),
             "orchestration:read",
@@ -238,13 +235,19 @@ fn phone_bot_channel_ops_enforce_read_write_and_local_ui_only() {
         let local = frame(request.clone(), None);
         assert_eq!(phone_frame_policy(&local), PhoneFramePolicy::Scope(scope));
         assert!(phone_frame_allowed(&local), "{request}");
-        assert!(phone_frame_allowed_for_scopes(&local, &[scope]), "{request}");
+        assert!(
+            phone_frame_allowed_for_scopes(&local, &[scope]),
+            "{request}"
+        );
         assert!(
             !phone_frame_allowed_for_scopes(&local, &["memory:read"]),
             "{request} must require {scope}"
         );
 
-        let remote = frame(request.clone(), Some(json!({"nodeId": "peer-1", "name": "Peer"})));
+        let remote = frame(
+            request.clone(),
+            Some(json!({"nodeId": "peer-1", "name": "Peer"})),
+        );
         assert_eq!(phone_frame_policy(&remote), PhoneFramePolicy::LocalUiOnly);
         assert!(!phone_frame_allowed_for_scopes(&remote, &every_scope));
     }

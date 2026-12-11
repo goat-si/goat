@@ -84,20 +84,15 @@ pub(super) async fn start_bridge_locked(
             .map(|c| c.conversation_key)
             .collect()
     };
-    let params = json!({
-        "connectionId": connection_id,
-        "appToken": creds.app_token,
-        "botToken": creds.bot_token,
-        "botUserId": bot_user_id,
-        "teamId": team_id,
-        "leaseSeq": lease.lease_seq,
-        "leaseExpiresAtMs": lease.expires_at_ms,
-        "channelScope": cfg.channel_scope,
-        "allowedChannelIds": cfg.allowed_channel_ids,
-        "trackedThreadKeys": tracked,
-        // Agent session Stop, surface opens and Block Kit clicks reach the host ([agent]).
-        "agentEvents": true,
-    });
+    let params = goat2_host_channels::slack_agent::ops::build_slack_start_params(
+        connection_id,
+        &creds,
+        &bot_user_id,
+        &team_id,
+        &lease,
+        &cfg,
+        &tracked,
+    );
     drop(creds);
     if let Err(err) = rt
         .slot
@@ -150,22 +145,19 @@ pub(super) async fn start_bridge_locked(
     Ok(cfg)
 }
 
-/// Releases the lease and records why the bridge could not run.
 pub(super) async fn fail_bridge(
     rt: &Arc<SlackRuntime>,
     connection_id: &str,
     reason: &str,
 ) -> String {
-    let manager = rt.manager.clone();
-    let holder = rt.holder.clone();
-    let id = connection_id.to_owned();
-    let why = reason.to_owned();
-    let _ = blocking(move || {
-        manager.stop_connection(&id, &holder, now_ms())?;
-        manager.record_error_status(&id, SlackConnectionStatus::Error, &why)
-    })
-    .await;
-    reason.to_owned()
+    goat2_host_channels::slack_agent::ops::record_bridge_failure(
+        &rt.manager,
+        &rt.holder,
+        connection_id,
+        reason,
+        now_ms(),
+    )
+    .await
 }
 
 /// Stops the transport’s sidecar and this host's loops for the connection (the lease stays).

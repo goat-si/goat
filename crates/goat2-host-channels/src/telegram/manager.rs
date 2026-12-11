@@ -42,8 +42,7 @@ pub const MANAGED_ATTACHMENT_CAPABILITY_NOTE: &str =
     "Text & commands active. Add your own @BotFather token (BYOB) for direct file attachments.";
 
 /// Structured inbound notice surfaced when a file arrives on an `OAuthManaged` Telegram connection.
-pub const MANAGED_ATTACHMENT_INBOUND_NOTICE: &str =
-    "File attachment metadata received (binary download unavailable in Managed mode). Add your own @BotFather token (BYOB) for direct file attachments.";
+pub const MANAGED_ATTACHMENT_INBOUND_NOTICE: &str = "File attachment metadata received (binary download unavailable in Managed mode). Add your own @BotFather token (BYOB) for direct file attachments.";
 
 #[derive(Debug, Clone, Default)]
 pub struct TelegramConfigureByobRequest {
@@ -152,7 +151,12 @@ impl TelegramChannelManager {
         let secret_store: Arc<dyn SecretStore> =
             Arc::new(FileSecretStore::open(secrets_dir.as_ref().to_path_buf())?);
         let store = Arc::new(TelegramConfigStore::open(&sqlite_path)?);
-        Self::from_parts(secret_store, store, lease_backend, TelegramBotApiClient::default())
+        Self::from_parts(
+            secret_store,
+            store,
+            lease_backend,
+            TelegramBotApiClient::default(),
+        )
     }
 
     pub fn from_parts(
@@ -194,8 +198,11 @@ impl TelegramChannelManager {
     ) -> Result<Self, TelegramManagerError> {
         let secret_store: Arc<dyn SecretStore> =
             Arc::new(FileSecretStore::open(secrets_dir.as_ref().to_path_buf())?);
-        let store = Arc::new(TelegramConfigStore::open_in_memory_with_outbox_config(outbox_config)?);
-        let lease_backend: Arc<dyn SlackLeaseBackend> = Arc::new(InMemoryControlLeaseBackend::new());
+        let store = Arc::new(TelegramConfigStore::open_in_memory_with_outbox_config(
+            outbox_config,
+        )?);
+        let lease_backend: Arc<dyn SlackLeaseBackend> =
+            Arc::new(InMemoryControlLeaseBackend::new());
         Self::from_parts(secret_store, store, lease_backend, api)
     }
 
@@ -228,7 +235,10 @@ impl TelegramChannelManager {
             .values()
             .cloned()
             .collect();
-        snapshot.iter().map(|item| self.build_public_config(item)).collect()
+        snapshot
+            .iter()
+            .map(|item| self.build_public_config(item))
+            .collect()
     }
 
     pub fn get_connection(
@@ -282,7 +292,10 @@ impl TelegramChannelManager {
             .get(&connection_id)
             .cloned();
 
-        let clear = req.credentials.as_ref().is_some_and(|c| c.clear_credentials);
+        let clear = req
+            .credentials
+            .as_ref()
+            .is_some_and(|c| c.clear_credentials);
         let supplied_token = req
             .credentials
             .as_ref()
@@ -302,7 +315,9 @@ impl TelegramChannelManager {
             Some(tok) => Some(self.api.get_me(tok).await.map_err(|err| {
                 TelegramManagerError::InvalidToken(redact_telegram_error(&err.to_string(), &[tok]))
             })?),
-            None if req.enabled => return Err(TelegramManagerError::MissingBotToken(connection_id)),
+            None if req.enabled => {
+                return Err(TelegramManagerError::MissingBotToken(connection_id));
+            }
             None => None,
         };
 
@@ -404,15 +419,21 @@ impl TelegramChannelManager {
             mode: ChannelConnectionMode::OAuthManaged,
             enabled: true,
             bot_id: req.bot_id.or_else(|| prev.and_then(|p| p.bot_id.clone())),
-            bot_username: req.bot_username.or_else(|| prev.and_then(|p| p.bot_username.clone())),
+            bot_username: req
+                .bot_username
+                .or_else(|| prev.and_then(|p| p.bot_username.clone())),
             chat_id: Some(chat_id.to_owned()),
-            chat_title: req.chat_title.or_else(|| prev.and_then(|p| p.chat_title.clone())),
+            chat_title: req
+                .chat_title
+                .or_else(|| prev.and_then(|p| p.chat_title.clone())),
             auth_mode: prev.map_or(ChannelAuthMode::Linked, |p| p.auth_mode),
             unlinked_runtime_mode_ceiling: prev
                 .map(|p| p.unlinked_runtime_mode_ceiling.clone())
                 .unwrap_or_else(default_unlinked_runtime_mode_ceiling),
             channel_scope: prev.map_or(ChannelScope::All, |p| p.channel_scope),
-            allowed_scope_ids: prev.map(|p| p.allowed_scope_ids.clone()).unwrap_or_default(),
+            allowed_scope_ids: prev
+                .map(|p| p.allowed_scope_ids.clone())
+                .unwrap_or_default(),
             bot_bindings,
             polling_offset: prev.map_or(0, |p| p.polling_offset),
             last_error: None,
@@ -454,9 +475,9 @@ impl TelegramChannelManager {
         }
         let updated = {
             let mut map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = map
-                .get_mut(&req.connection_id)
-                .ok_or_else(|| TelegramManagerError::ConnectionNotFound(req.connection_id.clone()))?;
+            let entry = map.get_mut(&req.connection_id).ok_or_else(|| {
+                TelegramManagerError::ConnectionNotFound(req.connection_id.clone())
+            })?;
             if let Some(enabled) = req.enabled {
                 entry.persisted.enabled = enabled;
                 entry.status = if enabled {
@@ -552,16 +573,23 @@ impl TelegramChannelManager {
                 } else {
                     "Telegram connection disabled".into()
                 };
-                (bound, ready, st, msg, stored.persisted.bot_username.clone(), None)
+                (
+                    bound,
+                    ready,
+                    st,
+                    msg,
+                    stored.persisted.bot_username.clone(),
+                    None,
+                )
             }
         };
         let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
         let updated = {
             let mut map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = map
-                .get_mut(connection_id)
-                .ok_or_else(|| TelegramManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+            let entry = map.get_mut(connection_id).ok_or_else(|| {
+                TelegramManagerError::ConnectionNotFound(connection_id.to_owned())
+            })?;
             entry.status = status;
             entry.persisted.last_error = last_error;
             if let Some(ref handle) = bot_handle {
@@ -594,15 +622,17 @@ impl TelegramChannelManager {
         holder_machine_id: &str,
         now_ms: u64,
     ) -> Result<(ChannelConnectionConfig, TelegramLeaseState), TelegramManagerError> {
-        let lease = self.leases.acquire(connection_id, holder_machine_id, now_ms)?;
-        let _ = self
-            .store
-            .mark_stale_in_flight_ambiguous(connection_id, lease.lease_seq, now_ms)?;
+        let lease = self
+            .leases
+            .acquire(connection_id, holder_machine_id, now_ms)?;
+        let _ =
+            self.store
+                .mark_stale_in_flight_ambiguous(connection_id, lease.lease_seq, now_ms)?;
         let updated = {
             let mut map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = map
-                .get_mut(connection_id)
-                .ok_or_else(|| TelegramManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+            let entry = map.get_mut(connection_id).ok_or_else(|| {
+                TelegramManagerError::ConnectionNotFound(connection_id.to_owned())
+            })?;
             entry.persisted.enabled = true;
             entry.persisted.last_error = None;
             entry.status = ChannelConnectionStatus::Connected;
@@ -624,9 +654,9 @@ impl TelegramChannelManager {
         }
         let updated = {
             let mut map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = map
-                .get_mut(connection_id)
-                .ok_or_else(|| TelegramManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+            let entry = map.get_mut(connection_id).ok_or_else(|| {
+                TelegramManagerError::ConnectionNotFound(connection_id.to_owned())
+            })?;
             entry.persisted.enabled = false;
             entry.status = ChannelConnectionStatus::Disabled;
             entry.clone()
@@ -660,7 +690,8 @@ impl TelegramChannelManager {
             let _ = self.leases.release(connection_id, holder, seq, now_ms);
         }
         let prev_token = self.load_bot_token(connection_id).ok().flatten();
-        self.secret_store.remove(&telegram_bot_token_secret_name(connection_id))?;
+        self.secret_store
+            .remove(&telegram_bot_token_secret_name(connection_id))?;
         self.store.delete_connection_cascade(connection_id)?;
 
         let remote_revoke_warning =
@@ -686,17 +717,26 @@ impl TelegramChannelManager {
         {
             Ok(())
         } else {
-            Err(TelegramManagerError::ConnectionNotFound(connection_id.to_owned()))
+            Err(TelegramManagerError::ConnectionNotFound(
+                connection_id.to_owned(),
+            ))
         }
     }
 
-    pub fn load_bot_token(&self, connection_id: &str) -> Result<Option<String>, TelegramManagerError> {
-        let Some(bytes) = self.secret_store.get(&telegram_bot_token_secret_name(connection_id))?
+    pub fn load_bot_token(
+        &self,
+        connection_id: &str,
+    ) -> Result<Option<String>, TelegramManagerError> {
+        let Some(bytes) = self
+            .secret_store
+            .get(&telegram_bot_token_secret_name(connection_id))?
         else {
             return Ok(None);
         };
         let value = String::from_utf8(bytes).map_err(|_| {
-            TelegramManagerError::InvalidToken("stored telegram bot token is not valid UTF-8".into())
+            TelegramManagerError::InvalidToken(
+                "stored telegram bot token is not valid UTF-8".into(),
+            )
         })?;
         let trimmed = value.trim();
         Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
@@ -709,7 +749,9 @@ impl TelegramChannelManager {
         let has_bot_token = match stored.persisted.mode {
             ChannelConnectionMode::Byob => self
                 .secret_store
-                .get(&telegram_bot_token_secret_name(&stored.persisted.connection_id))?
+                .get(&telegram_bot_token_secret_name(
+                    &stored.persisted.connection_id,
+                ))?
                 .is_some_and(|b| !b.is_empty()),
             ChannelConnectionMode::OAuthManaged => false,
         };

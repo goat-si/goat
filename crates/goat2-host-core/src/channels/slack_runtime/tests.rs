@@ -1071,7 +1071,15 @@ async fn legacy_slack_channel_commands_work_with_multiple_workspaces() {
         panic!("expected Connections result");
     };
     assert_eq!(connections.len(), 2);
-    assert!(connections.iter().any(|c| c.connection_id == "slack-T_ALPHA"));
-    assert!(connections.iter().any(|c| c.connection_id == "slack-T_ZETA"));
+    assert!(
+        connections
+            .iter()
+            .any(|c| c.connection_id == "slack-T_ALPHA")
+    );
+    assert!(
+        connections
+            .iter()
+            .any(|c| c.connection_id == "slack-T_ZETA")
+    );
     h.host.shutdown().await;
 }

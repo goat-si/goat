@@ -122,7 +122,9 @@ async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles
             "/bot{token}/getUpdates",
             post(move |Json(body): Json<Value>| {
                 let n = pc.fetch_add(1, Ordering::SeqCst);
-                so.lock().unwrap().push(body["offset"].as_i64().unwrap_or(-1));
+                so.lock()
+                    .unwrap()
+                    .push(body["offset"].as_i64().unwrap_or(-1));
                 sa.lock().unwrap().push(body["allowed_updates"].clone());
                 async move {
                     if n == 0 {
@@ -214,8 +216,18 @@ async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles
     assert_eq!(delete_calls.load(Ordering::SeqCst), 1);
     assert_eq!(*ingested.lock().unwrap(), vec![500, 501]);
     assert_eq!(*seen_offsets.lock().unwrap(), vec![0, 502]);
-    assert_eq!(seen_allowed.lock().unwrap()[0], json!(["message", "callback_query"]));
-    assert_eq!(store.get_connection("tg-poll").unwrap().unwrap().polling_offset, 502);
+    assert_eq!(
+        seen_allowed.lock().unwrap()[0],
+        json!(["message", "callback_query"])
+    );
+    assert_eq!(
+        store
+            .get_connection("tg-poll")
+            .unwrap()
+            .unwrap()
+            .polling_offset,
+        502
+    );
 
     // If ingestion fails on an update, polling_offset MUST NOT advance past that update!
     let committed = Arc::new(Mutex::new(Vec::<i64>::new()));
@@ -271,7 +283,10 @@ async fn send_message_falls_back_to_plain_text_on_400_and_omits_general_topic_1(
                         })),
                     )
                 } else {
-                    (StatusCode::OK, Json(json!({ "ok": true, "result": { "message_id": 777 } })))
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "ok": true, "result": { "message_id": 777 } })),
+                    )
                 }
             }
         }),
@@ -326,7 +341,9 @@ async fn outbox_ambiguous_never_auto_retries_on_5xx_or_timeout() {
                 async {
                     (
                         StatusCode::BAD_GATEWAY,
-                        Json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+                        Json(
+                            json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" }),
+                        ),
                     )
                 }
             }),
@@ -339,7 +356,9 @@ async fn outbox_ambiguous_never_auto_retries_on_5xx_or_timeout() {
         TelegramOutboxConfig::default(),
     )
     .unwrap();
-    mgr.configure_byob(byob_request("tg-amb", "12345:ABCdefToken")).await.unwrap();
+    mgr.configure_byob(byob_request("tg-amb", "12345:ABCdefToken"))
+        .await
+        .unwrap();
     let lease = mgr.leases().acquire("tg-amb", "mac-1", 1_000).unwrap();
 
     let enqueued = mgr
@@ -361,16 +380,25 @@ async fn outbox_ambiguous_never_auto_retries_on_5xx_or_timeout() {
         .unwrap();
     assert!(enqueued.created);
 
-    let r1 = mgr.flush_outbox("tg-amb", "mac-1", lease.lease_seq, 2_000, 10).await.unwrap();
+    let r1 = mgr
+        .flush_outbox("tg-amb", "mac-1", lease.lease_seq, 2_000, 10)
+        .await
+        .unwrap();
     assert_eq!(r1.claimed, 1);
     assert_eq!(r1.ambiguous, 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let lease2 = mgr.leases().acquire("tg-amb", "mac-1", 60_000).unwrap();
-    let r2 = mgr.flush_outbox("tg-amb", "mac-1", lease2.lease_seq, 60_000, 10).await.unwrap();
+    let r2 = mgr
+        .flush_outbox("tg-amb", "mac-1", lease2.lease_seq, 60_000, 10)
+        .await
+        .unwrap();
     assert_eq!(r2.claimed, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(mgr.store().list_outbox("tg-amb").unwrap()[0].status, TelegramOutboxStatus::Ambiguous);
+    assert_eq!(
+        mgr.store().list_outbox("tg-amb").unwrap()[0].status,
+        TelegramOutboxStatus::Ambiguous
+    );
 }
 
 #[tokio::test]
@@ -443,6 +471,14 @@ async fn byob_get_file_and_multipart_send_document_work_end_to_end() {
             fell_back_to_plain_text: false,
         }
     );
-    assert!(seen_ct.lock().unwrap().starts_with("multipart/form-data; boundary="));
-    assert_eq!(telegram_bot_token_secret_name("tg-1"), "telegram-tg-1-bot-token");
+    assert!(
+        seen_ct
+            .lock()
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+    assert_eq!(
+        telegram_bot_token_secret_name("tg-1"),
+        "telegram-tg-1-bot-token"
+    );
 }

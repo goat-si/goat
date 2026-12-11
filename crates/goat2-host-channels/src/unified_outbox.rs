@@ -77,7 +77,8 @@ pub(super) async fn run_managed_outbox_loop(
             async move {
                 drain_pending_oauth_acks(&d, &s).await;
                 flush_all_managed_outboxes(&d, &s).await;
-                d.managed_flush_ticks.send_modify(|n| *n = n.saturating_add(1));
+                d.managed_flush_ticks
+                    .send_modify(|n| *n = n.saturating_add(1));
             }
         },
     )
@@ -93,7 +94,12 @@ async fn drain_pending_oauth_acks(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChan
         return;
     };
     for (state, plat, ack) in acks {
-        if deps.bridge_http.ack_oauth(&jwt, &nid, plat, &ack.handoff_code, &ack.ack_state).await.is_ok() {
+        if deps
+            .bridge_http
+            .ack_oauth(&jwt, &nid, plat, &ack.handoff_code, &ack.ack_state)
+            .await
+            .is_ok()
+        {
             let _ = deps.pending_oauth.remove_by_state(&state);
         }
     }
@@ -112,9 +118,20 @@ async fn dispatch_outbound_for_thread(
         if replies.is_empty() {
             return;
         }
-        let conn_cfg = deps.discord.get_connection(&conv.connection_id).ok().flatten().map(|(c, _)| c);
-        if conn_cfg.as_ref().is_some_and(|c| c.mode == ChannelConnectionMode::OAuthManaged) {
-            let has_guild = conv.guild_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+        let conn_cfg = deps
+            .discord
+            .get_connection(&conv.connection_id)
+            .ok()
+            .flatten()
+            .map(|(c, _)| c);
+        if conn_cfg
+            .as_ref()
+            .is_some_and(|c| c.mode == ChannelConnectionMode::OAuthManaged)
+        {
+            let has_guild = conv
+                .guild_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
                 || conn_cfg
                     .as_ref()
                     .and_then(|c| c.external_scope_id.as_deref())
@@ -149,7 +166,11 @@ async fn dispatch_outbound_for_thread(
                     text: chunk,
                     max_attempts: None,
                 };
-                if deps.discord.enqueue_outbox_reply(req, &deps.holder_id, ts).is_err() {
+                if deps
+                    .discord
+                    .enqueue_outbox_reply(req, &deps.holder_id, ts)
+                    .is_err()
+                {
                     all_ok = false;
                     break;
                 }
@@ -172,7 +193,11 @@ async fn dispatch_outbound_for_thread(
                     text,
                     max_attempts: None,
                 };
-                if deps.discord.enqueue_outbox_reply(req, &deps.holder_id, now).is_err() {
+                if deps
+                    .discord
+                    .enqueue_outbox_reply(req, &deps.holder_id, now)
+                    .is_err()
+                {
                     all_ok = false;
                     break;
                 }
@@ -232,7 +257,10 @@ async fn dispatch_outbound_for_thread(
                 }
             }
             if all_ok {
-                let _ = deps.telegram.store().advance_conversation_notified_seq(tid_str, last);
+                let _ = deps
+                    .telegram
+                    .store()
+                    .advance_conversation_notified_seq(tid_str, last);
             }
             deps.managed_outbox_notify.notify_one();
         } else if let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) {
@@ -256,7 +284,10 @@ async fn dispatch_outbound_for_thread(
                 }
             }
             if all_ok {
-                let _ = deps.telegram.store().advance_conversation_notified_seq(tid_str, last);
+                let _ = deps
+                    .telegram
+                    .store()
+                    .advance_conversation_notified_seq(tid_str, last);
             }
             deps.outbox_notify.notify_waiters();
         }
@@ -338,7 +369,10 @@ fn renew_managed_leases(deps: &RuntimeDeps) {
             .flatten()
             .is_some_and(|(c, _)| c.enabled && c.mode == ChannelConnectionMode::OAuthManaged)
         {
-            let _ = deps.telegram.leases().renew(&cid, &deps.holder_id, seq, now);
+            let _ = deps
+                .telegram
+                .leases()
+                .renew(&cid, &deps.holder_id, seq, now);
         }
     }
     for (cid, seq) in s_leases {
@@ -368,7 +402,11 @@ async fn flush_managed_discord(deps: &RuntimeDeps, jwt: &str, nid: &str) {
         .into_iter()
         .filter(|c| c.enabled && c.mode == ChannelConnectionMode::OAuthManaged)
     {
-        let Some(guild_id) = c.external_scope_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+        let Some(guild_id) = c
+            .external_scope_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        else {
             continue;
         };
         let Some(lease_seq) = ensure_discord_lease(deps, &c.connection_id) else {
@@ -393,7 +431,10 @@ async fn flush_managed_discord(deps: &RuntimeDeps, jwt: &str, nid: &str) {
             else {
                 break;
             };
-            let ch = entry.discord_thread_id.as_deref().unwrap_or(&entry.channel_id);
+            let ch = entry
+                .discord_thread_id
+                .as_deref()
+                .unwrap_or(&entry.channel_id);
             let body = json!({ "guildId": guild_id, "channelId": ch, "content": entry.text });
             let res = deps
                 .bridge_http
@@ -491,7 +532,8 @@ async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
             if let Some(mt) = normalize_message_thread_id(entry.message_thread_id) {
                 payload["message_thread_id"] = json!(mt);
             }
-            let body = json!({ "chatId": entry.chat_id, "method": "sendMessage", "payload": payload });
+            let body =
+                json!({ "chatId": entry.chat_id, "method": "sendMessage", "payload": payload });
             let res = deps
                 .bridge_http
                 .send_managed_outbound(jwt, nid, ChannelPlatform::Telegram, body)
@@ -559,7 +601,10 @@ async fn flush_managed_slack(deps: &RuntimeDeps) {
         };
         let tok_for_redact = bundle.bot_token.clone();
         let post_started = Arc::new(AtomicBool::new(false));
-        let mut ctx = ApiCtx::new(Arc::new(http), Arc::new(SlackSecretToken::new(bundle.bot_token)));
+        let mut ctx = ApiCtx::new(
+            Arc::new(http),
+            Arc::new(SlackSecretToken::new(bundle.bot_token)),
+        );
         ctx.post_started = Some(post_started.clone());
 
         for _ in 0..OUTBOX_BATCH_LIMIT {

@@ -21,8 +21,7 @@ pub const REACTION_STOPPED: &str = "⏹️";
 
 static FENCE_LINE_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\n`]*)$").ok());
-static ROLE_MENTION_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"<@&(\d+)>").ok());
+static ROLE_MENTION_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"<@&(\d+)>").ok());
 static EVERYONE_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)@(everyone|here)\b").ok());
 

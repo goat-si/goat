@@ -24,15 +24,33 @@ const DEFAULT_HOP_TIMEOUT: Duration = Duration::from_secs(30);
 const SNIFF_BUFFER_BYTES: usize = 8 * 1024;
 
 const BLOCKED_MIME_TYPES: &[&str] = &[
-    "text/html", "application/xhtml+xml", "image/svg+xml", "text/javascript",
-    "application/javascript", "application/ecmascript", "application/x-executable",
-    "application/x-msdownload", "application/x-msdos-program", "application/x-dosexec",
-    "application/vnd.microsoft.portable-executable", "application/x-mach-binary",
-    "application/x-elf", "application/x-sharedlib", "application/x-apple-diskimage",
-    "application/x-msi", "application/x-sh", "application/x-shellscript", "application/x-csh",
-    "application/x-bat", "application/x-powershell", "text/x-shellscript",
-    "application/java-archive", "application/x-java-archive", "application/hta",
-    "application/x-ms-shortcut", "application/x-iso9660-image",
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "text/javascript",
+    "application/javascript",
+    "application/ecmascript",
+    "application/x-executable",
+    "application/x-msdownload",
+    "application/x-msdos-program",
+    "application/x-dosexec",
+    "application/vnd.microsoft.portable-executable",
+    "application/x-mach-binary",
+    "application/x-elf",
+    "application/x-sharedlib",
+    "application/x-apple-diskimage",
+    "application/x-msi",
+    "application/x-sh",
+    "application/x-shellscript",
+    "application/x-csh",
+    "application/x-bat",
+    "application/x-powershell",
+    "text/x-shellscript",
+    "application/java-archive",
+    "application/x-java-archive",
+    "application/hta",
+    "application/x-ms-shortcut",
+    "application/x-iso9660-image",
     "application/vnd.ms-cab-compressed",
 ];
 
@@ -45,11 +63,31 @@ const BLOCKED_EXTENSIONS: &[&str] = &[
 ];
 
 const SAFE_TEXT_MIME_TYPES: &[&str] = &[
-    "text/plain", "text/markdown", "text/x-markdown", "text/csv", "text/tab-separated-values",
-    "text/yaml", "text/x-yaml", "text/css", "text/x-log", "text/x-diff", "text/x-patch",
-    "text/x-python", "text/x-rust", "text/x-typescript", "text/x-go", "text/x-c", "text/x-c++",
-    "text/x-java-source", "text/x-sql", "application/json", "application/yaml",
-    "application/x-yaml", "application/toml", "application/x-toml", "application/sql",
+    "text/plain",
+    "text/markdown",
+    "text/x-markdown",
+    "text/csv",
+    "text/tab-separated-values",
+    "text/yaml",
+    "text/x-yaml",
+    "text/css",
+    "text/x-log",
+    "text/x-diff",
+    "text/x-patch",
+    "text/x-python",
+    "text/x-rust",
+    "text/x-typescript",
+    "text/x-go",
+    "text/x-c",
+    "text/x-c++",
+    "text/x-java-source",
+    "text/x-sql",
+    "application/json",
+    "application/yaml",
+    "application/x-yaml",
+    "application/toml",
+    "application/x-toml",
+    "application/sql",
 ];
 
 /// Reference to an inbound channel attachment awaiting direct zero-egress download.
@@ -154,13 +192,22 @@ fn describe_url_origin(raw: &str) -> String {
         |_| "unparsable URL".to_owned(),
         |u| {
             let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
-            format!("{}://{}{port}", u.scheme(), u.host_str().unwrap_or_default())
+            format!(
+                "{}://{}{port}",
+                u.scheme(),
+                u.host_str().unwrap_or_default()
+            )
         },
     )
 }
 
 fn normalize_mime(raw: Option<&str>) -> String {
-    raw.unwrap_or_default().split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
+    raw.unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
 }
 
 fn file_extension_lower(name: &str) -> String {
@@ -175,7 +222,9 @@ pub fn sanitize_attachment_filename(raw: Option<&str>, fallback_id: Option<&str>
     crate::slack_native::attachments::sanitize_slack_filename(raw, fallback_id)
 }
 
-fn is_blocked_mime(mime: &str) -> bool { !mime.is_empty() && BLOCKED_MIME_TYPES.contains(&mime) }
+fn is_blocked_mime(mime: &str) -> bool {
+    !mime.is_empty() && BLOCKED_MIME_TYPES.contains(&mime)
+}
 fn is_blocked_extension(filename: &str) -> bool {
     let ext = file_extension_lower(filename);
     !ext.is_empty() && BLOCKED_EXTENSIONS.contains(&ext.as_str())
@@ -185,10 +234,14 @@ fn is_macho_magic(buf: &[u8]) -> bool {
     buf.len() >= 4
         && matches!(
             &buf[..4],
-            [0xfe, 0xed, 0xfa, 0xce] | [0xce, 0xfa, 0xed, 0xfe]
-                | [0xfe, 0xed, 0xfa, 0xcf] | [0xcf, 0xfa, 0xed, 0xfe]
-                | [0xca, 0xfe, 0xba, 0xbe] | [0xbe, 0xba, 0xfe, 0xca]
-                | [0xca, 0xfe, 0xba, 0xbf] | [0xbf, 0xba, 0xfe, 0xca]
+            [0xfe, 0xed, 0xfa, 0xce]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+                | [0xbe, 0xba, 0xfe, 0xca]
+                | [0xca, 0xfe, 0xba, 0xbf]
+                | [0xbf, 0xba, 0xfe, 0xca]
         )
 }
 
@@ -221,8 +274,16 @@ fn looks_like_html_or_svg(buf: &[u8]) -> Option<&'static str> {
         return Some("image/svg+xml");
     }
     const HTML_PREFIXES: &[&str] = &[
-        "<!doctype html", "<html", "<head", "<body", "<script", "<iframe", "<object", "<embed",
-        "<meta", "<title",
+        "<!doctype html",
+        "<html",
+        "<head",
+        "<body",
+        "<script",
+        "<iframe",
+        "<object",
+        "<embed",
+        "<meta",
+        "<title",
     ];
     if HTML_PREFIXES.iter().any(|p| lower_head.starts_with(p)) {
         return Some("text/html");
@@ -262,19 +323,29 @@ pub fn sniff_and_validate_mime(
     declared_mime: &str,
 ) -> Result<String, ChannelAttachmentError> {
     if is_blocked_mime(response_mime) {
-        return Err(ChannelAttachmentError::BlockedMediaType(response_mime.to_owned()));
+        return Err(ChannelAttachmentError::BlockedMediaType(
+            response_mime.to_owned(),
+        ));
     }
     if is_blocked_mime(declared_mime) {
-        return Err(ChannelAttachmentError::BlockedMediaType(declared_mime.to_owned()));
+        return Err(ChannelAttachmentError::BlockedMediaType(
+            declared_mime.to_owned(),
+        ));
     }
     if buf.starts_with(b"\x7fELF") {
-        return Err(ChannelAttachmentError::BlockedMediaType("application/x-elf".into()));
+        return Err(ChannelAttachmentError::BlockedMediaType(
+            "application/x-elf".into(),
+        ));
     }
     if is_macho_magic(buf) {
-        return Err(ChannelAttachmentError::BlockedMediaType("application/x-mach-binary".into()));
+        return Err(ChannelAttachmentError::BlockedMediaType(
+            "application/x-mach-binary".into(),
+        ));
     }
     if is_pe_executable(buf) {
-        return Err(ChannelAttachmentError::BlockedMediaType("application/x-msdownload".into()));
+        return Err(ChannelAttachmentError::BlockedMediaType(
+            "application/x-msdownload".into(),
+        ));
     }
     if let Some(blocked) = looks_like_html_or_svg(buf) {
         return Err(ChannelAttachmentError::BlockedMediaType(blocked.into()));
@@ -298,7 +369,9 @@ pub fn sniff_and_validate_mime(
         Some("audio/ogg")
     } else if buf.starts_with(b"fLaC") {
         Some("audio/flac")
-    } else if buf.starts_with(b"ID3") || (buf.len() >= 2 && buf[0] == 0xff && (buf[1] & 0xe0) == 0xe0) {
+    } else if buf.starts_with(b"ID3")
+        || (buf.len() >= 2 && buf[0] == 0xff && (buf[1] & 0xe0) == 0xe0)
+    {
         Some("audio/mpeg")
     } else if buf.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
         Some("video/webm")
@@ -330,12 +403,19 @@ pub fn sniff_and_validate_mime(
 #[cfg(unix)]
 fn create_private_staging_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
 }
 
 #[cfg(not(unix))]
 fn create_private_staging_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 fn format_sha256_hex(bytes: &[u8]) -> String {
@@ -387,7 +467,9 @@ pub async fn download_channel_attachments_batch(
     let per_file_cap = opts
         .max_bytes
         .filter(|m| *m > 0)
-        .map_or(CHANNEL_ATTACHMENT_MAX_BYTES, |m| m.min(CHANNEL_ATTACHMENT_MAX_BYTES));
+        .map_or(CHANNEL_ATTACHMENT_MAX_BYTES, |m| {
+            m.min(CHANNEL_ATTACHMENT_MAX_BYTES)
+        });
 
     for (index, item) in attachments.iter().enumerate() {
         let filename =
@@ -396,7 +478,9 @@ pub async fn download_channel_attachments_batch(
             batch.failures.push(ChannelAttachmentFailure {
                 external_id: item.external_id.clone(),
                 filename,
-                reason: format!("exceeds maximum {CHANNEL_ATTACHMENT_MAX_FILES_PER_MSG} attachments per message"),
+                reason: format!(
+                    "exceeds maximum {CHANNEL_ATTACHMENT_MAX_FILES_PER_MSG} attachments per message"
+                ),
             });
             continue;
         }
@@ -442,14 +526,23 @@ async fn download_channel_attachment_impl(
     let max_bytes = opts
         .max_bytes
         .filter(|m| *m > 0)
-        .map_or(CHANNEL_ATTACHMENT_MAX_BYTES, |m| m.min(CHANNEL_ATTACHMENT_MAX_BYTES));
-    if attachment.declared_size_bytes.is_some_and(|s| s > max_bytes) {
+        .map_or(CHANNEL_ATTACHMENT_MAX_BYTES, |m| {
+            m.min(CHANNEL_ATTACHMENT_MAX_BYTES)
+        });
+    if attachment
+        .declared_size_bytes
+        .is_some_and(|s| s > max_bytes)
+    {
         return Err(ChannelAttachmentError::SizeExceeded { limit: max_bytes });
     }
-    let filename =
-        sanitize_attachment_filename(attachment.filename.as_deref(), Some(&attachment.external_id));
+    let filename = sanitize_attachment_filename(
+        attachment.filename.as_deref(),
+        Some(&attachment.external_id),
+    );
     if is_blocked_extension(&filename) {
-        return Err(ChannelAttachmentError::BlockedMediaType(file_extension_lower(&filename)));
+        return Err(ChannelAttachmentError::BlockedMediaType(
+            file_extension_lower(&filename),
+        ));
     }
     let declared_mime = normalize_mime(attachment.declared_mime_type.as_deref());
     if is_blocked_mime(&declared_mime) {
@@ -460,7 +553,9 @@ async fn download_channel_attachment_impl(
         validate_channel_attachment_url(&attachment.channel_kind, &attachment.download_url)
             .map_err(|err| match err {
                 AttachmentUrlError::InvalidUrl => ChannelAttachmentError::InvalidUrl,
-                _ => ChannelAttachmentError::DisallowedUrl(describe_url_origin(&attachment.download_url)),
+                _ => ChannelAttachmentError::DisallowedUrl(describe_url_origin(
+                    &attachment.download_url,
+                )),
             })?;
     let initial_origin = current_url.origin();
     let hop_timeout = opts.hop_timeout.unwrap_or(DEFAULT_HOP_TIMEOUT);
@@ -469,7 +564,9 @@ async fn download_channel_attachment_impl(
     for hop in 0..=CHANNEL_ATTACHMENT_MAX_REDIRECTS {
         let host = current_url
             .host_str()
-            .ok_or_else(|| ChannelAttachmentError::DisallowedUrl(describe_url_origin(current_url.as_str())))?
+            .ok_or_else(|| {
+                ChannelAttachmentError::DisallowedUrl(describe_url_origin(current_url.as_str()))
+            })?
             .to_owned();
         let port = current_url.port_or_known_default().unwrap_or(443);
 
@@ -484,18 +581,36 @@ async fn download_channel_attachment_impl(
             .timeout(hop_timeout)
             .no_proxy();
         let request_url = if let Some(local_base) = mapped {
-            let query = current_url.query().map(|q| format!("?{q}")).unwrap_or_default();
-            format!("{}{}{query}", local_base.trim_end_matches('/'), current_url.path())
+            let query = current_url
+                .query()
+                .map(|q| format!("?{q}"))
+                .unwrap_or_default();
+            format!(
+                "{}{}{query}",
+                local_base.trim_end_matches('/'),
+                current_url.path()
+            )
         } else {
-            let addrs = resolve_and_validate_channel_host(&host, port).await.map_err(|err| match err {
-                AttachmentUrlError::ForbiddenIp(ip) => ChannelAttachmentError::ForbiddenIp { host: host.clone(), ip },
-                AttachmentUrlError::DnsLookupFailed => ChannelAttachmentError::DnsLookupFailed { host: host.clone() },
-                _ => ChannelAttachmentError::DisallowedUrl(describe_url_origin(current_url.as_str())),
-            })?;
+            let addrs = resolve_and_validate_channel_host(&host, port)
+                .await
+                .map_err(|err| match err {
+                    AttachmentUrlError::ForbiddenIp(ip) => ChannelAttachmentError::ForbiddenIp {
+                        host: host.clone(),
+                        ip,
+                    },
+                    AttachmentUrlError::DnsLookupFailed => {
+                        ChannelAttachmentError::DnsLookupFailed { host: host.clone() }
+                    }
+                    _ => ChannelAttachmentError::DisallowedUrl(describe_url_origin(
+                        current_url.as_str(),
+                    )),
+                })?;
             builder = builder.resolve_to_addrs(&host, &addrs);
             current_url.as_str().to_owned()
         };
-        let client = builder.build().map_err(|e| ChannelAttachmentError::Network(e.to_string()))?;
+        let client = builder
+            .build()
+            .map_err(|e| ChannelAttachmentError::Network(e.to_string()))?;
 
         let mut req = client.get(&request_url);
         if current_url.origin() == initial_origin
@@ -507,29 +622,46 @@ async fn download_channel_attachment_impl(
             req = req.header(AUTHORIZATION, val);
         }
 
-        let mut response = req.send().await.map_err(|e| ChannelAttachmentError::Network(e.without_url().to_string()))?;
+        let mut response = req
+            .send()
+            .await
+            .map_err(|e| ChannelAttachmentError::Network(e.without_url().to_string()))?;
         let status = response.status();
         if status.is_redirection() {
             if hop >= CHANNEL_ATTACHMENT_MAX_REDIRECTS {
-                return Err(ChannelAttachmentError::TooManyRedirects(CHANNEL_ATTACHMENT_MAX_REDIRECTS));
+                return Err(ChannelAttachmentError::TooManyRedirects(
+                    CHANNEL_ATTACHMENT_MAX_REDIRECTS,
+                ));
             }
             let location = response
                 .headers()
                 .get(LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| ChannelAttachmentError::DisallowedRedirect("missing Location".into()))?;
-            let next_url = current_url
-                .join(location)
-                .map_err(|_| ChannelAttachmentError::DisallowedRedirect("invalid Location".into()))?;
-            current_url = validate_channel_attachment_url(&attachment.channel_kind, next_url.as_str())
-                .map_err(|_| ChannelAttachmentError::DisallowedRedirect(describe_url_origin(next_url.as_str())))?;
+                .ok_or_else(|| {
+                    ChannelAttachmentError::DisallowedRedirect("missing Location".into())
+                })?;
+            let next_url = current_url.join(location).map_err(|_| {
+                ChannelAttachmentError::DisallowedRedirect("invalid Location".into())
+            })?;
+            current_url =
+                validate_channel_attachment_url(&attachment.channel_kind, next_url.as_str())
+                    .map_err(|_| {
+                        ChannelAttachmentError::DisallowedRedirect(describe_url_origin(
+                            next_url.as_str(),
+                        ))
+                    })?;
             continue;
         }
         if !status.is_success() {
             return Err(ChannelAttachmentError::HttpStatus(status.as_u16()));
         }
 
-        let response_mime = normalize_mime(response.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()));
+        let response_mime = normalize_mime(
+            response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+        );
         if is_blocked_mime(&response_mime) {
             return Err(ChannelAttachmentError::BlockedMediaType(response_mime));
         }
@@ -542,22 +674,34 @@ async fn download_channel_attachment_impl(
             }
         }
 
-        let staging_dir = opts.staging_dir.map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
-        tokio::fs::create_dir_all(&staging_dir).await.map_err(io_err)?;
+        let staging_dir = opts
+            .staging_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        tokio::fs::create_dir_all(&staging_dir)
+            .await
+            .map_err(io_err)?;
         let temp_path = staging_dir.join(format!("goat2-ch-att-{}.tmp", uuid::Uuid::new_v4()));
         let path_clone = temp_path.clone();
-        let std_file = tokio::task::spawn_blocking(move || create_private_staging_file(&path_clone))
-            .await
-            .map_err(|e| ChannelAttachmentError::Io(e.to_string()))?
-            .map_err(io_err)?;
+        let std_file =
+            tokio::task::spawn_blocking(move || create_private_staging_file(&path_clone))
+                .await
+                .map_err(|e| ChannelAttachmentError::Io(e.to_string()))?
+                .map_err(io_err)?;
         let _guard = TempFileGuard(temp_path.clone());
         let mut file = tokio::fs::File::from_std(std_file);
         let mut hasher = Sha256::new();
         let mut received: u64 = 0;
         let mut sniff_buf = Vec::with_capacity(SNIFF_BUFFER_BYTES);
 
-        while let Some(chunk) = response.chunk().await.map_err(|e| ChannelAttachmentError::Network(e.without_url().to_string()))? {
-            let next_total = received.checked_add(chunk.len() as u64).ok_or(ChannelAttachmentError::SizeExceeded { limit: max_bytes })?;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| ChannelAttachmentError::Network(e.without_url().to_string()))?
+        {
+            let next_total = received
+                .checked_add(chunk.len() as u64)
+                .ok_or(ChannelAttachmentError::SizeExceeded { limit: max_bytes })?;
             if next_total > max_bytes {
                 drop(file);
                 return Err(ChannelAttachmentError::SizeExceeded { limit: max_bytes });
@@ -590,7 +734,9 @@ async fn download_channel_attachment_impl(
         return sink.stage_file(&staged).await;
     }
 
-    Err(ChannelAttachmentError::TooManyRedirects(CHANNEL_ATTACHMENT_MAX_REDIRECTS))
+    Err(ChannelAttachmentError::TooManyRedirects(
+        CHANNEL_ATTACHMENT_MAX_REDIRECTS,
+    ))
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -631,23 +777,43 @@ fn escape_header_param(raw: &str) -> String {
 }
 
 fn sanitize_header_value(raw: &str) -> String {
-    let clean: String = raw.chars().filter(|c| !matches!(*c, '\r' | '\n' | '\0')).collect();
-    if clean.trim().is_empty() { "application/octet-stream".to_owned() } else { clean.trim().to_owned() }
+    let clean: String = raw
+        .chars()
+        .filter(|c| !matches!(*c, '\r' | '\n' | '\0'))
+        .collect();
+    if clean.trim().is_empty() {
+        "application/octet-stream".to_owned()
+    } else {
+        clean.trim().to_owned()
+    }
 }
 
 /// Builds an RFC 7578 `multipart/form-data` body with zero external dependencies.
-pub fn build_multipart_form_data(fields: &[MultipartField<'_>], files: &[MultipartFile<'_>]) -> MultipartBody {
+pub fn build_multipart_form_data(
+    fields: &[MultipartField<'_>],
+    files: &[MultipartFile<'_>],
+) -> MultipartBody {
     let has = |hay: &[u8], n: &[u8]| !n.is_empty() && hay.windows(n.len()).any(|w| w == n);
     let boundary = loop {
         let candidate = format!("----goat2-boundary-{}", uuid::Uuid::new_v4().simple());
         let n = candidate.as_bytes();
-        if !fields.iter().any(|f| has(f.value.as_bytes(), n)) && !files.iter().any(|f| has(f.bytes, n)) {
+        if !fields.iter().any(|f| has(f.value.as_bytes(), n))
+            && !files.iter().any(|f| has(f.bytes, n))
+        {
             break candidate;
         }
     };
-    let mut bytes = Vec::with_capacity(128 + files.iter().map(|f| f.bytes.len() + 192).sum::<usize>());
+    let mut bytes =
+        Vec::with_capacity(128 + files.iter().map(|f| f.bytes.len() + 192).sum::<usize>());
     for f in fields {
-        bytes.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n", escape_header_param(f.name), f.value).as_bytes());
+        bytes.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+                escape_header_param(f.name),
+                f.value
+            )
+            .as_bytes(),
+        );
     }
     for f in files {
         bytes.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n", escape_header_param(f.field_name), escape_header_param(f.filename), sanitize_header_value(f.content_type)).as_bytes());
@@ -655,7 +821,11 @@ pub fn build_multipart_form_data(fields: &[MultipartField<'_>], files: &[Multipa
         bytes.extend_from_slice(b"\r\n");
     }
     bytes.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    MultipartBody { content_type: format!("multipart/form-data; boundary={boundary}"), boundary, bytes }
+    MultipartBody {
+        content_type: format!("multipart/form-data; boundary={boundary}"),
+        boundary,
+        bytes,
+    }
 }
 
 #[cfg(test)]
@@ -681,23 +851,43 @@ mod tests {
 
     #[async_trait]
     impl AttachmentStageSink for RecordingSink {
-        async fn stage_file(&self, s: &StagedChannelFile) -> Result<ChatAttachment, ChannelAttachmentError> {
-            let data = std::fs::read(&s.temp_path).map_err(|e| ChannelAttachmentError::Sink(e.to_string()))?;
+        async fn stage_file(
+            &self,
+            s: &StagedChannelFile,
+        ) -> Result<ChatAttachment, ChannelAttachmentError> {
+            let data = std::fs::read(&s.temp_path)
+                .map_err(|e| ChannelAttachmentError::Sink(e.to_string()))?;
             #[cfg(unix)]
             let mode = {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(&s.temp_path).ok().map(|m| m.permissions().mode() & 0o777)
+                std::fs::metadata(&s.temp_path)
+                    .ok()
+                    .map(|m| m.permissions().mode() & 0o777)
             };
             #[cfg(not(unix))]
             let mode = None;
-            self.0.lock().unwrap().push((s.filename.clone(), s.mime_type.clone(), s.size_bytes, s.sha256_hex.clone(), data, mode));
+            self.0.lock().unwrap().push((
+                s.filename.clone(),
+                s.mime_type.clone(),
+                s.size_bytes,
+                s.sha256_hex.clone(),
+                data,
+                mode,
+            ));
             Ok(ChatAttachment {
-                kind: if s.mime_type.starts_with("image/") { ChatAttachmentType::Image } else { ChatAttachmentType::File },
+                kind: if s.mime_type.starts_with("image/") {
+                    ChatAttachmentType::Image
+                } else {
+                    ChatAttachmentType::File
+                },
                 id: format!("att-{}", s.external_id),
                 name: s.filename.clone(),
                 mime_type: s.mime_type.clone(),
                 size_bytes: s.size_bytes,
-                blob: Some(BlobRef { path: format!("blobs/{}", s.external_id), size_bytes: s.size_bytes }),
+                blob: Some(BlobRef {
+                    path: format!("blobs/{}", s.external_id),
+                    size_bytes: s.size_bytes,
+                }),
             })
         }
     }
@@ -716,7 +906,9 @@ mod tests {
     async fn spawn_server(app: Router) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
         format!("http://{addr}")
     }
 
@@ -728,28 +920,70 @@ mod tests {
         let cdn_base = spawn_server(Router::new().route(
             "/cdn/pic.png",
             get(move |headers: HeaderMap| {
-                *c1.lock().unwrap() = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()).map(str::to_owned);
-                async { Response::builder().status(StatusCode::OK).header(CONTENT_TYPE, "application/octet-stream").body(Body::from(PNG_BYTES)).unwrap() }
+                *c1.lock().unwrap() = headers
+                    .get(AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                async {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "application/octet-stream")
+                        .body(Body::from(PNG_BYTES))
+                        .unwrap()
+                }
             }),
-        )).await;
+        ))
+        .await;
         let c2 = seen_origin.clone();
         let origin_base = spawn_server(Router::new().route(
             "/files-pri/T1-F1/pic.png",
             get(move |headers: HeaderMap| {
-                *c2.lock().unwrap() = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()).map(str::to_owned);
-                async { Response::builder().status(StatusCode::FOUND).header(LOCATION, "https://files-origin.slack.com/cdn/pic.png").body(Body::empty()).unwrap() }
+                *c2.lock().unwrap() = headers
+                    .get(AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                async {
+                    Response::builder()
+                        .status(StatusCode::FOUND)
+                        .header(LOCATION, "https://files-origin.slack.com/cdn/pic.png")
+                        .body(Body::empty())
+                        .unwrap()
+                }
             }),
-        )).await;
+        ))
+        .await;
 
-        let routes = HashMap::from([("files.slack.com".into(), origin_base), ("files-origin.slack.com".into(), cdn_base)]);
+        let routes = HashMap::from([
+            ("files.slack.com".into(), origin_base),
+            ("files-origin.slack.com".into(), cdn_base),
+        ]);
         let dir = tempfile::tempdir().unwrap();
         let sink = RecordingSink(Mutex::default());
-        let att = make_ref("slack", "F01", "https://files.slack.com/files-pri/T1-F1/pic.png", Some("../../my..pic.png"));
-        let opts = ChannelDownloadOptions { bearer_token: Some("xoxb-test-secret"), max_bytes: Some(1024), staging_dir: Some(dir.path()), hop_timeout: Some(Duration::from_secs(5)) };
+        let att = make_ref(
+            "slack",
+            "F01",
+            "https://files.slack.com/files-pri/T1-F1/pic.png",
+            Some("../../my..pic.png"),
+        );
+        let opts = ChannelDownloadOptions {
+            bearer_token: Some("xoxb-test-secret"),
+            max_bytes: Some(1024),
+            staging_dir: Some(dir.path()),
+            hop_timeout: Some(Duration::from_secs(5)),
+        };
 
-        let result = download_channel_attachment_impl(&att, &opts, &sink, Some(&routes)).await.unwrap();
-        assert_eq!(seen_origin.lock().unwrap().as_deref(), Some("Bearer xoxb-test-secret"));
-        assert_eq!(seen_cdn.lock().unwrap().as_deref(), None, "Authorization must be stripped cross-origin");
+        let result = download_channel_attachment_impl(&att, &opts, &sink, Some(&routes))
+            .await
+            .unwrap();
+        assert_eq!(
+            seen_origin.lock().unwrap().as_deref(),
+            Some("Bearer xoxb-test-secret")
+        );
+        assert_eq!(
+            seen_cdn.lock().unwrap().as_deref(),
+            None,
+            "Authorization must be stripped cross-origin"
+        );
         assert_eq!(result.mime_type, "image/png");
         assert_eq!(result.name, "my_pic.png");
         let rec = sink.0.lock().unwrap();
@@ -763,21 +997,52 @@ mod tests {
     async fn rejects_excess_redirects_and_disallowed_redirect_hosts() {
         let base = spawn_server(
             Router::new()
-                .route("/hop/{n}", get(|axum::extract::Path(n): axum::extract::Path<u32>| async move {
-                    Response::builder().status(StatusCode::FOUND).header(LOCATION, format!("https://files.slack.com/hop/{}", n + 1)).body(Body::empty()).unwrap()
-                }))
-                .route("/evil", get(|| async {
-                    Response::builder().status(StatusCode::FOUND).header(LOCATION, "https://evil.example.com/pwn.png").body(Body::empty()).unwrap()
-                })),
-        ).await;
+                .route(
+                    "/hop/{n}",
+                    get(
+                        |axum::extract::Path(n): axum::extract::Path<u32>| async move {
+                            Response::builder()
+                                .status(StatusCode::FOUND)
+                                .header(LOCATION, format!("https://files.slack.com/hop/{}", n + 1))
+                                .body(Body::empty())
+                                .unwrap()
+                        },
+                    ),
+                )
+                .route(
+                    "/evil",
+                    get(|| async {
+                        Response::builder()
+                            .status(StatusCode::FOUND)
+                            .header(LOCATION, "https://evil.example.com/pwn.png")
+                            .body(Body::empty())
+                            .unwrap()
+                    }),
+                ),
+        )
+        .await;
         let routes = HashMap::from([("files.slack.com".into(), base)]);
         let sink = RecordingSink(Mutex::default());
         let opts = ChannelDownloadOptions::default();
 
-        let err = download_channel_attachment_impl(&make_ref("slack", "L", "https://files.slack.com/hop/0", Some("a.png")), &opts, &sink, Some(&routes)).await.unwrap_err();
+        let err = download_channel_attachment_impl(
+            &make_ref("slack", "L", "https://files.slack.com/hop/0", Some("a.png")),
+            &opts,
+            &sink,
+            Some(&routes),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ChannelAttachmentError::TooManyRedirects(3)));
 
-        let err = download_channel_attachment_impl(&make_ref("slack", "E", "https://files.slack.com/evil", Some("a.png")), &opts, &sink, Some(&routes)).await.unwrap_err();
+        let err = download_channel_attachment_impl(
+            &make_ref("slack", "E", "https://files.slack.com/evil", Some("a.png")),
+            &opts,
+            &sink,
+            Some(&routes),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ChannelAttachmentError::DisallowedRedirect(_)));
     }
 
@@ -785,39 +1050,117 @@ mod tests {
     async fn aborts_declared_and_streaming_oversize_and_spoofed_executables() {
         let base = spawn_server(
             Router::new()
-                .route("/declared-big", get(|| async {
-                    Response::builder().status(StatusCode::OK).header(CONTENT_TYPE, "text/plain").header(CONTENT_LENGTH, "200").body(Body::from(vec![b'x'; 200])).unwrap()
-                }))
-                .route("/stream-big", get(|| async {
-                    let s = futures_util::stream::iter([
-                        Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'a'; 64])),
-                        Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'b'; 64])),
-                    ]);
-                    Response::builder().status(StatusCode::OK).header(CONTENT_TYPE, "text/plain").body(Body::from_stream(s)).unwrap()
-                }))
-                .route("/spoof-html", get(|| async {
-                    Response::builder().status(StatusCode::OK).header(CONTENT_TYPE, "image/png").body(Body::from("<html><body>phish</body></html>")).unwrap()
-                }))
-                .route("/spoof-elf", get(|| async {
-                    Response::builder().status(StatusCode::OK).header(CONTENT_TYPE, "image/png").body(Body::from(&b"\x7fELF\x02\x01\x01\x00"[..])).unwrap()
-                })),
-        ).await;
+                .route(
+                    "/declared-big",
+                    get(|| async {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "text/plain")
+                            .header(CONTENT_LENGTH, "200")
+                            .body(Body::from(vec![b'x'; 200]))
+                            .unwrap()
+                    }),
+                )
+                .route(
+                    "/stream-big",
+                    get(|| async {
+                        let s = futures_util::stream::iter([
+                            Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'a'; 64])),
+                            Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'b'; 64])),
+                        ]);
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "text/plain")
+                            .body(Body::from_stream(s))
+                            .unwrap()
+                    }),
+                )
+                .route(
+                    "/spoof-html",
+                    get(|| async {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "image/png")
+                            .body(Body::from("<html><body>phish</body></html>"))
+                            .unwrap()
+                    }),
+                )
+                .route(
+                    "/spoof-elf",
+                    get(|| async {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "image/png")
+                            .body(Body::from(&b"\x7fELF\x02\x01\x01\x00"[..]))
+                            .unwrap()
+                    }),
+                ),
+        )
+        .await;
         let routes = HashMap::from([("cdn.discordapp.com".into(), base)]);
         let dir = tempfile::tempdir().unwrap();
         let sink = RecordingSink(Mutex::default());
-        let opts = ChannelDownloadOptions { max_bytes: Some(100), staging_dir: Some(dir.path()), ..Default::default() };
+        let opts = ChannelDownloadOptions {
+            max_bytes: Some(100),
+            staging_dir: Some(dir.path()),
+            ..Default::default()
+        };
 
         for path in ["/declared-big", "/stream-big"] {
-            let err = download_channel_attachment_impl(&make_ref("discord", "D1", &format!("https://cdn.discordapp.com{path}"), Some("n.txt")), &opts, &sink, Some(&routes)).await.unwrap_err();
-            assert!(matches!(err, ChannelAttachmentError::SizeExceeded { limit: 100 }), "{path} -> {err:?}");
+            let err = download_channel_attachment_impl(
+                &make_ref(
+                    "discord",
+                    "D1",
+                    &format!("https://cdn.discordapp.com{path}"),
+                    Some("n.txt"),
+                ),
+                &opts,
+                &sink,
+                Some(&routes),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, ChannelAttachmentError::SizeExceeded { limit: 100 }),
+                "{path} -> {err:?}"
+            );
         }
         for path in ["/spoof-html", "/spoof-elf"] {
-            let err = download_channel_attachment_impl(&make_ref("discord", "S1", &format!("https://cdn.discordapp.com{path}"), Some("a.png")), &opts, &sink, Some(&routes)).await.unwrap_err();
-            assert!(matches!(err, ChannelAttachmentError::BlockedMediaType(_)), "{path} -> {err:?}");
+            let err = download_channel_attachment_impl(
+                &make_ref(
+                    "discord",
+                    "S1",
+                    &format!("https://cdn.discordapp.com{path}"),
+                    Some("a.png"),
+                ),
+                &opts,
+                &sink,
+                Some(&routes),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, ChannelAttachmentError::BlockedMediaType(_)),
+                "{path} -> {err:?}"
+            );
         }
-        for (kind, url) in [("slack", "http://files.slack.com/a.png"), ("slack", "https://evil.com/a.png"), ("discord", "https://127.0.0.1/a.png"), ("telegram", "https://api.telegram.org/bot123/getMe")] {
-            let err = download_channel_attachment_direct(&make_ref(kind, "X", url, Some("a.png")), &opts, &sink).await.unwrap_err();
-            assert!(matches!(err, ChannelAttachmentError::DisallowedUrl(_)), "{kind} {url} -> {err:?}");
+        for (kind, url) in [
+            ("slack", "http://files.slack.com/a.png"),
+            ("slack", "https://evil.com/a.png"),
+            ("discord", "https://127.0.0.1/a.png"),
+            ("telegram", "https://api.telegram.org/bot123/getMe"),
+        ] {
+            let err = download_channel_attachment_direct(
+                &make_ref(kind, "X", url, Some("a.png")),
+                &opts,
+                &sink,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, ChannelAttachmentError::DisallowedUrl(_)),
+                "{kind} {url} -> {err:?}"
+            );
         }
         assert!(sink.0.lock().unwrap().is_empty());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -828,29 +1171,76 @@ mod tests {
         for (label, bytes) in [
             ("elf", b"\x7fELF\x02\x01\x01\x00".as_slice()),
             ("pe", b"MZ\x90\x00\x03\x00\x00\x00".as_slice()),
-            ("macho", &[0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01][..]),
+            (
+                "macho",
+                &[0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01][..],
+            ),
             ("fat", &[0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02][..]),
             ("html", b"  <!DOCTYPE html><html></html>".as_slice()),
-            ("svg", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>".as_slice()),
+            (
+                "svg",
+                b"<svg xmlns='http://www.w3.org/2000/svg'></svg>".as_slice(),
+            ),
             ("xml-svg", b"<?xml version='1.0'?><svg/>".as_slice()),
         ] {
-            assert!(matches!(sniff_and_validate_mime(bytes, "image/png", "text/plain"), Err(ChannelAttachmentError::BlockedMediaType(_))), "{label}");
+            assert!(
+                matches!(
+                    sniff_and_validate_mime(bytes, "image/png", "text/plain"),
+                    Err(ChannelAttachmentError::BlockedMediaType(_))
+                ),
+                "{label}"
+            );
         }
-        assert_eq!(sniff_and_validate_mime(PNG_BYTES, "application/octet-stream", "").unwrap(), "image/png");
-        assert_eq!(sniff_and_validate_mime(&[0xff, 0xd8, 0xff, 0xe0], "", "").unwrap(), "image/jpeg");
-        assert_eq!(sniff_and_validate_mime(b"GIF89a\x01\x00", "", "").unwrap(), "image/gif");
-        assert_eq!(sniff_and_validate_mime(b"RIFF\x10\x00\x00\x00WEBP", "", "").unwrap(), "image/webp");
-        assert_eq!(sniff_and_validate_mime(b"%PDF-1.7\n", "", "").unwrap(), "application/pdf");
-        assert_eq!(sniff_and_validate_mime(b"OggS\x00\x02", "", "").unwrap(), "audio/ogg");
-        assert_eq!(sniff_and_validate_mime(b"\x00\x00\x00\x18ftypisom", "", "").unwrap(), "video/mp4");
-        assert_eq!(sniff_and_validate_mime(b"MZ is my initials", "text/plain", "").unwrap(), "text/plain");
+        assert_eq!(
+            sniff_and_validate_mime(PNG_BYTES, "application/octet-stream", "").unwrap(),
+            "image/png"
+        );
+        assert_eq!(
+            sniff_and_validate_mime(&[0xff, 0xd8, 0xff, 0xe0], "", "").unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            sniff_and_validate_mime(b"GIF89a\x01\x00", "", "").unwrap(),
+            "image/gif"
+        );
+        assert_eq!(
+            sniff_and_validate_mime(b"RIFF\x10\x00\x00\x00WEBP", "", "").unwrap(),
+            "image/webp"
+        );
+        assert_eq!(
+            sniff_and_validate_mime(b"%PDF-1.7\n", "", "").unwrap(),
+            "application/pdf"
+        );
+        assert_eq!(
+            sniff_and_validate_mime(b"OggS\x00\x02", "", "").unwrap(),
+            "audio/ogg"
+        );
+        assert_eq!(
+            sniff_and_validate_mime(b"\x00\x00\x00\x18ftypisom", "", "").unwrap(),
+            "video/mp4"
+        );
+        assert_eq!(
+            sniff_and_validate_mime(b"MZ is my initials", "text/plain", "").unwrap(),
+            "text/plain"
+        );
 
         let mp = build_multipart_form_data(
-            &[MultipartField { name: "payload_json", value: r#"{"content":"hi"}"# }],
-            &[MultipartFile { field_name: "files[0]", filename: "a\"\r\nX-Inj: 1.png", content_type: "image/png\r\nX-Bad: 2", bytes: PNG_BYTES }],
+            &[MultipartField {
+                name: "payload_json",
+                value: r#"{"content":"hi"}"#,
+            }],
+            &[MultipartFile {
+                field_name: "files[0]",
+                filename: "a\"\r\nX-Inj: 1.png",
+                content_type: "image/png\r\nX-Bad: 2",
+                bytes: PNG_BYTES,
+            }],
         );
         let text = String::from_utf8_lossy(&mp.bytes);
-        assert!(mp.content_type.starts_with("multipart/form-data; boundary="));
+        assert!(
+            mp.content_type
+                .starts_with("multipart/form-data; boundary=")
+        );
         assert!(text.starts_with(&format!("--{}\r\n", mp.boundary)));
         assert!(text.ends_with(&format!("--{}--\r\n", mp.boundary)));
         assert!(text.contains("name=\"files[0]\"; filename=\"a\\\"X-Inj: 1.png\"\r\n"));
@@ -861,8 +1251,19 @@ mod tests {
     #[tokio::test]
     async fn batch_enforces_max_files_per_message() {
         let sink = RecordingSink(Mutex::default());
-        let items: Vec<_> = (0..12).map(|i| make_ref("slack", &format!("F{i}"), "http://bad.invalid/a.png", Some(&format!("f{i}.png")))).collect();
-        let batch = download_channel_attachments_batch(&items, &ChannelDownloadOptions::default(), &sink).await;
+        let items: Vec<_> = (0..12)
+            .map(|i| {
+                make_ref(
+                    "slack",
+                    &format!("F{i}"),
+                    "http://bad.invalid/a.png",
+                    Some(&format!("f{i}.png")),
+                )
+            })
+            .collect();
+        let batch =
+            download_channel_attachments_batch(&items, &ChannelDownloadOptions::default(), &sink)
+                .await;
         assert!(batch.attachments.is_empty());
         assert_eq!(batch.failures.len(), 12);
         assert!(batch.failures[10].reason.contains("exceeds maximum 10"));

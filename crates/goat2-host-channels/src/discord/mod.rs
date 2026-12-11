@@ -132,9 +132,8 @@ pub fn attachment_capability_for_mode(mode: ChannelConnectionMode) -> ChannelAtt
 static DISCORD_BOT_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"[MN][A-Za-z0-9_-]{20,28}\.[A-Za-z0-9_-]{4,8}\.[A-Za-z0-9_-]{20,}").ok()
 });
-static DISCORD_BOT_HEADER_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bBot[ \t]+[A-Za-z0-9_.\-]{16,}").ok()
-});
+static DISCORD_BOT_HEADER_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)\bBot[ \t]+[A-Za-z0-9_.\-]{16,}").ok());
 
 /// Redacts Discord bot tokens, `Bot <token>` headers, explicit extra secret needles, and generic
 /// credentials via `goat2-secret-redaction`.

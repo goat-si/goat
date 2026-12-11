@@ -518,7 +518,10 @@ pub fn markdown_to_telegram_html(md: &str) -> String {
                     break;
                 }
             }
-            out.push(format!("<blockquote>{}</blockquote>", quote_lines.join("\n")));
+            out.push(format!(
+                "<blockquote>{}</blockquote>",
+                quote_lines.join("\n")
+            ));
             continue;
         }
 

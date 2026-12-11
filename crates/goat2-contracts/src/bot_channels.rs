@@ -414,7 +414,11 @@ pub enum BotChannelOp {
 
 /// Unified bot channel result returned in `CommandValue.bot_channel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum BotChannelResult {
     Connections {
         connections: Vec<ChannelConnectionConfig>,
@@ -581,9 +585,15 @@ mod tests {
         assert!(is_external_channel_thread_id("thr_telegram_1"));
         assert!(!is_external_channel_thread_id("thr_worker_1"));
 
-        assert!(is_unlinked_external_channel_thread_id("thr_slack_unlinked_1"));
-        assert!(is_unlinked_external_channel_thread_id("thr_discord_unlinked_1"));
-        assert!(is_unlinked_external_channel_thread_id("thr_telegram_unlinked_1"));
+        assert!(is_unlinked_external_channel_thread_id(
+            "thr_slack_unlinked_1"
+        ));
+        assert!(is_unlinked_external_channel_thread_id(
+            "thr_discord_unlinked_1"
+        ));
+        assert!(is_unlinked_external_channel_thread_id(
+            "thr_telegram_unlinked_1"
+        ));
         assert!(!is_unlinked_external_channel_thread_id("thr_discord_1"));
     }
 }

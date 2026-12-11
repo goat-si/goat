@@ -177,7 +177,13 @@ impl TelegramChannelManager {
             .as_deref()
             .map(str::trim)
             .filter(|u| !u.is_empty())
-            .map(|u| format!("https://t.me/{}?start={}", u.trim_start_matches('@'), issued.code));
+            .map(|u| {
+                format!(
+                    "https://t.me/{}?start={}",
+                    u.trim_start_matches('@'),
+                    issued.code
+                )
+            });
         Ok(ChannelLinkCodeView {
             code: issued.code,
             expires_at: ms_to_rfc3339(issued.expires_at_ms),
@@ -194,9 +200,13 @@ impl TelegramChannelManager {
         now_ms: u64,
     ) -> Result<RedeemTelegramLinkOutcome, TelegramManagerError> {
         self.ensure_exists(connection_id)?;
-        Ok(self
-            .store
-            .redeem_link_code(connection_id, external_user_id, display_name, code, now_ms)?)
+        Ok(self.store.redeem_link_code(
+            connection_id,
+            external_user_id,
+            display_name,
+            code,
+            now_ms,
+        )?)
     }
 
     pub fn unlink_user(
@@ -205,8 +215,9 @@ impl TelegramChannelManager {
         external_user_id: &str,
     ) -> Result<TelegramUnlinkResult, TelegramManagerError> {
         self.ensure_exists(connection_id)?;
-        let (unlinked, purged_outbox_count) =
-            self.store.unlink_user_and_purge_outbox(connection_id, external_user_id)?;
+        let (unlinked, purged_outbox_count) = self
+            .store
+            .unlink_user_and_purge_outbox(connection_id, external_user_id)?;
         Ok(TelegramUnlinkResult {
             unlinked,
             purged_outbox_count,
@@ -230,7 +241,10 @@ impl TelegramChannelManager {
         {
             out.push(ChannelScopeOption {
                 id: chat_id.to_owned(),
-                name: persisted.chat_title.clone().unwrap_or_else(|| format!("Chat {chat_id}")),
+                name: persisted
+                    .chat_title
+                    .clone()
+                    .unwrap_or_else(|| format!("Chat {chat_id}")),
                 is_private: parse_chat_id(chat_id).is_ok_and(|id| id > 0),
                 is_member: true,
                 kind: Some(if parse_chat_id(chat_id).is_ok_and(is_group_chat_id) {
@@ -402,7 +416,9 @@ impl TelegramChannelManager {
             .requested_runtime_mode
             .clone()
             .unwrap_or(RuntimeMode::FullAccess);
-        let linked_row = self.store.lookup_linked_user(&event.connection_id, user_id)?;
+        let linked_row = self
+            .store
+            .lookup_linked_user(&event.connection_id, user_id)?;
         let (goat_account_id, linked, effective_runtime_mode) =
             match (stored.persisted.auth_mode, linked_row) {
                 (_, Some(link)) => (
@@ -445,11 +461,7 @@ impl TelegramChannelManager {
             }
             Some(pinned)
         } else {
-            resolve_telegram_bot_binding(
-                &stored.persisted.bot_bindings,
-                &conversation_key,
-                chat_id,
-            )
+            resolve_telegram_bot_binding(&stored.persisted.bot_bindings, &conversation_key, chat_id)
         };
 
         let (byob_attachments, managed_attachment_notices) = match stored.persisted.mode {
@@ -488,21 +500,23 @@ impl TelegramChannelManager {
             callback_query_id: event.callback_query_id,
         };
 
-        Ok(TelegramIngestOutcome::Accepted(Box::new(AcceptedTelegramInput {
-            connection_id: event.connection_id,
-            conversation_key,
-            suggested_thread_id_prefix,
-            input_source,
-            text: event.text,
-            goat_account_id,
-            linked,
-            effective_runtime_mode,
-            bound_bot_id,
-            normalized_message_thread_id: normalized_thread_id,
-            byob_attachments,
-            managed_attachment_notices,
-            dedup_keys,
-        })))
+        Ok(TelegramIngestOutcome::Accepted(Box::new(
+            AcceptedTelegramInput {
+                connection_id: event.connection_id,
+                conversation_key,
+                suggested_thread_id_prefix,
+                input_source,
+                text: event.text,
+                goat_account_id,
+                linked,
+                effective_runtime_mode,
+                bound_bot_id,
+                normalized_message_thread_id: normalized_thread_id,
+                byob_attachments,
+                managed_attachment_notices,
+                dedup_keys,
+            },
+        )))
     }
 
     /// Phase 2: records dedup keys ONLY after the host durably persisted the admitted turn.
@@ -548,7 +562,9 @@ impl TelegramChannelManager {
         let token = self
             .load_bot_token(connection_id)?
             .ok_or_else(|| TelegramManagerError::MissingBotToken(connection_id.to_owned()))?;
-        let due = self.store.claim_due_outbox(connection_id, lease_seq, now_ms, limit)?;
+        let due = self
+            .store
+            .claim_due_outbox(connection_id, lease_seq, now_ms, limit)?;
         let mut report = TelegramOutboxFlushReport {
             claimed: due.len(),
             ..Default::default()
@@ -607,8 +623,12 @@ impl TelegramChannelManager {
                     message_id,
                     fell_back_to_plain_text,
                 } => {
-                    self.store
-                        .mark_outbox_delivered(&entry.outbox_id, lease_seq, message_id, now_ms)?;
+                    self.store.mark_outbox_delivered(
+                        &entry.outbox_id,
+                        lease_seq,
+                        message_id,
+                        now_ms,
+                    )?;
                     report.delivered += 1;
                     if fell_back_to_plain_text {
                         report.fell_back_to_plain_text += 1;
@@ -618,9 +638,11 @@ impl TelegramChannelManager {
                     retry_after_secs,
                     message,
                 } => {
-                    let blocked_until =
-                        self.rate_limiter
-                            .record_retry_after(Some(chat_id), retry_after_secs, now_ms);
+                    let blocked_until = self.rate_limiter.record_retry_after(
+                        Some(chat_id),
+                        retry_after_secs,
+                        now_ms,
+                    );
                     let wait_ms = blocked_until.saturating_sub(now_ms).max(1_000);
                     let updated = self.store.mark_outbox_retryable_failure(
                         &entry.outbox_id,

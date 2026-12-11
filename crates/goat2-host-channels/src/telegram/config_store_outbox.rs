@@ -61,11 +61,17 @@ impl TelegramConfigStore {
             fetch_outbox_by_idempotency(&tx, &req.connection_id, &req.idempotency_key)?
         {
             tx.commit()?;
-            return Ok(TelegramOutboxEnqueueOutcome { entry: existing, created: false });
+            return Ok(TelegramOutboxEnqueueOutcome {
+                entry: existing,
+                created: false,
+            });
         }
 
         let outbox_id = format!("tg-outbox-{}", uuid::Uuid::new_v4());
-        let max_attempts = req.max_attempts.unwrap_or(self.outbox_config.max_attempts).max(1);
+        let max_attempts = req
+            .max_attempts
+            .unwrap_or(self.outbox_config.max_attempts)
+            .max(1);
         let now_i64 = u64_to_i64(now_ms);
         tx.execute(
             "INSERT INTO telegram_outbox (
@@ -113,7 +119,10 @@ impl TelegramConfigStore {
         };
         tx.commit()?;
         self.maybe_maintain_locked(&conn);
-        Ok(TelegramOutboxEnqueueOutcome { entry, created: true })
+        Ok(TelegramOutboxEnqueueOutcome {
+            entry,
+            created: true,
+        })
     }
 
     /// Claims up to `limit` due `pending` rows. Never claims `ambiguous`, `dead_letter`,
@@ -177,7 +186,12 @@ impl TelegramConfigStore {
              SET status = 'delivered', lease_seq = ?2, telegram_message_id = ?3,
                  last_error = NULL, updated_at_ms = ?4
              WHERE outbox_id = ?1",
-            params![outbox_id, u64_to_i64(lease_seq), telegram_message_id, u64_to_i64(now_ms)],
+            params![
+                outbox_id,
+                u64_to_i64(lease_seq),
+                telegram_message_id,
+                u64_to_i64(now_ms)
+            ],
         )?;
         let updated = fetch_outbox_by_id(&tx, outbox_id)?
             .ok_or_else(|| TelegramConfigStoreError::OutboxNotFound(outbox_id.to_owned()))?;
@@ -210,7 +224,10 @@ impl TelegramConfigStore {
                 .base_backoff_ms
                 .saturating_mul(1u64 << shift)
                 .min(self.outbox_config.max_backoff_ms);
-            (TelegramOutboxStatus::Pending, now_ms.saturating_add(retry_after_ms.unwrap_or(exp)))
+            (
+                TelegramOutboxStatus::Pending,
+                now_ms.saturating_add(retry_after_ms.unwrap_or(exp)),
+            )
         };
         tx.execute(
             "UPDATE telegram_outbox
@@ -240,7 +257,14 @@ impl TelegramConfigStore {
         extra_secrets: &[&str],
         now_ms: u64,
     ) -> Result<TelegramOutboxEntry, TelegramConfigStoreError> {
-        self.mark_terminal_outbox_status(outbox_id, lease_seq, "dead_letter", raw_error, extra_secrets, now_ms)
+        self.mark_terminal_outbox_status(
+            outbox_id,
+            lease_seq,
+            "dead_letter",
+            raw_error,
+            extra_secrets,
+            now_ms,
+        )
     }
 
     /// Marks an entry `ambiguous`: the send may have reached Telegram, so it is NEVER retried.
@@ -252,7 +276,14 @@ impl TelegramConfigStore {
         extra_secrets: &[&str],
         now_ms: u64,
     ) -> Result<TelegramOutboxEntry, TelegramConfigStoreError> {
-        self.mark_terminal_outbox_status(outbox_id, lease_seq, "ambiguous", raw_error, extra_secrets, now_ms)
+        self.mark_terminal_outbox_status(
+            outbox_id,
+            lease_seq,
+            "ambiguous",
+            raw_error,
+            extra_secrets,
+            now_ms,
+        )
     }
 
     fn mark_terminal_outbox_status(
@@ -274,7 +305,13 @@ impl TelegramConfigStore {
             "UPDATE telegram_outbox
              SET status = ?2, lease_seq = ?3, last_error = ?4, updated_at_ms = ?5
              WHERE outbox_id = ?1",
-            params![outbox_id, status, u64_to_i64(lease_seq), redacted, u64_to_i64(now_ms)],
+            params![
+                outbox_id,
+                status,
+                u64_to_i64(lease_seq),
+                redacted,
+                u64_to_i64(now_ms)
+            ],
         )?;
         let updated = fetch_outbox_by_id(&tx, outbox_id)?
             .ok_or_else(|| TelegramConfigStoreError::OutboxNotFound(outbox_id.to_owned()))?;
@@ -298,7 +335,11 @@ impl TelegramConfigStore {
                  last_error = 'delivery outcome unknown: previous holder stopped mid-send',
                  updated_at_ms = ?3
              WHERE connection_id = ?1 AND status = 'in_flight' AND lease_seq < ?2",
-            params![connection_id, u64_to_i64(current_lease_seq), u64_to_i64(now_ms)],
+            params![
+                connection_id,
+                u64_to_i64(current_lease_seq),
+                u64_to_i64(now_ms)
+            ],
         )?;
         tx.commit()?;
         Ok(changed)
@@ -337,7 +378,10 @@ fn check_and_advance_fence(
         .map(i64_to_u64)
         .unwrap_or(0);
     if lease_seq == 0 || lease_seq < highest {
-        return Err(TelegramConfigStoreError::StaleLeaseFence { provided: lease_seq, highest });
+        return Err(TelegramConfigStoreError::StaleLeaseFence {
+            provided: lease_seq,
+            highest,
+        });
     }
     if lease_seq > highest {
         conn.execute(

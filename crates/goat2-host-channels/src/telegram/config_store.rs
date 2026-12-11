@@ -240,7 +240,9 @@ impl TelegramConfigStore {
     }
 
     pub(super) fn maybe_maintain_locked(&self, conn: &Connection) {
-        let prev = self.writes_since_maintenance.fetch_add(1, Ordering::Relaxed);
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
         if prev + 1 >= super::TELEGRAM_MAINTENANCE_WRITE_INTERVAL {
             super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
             self.writes_since_maintenance.store(0, Ordering::Relaxed);
@@ -371,7 +373,10 @@ impl TelegramConfigStore {
             "telegram_dedup_keys",
             "telegram_conversations",
         ] {
-            tx.execute(&format!("DELETE FROM {table} WHERE connection_id = ?1"), params![connection_id])?;
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE connection_id = ?1"),
+                params![connection_id],
+            )?;
         }
         let removed = tx.execute(
             "DELETE FROM telegram_connections WHERE connection_id = ?1",
@@ -396,12 +401,24 @@ impl TelegramConfigStore {
         let conn = self.lock();
         let now_i64 = u64_to_i64(now_ms);
         if let Some(uid) = update_id
-            && dedup_key_is_live(&conn, connection_id, DEDUP_KIND_UPDATE_ID, &uid.to_string(), now_i64)?
+            && dedup_key_is_live(
+                &conn,
+                connection_id,
+                DEDUP_KIND_UPDATE_ID,
+                &uid.to_string(),
+                now_i64,
+            )?
         {
             return Ok(true);
         }
         if let Some(cb_id) = callback_query_id.map(str::trim).filter(|s| !s.is_empty())
-            && dedup_key_is_live(&conn, connection_id, DEDUP_KIND_CALLBACK_QUERY_ID, cb_id, now_i64)?
+            && dedup_key_is_live(
+                &conn,
+                connection_id,
+                DEDUP_KIND_CALLBACK_QUERY_ID,
+                cb_id,
+                now_i64,
+            )?
         {
             return Ok(true);
         }
@@ -424,7 +441,13 @@ impl TelegramConfigStore {
                 "INSERT OR REPLACE INTO telegram_dedup_keys
                  (connection_id, key_kind, key_value, seen_at_ms, expires_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![connection_id, DEDUP_KIND_UPDATE_ID, uid.to_string(), now_i64, expires_i64],
+                params![
+                    connection_id,
+                    DEDUP_KIND_UPDATE_ID,
+                    uid.to_string(),
+                    now_i64,
+                    expires_i64
+                ],
             )?;
         }
         if let Some(cb_id) = callback_query_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -432,7 +455,13 @@ impl TelegramConfigStore {
                 "INSERT OR REPLACE INTO telegram_dedup_keys
                  (connection_id, key_kind, key_value, seen_at_ms, expires_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![connection_id, DEDUP_KIND_CALLBACK_QUERY_ID, cb_id, now_i64, expires_i64],
+                params![
+                    connection_id,
+                    DEDUP_KIND_CALLBACK_QUERY_ID,
+                    cb_id,
+                    now_i64,
+                    expires_i64
+                ],
             )?;
         }
         tx.commit()?;

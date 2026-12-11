@@ -6,7 +6,9 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
-use super::bot_api::{SendMediaRequest, SendMessageOutcome, TelegramApiError, TelegramBotApiClient};
+use super::bot_api::{
+    SendMediaRequest, SendMessageOutcome, TelegramApiError, TelegramBotApiClient,
+};
 use super::config_store::{
     RedeemTelegramLinkOutcome, TELEGRAM_LINK_LOCKOUT_MS, TelegramConversation,
     TelegramOutboxConfig, TelegramOutboxEnqueueRequest,
@@ -153,7 +155,10 @@ fn general_topic_omission_strict_ids_and_command_parsers() {
     assert_eq!(normalize_message_thread_id(Some(42)), Some(42));
 
     assert_eq!(build_conversation_key("-100123", Some(1)), "-100123");
-    assert_eq!(build_conversation_key("-100123", Some(42)), "-100123:topic:42");
+    assert_eq!(
+        build_conversation_key("-100123", Some(42)),
+        "-100123:topic:42"
+    );
 
     assert_eq!(validate_reply_to_message_id(Some(99)).unwrap(), Some(99));
     assert!(validate_reply_to_message_id(Some(0)).is_err());
@@ -167,15 +172,30 @@ fn general_topic_omission_strict_ids_and_command_parsers() {
     assert!(parse_chat_id("0").is_err());
     assert!(parse_chat_id("abc").is_err());
 
-    assert_eq!(parse_start_payload("/start AbC_123-xyZ"), Some("AbC_123-xyZ"));
-    assert_eq!(parse_start_payload("/start@GoatBot nonce_99"), Some("nonce_99"));
+    assert_eq!(
+        parse_start_payload("/start AbC_123-xyZ"),
+        Some("AbC_123-xyZ")
+    );
+    assert_eq!(
+        parse_start_payload("/start@GoatBot nonce_99"),
+        Some("nonce_99")
+    );
     assert_eq!(parse_start_payload("/start"), None);
     assert_eq!(parse_start_payload("/start bad!char"), None);
-    assert_eq!(parse_start_payload(&format!("/start {}", "a".repeat(65))), None);
+    assert_eq!(
+        parse_start_payload(&format!("/start {}", "a".repeat(65))),
+        None
+    );
     assert_eq!(parse_start_payload("/start ok extra"), None);
 
-    assert_eq!(parse_link_command("link ABCD1234EFGH"), Some("ABCD1234EFGH"));
-    assert_eq!(parse_link_command("/link ABCD1234EFGH"), Some("ABCD1234EFGH"));
+    assert_eq!(
+        parse_link_command("link ABCD1234EFGH"),
+        Some("ABCD1234EFGH")
+    );
+    assert_eq!(
+        parse_link_command("/link ABCD1234EFGH"),
+        Some("ABCD1234EFGH")
+    );
     assert_eq!(parse_link_command("link"), None);
 }
 
@@ -239,7 +259,10 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
     let lease = mgr.leases().acquire("tg-pair", "mac-1", 10_000).unwrap();
 
     let denied = mgr
-        .admit_event(sample_event("tg-pair", lease.lease_seq, "42", "42", "hi"), 10_000)
+        .admit_event(
+            sample_event("tg-pair", lease.lease_seq, "42", "42", "hi"),
+            10_000,
+        )
         .unwrap();
     assert_eq!(
         denied,
@@ -248,7 +271,9 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
         }
     );
 
-    let issued = mgr.issue_link_code("tg-pair", "acct-owner", 10_000).unwrap();
+    let issued = mgr
+        .issue_link_code("tg-pair", "acct-owner", 10_000)
+        .unwrap();
     assert_eq!(
         issued.deep_link_url.as_deref(),
         Some(format!("https://t.me/pair_bot?start={}", issued.code).as_str())
@@ -257,7 +282,13 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
     for i in 1..=4 {
         let res = mgr
             .admit_event(
-                sample_event("tg-pair", lease.lease_seq, "999", "999", "/start WRONGCODE000"),
+                sample_event(
+                    "tg-pair",
+                    lease.lease_seq,
+                    "999",
+                    "999",
+                    "/start WRONGCODE000",
+                ),
                 10_000 + i * 100,
             )
             .unwrap();
@@ -272,7 +303,13 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
     }
     let locked = mgr
         .admit_event(
-            sample_event("tg-pair", lease.lease_seq, "999", "999", "/start WRONGCODE000"),
+            sample_event(
+                "tg-pair",
+                lease.lease_seq,
+                "999",
+                "999",
+                "/start WRONGCODE000",
+            ),
             10_500,
         )
         .unwrap();
@@ -285,13 +322,20 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
         }
     );
     assert!(matches!(
-        mgr.redeem_link_code("tg-pair", "999", None, &issued.code, 10_600).unwrap(),
+        mgr.redeem_link_code("tg-pair", "999", None, &issued.code, 10_600)
+            .unwrap(),
         RedeemTelegramLinkOutcome::LockedOut { .. }
     ));
 
     let paired = mgr
         .admit_event(
-            sample_event("tg-pair", lease.lease_seq, "42", "42", &format!("/start {}", issued.code)),
+            sample_event(
+                "tg-pair",
+                lease.lease_seq,
+                "42",
+                "42",
+                &format!("/start {}", issued.code),
+            ),
             11_000,
         )
         .unwrap();
@@ -312,13 +356,19 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
         panic!("expected Accepted");
     };
     assert!(accepted.linked);
-    assert_eq!(accepted.suggested_thread_id_prefix, TELEGRAM_CONVERSATION_THREAD_PREFIX);
+    assert_eq!(
+        accepted.suggested_thread_id_prefix,
+        TELEGRAM_CONVERSATION_THREAD_PREFIX
+    );
     assert!(matches!(
         mgr.admit_event(msg.clone(), 11_200).unwrap(),
         TelegramIngestOutcome::Accepted(_)
     ));
     mgr.commit_admitted(&accepted.dedup_keys, 11_200).unwrap();
-    assert_eq!(mgr.admit_event(msg, 11_300).unwrap(), TelegramIngestOutcome::Duplicate);
+    assert_eq!(
+        mgr.admit_event(msg, 11_300).unwrap(),
+        TelegramIngestOutcome::Duplicate
+    );
 
     // Callback query dedup works independently of update_id.
     let mut cb_ev = sample_event("tg-pair", lease.lease_seq, "42", "42", "approve");
@@ -330,7 +380,10 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
     };
     mgr.commit_admitted(&cb_acc.dedup_keys, 11_350).unwrap();
     cb_ev.update_id = Some(202);
-    assert_eq!(mgr.admit_event(cb_ev, 11_360).unwrap(), TelegramIngestOutcome::Duplicate);
+    assert_eq!(
+        mgr.admit_event(cb_ev, 11_360).unwrap(),
+        TelegramIngestOutcome::Duplicate
+    );
 
     for (key, chat, user) in [("k1", "42", "42"), ("k2", "-100", "42"), ("k3", "88", "88")] {
         mgr.enqueue_reply(
@@ -385,11 +438,18 @@ async fn managed_mode_metadata_only_no_token_leak_and_failsafe_remove_connection
     assert!(!cfg.has_bot_token);
     assert!(!cfg.attachment_capability.inbound_direct);
     assert!(!cfg.attachment_capability.outbound_direct);
-    assert_eq!(cfg.attachment_capability.note.as_deref(), Some(MANAGED_ATTACHMENT_CAPABILITY_NOTE));
+    assert_eq!(
+        cfg.attachment_capability.note.as_deref(),
+        Some(MANAGED_ATTACHMENT_CAPABILITY_NOTE)
+    );
 
     assert_eq!(
         mgr.api()
-            .get_file(ChannelConnectionMode::OAuthManaged, "999000:MANAGEDSECRET", "file-1")
+            .get_file(
+                ChannelConnectionMode::OAuthManaged,
+                "999000:MANAGEDSECRET",
+                "file-1"
+            )
             .await
             .unwrap_err(),
         TelegramApiError::ManagedAttachmentUnsupported
@@ -411,7 +471,13 @@ async fn managed_mode_metadata_only_no_token_leak_and_failsafe_remove_connection
             },
         )
         .await;
-    assert!(matches!(media_res, SendMessageOutcome::PermanentError { status_code: 403, .. }));
+    assert!(matches!(
+        media_res,
+        SendMessageOutcome::PermanentError {
+            status_code: 403,
+            ..
+        }
+    ));
 
     let (_, lease) = mgr.reconnect("tg-managed", "mac-1", 6_000).unwrap();
     let mut ev = sample_event("tg-managed", lease.lease_seq, "-1004242", "101", "see doc");
@@ -430,7 +496,10 @@ async fn managed_mode_metadata_only_no_token_leak_and_failsafe_remove_connection
     assert_eq!(accepted.bound_bot_id, Some(BotId::new("bot-alpha")));
     assert!(accepted.byob_attachments.is_empty());
     assert_eq!(accepted.managed_attachment_notices.len(), 1);
-    assert_eq!(accepted.managed_attachment_notices[0].notice, MANAGED_ATTACHMENT_INBOUND_NOTICE);
+    assert_eq!(
+        accepted.managed_attachment_notices[0].notice,
+        MANAGED_ATTACHMENT_INBOUND_NOTICE
+    );
 
     mgr.store()
         .insert_or_get_conversation(&TelegramConversation {
@@ -472,13 +541,23 @@ async fn managed_mode_metadata_only_no_token_leak_and_failsafe_remove_connection
         panic!("expected workspace unlinked accepted");
     };
     assert!(!unlinked_acc.linked);
-    assert_eq!(unlinked_acc.effective_runtime_mode, RuntimeMode::ApprovalRequired);
-    assert_eq!(unlinked_acc.suggested_thread_id_prefix, TELEGRAM_UNLINKED_THREAD_PREFIX);
+    assert_eq!(
+        unlinked_acc.effective_runtime_mode,
+        RuntimeMode::ApprovalRequired
+    );
+    assert_eq!(
+        unlinked_acc.suggested_thread_id_prefix,
+        TELEGRAM_UNLINKED_THREAD_PREFIX
+    );
 
     let removed = mgr
-        .remove_connection("tg-managed", Some("mac-1"), Some(lease.lease_seq), 7_000, |_, _| async {
-            Err("bridge offline while revoking 123456:SECRETTOKEN123".into())
-        })
+        .remove_connection(
+            "tg-managed",
+            Some("mac-1"),
+            Some(lease.lease_seq),
+            7_000,
+            |_, _| async { Err("bridge offline while revoking 123456:SECRETTOKEN123".into()) },
+        )
         .await
         .unwrap();
     assert_eq!(removed.connection_id, "tg-managed");

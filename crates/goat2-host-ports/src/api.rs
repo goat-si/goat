@@ -893,9 +893,7 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
     /// Loopback channel OAuth callback handler (`/api/channels/oauth/callback`).
-    fn channel_oauth_callback_api(
-        &self,
-    ) -> Option<std::sync::Arc<dyn ChannelOAuthCallbackApi>> {
+    fn channel_oauth_callback_api(&self) -> Option<std::sync::Arc<dyn ChannelOAuthCallbackApi>> {
         None
     }
     /// Update opt-in Remote MCP settings (`enabled`, `defaultScope`, `gatewayUrl`) and reconcile

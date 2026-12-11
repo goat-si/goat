@@ -189,23 +189,37 @@ impl TelegramBotApiClient {
         };
         let thread_id = normalize_message_thread_id(req.message_thread_id);
         let payload = build_send_message_payload(
-            req.chat_id, &req.text, req.parse_mode.as_deref(), thread_id, reply_to,
+            req.chat_id,
+            &req.text,
+            req.parse_mode.as_deref(),
+            thread_id,
+            reply_to,
             req.reply_markup.as_ref(),
         );
-        let first = self.post_mutating_message(token, "sendMessage", &payload).await;
+        let first = self
+            .post_mutating_message(token, "sendMessage", &payload)
+            .await;
         match first {
-            SendMessageOutcome::PermanentError { status_code: 400, ref message }
-                if req.parse_mode.is_some() && is_entity_parse_error(message) =>
-            {
+            SendMessageOutcome::PermanentError {
+                status_code: 400,
+                ref message,
+            } if req.parse_mode.is_some() && is_entity_parse_error(message) => {
                 let fallback_text = req
                     .plain_text_fallback
                     .clone()
                     .unwrap_or_else(|| strip_telegram_html_to_plain_text(&req.text));
                 let fallback_payload = build_send_message_payload(
-                    req.chat_id, &fallback_text, None, thread_id, reply_to,
+                    req.chat_id,
+                    &fallback_text,
+                    None,
+                    thread_id,
+                    reply_to,
                     req.reply_markup.as_ref(),
                 );
-                match self.post_mutating_message(token, "sendMessage", &fallback_payload).await {
+                match self
+                    .post_mutating_message(token, "sendMessage", &fallback_payload)
+                    .await
+                {
                     SendMessageOutcome::Delivered { message_id, .. } => {
                         SendMessageOutcome::Delivered {
                             message_id,
@@ -230,22 +244,35 @@ impl TelegramBotApiClient {
             Err(e) => return perm_400(e),
         };
         let payload = build_edit_message_payload(
-            req.chat_id, req.message_id, &req.text, req.parse_mode.as_deref(),
+            req.chat_id,
+            req.message_id,
+            &req.text,
+            req.parse_mode.as_deref(),
             req.reply_markup.as_ref(),
         );
-        let first = self.post_mutating_message(token, "editMessageText", &payload).await;
+        let first = self
+            .post_mutating_message(token, "editMessageText", &payload)
+            .await;
         match first {
-            SendMessageOutcome::PermanentError { status_code: 400, ref message }
-                if req.parse_mode.is_some() && is_entity_parse_error(message) =>
-            {
+            SendMessageOutcome::PermanentError {
+                status_code: 400,
+                ref message,
+            } if req.parse_mode.is_some() && is_entity_parse_error(message) => {
                 let fallback_text = req
                     .plain_text_fallback
                     .clone()
                     .unwrap_or_else(|| strip_telegram_html_to_plain_text(&req.text));
                 let fallback_payload = build_edit_message_payload(
-                    req.chat_id, req.message_id, &fallback_text, None, req.reply_markup.as_ref(),
+                    req.chat_id,
+                    req.message_id,
+                    &fallback_text,
+                    None,
+                    req.reply_markup.as_ref(),
                 );
-                match self.post_mutating_message(token, "editMessageText", &fallback_payload).await {
+                match self
+                    .post_mutating_message(token, "editMessageText", &fallback_payload)
+                    .await
+                {
                     SendMessageOutcome::Delivered { message_id, .. } => {
                         SendMessageOutcome::Delivered {
                             message_id,
@@ -366,7 +393,9 @@ impl TelegramBotApiClient {
             .ok_or_else(|| TelegramApiError::InvalidRequest("getFile missing file_path".into()))?;
         if raw_path.starts_with('/')
             || raw_path.contains("..")
-            || raw_path.chars().any(|c| c.is_control() || c.is_whitespace())
+            || raw_path
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
         {
             return Err(TelegramApiError::InvalidRequest(
                 "unsafe file_path returned by getFile".into(),
@@ -387,7 +416,8 @@ impl TelegramBotApiClient {
         bot_token: &str,
         req: &SendMediaRequest<'_>,
     ) -> SendMessageOutcome {
-        self.send_media(mode, bot_token, "sendDocument", "document", req).await
+        self.send_media(mode, bot_token, "sendDocument", "document", req)
+            .await
     }
 
     pub async fn send_photo(
@@ -396,7 +426,8 @@ impl TelegramBotApiClient {
         bot_token: &str,
         req: &SendMediaRequest<'_>,
     ) -> SendMessageOutcome {
-        self.send_media(mode, bot_token, "sendPhoto", "photo", req).await
+        self.send_media(mode, bot_token, "sendPhoto", "photo", req)
+            .await
     }
 
     /// Runs the BYOB `getUpdates` long-polling loop: calls `deleteWebhook` automatically, commits
@@ -435,14 +466,16 @@ impl TelegramBotApiClient {
                     for update in batch {
                         let next_offset = offset.max(update.update_id.saturating_add(1));
                         if let Err(err) = on_update(update).await {
-                            return Err(TelegramApiError::InvalidRequest(
-                                redact_telegram_error(&err.to_string(), &[token]),
-                            ));
+                            return Err(TelegramApiError::InvalidRequest(redact_telegram_error(
+                                &err.to_string(),
+                                &[token],
+                            )));
                         }
                         if let Err(err) = on_commit_offset(next_offset) {
-                            return Err(TelegramApiError::InvalidRequest(
-                                redact_telegram_error(&err.to_string(), &[token]),
-                            ));
+                            return Err(TelegramApiError::InvalidRequest(redact_telegram_error(
+                                &err.to_string(),
+                                &[token],
+                            )));
                         }
                         offset = next_offset;
                     }
@@ -450,7 +483,9 @@ impl TelegramBotApiClient {
                 Err(TelegramApiError::PollingConflict { description }) => {
                     return Err(TelegramApiError::PollingConflict { description });
                 }
-                Err(TelegramApiError::RateLimited { retry_after_secs, .. }) => {
+                Err(TelegramApiError::RateLimited {
+                    retry_after_secs, ..
+                }) => {
                     let delay = Duration::from_secs(retry_after_secs.clamp(1, 300));
                     tokio::select! {
                         () = tokio::time::sleep(delay) => {}
@@ -485,21 +520,37 @@ impl TelegramBotApiClient {
             Err(e) => return perm_400(e),
         };
         let chat_id_str = req.chat_id.to_string();
-        let thread_id_str = normalize_message_thread_id(req.message_thread_id).map(|v| v.to_string());
+        let thread_id_str =
+            normalize_message_thread_id(req.message_thread_id).map(|v| v.to_string());
         let reply_to_str = reply_to.map(|v| v.to_string());
 
-        let mut fields = vec![MultipartField { name: "chat_id", value: &chat_id_str }];
+        let mut fields = vec![MultipartField {
+            name: "chat_id",
+            value: &chat_id_str,
+        }];
         if let Some(ref tid) = thread_id_str {
-            fields.push(MultipartField { name: "message_thread_id", value: tid });
+            fields.push(MultipartField {
+                name: "message_thread_id",
+                value: tid,
+            });
         }
         if let Some(ref rid) = reply_to_str {
-            fields.push(MultipartField { name: "reply_to_message_id", value: rid });
+            fields.push(MultipartField {
+                name: "reply_to_message_id",
+                value: rid,
+            });
         }
         if let Some(caption) = req.caption {
-            fields.push(MultipartField { name: "caption", value: caption });
+            fields.push(MultipartField {
+                name: "caption",
+                value: caption,
+            });
         }
         if let Some(pm) = req.parse_mode {
-            fields.push(MultipartField { name: "parse_mode", value: pm });
+            fields.push(MultipartField {
+                name: "parse_mode",
+                value: pm,
+            });
         }
         let files = [MultipartFile {
             field_name: file_field,
@@ -554,7 +605,9 @@ fn perm_400(err: impl std::fmt::Display) -> SendMessageOutcome {
 fn validate_non_empty_token(token: &str) -> Result<&str, TelegramApiError> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
-        return Err(TelegramApiError::InvalidRequest("missing telegram bot token".into()));
+        return Err(TelegramApiError::InvalidRequest(
+            "missing telegram bot token".into(),
+        ));
     }
     Ok(trimmed)
 }
@@ -606,7 +659,9 @@ fn build_edit_message_payload(
 }
 
 fn is_entity_parse_error(description: &str) -> bool {
-    description.to_ascii_lowercase().contains("can't parse entities")
+    description
+        .to_ascii_lowercase()
+        .contains("can't parse entities")
 }
 
 fn network_err(err: reqwest::Error, token: &str) -> TelegramApiError {
@@ -657,12 +712,22 @@ async fn classify_send_response(resp: reqwest::Response, token: &str) -> SendMes
                 &[token],
             );
             if code == 429 || status == 429 {
-                let retry_after_secs = env.parameters.and_then(|p| p.retry_after).unwrap_or(1).max(1);
-                SendMessageOutcome::RateLimited { retry_after_secs, message: desc }
+                let retry_after_secs = env
+                    .parameters
+                    .and_then(|p| p.retry_after)
+                    .unwrap_or(1)
+                    .max(1);
+                SendMessageOutcome::RateLimited {
+                    retry_after_secs,
+                    message: desc,
+                }
             } else if code >= 500 {
                 SendMessageOutcome::Ambiguous { message: desc }
             } else {
-                SendMessageOutcome::PermanentError { status_code: code, message: desc }
+                SendMessageOutcome::PermanentError {
+                    status_code: code,
+                    message: desc,
+                }
             }
         }
         Err(_) if (200..300).contains(&status) => SendMessageOutcome::Ambiguous {
@@ -683,7 +748,10 @@ async fn parse_api_response<T: serde::de::DeserializeOwned>(
     let body = resp.text().await.map_err(|e| network_err(e, token))?;
     let env: ApiEnvelope<T> = serde_json::from_str(&body).map_err(|_| TelegramApiError::Api {
         status_code: status,
-        description: redact_telegram_error(&format!("invalid JSON (HTTP {status}): {body}"), &[token]),
+        description: redact_telegram_error(
+            &format!("invalid JSON (HTTP {status}): {body}"),
+            &[token],
+        ),
     })?;
     if env.ok {
         return env.result.ok_or_else(|| TelegramApiError::Api {
@@ -700,8 +768,18 @@ async fn parse_api_response<T: serde::de::DeserializeOwned>(
         return Err(TelegramApiError::PollingConflict { description: desc });
     }
     if code == 429 || status == 429 {
-        let retry_after_secs = env.parameters.and_then(|p| p.retry_after).unwrap_or(1).max(1);
-        return Err(TelegramApiError::RateLimited { retry_after_secs, description: desc });
+        let retry_after_secs = env
+            .parameters
+            .and_then(|p| p.retry_after)
+            .unwrap_or(1)
+            .max(1);
+        return Err(TelegramApiError::RateLimited {
+            retry_after_secs,
+            description: desc,
+        });
     }
-    Err(TelegramApiError::Api { status_code: code, description: desc })
+    Err(TelegramApiError::Api {
+        status_code: code,
+        description: desc,
+    })
 }
