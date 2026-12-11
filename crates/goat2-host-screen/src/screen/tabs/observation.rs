@@ -10,6 +10,13 @@ pub(super) struct ObserveMeta {
     pub(super) base_observation_id: Option<String>,
 }
 
+pub(super) struct BuiltObservation {
+    pub(super) shown: Value,
+    pub(super) lines: Vec<String>,
+    pub(super) full_elements: Vec<Value>,
+    pub(super) snapshot: StoredTabObservation,
+}
+
 pub(super) fn render_element_body(element: &Value) -> String {
     let role = element["role"].as_str().unwrap_or("generic");
     if let Some(reason) = element["omitted"].as_str() {
@@ -24,6 +31,21 @@ pub(super) fn render_element_body(element: &Value) -> String {
     {
         body.push_str(" (type=file)");
     }
+    if role == "canvas"
+        && let Some(bounds) = element.get("bounds").and_then(Value::as_object)
+        && let (Some(w), Some(h)) = (
+            bounds.get("width").and_then(Value::as_f64),
+            bounds.get("height").and_then(Value::as_f64),
+        )
+        && w > 0.0
+        && h > 0.0
+    {
+        body.push_str(&format!(
+            " [size={}x{}]",
+            w.round() as i64,
+            h.round() as i64
+        ));
+    }
     if let Some(name) = element["name"].as_str() {
         body.push_str(&format!(" {name:?}"));
     }
@@ -36,6 +58,17 @@ pub(super) fn render_element_body(element: &Value) -> String {
     {
         body.push_str(&format!(" placeholder={placeholder:?}"));
     }
+    if let Some(selected) = element
+        .get("field")
+        .and_then(|field| field.get("selected"))
+        .and_then(Value::as_array)
+        .filter(|s| !s.is_empty())
+    {
+        let labels: Vec<&str> = selected.iter().filter_map(Value::as_str).collect();
+        if !labels.is_empty() {
+            body.push_str(&format!(" selected={:?}", labels.join(", ")));
+        }
+    }
     if let Some(text) = element["text"].as_str() {
         body.push(' ');
         body.push_str(text);
@@ -43,11 +76,66 @@ pub(super) fn render_element_body(element: &Value) -> String {
     if let Some(href) = element["href"].as_str() {
         body.push_str(&format!(" -> {href}"));
     }
-    if let Some(states) = element["states"].as_array().filter(|s| !s.is_empty()) {
-        let states: Vec<&str> = states.iter().filter_map(Value::as_str).collect();
+    let mut states: Vec<&str> = element["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if element
+        .get("field")
+        .and_then(|field| field.get("required"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        && !states.contains(&"required")
+    {
+        states.push("required");
+    }
+    if !states.is_empty() {
         body.push_str(&format!(" [{}]", states.join(", ")));
     }
     body
+}
+
+fn make_element_entry(
+    index: usize,
+    element: &Value,
+    target_id: &Value,
+    observation_id: &str,
+) -> Value {
+    let role = element["role"].as_str().unwrap_or("generic");
+    let mut entry = json!({
+        "index": index,
+        "role": role,
+        "ref": {
+            "targetId": target_id,
+            "observationId": observation_id,
+            "frameId": element["frameId"],
+            "backendNodeId": element["backendNodeId"],
+        }
+    });
+    if let Some(name) = element.get("name").filter(|n| n.is_string()) {
+        entry["name"] = name.clone();
+    }
+    if let Some(text) = element.get("text").filter(|t| t.is_string()) {
+        entry["text"] = text.clone();
+    }
+    if let Some(states) = element
+        .get("states")
+        .filter(|s| s.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        entry["states"] = states.clone();
+    }
+    if let Some(level) = element.get("level").filter(|l| l.is_u64()) {
+        entry["level"] = level.clone();
+    }
+    if let Some(href) = element.get("href").filter(|h| h.is_string()) {
+        entry["href"] = href.clone();
+    }
+    if let Some(field) = element.get("field").filter(|f| f.is_object()) {
+        entry["field"] = field.clone();
+    }
+    entry
 }
 
 pub(super) fn build_observation(
@@ -57,7 +145,7 @@ pub(super) fn build_observation(
     cut: bool,
     meta: &ObserveMeta,
     previous: Option<&StoredTabObservation>,
-) -> (Value, Vec<String>, StoredTabObservation) {
+) -> BuiltObservation {
     let observation_id = crate::util::new_id("obs");
     let target_id = target_ref.get("id").cloned().unwrap_or(Value::Null);
     let raw_elements = value["elements"].as_array();
@@ -129,6 +217,9 @@ pub(super) fn build_observation(
 
     let mut lines = Vec::new();
     let mut elements = Vec::new();
+    let mut full_elements = Vec::new();
+    let mut removed_indices: Vec<usize> = Vec::new();
+    let mut delta_only = false;
     let mut stored_rows = Vec::new();
     let mut next_index = 1usize;
 
@@ -138,8 +229,10 @@ pub(super) fn build_observation(
         let mut cur_keys = BTreeSet::new();
         next_index = prev.next_index;
         let mut diff_lines = Vec::new();
+        // Transmit only delta elements when the caller named the matching base observation
+        // (so the cell holds the base elements in memory and merges the delta locally).
+        delta_only = meta.base_observation_id.as_deref() == Some(prev.observation_id.as_str());
         for element in raw_elements.into_iter().flatten() {
-            let role = element["role"].as_str().unwrap_or("generic");
             let frame_id = element
                 .get("frameId")
                 .and_then(Value::as_str)
@@ -151,16 +244,17 @@ pub(super) fn build_observation(
             let key = (frame_id, backend_node_id);
             cur_keys.insert(key.clone());
             let body = render_element_body(element);
-            let index = if let Some(old) = prev_map.get(&key) {
-                if old.rendered_body != body {
+            let (index, changed_or_added) = if let Some(old) = prev_map.get(&key) {
+                let changed = old.rendered_body != body;
+                if changed {
                     diff_lines.push(format!("~ [{}] {body}", old.index));
                 }
-                old.index
+                (old.index, changed)
             } else {
                 let assigned = next_index;
                 next_index += 1;
                 diff_lines.push(format!("+ [{assigned}] {body}"));
-                assigned
+                (assigned, true)
             };
             lines.push(format!("[{index}] {body}"));
             stored_rows.push(StoredTabObservationRow {
@@ -168,27 +262,16 @@ pub(super) fn build_observation(
                 key,
                 rendered_body: body,
             });
-            let mut entry = json!({
-                "index": index,
-                "role": role,
-                "ref": {
-                    "targetId": target_id,
-                    "observationId": observation_id,
-                    "frameId": element["frameId"],
-                    "backendNodeId": element["backendNodeId"],
-                }
-            });
-            if let Some(name) = element.get("name").filter(|n| n.is_string()) {
-                entry["name"] = name.clone();
+            let entry = make_element_entry(index, element, &target_id, &observation_id);
+            if !delta_only || changed_or_added {
+                elements.push(entry.clone());
             }
-            if let Some(text) = element.get("text").filter(|t| t.is_string()) {
-                entry["text"] = text.clone();
-            }
-            elements.push(entry);
+            full_elements.push(entry);
         }
         for old in &prev.rows {
             if !cur_keys.contains(&old.key) {
                 diff_lines.push(format!("- [{}] {}", old.index, old.rendered_body));
+                removed_indices.push(old.index);
             }
         }
         let text = if diff_lines.is_empty() {
@@ -204,7 +287,6 @@ pub(super) fn build_observation(
         for (i, element) in raw_elements.into_iter().flatten().enumerate() {
             let index = i + 1;
             next_index = index + 1;
-            let role = element["role"].as_str().unwrap_or("generic");
             let body = render_element_body(element);
             lines.push(format!("[{index}] {body}"));
             if let Some(node_id) = element.get("backendNodeId").and_then(Value::as_u64) {
@@ -218,22 +300,7 @@ pub(super) fn build_observation(
                     rendered_body: body,
                 });
             }
-            let mut entry = json!({
-                "index": index,
-                "role": role,
-                "ref": {
-                    "targetId": target_id,
-                    "observationId": observation_id,
-                    "frameId": element["frameId"],
-                    "backendNodeId": element["backendNodeId"],
-                }
-            });
-            if let Some(name) = element.get("name").filter(|n| n.is_string()) {
-                entry["name"] = name.clone();
-            }
-            if let Some(text) = element.get("text").filter(|t| t.is_string()) {
-                entry["text"] = text.clone();
-            }
+            let entry = make_element_entry(index, element, &target_id, &observation_id);
             elements.push(entry);
         }
         ("full", None, lines.join("\n"))
@@ -278,6 +345,12 @@ pub(super) fn build_observation(
     if let Some(base_id) = base_id_out {
         shown["baseObservationId"] = json!(base_id);
     }
+    if delta_only {
+        shown["deltaOnly"] = json!(true);
+        if !removed_indices.is_empty() {
+            shown["removedIndices"] = json!(removed_indices);
+        }
+    }
     if let Some(reason) = reset_reason {
         shown["resetReason"] = json!(reason);
     }
@@ -297,5 +370,10 @@ pub(super) fn build_observation(
         next_index,
         truncated,
     };
-    (shown, lines, snapshot)
+    BuiltObservation {
+        shown,
+        lines,
+        full_elements,
+        snapshot,
+    }
 }

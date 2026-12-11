@@ -62,8 +62,8 @@ export interface FieldState {
   readonly placeholder?: string;
 }
 
-/** v1's allow-listed tree attributes (S/pageSecrets.ts:176-177 @916b5ccc1b2) plus focus and occlusion. */
-export const ELEMENT_STATES = ["active", "checked", "mixed", "disabled", "expanded", "pressed", "selected", "focused", "pointer", "occluded", "offscreen"] as const;
+/** Allow-listed tree attributes plus focus, occlusion, and semantic form states. */
+export const ELEMENT_STATES = ["active", "checked", "mixed", "disabled", "expanded", "collapsed", "pressed", "selected", "focused", "pointer", "occluded", "offscreen", "readonly", "required", "invalid", "modal"] as const;
 export type ElementState = (typeof ELEMENT_STATES)[number];
 
 export interface ObservedElement {
@@ -233,7 +233,7 @@ export const ARIA_ROLES: ReadonlySet<string> = new Set([
   "progressbar", "radio", "radiogroup", "region", "row", "rowgroup", "rowheader", "scrollbar", "search", "searchbox",
   "separator", "slider", "spinbutton", "status", "strong", "subscript", "superscript", "switch", "tab", "table",
   "tablist", "tabpanel", "term", "textbox", "time", "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
-  "StaticText", "LineBreak", "text", "iframe", "Iframe", "RootWebArea", "WebArea", "LabelText", "ListMarker",
+  "StaticText", "LineBreak", "text", "iframe", "Iframe", "RootWebArea", "WebArea", "LabelText", "ListMarker", "canvas",
 ]);
 // v1 strips data: payloads to their media type (S/ServerBrowserPage.ts:325-364 @916b5ccc1b2).
 const DATA_URL = /data:([\w.+-]+\/[\w.+-]+)?[^\s"'<>)]*/gi;
@@ -760,6 +760,7 @@ export interface OopifTargetDescriptor {
   readonly targetId: string;
   readonly frameId: string;
   readonly parentFrameId: string | null;
+  readonly parentSessionId?: string;
   readonly type: string;
   readonly url: string;
   readonly depth: number;
@@ -774,9 +775,10 @@ export async function collectSafeOopifObservations(input: {
   readonly attachedTargets: ReadonlyArray<OopifTargetDescriptor>;
   readonly readFrame: (
     target: OopifTargetDescriptor & { readonly origin: string; readonly frameAlias: string },
-  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>>;
+  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }> | { readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>; readonly frames?: ReadonlyArray<ObservedFrame> }>;
   readonly fencedOrigins?: ReadonlySet<string>;
   readonly isFencedOrigin?: (origin: string) => boolean;
+  readonly keepAutoAttach?: boolean;
 }): Promise<ObservationDraft> {
   await input.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   try {
@@ -826,33 +828,33 @@ export async function collectSafeOopifObservations(input: {
       const frameIndex = observedCount + 1;
       const frameAlias = `f${frameIndex}`;
       try {
-        const childElements = await input.readFrame({ ...target, origin, frameAlias });
+        const readResult = await input.readFrame({ ...target, origin, frameAlias });
+        const childElements = "elements" in readResult ? readResult.elements : readResult;
+        const extraFrames = "elements" in readResult ? readResult.frames : undefined;
         observedCount += 1;
         if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
         framesById.set(target.frameId, {
-          frameId: target.frameId,
-          parentFrameId: target.parentFrameId,
-          url: target.url,
-          origin,
-          ...(target.name ? { name: target.name } : {}),
-          ...(target.id ? { id: target.id } : {}),
-          ...(bounds ? { bounds } : {}),
-          frameAlias,
+          frameId: target.frameId, parentFrameId: target.parentFrameId, url: target.url, origin,
+          ...(target.name ? { name: target.name } : {}), ...(target.id ? { id: target.id } : {}), ...(bounds ? { bounds } : {}), frameAlias,
         });
+        const nestedSafeFrames = new Set<string>([target.frameId]);
+        if (extraFrames) {
+          for (const sub of extraFrames) {
+            if (sub.frameId === target.frameId || !FRAME_ID.test(sub.frameId)) continue;
+            if (!framesById.has(sub.frameId)) frameOrder.push(sub.frameId);
+            framesById.set(sub.frameId, sub);
+            if (sub.omitted === undefined) nestedSafeFrames.add(sub.frameId);
+          }
+        }
         const offsetX = bounds?.x ?? 0;
         const offsetY = bounds?.y ?? 0;
         for (const child of childElements) {
           const translatedBounds = child.bounds
-            ? {
-                x: child.bounds.x + offsetX,
-                y: child.bounds.y + offsetY,
-                width: child.bounds.width,
-                height: child.bounds.height,
-              }
+            ? { x: child.bounds.x + offsetX, y: child.bounds.y + offsetY, width: child.bounds.width, height: child.bounds.height }
             : undefined;
+          const preservedFrameId = nestedSafeFrames.has(child.frameId) ? child.frameId : target.frameId;
           elements.push({
-            ...child,
-            frameId: target.frameId,
+            ...child, frameId: preservedFrameId,
             ...(translatedBounds ? { bounds: translatedBounds } : {}),
             ...(child.backendNodeId > 0 ? { stitchedRef: formatStitchedRef(frameIndex, child.backendNodeId) } : {}),
           });
@@ -862,14 +864,12 @@ export async function collectSafeOopifObservations(input: {
       }
     }
 
-    const frames = frameOrder
-      .map((id) => framesById.get(id))
-      .filter((frame): frame is ObservedFrame => frame !== undefined);
+    const frames = frameOrder.map((id) => framesById.get(id)).filter((frame): frame is ObservedFrame => frame !== undefined);
     return { ...input.baseDraft, frames, elements };
   } finally {
-    await input
-      .send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true })
-      .catch(() => undefined);
+    if (!input.keepAutoAttach) {
+      await input.send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
+    }
   }
 }
 

@@ -12,6 +12,7 @@ use super::scripts;
 use super::tab::{OpError, TabHandle};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
+use unicode_normalization::UnicodeNormalization;
 
 const MAX_TEXT_UNITS: usize = 65_536;
 const MAX_KEY_CHARS: usize = 64;
@@ -61,8 +62,19 @@ pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
     }
 }
 
-/// `role=button[name="Go"]` (conditions.ts parseRoleSelector).
-pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<String>)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RoleNameMatcher {
+    Substring(String),
+    Exact(String),
+    Regex { source: String, flags: String },
+}
+
+fn norm_role_text(s: &str) -> String {
+    let nfc: String = s.nfc().collect();
+    nfc.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_role_selector_spec(selector: &str) -> Option<(String, Option<RoleNameMatcher>)> {
     let rest = selector.trim().strip_prefix("role=")?;
     let (role, tail) = match rest.find('[') {
         Some(i) => (&rest[..i], Some(&rest[i..])),
@@ -79,10 +91,77 @@ pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<Stri
     let Some(tail) = tail else {
         return Some((role, None));
     };
-    let inner = tail.strip_prefix("[name=")?.strip_suffix(']')?;
-    let inner = inner.strip_suffix(" s").unwrap_or(inner).trim_end();
-    let name: String = serde_json::from_str(inner).ok()?;
-    Some((role, Some(name)))
+    let inner = tail.strip_prefix("[name=")?.strip_suffix(']')?.trim();
+    if let Some(after_slash) = inner.strip_prefix('/') {
+        let last_slash = after_slash.rfind('/')?;
+        let source = &after_slash[..last_slash];
+        let flags = &after_slash[last_slash + 1..];
+        if source.is_empty()
+            || source.len() > 256
+            || !flags.chars().all(|c| matches!(c, 'i' | 'm' | 's' | 'u'))
+        {
+            return None;
+        }
+        return Some((
+            role,
+            Some(RoleNameMatcher::Regex {
+                source: source.to_owned(),
+                flags: flags.to_owned(),
+            }),
+        ));
+    }
+    let (quoted, exact) = if let Some(s) = inner.strip_suffix(" s") {
+        (s.trim_end(), true)
+    } else if let Some(s) = inner.strip_suffix(" exact") {
+        (s.trim_end(), true)
+    } else if let Some(s) = inner.strip_suffix(" i") {
+        (s.trim_end(), false)
+    } else {
+        (inner, false)
+    };
+    let name: String = serde_json::from_str(quoted).ok()?;
+    let matcher = if exact {
+        RoleNameMatcher::Exact(name)
+    } else {
+        RoleNameMatcher::Substring(name)
+    };
+    Some((role, Some(matcher)))
+}
+
+/// `role=button[name="Go"]` (compatibility helper returning string name when non-regex).
+pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<String>)> {
+    let (role, matcher) = parse_role_selector_spec(selector)?;
+    let name = match matcher {
+        None => None,
+        Some(RoleNameMatcher::Substring(s) | RoleNameMatcher::Exact(s)) => Some(s),
+        Some(RoleNameMatcher::Regex { .. }) => return None,
+    };
+    Some((role, name))
+}
+
+fn compile_role_regex(source: &str, flags: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(source)
+        .case_insensitive(flags.contains('i'))
+        .multi_line(flags.contains('m'))
+        .dot_matches_new_line(flags.contains('s'))
+        .size_limit(1 << 18)
+        .build()
+        .ok()
+}
+
+fn matches_role_name(
+    matcher: &RoleNameMatcher,
+    compiled: Option<&regex::Regex>,
+    candidate: &str,
+) -> bool {
+    let got = norm_role_text(candidate);
+    match matcher {
+        RoleNameMatcher::Exact(wanted) => got == norm_role_text(wanted),
+        RoleNameMatcher::Substring(wanted) => got
+            .to_lowercase()
+            .contains(&norm_role_text(wanted).to_lowercase()),
+        RoleNameMatcher::Regex { .. } => compiled.is_some_and(|re| re.is_match(&got)),
+    }
 }
 
 fn parse_modifiers(raw: Option<&Value>) -> Option<Vec<String>> {
@@ -107,7 +186,14 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
     match target {
         Target::Ref(id) => Ok(*id),
         Target::Selector(selector) => {
-            if let Some((role, name)) = parse_role_selector(selector) {
+            if let Some((role, matcher)) = parse_role_selector_spec(selector) {
+                let compiled = match &matcher {
+                    Some(RoleNameMatcher::Regex { source, flags }) => Some(
+                        compile_role_regex(source, flags)
+                            .ok_or_else(|| refused("params_not_allowed"))?,
+                    ),
+                    _ => None,
+                };
                 let limits = super::redact::lower_limits(None);
                 let (observation, _) = super::ops::observe_value(handle, &limits, None)
                     .await
@@ -119,9 +205,13 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
                     .find(|e| {
                         e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
                             == Some(role.as_str())
-                            && name.as_ref().is_none_or(|n| {
-                                e["name"].as_str() == Some(n.as_str())
-                                    || e["text"].as_str() == Some(n.as_str())
+                            && matcher.as_ref().is_none_or(|m| {
+                                e["name"]
+                                    .as_str()
+                                    .is_some_and(|s| matches_role_name(m, compiled.as_ref(), s))
+                                    || e["text"]
+                                        .as_str()
+                                        .is_some_and(|s| matches_role_name(m, compiled.as_ref(), s))
                             })
                     })
                     .and_then(|e| e["backendNodeId"].as_u64())
@@ -162,6 +252,14 @@ async fn resolve_point(
     };
     if expired(handle) {
         return Err(effect.fail("expired"));
+    }
+    if let Some(raw_bid) = id.checked_sub(super::pierce::CLOSED_SHADOW_ID_OFFSET) {
+        effect.started = true;
+        return match super::pierce::closed_shadow_node_center(handle, raw_bid).await {
+            Ok(pt) => Ok(pt),
+            Err(OpError::Expired) => Err(effect.fail("expired")),
+            Err(_) => Err(refused("field_mismatch")),
+        };
     }
     let center = handle
         .call_world(scripts::CENTER_BY_ID_FN, &[json!(id)])

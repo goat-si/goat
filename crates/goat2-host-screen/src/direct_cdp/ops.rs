@@ -78,7 +78,7 @@ pub(crate) async fn observe_value(
     let (tab_ref, surface, dialog) = handle
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
-    let raw = if let Some(dialog) = &dialog {
+    let mut raw = if let Some(dialog) = &dialog {
         // A pending dialog blocks the page's scripts: report the dialog only (observation.ts). The
         // field values the URL might carry cannot be read while it is open, so the URL is withheld.
         let url = crate::secrets::redact::replacement();
@@ -105,6 +105,17 @@ pub(crate) async fn observe_value(
         match field_secrets(handle).await {
             Some((values, true)) => secrets.extend(values),
             _ => return Err(OpError::Failed),
+        }
+        let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
+        let (closed_els, closed_secrets) =
+            super::pierce::closed_shadow_observe_elements(handle, &raw_url).await;
+        if !closed_secrets.is_empty() {
+            secrets.extend(closed_secrets);
+        }
+        if !closed_els.is_empty()
+            && let Some(arr) = raw["elements"].as_array_mut()
+        {
+            arr.extend(closed_els);
         }
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);

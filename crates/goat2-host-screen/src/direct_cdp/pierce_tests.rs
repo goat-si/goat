@@ -76,3 +76,49 @@ fn only_the_no_layout_answer_lets_a_node_go_unmasked() {
     assert!(!paints_nothing(&CdpError::Timeout));
     assert!(!paints_nothing(&CdpError::Closed));
 }
+
+#[test]
+fn closed_shadow_origin_sensitivity_and_subtree_masking() {
+    assert!(is_sensitive_origin("https://pay.example/checkout"));
+    assert!(is_sensitive_origin("https://accounts.google.com/signin"));
+    assert!(is_sensitive_origin("https://js.stripe.com/v3/"));
+    assert!(is_sensitive_origin("about:blank"));
+    assert!(!is_sensitive_origin("https://app.example/dashboard"));
+    assert!(!is_sensitive_origin("http://127.0.0.1:8080/widget"));
+
+    let shadow = json!({
+        "nodeType": 11,
+        "shadowRootType": "closed",
+        "children": [
+            {
+                "nodeType": 1,
+                "nodeName": "BUTTON",
+                "backendNodeId": 41,
+                "attributes": ["aria-label", "Apply Filter", "aria-expanded", "false"],
+                "children": [{"nodeType": 3, "backendNodeId": 42, "nodeValue": "Apply Filter"}]
+            },
+            {
+                "nodeType": 1,
+                "nodeName": "INPUT",
+                "backendNodeId": 43,
+                "attributes": ["type", "password", "name", "secret_pw", "value", "S3cr3tP4ss"]
+            }
+        ]
+    });
+    let mut elements = Vec::new();
+    let mut secrets = Vec::new();
+    collect_closed_subtree_elements(&shadow, Some(10), false, &mut elements, &mut secrets);
+    assert!(elements.iter().any(|e| {
+        e["role"] == "button"
+            && e["name"] == "Apply Filter"
+            && e["states"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|v| v == "collapsed"))
+    }));
+    assert!(
+        elements
+            .iter()
+            .any(|e| e["sensitive"] == true && e["field"]["kind"] == "password")
+    );
+    assert_eq!(secrets, vec!["S3cr3tP4ss".to_owned()]);
+}

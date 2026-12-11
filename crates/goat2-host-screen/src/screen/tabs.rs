@@ -777,7 +777,12 @@ async fn call_impl(
                 want_diff: false,
                 base_observation_id: None,
             });
-            let (mut obs, lines, mut snapshot) = build_observation(
+            let observation::BuiltObservation {
+                shown: mut obs,
+                lines,
+                full_elements,
+                mut snapshot,
+            } = build_observation(
                 &ok.value,
                 &minted,
                 tab.generation,
@@ -846,7 +851,12 @@ async fn call_impl(
             if obs["mode"] == "diff" && json_byte_len(&obs) > max_obs_bytes {
                 // Fall back to full mode before truncating so `lines` matches `elements`.
                 obs["mode"] = json!("full");
-                obs.as_object_mut().map(|o| o.remove("baseObservationId"));
+                if let Some(obj) = obs.as_object_mut() {
+                    obj.remove("baseObservationId");
+                    obj.remove("deltaOnly");
+                    obj.remove("removedIndices");
+                }
+                obs["elements"] = Value::Array(full_elements);
                 obs["resetReason"] = json!("budget");
                 obs["indexedText"] = json!(lines.join("\n"));
             }

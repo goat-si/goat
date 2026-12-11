@@ -623,3 +623,224 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test]
+async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged_refs() {
+    let relay = relay();
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let step_c = step.clone();
+    let clicked_nodes = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let clicked_c = clicked_nodes.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => {
+            let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut elements: Vec<Value> = (1..=120u64)
+                .filter(|&id| !(n >= 1 && id == 3))
+                .map(|id| {
+                    let name = if n >= 1 && id == 2 {
+                        format!("Row {id} UPDATED")
+                    } else {
+                        format!("Row {id} label with enough padding text for payload size")
+                    };
+                    json!({
+                        "frameId": "F0",
+                        "backendNodeId": id,
+                        "role": "button",
+                        "name": name,
+                        "states": if id == 1 { json!(["focused"]) } else { json!([]) }
+                    })
+                })
+                .collect();
+            if n >= 1 {
+                elements.push(json!({
+                    "frameId": "F0",
+                    "backendNodeId": 999,
+                    "role": "button",
+                    "name": "Newly Added Action",
+                }));
+            }
+            Some(ok(Some(json!({
+                "version": 1,
+                "surfaceGeneration": 10,
+                "url": "https://app.example/board",
+                "title": "Board",
+                "frames": [{"frameId": "F0", "parentFrameId": null, "url": "https://app.example/board"}],
+                "elements": elements,
+                "truncated": false,
+                "omitted": {"total": 0, "byReason": {}},
+            }))))
+        }
+        ScreenTabRequest::Click { target, .. } => {
+            let wire = serde_json::to_value(target).unwrap();
+            if let Some(bid) = wire["elementRef"]["backendNodeId"].as_u64() {
+                clicked_c.lock().unwrap().push(bid);
+            }
+            Some(ok(Some(json!({"pressed": true}))))
+        }
+        other => desktop(other),
+    });
+
+    // Direct unit check on build_observation: delta_only wire payload is tiny compared to full.
+    let target_ref = json!({"id": "t1", "kind": "tab", "generation": 1});
+    let full_raw_els: Vec<Value> = (1..=200u64)
+        .map(|id| json!({"frameId": "F0", "backendNodeId": id, "role": "button", "name": format!("Item {id} description")}))
+        .collect();
+    let obs1_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": full_raw_els, "truncated": false, "omitted": {"byReason": {}}});
+    let built1 = crate::screen::tabs::observation::build_observation(
+        &obs1_raw,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: false,
+            base_observation_id: None,
+        },
+        None,
+    );
+    let mut obs2_els = full_raw_els.clone();
+    obs2_els[1]["name"] = json!("Item 2 CHANGED");
+    obs2_els.remove(2);
+    obs2_els
+        .push(json!({"frameId": "F0", "backendNodeId": 999, "role": "button", "name": "Item New"}));
+    let obs2_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": obs2_els, "truncated": false, "omitted": {"byReason": {}}});
+    let built2 = crate::screen::tabs::observation::build_observation(
+        &obs2_raw,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: true,
+            base_observation_id: Some(built1.snapshot.observation_id.clone()),
+        },
+        Some(&built1.snapshot),
+    );
+    assert_eq!(built2.shown["mode"], "diff");
+    assert_eq!(built2.shown["deltaOnly"], true);
+    assert_eq!(built2.shown["elements"].as_array().unwrap().len(), 2);
+    assert_eq!(built2.shown["removedIndices"], json!([3]));
+    let diff_bytes = serde_json::to_vec(&built2.shown).unwrap().len();
+    let full_bytes = serde_json::to_vec(&built1.shown).unwrap().len();
+    assert!(
+        diff_bytes * 5 < full_bytes && diff_bytes < 4096,
+        "delta wire ({diff_bytes} B) must be dramatically smaller than full ({full_bytes} B)"
+    );
+
+    // End-to-end through QuickJS cell: unchanged ref(1), changed ref(2), added ref(121) all click, removed ref(3) throws.
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b5-diff",
+        "c-b5-diff",
+        r#"
+            const t = await screen.openTab({url: 'https://app.example/board'});
+            const o1 = await t.observe();
+            const o2 = await t.observe({ diff: true });
+            await t.click(o2.ref(1));
+            await t.click(o2.ref(2));
+            await t.click(o2.ref(121));
+            let removedErr = null;
+            try { o2.ref(3); } catch (e) { removedErr = e.code; }
+            return {
+                o2Mode: o2.mode,
+                hasDeltaFlag: 'deltaOnly' in o2,
+                hasRemovedFlag: 'removedIndices' in o2,
+                removedErr,
+                diffText: o2.text,
+            };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let v = &res.frame["value"];
+    assert_eq!(v["o2Mode"], "diff");
+    assert_eq!(v["hasDeltaFlag"], false);
+    assert_eq!(v["hasRemovedFlag"], false);
+    assert_eq!(v["removedErr"], "stale_reference");
+    assert_eq!(*clicked_nodes.lock().unwrap(), vec![1, 2, 999]);
+}
+
+#[tokio::test]
+async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
+    let relay = relay();
+    let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let clicked_c = clicked.clone();
+    let (_desktop, seen) = collect(&relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+            "version": 1,
+            "surfaceGeneration": 1,
+            "url": "https://app.example/",
+            "title": "App",
+            "frames": [{"frameId": "F0", "parentFrameId": null, "url": "https://app.example/"}],
+            "elements": [
+                {"frameId": "F0", "backendNodeId": 10, "role": "button", "name": "Submit Order #42", "states": ["collapsed"]},
+                {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Disabled Save", "states": ["disabled"]},
+                {"frameId": "F0", "backendNodeId": 12, "role": "checkbox", "name": "Select All", "states": ["mixed"]},
+                {"frameId": "F0", "backendNodeId": 13, "role": "heading", "name": "Summary", "level": 2},
+                {"frameId": "F0", "backendNodeId": 14, "role": "button", "name": "한글 저장"}
+            ],
+            "truncated": false,
+            "omitted": {"total": 0, "byReason": {}},
+        })))),
+        ScreenTabRequest::Click { target, .. } => {
+            let wire = serde_json::to_value(target).unwrap();
+            if let Some(bid) = wire["elementRef"]["backendNodeId"].as_u64() {
+                clicked_c.lock().unwrap().push(bid);
+            }
+            Some(ok(Some(json!({"pressed": true}))))
+        }
+        ScreenTabRequest::Evaluate { .. } => Some(ok(Some(json!({
+            "result": {"status": "ok", "count": 1, "text": "Hidden Match", "selector": "html > :nth-child(2)"}
+        })))),
+        other => desktop(other),
+    });
+
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b5-role",
+        "c-b5-role",
+        r#"
+            const t = await screen.openTab({url: 'https://app.example/'});
+            await t.getByRole('button', { name: /^submit\s+order\s+#\d+$/i, expanded: false }).click();
+            await t.getByRole('button', { disabled: true }).click();
+            await t.getByRole('checkbox', { checked: 'mixed' }).click();
+            const h2Text = await t.getByRole('heading', { level: 2 }).text();
+            await t.getByRole('button', { name: '한글 저장'.normalize('NFD') }).click();
+            const hiddenCount = await t.getByRole('button', { name: /hidden/i, includeHidden: true }).count();
+            const bad = [];
+            for (const fn of [
+                () => t.getByRole('button', { name: new RegExp('a'.repeat(300)) }),
+                () => t.getByRole('button', { name: { __goatRegex: true, source: 'a', flags: 'i' } }),
+                () => t.getByRole('heading', { level: 9 }),
+            ]) {
+                try { fn(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            return { h2Text, hiddenCount, bad };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let v = &res.frame["value"];
+    assert_eq!(v["h2Text"], "Summary");
+    assert_eq!(v["hiddenCount"], 1);
+    let inv = json!(["invalid_argument", true]);
+    assert_eq!(v["bad"], json!([inv, inv, inv]));
+    assert_eq!(*clicked.lock().unwrap(), vec![10, 11, 12, 14]);
+
+    let seen = seen.lock().unwrap().clone();
+    let eval_exprs: Vec<&str> = seen
+        .iter()
+        .filter(|r| r["op"] == "evaluate")
+        .map(|r| r["expression"].as_str().unwrap())
+        .collect();
+    assert_eq!(eval_exprs.len(), 1);
+    assert!(!crate::screen::is_blocked_cookie_evaluate_expression(
+        eval_exprs[0]
+    ));
+}

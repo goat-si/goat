@@ -4,6 +4,9 @@ import { isSensitiveField } from "@goat2/secret-redaction";
 import {
   collectSafeOopifObservations,
   isSensitiveOopifOrigin,
+  OOPIF_MAX_DEPTH,
+  OOPIF_MAX_IFRAMES,
+  OOPIF_MIN_EDGE,
   type ObservationDraft,
   type OopifTargetDescriptor,
   type Rect,
@@ -29,8 +32,10 @@ export interface OopifFrameRoute {
   readonly frameId: string;
   readonly targetId: string;
   readonly parentFrameId: string | null;
+  readonly parentSessionId?: string;
   readonly origin: string;
   readonly ownerBackendNodeId?: number;
+  readonly depth?: number;
   readonly offsetX: number;
   readonly offsetY: number;
 }
@@ -398,10 +403,24 @@ export function createOopifRouter() {
     }
     const existing = perTab.get(route.frameId);
     if (existing) return existing;
-    const attached = (await debuggerOf.sendCommand("Target.attachToTarget", {
-      targetId: route.targetId,
-      flatten: true,
-    })) as { sessionId?: unknown };
+    const parentRoute = route.parentFrameId ? routesByTab.get(tabId)?.get(route.parentFrameId) : undefined;
+    const parentSession =
+      parentRoute !== undefined && parentRoute.targetId !== route.targetId
+        ? await ensureSessionId(tabId, debuggerOf, parentRoute).catch(() => route.parentSessionId)
+        : route.parentSessionId;
+    const attach = async (viaSession: string | undefined) =>
+      (await debuggerOf.sendCommand(
+        "Target.attachToTarget",
+        { targetId: route.targetId, flatten: true },
+        viaSession,
+      )) as { sessionId?: unknown };
+    let attached: { sessionId?: unknown };
+    try {
+      attached = await attach(parentSession);
+    } catch (err) {
+      if (parentSession === undefined) throw err;
+      attached = await attach(undefined);
+    }
     if (typeof attached?.sessionId !== "string" || attached.sessionId.length === 0) {
       throw new Error(`Target.attachToTarget did not return sessionId for frame ${route.frameId}`);
     }
@@ -409,29 +428,75 @@ export function createOopifRouter() {
     return attached.sessionId;
   };
 
+  /** Walks the OOPIF ancestor chain from root-child down to `route` (cycle-guarded). */
+  const routeChain = (tabId: string, route: OopifFrameRoute): OopifFrameRoute[] => {
+    const routes = routesByTab.get(tabId);
+    const chain: OopifFrameRoute[] = [];
+    const visited = new Set<string>();
+    let cur: OopifFrameRoute | undefined = route;
+    while (cur && !visited.has(cur.frameId) && chain.length <= OOPIF_MAX_DEPTH + 1) {
+      visited.add(cur.frameId);
+      chain.push(cur);
+      const nextParent: OopifFrameRoute | undefined = cur.parentFrameId ? routes?.get(cur.parentFrameId) : undefined;
+      if (!nextParent || nextParent.targetId === cur.targetId) break;
+      cur = nextParent;
+    }
+    chain.reverse();
+    return chain;
+  };
+
+  const readHopBoxOffset = async (
+    tabId: string,
+    debuggerOf: FlattenedDebugger,
+    hop: OopifFrameRoute,
+    parentRoute: OopifFrameRoute | undefined,
+  ): Promise<{ readonly x: number; readonly y: number } | null> => {
+    const parentSession =
+      parentRoute !== undefined
+        ? await ensureSessionId(tabId, debuggerOf, parentRoute).catch(() => hop.parentSessionId)
+        : hop.parentSessionId;
+    let ownerBackendNodeId = hop.ownerBackendNodeId;
+    if (ownerBackendNodeId === undefined) {
+      const owner = (await debuggerOf.sendCommand(
+        "DOM.getFrameOwner",
+        { frameId: hop.frameId },
+        parentSession,
+      )) as { backendNodeId?: unknown };
+      if (typeof owner?.backendNodeId === "number" && owner.backendNodeId > 0) {
+        ownerBackendNodeId = owner.backendNodeId;
+      }
+    }
+    if (ownerBackendNodeId === undefined) return null;
+    const box = (await debuggerOf.sendCommand(
+      "DOM.getBoxModel",
+      { backendNodeId: ownerBackendNodeId },
+      parentSession,
+    )) as { model?: { content?: unknown } };
+    const rect = rectFromQuad(box?.model?.content);
+    return rect ? { x: rect.x, y: rect.y } : null;
+  };
+
   const readLiveOffset = async (
+    tabId: string,
     debuggerOf: FlattenedDebugger,
     route: OopifFrameRoute,
   ): Promise<{ readonly x: number; readonly y: number }> => {
     try {
-      let ownerBackendNodeId = route.ownerBackendNodeId;
-      if (ownerBackendNodeId === undefined) {
-        const owner = (await debuggerOf.sendCommand("DOM.getFrameOwner", { frameId: route.frameId })) as {
-          backendNodeId?: unknown;
-        };
-        if (typeof owner?.backendNodeId === "number" && owner.backendNodeId > 0) {
-          ownerBackendNodeId = owner.backendNodeId;
-        }
+      const chain = routeChain(tabId, route);
+      let totalX = 0;
+      let totalY = 0;
+      for (let i = 0; i < chain.length; i++) {
+        const hop = chain[i];
+        if (!hop) continue;
+        const parentRoute = i > 0 ? chain[i - 1] : undefined;
+        const hopOffset = await readHopBoxOffset(tabId, debuggerOf, hop, parentRoute);
+        if (!hopOffset) return { x: route.offsetX, y: route.offsetY };
+        totalX += hopOffset.x;
+        totalY += hopOffset.y;
       }
-      if (ownerBackendNodeId !== undefined) {
-        const box = (await debuggerOf.sendCommand("DOM.getBoxModel", { backendNodeId: ownerBackendNodeId })) as {
-          model?: { content?: unknown };
-        };
-        const rect = rectFromQuad(box?.model?.content);
-        if (rect) return { x: rect.x, y: rect.y };
-      }
+      if (chain.length > 0) return { x: totalX, y: totalY };
     } catch {
-      // Fall back to offset recorded at observe() time.
+      // Fall back to cumulative offset recorded at observe() time.
     }
     return { x: route.offsetX, y: route.offsetY };
   };
@@ -455,19 +520,29 @@ export function createOopifRouter() {
     if (isSensitiveOopifOrigin(route.origin)) {
       throw new Error(`Refusing CDP routing to sensitive OOPIF origin for frame ${frameId}`);
     }
-    if (method === "DOM.scrollIntoViewIfNeeded" && route.ownerBackendNodeId !== undefined) {
-      await debuggerOf
-        .sendCommand("DOM.scrollIntoViewIfNeeded", { backendNodeId: route.ownerBackendNodeId })
-        .catch(() => undefined);
+    if (method === "DOM.scrollIntoViewIfNeeded") {
+      const chain = routeChain(tabId, route);
+      for (let i = 0; i < chain.length; i++) {
+        const hop = chain[i];
+        if (!hop || hop.ownerBackendNodeId === undefined) continue;
+        const parentRoute = i > 0 ? chain[i - 1] : undefined;
+        const parentSession =
+          parentRoute !== undefined
+            ? await ensureSessionId(tabId, debuggerOf, parentRoute).catch(() => hop.parentSessionId)
+            : hop.parentSessionId;
+        await debuggerOf
+          .sendCommand("DOM.scrollIntoViewIfNeeded", { backendNodeId: hop.ownerBackendNodeId }, parentSession)
+          .catch(() => undefined);
+      }
     }
     const runOnSession = async (sessionId: string): Promise<unknown> => {
       const raw = await debuggerOf.sendCommand(method, params, sessionId);
       if (method === "DOM.getContentQuads") {
-        const offset = await readLiveOffset(debuggerOf, route);
+        const offset = await readLiveOffset(tabId, debuggerOf, route);
         return translateContentQuadsResult(raw, offset.x, offset.y);
       }
       if (method === "DOM.getBoxModel") {
-        const offset = await readLiveOffset(debuggerOf, route);
+        const offset = await readLiveOffset(tabId, debuggerOf, route);
         return translateBoxModelResult(raw, offset.x, offset.y);
       }
       return raw;
@@ -509,8 +584,9 @@ export function createOopifRouter() {
         readonly type: string;
         readonly url: string;
         readonly parentFrameId: string | null;
+        readonly parentSessionId: string | undefined;
       }> = [];
-      const onMessage = (_event: unknown, method: string, params: unknown) => {
+      const onMessage = (_event: unknown, method: string, params: unknown, msgSessionId?: string) => {
         if (method !== "Target.attachedToTarget") return;
         const p = (params ?? {}) as {
           sessionId?: unknown;
@@ -523,11 +599,13 @@ export function createOopifRouter() {
           type: typeof p.targetInfo.type === "string" ? p.targetInfo.type : "",
           url: typeof p.targetInfo.url === "string" ? p.targetInfo.url : "",
           parentFrameId: typeof p.targetInfo.parentFrameId === "string" ? p.targetInfo.parentFrameId : null,
+          parentSessionId: typeof msgSessionId === "string" && msgSessionId.length > 0 ? msgSessionId : undefined,
         });
       };
 
       const attachedTargets: OopifTargetDescriptor[] = [];
       const ownerNodeByFrame = new Map<string, number>();
+      const sessionByFrame = new Map<string, string>();
       const collectedRoutes: OopifFrameRoute[] = [];
       const collectedSensitiveValues: string[] = [];
       const collectedCookies: Cookie[] = [];
@@ -550,57 +628,129 @@ export function createOopifRouter() {
 
       debuggerOf.on("message", onMessage);
       try {
+        const autoAttachParams = {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+          filter: [{ type: "iframe", exclude: false }, { exclude: true }],
+        };
         const send = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
           if (method === "Target.setAutoAttach" && params?.["autoAttach"] === true) {
-            const res = await debuggerOf.sendCommand("Target.setAutoAttach", {
-              autoAttach: true,
-              waitForDebuggerOnStart: false,
-              flatten: true,
-              filter: [{ type: "iframe", exclude: false }, { exclude: true }],
-            });
-            for (const entry of captured) {
-              if (entry.type !== "iframe") continue;
+            const res = await debuggerOf.sendCommand("Target.setAutoAttach", autoAttachParams);
+            const seenTargets = new Set<string>();
+            const parentMetaBySession = new Map<
+              string,
+              { readonly frameId: string; readonly depth: number; readonly origin: string; readonly offsetX: number; readonly offsetY: number }
+            >();
+            const parentMetaByFrame = new Map<
+              string,
+              { readonly sessionId: string; readonly depth: number; readonly origin: string; readonly offsetX: number; readonly offsetY: number }
+            >();
+            let cursor = 0;
+            while (cursor < captured.length && attachedTargets.length < OOPIF_MAX_IFRAMES) {
+              const entry = captured[cursor++];
+              if (!entry || entry.type !== "iframe") continue;
               const frameId = entry.targetId;
+              if (seenTargets.has(frameId)) continue;
+              seenTargets.add(frameId);
+
               const treeInfo = treeMap.get(frameId);
-              const parentFrameId = treeInfo?.parentFrameId ?? entry.parentFrameId;
-              const parentUnsafe =
-                parentFrameId !== null &&
-                resolveSafeTreeFrameOrigin(parentFrameId, rootId, topOrigin, treeMap, emptySnapUrls, ancestorCache, new Set()) === null;
-              if (parentUnsafe) continue;
-              const depth = treeInfo?.depth ?? 1;
-              let bounds: Rect | undefined;
+              const parentFromSession = entry.parentSessionId ? parentMetaBySession.get(entry.parentSessionId) : undefined;
+              const parentFrameId = parentFromSession?.frameId ?? treeInfo?.parentFrameId ?? entry.parentFrameId;
+              const parentFromFrame = parentFrameId !== null ? parentMetaByFrame.get(parentFrameId) : undefined;
+              const resolvedParentSessionId = entry.parentSessionId ?? parentFromFrame?.sessionId;
+              const parentOrigin =
+                parentFromSession?.origin ??
+                parentFromFrame?.origin ??
+                (parentFrameId !== null
+                  ? resolveSafeTreeFrameOrigin(parentFrameId, rootId, topOrigin, treeMap, emptySnapUrls, ancestorCache, new Set())
+                  : topOrigin);
+              if (parentFrameId !== null && parentOrigin === null) continue;
+
+              const depth =
+                parentFromSession !== undefined
+                  ? parentFromSession.depth + 1
+                  : parentFromFrame !== undefined
+                    ? parentFromFrame.depth + 1
+                    : (treeInfo?.depth ?? 1);
+              const parentOffsetX = parentFromSession?.offsetX ?? parentFromFrame?.offsetX ?? 0;
+              const parentOffsetY = parentFromSession?.offsetY ?? parentFromFrame?.offsetY ?? 0;
+
+              let localBounds: Rect | undefined;
               let name: string | undefined;
               let id: string | undefined;
               try {
-                const owner = (await debuggerOf.sendCommand("DOM.getFrameOwner", { frameId })) as {
+                const owner = (await debuggerOf.sendCommand("DOM.getFrameOwner", { frameId }, resolvedParentSessionId)) as {
                   backendNodeId?: unknown;
                 };
                 if (typeof owner?.backendNodeId === "number" && owner.backendNodeId > 0) {
                   ownerNodeByFrame.set(frameId, owner.backendNodeId);
                   const [desc, box] = await Promise.all([
-                    debuggerOf.sendCommand("DOM.describeNode", { backendNodeId: owner.backendNodeId }).catch(() => null),
-                    debuggerOf.sendCommand("DOM.getBoxModel", { backendNodeId: owner.backendNodeId }).catch(() => null),
+                    debuggerOf.sendCommand("DOM.describeNode", { backendNodeId: owner.backendNodeId }, resolvedParentSessionId).catch(() => null),
+                    debuggerOf.sendCommand("DOM.getBoxModel", { backendNodeId: owner.backendNodeId }, resolvedParentSessionId).catch(() => null),
                   ]);
                   const attrs = (desc as { node?: { attributes?: ReadonlyArray<string> } } | null)?.node?.attributes;
                   name = getAttr(attrs, "name");
                   id = getAttr(attrs, "id");
-                  bounds = rectFromQuad((box as { model?: { content?: unknown } } | null)?.model?.content);
+                  localBounds = rectFromQuad((box as { model?: { content?: unknown } } | null)?.model?.content);
                 }
               } catch {
                 // Owner metadata unavailable; proceed without bounds/name/id.
               }
+              const bounds: Rect | undefined = localBounds
+                ? {
+                    x: parentOffsetX + localBounds.x,
+                    y: parentOffsetY + localBounds.y,
+                    width: localBounds.width,
+                    height: localBounds.height,
+                  }
+                : undefined;
+
+              const rawUrl = entry.url || treeInfo?.url || "";
+              const effectiveUrl = isBlankOrSrcdoc(rawUrl) && parentOrigin ? parentOrigin : rawUrl;
+              const effectiveOrigin = originOfUrl(effectiveUrl);
+
               attachedTargets.push({
                 sessionId: entry.sessionId,
                 targetId: entry.targetId,
                 frameId,
                 parentFrameId,
+                ...(resolvedParentSessionId !== undefined ? { parentSessionId: resolvedParentSessionId } : {}),
                 type: entry.type,
-                url: entry.url || treeInfo?.url || "",
+                url: effectiveUrl,
                 depth,
                 ...(name !== undefined ? { name } : {}),
                 ...(id !== undefined ? { id } : {}),
                 ...(bounds !== undefined ? { bounds } : {}),
               });
+
+              const tooSmall = bounds !== undefined && (bounds.width < OOPIF_MIN_EDGE || bounds.height < OOPIF_MIN_EDGE);
+              const safeForRecursion =
+                depth < OOPIF_MAX_DEPTH &&
+                !tooSmall &&
+                effectiveOrigin !== null &&
+                !isSensitiveOopifOrigin(effectiveUrl);
+              if (safeForRecursion) {
+                const childOffsetX = bounds?.x ?? parentOffsetX;
+                const childOffsetY = bounds?.y ?? parentOffsetY;
+                parentMetaBySession.set(entry.sessionId, {
+                  frameId,
+                  depth,
+                  origin: effectiveOrigin,
+                  offsetX: childOffsetX,
+                  offsetY: childOffsetY,
+                });
+                parentMetaByFrame.set(frameId, {
+                  sessionId: entry.sessionId,
+                  depth,
+                  origin: effectiveOrigin,
+                  offsetX: childOffsetX,
+                  offsetY: childOffsetY,
+                });
+                await debuggerOf
+                  .sendCommand("Target.setAutoAttach", autoAttachParams, entry.sessionId)
+                  .catch(() => undefined);
+              }
             }
             return res;
           }
@@ -611,71 +761,102 @@ export function createOopifRouter() {
           baseDraft,
           send,
           attachedTargets,
+          keepAutoAttach: true,
           readFrame: async (target) => {
             const childSend = (method: string, params: Record<string, unknown> = {}) =>
               debuggerOf.sendCommand(method, params, target.sessionId);
-            try {
-              const cookieUrls = /^https?:\/\//i.test(target.url) ? [target.url] : [];
-              const [childSnap, childAx, childFrames, childCookieRes] = await Promise.all([
-                childSend("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
-                childSend("Accessibility.getFullAXTree"),
-                childSend("Page.getFrameTree").catch(() => ({
-                  frameTree: { frame: { id: target.frameId, parentId: target.parentFrameId ?? undefined, url: target.url } },
-                })),
-                cookieUrls.length > 0
-                  ? childSend("Network.getCookies", { urls: cookieUrls }).catch(() => null)
-                  : Promise.resolve(null),
-              ]);
-              if (cookieUrls.length > 0) {
-                const childHasCookies = Array.isArray((childCookieRes as { cookies?: unknown } | null)?.cookies);
-                if (childHasCookies) {
-                  pushCookies(childCookieRes);
-                } else {
-                  const fallbackRes = await debuggerOf
-                    .sendCommand("Network.getCookies", { urls: cookieUrls })
-                    .catch(() => null);
-                  pushCookies(fallbackRes);
-                }
+            const cookieUrls = /^https?:\/\//i.test(target.url) ? [target.url] : [];
+            const [childSnap, childAx, childFrames, childCookieRes] = await Promise.all([
+              childSend("DOMSnapshot.captureSnapshot", {
+                computedStyles: [...SNAPSHOT_STYLES],
+                includePaintOrder: true,
+                includeDOMRects: true,
+              }),
+              childSend("Accessibility.getFullAXTree"),
+              childSend("Page.getFrameTree").catch(() => ({
+                frameTree: { frame: { id: target.frameId, parentId: target.parentFrameId ?? undefined, url: target.url } },
+              })),
+              cookieUrls.length > 0
+                ? childSend("Network.getCookies", { urls: cookieUrls }).catch(() => null)
+                : Promise.resolve(null),
+            ]);
+            if (cookieUrls.length > 0) {
+              const childHasCookies = Array.isArray((childCookieRes as { cookies?: unknown } | null)?.cookies);
+              if (childHasCookies) {
+                pushCookies(childCookieRes);
+              } else {
+                const fallbackRes = await debuggerOf
+                  .sendCommand("Network.getCookies", { urls: cookieUrls })
+                  .catch(() => null);
+                pushCookies(fallbackRes);
               }
-              const childFrameTree = (childFrames as { frameTree?: FrameTreeNode })?.frameTree ?? {
-                frame: { id: target.frameId, ...(target.parentFrameId ? { parentId: target.parentFrameId } : {}), url: target.url },
-              };
-              const baseAxNodes = (((childAx as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((n) => ({
-                ...n,
-                frameId: target.frameId,
-              }));
-              const nestedAxNodes = await collectChildFrameAxNodes(
-                childSend,
-                childSnap as DomSnapshot,
-                childFrameTree,
-              );
-              const { draft: childDraft, sensitiveValues } = buildObservationDraft({
-                ref: baseDraft.ref,
-                surfaceGeneration: baseDraft.surfaceGeneration,
-                title: "",
-                snapshot: childSnap as DomSnapshot,
-                ax: [...baseAxNodes, ...nestedAxNodes],
-                frameTree: childFrameTree,
-                isSensitiveField,
-              });
-              for (const val of sensitiveValues) collectedSensitiveValues.push(val);
-              const ownerBackendNodeId = ownerNodeByFrame.get(target.frameId);
-              collectedRoutes.push({
-                frameId: target.frameId,
-                targetId: target.targetId,
-                parentFrameId: target.parentFrameId,
-                origin: target.origin,
-                ...(ownerBackendNodeId !== undefined ? { ownerBackendNodeId } : {}),
-                offsetX: target.bounds?.x ?? 0,
-                offsetY: target.bounds?.y ?? 0,
-              });
-              return childDraft.elements;
-            } finally {
-              void childSend("Accessibility.disable").catch(() => undefined);
             }
+            const childFrameTree = (childFrames as { frameTree?: FrameTreeNode })?.frameTree ?? {
+              frame: { id: target.frameId, ...(target.parentFrameId ? { parentId: target.parentFrameId } : {}), url: target.url },
+            };
+            const baseAxNodes = (((childAx as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((n) => ({
+              ...n,
+              frameId: target.frameId,
+            }));
+            const nestedAxNodes = await collectChildFrameAxNodes(
+              childSend,
+              childSnap as DomSnapshot,
+              childFrameTree,
+            );
+            const { draft: childDraft, sensitiveValues } = buildObservationDraft({
+              ref: baseDraft.ref,
+              surfaceGeneration: baseDraft.surfaceGeneration,
+              title: "",
+              snapshot: childSnap as DomSnapshot,
+              ax: [...baseAxNodes, ...nestedAxNodes],
+              frameTree: childFrameTree,
+              isSensitiveField,
+            });
+            for (const val of sensitiveValues) collectedSensitiveValues.push(val);
+            const ownerBackendNodeId = ownerNodeByFrame.get(target.frameId);
+            const offsetX = target.bounds?.x ?? 0;
+            const offsetY = target.bounds?.y ?? 0;
+            collectedRoutes.push({
+              frameId: target.frameId,
+              targetId: target.targetId,
+              parentFrameId: target.parentFrameId,
+              ...(target.parentSessionId !== undefined ? { parentSessionId: target.parentSessionId } : {}),
+              origin: target.origin,
+              ...(ownerBackendNodeId !== undefined ? { ownerBackendNodeId } : {}),
+              depth: target.depth,
+              offsetX,
+              offsetY,
+            });
+            sessionByFrame.set(target.frameId, target.sessionId);
+            // Safe in-process subframes hosted inside this OOPIF share its flattened session and offset.
+            for (const subFrame of childDraft.frames) {
+              if (subFrame.frameId === target.frameId || subFrame.omitted !== undefined) continue;
+              collectedRoutes.push({
+                frameId: subFrame.frameId,
+                targetId: target.targetId,
+                parentFrameId: target.frameId,
+                ...(target.parentSessionId !== undefined ? { parentSessionId: target.parentSessionId } : {}),
+                origin: subFrame.origin ?? target.origin,
+                ...(ownerBackendNodeId !== undefined ? { ownerBackendNodeId } : {}),
+                depth: target.depth,
+                offsetX,
+                offsetY,
+              });
+              sessionByFrame.set(subFrame.frameId, target.sessionId);
+            }
+            return { elements: childDraft.elements, frames: childDraft.frames };
           },
         });
         setTabRoutes(tabId, collectedRoutes);
+        if (sessionByFrame.size > 0) {
+          ensureDetachTracking(tabId, debuggerOf);
+          let perTab = sessionsByTab.get(tabId);
+          if (!perTab) {
+            perTab = new Map();
+            sessionsByTab.set(tabId, perTab);
+          }
+          for (const [fid, sid] of sessionByFrame) perTab.set(fid, sid);
+        }
         return { draft: stitched, sensitiveValues: collectedSensitiveValues, cookies: collectedCookies };
       } finally {
         debuggerOf.off("message", onMessage);
@@ -691,7 +872,7 @@ export function createOopifRouter() {
     if (frameId === undefined) return { x: 0, y: 0 };
     const route = routesByTab.get(tabId)?.get(frameId);
     if (!route) return { x: 0, y: 0 };
-    return readLiveOffset(debuggerOf, route);
+    return readLiveOffset(tabId, debuggerOf, route);
   };
 
   return {
