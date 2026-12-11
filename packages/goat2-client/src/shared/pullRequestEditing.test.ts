@@ -1,53 +1,30 @@
-import type {
-  PullRequestActor,
-  PullRequestCapabilities,
-  PullRequestComment,
-  PullRequestDetail,
-  PullRequestViewerPermissions,
-} from "@goat/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
 import {
   canEditPullRequestChangeRequest,
   canEditPullRequestComment,
-  canResolvePullRequestThread,
   descriptionDraftInForce,
   settleDescriptionSave,
   startDescriptionSave,
   type DescriptionDraft,
 } from "./pullRequestEditing.ts";
 
-type Subject = Pick<PullRequestDetail, "author" | "capabilities" | "viewer" | "viewerPermissions">;
+// The parts of the contract's PullRequestDetail and PullRequestComment the editing rules read.
+type Subject = Parameters<typeof canEditPullRequestChangeRequest>[0];
+type Edit = NonNullable<Subject["capabilities"]["edit"]>;
+type Permissions = Subject["viewerPermissions"];
+type Comment = Parameters<typeof canEditPullRequestComment>[1];
 
-function actor(login: string): PullRequestActor {
-  return { login, name: null, avatarUrl: null };
+function actor(login: string): { readonly login: string } {
+  return { login };
 }
 
-function capabilities(edit?: PullRequestCapabilities["edit"]): PullRequestCapabilities {
-  return {
-    diff: true,
-    comment: true,
-    actions: [],
-    mergeMethods: [],
-    search: true,
-    reactions: true,
-    review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
-    reviewers: { request: true, listCandidates: true },
-    ...(edit === undefined ? {} : { edit }),
-  };
+function capabilities(edit?: Edit): Subject["capabilities"] {
+  return edit === undefined ? {} : { edit };
 }
 
-function permissions(
-  overrides: Partial<PullRequestViewerPermissions> = {},
-): PullRequestViewerPermissions {
-  return {
-    actions: [],
-    comment: true,
-    resolve: true,
-    verdicts: [],
-    requestReviewers: true,
-    ...overrides,
-  };
+function permissions(overrides: Partial<Permissions> = {}): Permissions {
+  return { actions: [], resolve: true, ...overrides };
 }
 
 function subject(overrides: Partial<Subject> = {}): Subject {
@@ -60,18 +37,8 @@ function subject(overrides: Partial<Subject> = {}): Subject {
   };
 }
 
-function comment(overrides: Partial<PullRequestComment> = {}): PullRequestComment {
-  return {
-    id: "c1",
-    kind: "issue-comment",
-    author: actor("octocat"),
-    body: "words",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    url: null,
-    path: null,
-    reviewState: null,
-    ...overrides,
-  };
+function comment(overrides: Partial<Comment> = {}): Comment {
+  return { kind: "issue-comment", author: actor("octocat"), ...overrides };
 }
 
 describe("canEditPullRequestChangeRequest", () => {
@@ -183,27 +150,6 @@ describe("canEditPullRequestComment", () => {
 
   it("refuses a review's own summary", () => {
     expect(canEditPullRequestComment(subject(), comment({ kind: "review" }))).toBe(false);
-  });
-});
-
-describe("canResolvePullRequestThread", () => {
-  it("uses the reader's repository-wide permission where the host says nothing per thread", () => {
-    expect(canResolvePullRequestThread(subject(), {})).toBe(true);
-    expect(
-      canResolvePullRequestThread(
-        subject({ viewerPermissions: permissions({ resolve: false }) }),
-        {},
-      ),
-    ).toBe(false);
-  });
-
-  it("only narrows the reader's permission with the host's answer for one thread", () => {
-    expect(canResolvePullRequestThread(subject(), { canResolve: false })).toBe(false);
-    expect(
-      canResolvePullRequestThread(subject({ viewerPermissions: permissions({ resolve: false }) }), {
-        canResolve: true,
-      }),
-    ).toBe(false);
   });
 });
 

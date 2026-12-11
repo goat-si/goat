@@ -1,7 +1,21 @@
-import type { PullRequestCheck, PullRequestDetail } from "@goat/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
 import { resolvePullRequestDetailChecks } from "./pullRequestChecks.ts";
+
+// The parts of the contract's PullRequestCheck and PullRequestDetail the checks merge reads and replaces.
+interface PullRequestCheck {
+  readonly name: string;
+  readonly status: string;
+  readonly url: string | null;
+  readonly description: string | null;
+}
+
+interface PullRequestDetail {
+  readonly title: string;
+  readonly state: "open" | "closed" | "merged";
+  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly observedAt?: number | undefined;
+}
 
 const detail = (overrides: Partial<PullRequestDetail> = {}): PullRequestDetail =>
   ({ title: "Cache the title", state: "open", checks: [], ...overrides }) as PullRequestDetail;

@@ -1,6 +1,6 @@
 // The card a `<remote_reports>` delivery draws instead of its raw frame (owner 2026-12-10): one row per report with the
 // source thread's title (opens it), its machine, a status pill and a short preview; the clean report body opens below.
-// Parsing is shared with the phone (@goat/client-runtime/remote-reports).
+// Parsing is shared with the phone (@goat2/client/remote-reports).
 import { useState, useSyncExternalStore } from "react";
 import { EnvironmentId } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
