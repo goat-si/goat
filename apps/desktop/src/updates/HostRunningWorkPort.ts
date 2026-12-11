@@ -48,7 +48,7 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
     if (this.disposed) return () => undefined;
     this.listeners.add(listener);
     if (this.listeners.size === 1) {
-      this.startPolling();
+      this.armPolling();
       void this.refresh();
     }
     let active = true;
@@ -78,6 +78,7 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
 
   notifyHostStateChange(): void {
     if (this.disposed) return;
+    this.armPolling();
     if (!this.isHostReady()) {
       this.setCount(0);
       return;
@@ -156,6 +157,16 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
       }
     })();
     return this.inFlightRefresh;
+  }
+
+  /**
+   * PR-059: the poll timer runs only on demand: while someone waits on the count (a deferred install) and the host is
+   * ready to answer. A host that is starting, stopping or gone has no work to count (count() is 0), so nothing polls it;
+   * notifyHostStateChange arms the timer again when the host becomes ready.
+   */
+  private armPolling(): void {
+    if (this.listeners.size > 0 && this.isHostReady()) this.startPolling();
+    else this.stopPolling();
   }
 
   private startPolling(): void {
