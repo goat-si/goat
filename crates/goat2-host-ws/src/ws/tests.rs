@@ -377,7 +377,7 @@ impl WsHost for Fake {
         }
     }
 }
-fn created() -> ThreadCreated {
+pub(super) fn created() -> ThreadCreated {
     ThreadCreated {
         capability_ceiling: None,
         kind: ThreadKind::User,
