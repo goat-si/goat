@@ -843,14 +843,12 @@ impl Actor {
         let active_source = active_driver
             .as_deref()
             .and_then(crate::skills::skill_source_for_driver);
-        let context_awareness =
-            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
-                .context_awareness;
+        let context_gate = super::ContextRecordGate::of(&self.host, &self.id);
         let trusted_record_slices: Vec<&[goat2_contracts::ComposerContextRecord]> = batch
             .iter()
             .zip(inputs.iter())
             .map(|(q, _)| {
-                if context_awareness && is_trusted_context_input(q) {
+                if context_gate.delivers(q) {
                     q.context_records.as_slice()
                 } else {
                     &[]
@@ -950,8 +948,7 @@ impl Actor {
                     }
                     eng.source_range =
                         range.map(|range| range.start + added.len()..range.end + added.len());
-                    if allow
-                        && context_awareness
+                    if context_gate.delivers(&q)
                         && !q.context_records.is_empty()
                         && let Some(block) =
                             crate::screen::format_context_records_for_prompt_with_threads(
