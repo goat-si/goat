@@ -1547,6 +1547,7 @@ impl Phones {
             }
             Store::File { phones, .. } => phones,
         };
+        self.secure_offline_marker()?;
         let phones = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let offline_unrevoked = self
             .offline_unrevoked

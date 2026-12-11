@@ -267,24 +267,12 @@ pub fn phone_list_pending_ids(db: &Path) -> Result<Vec<String>> {
     Ok(read_pending(&marker_path(db))?.into_keys().collect())
 }
 
-/// What store open must commit for the phone list: the marker (an unreadable marker is an error, so
-/// the store stays closed), plus the `offline_unrevoked` ids of a `phones.json` that parses (a
-/// list saved while the marker could not be written). Ids already committed this way are skipped, so
-/// a later re-pairing of a device is never undone by a replay.
+/// What store open must commit for the phone list: the marker's ids (an unreadable marker is an
+/// error, so the store stays closed). phones.rs never saves a phone list with pending revocations
+/// unless the marker holds them, so `phones.json` itself is not consulted. Ids already committed
+/// this way are skipped, so a later re-pairing of a device is never undone by a replay.
 fn phone_list_pending(conn: &Connection, db: &Path) -> Result<PendingRevocations> {
-    let mut pending = read_pending(&marker_path(db))?;
-    if let Ok(raw) = std::fs::read(db.with_file_name("phones.json")) {
-        #[derive(serde::Deserialize)]
-        struct PhoneList {
-            #[serde(default)]
-            offline_unrevoked: Vec<String>,
-        }
-        if let Ok(list) = serde_json::from_slice::<PhoneList>(&raw) {
-            for id in list.offline_unrevoked {
-                pending.entry(id).or_insert(0);
-            }
-        }
-    }
+    let pending = read_pending(&marker_path(db))?;
     let mut seen = conn.prepare("SELECT 1 FROM phone_list_commits WHERE device_id=?1")?;
     let mut fresh = PendingRevocations::new();
     for (id, at) in pending {
@@ -293,6 +281,48 @@ fn phone_list_pending(conn: &Connection, db: &Path) -> Result<PendingRevocations
         }
     }
     Ok(fresh)
+}
+
+/// phones.rs: revokes `removed` (just removed) and retries `held` (earlier removals the phone list
+/// still holds). Held ids already committed from the marker are skipped (never undoing a re-pairing),
+/// and every held id is recorded as committed once the revocation lands.
+pub fn revoke_for_phone_list(
+    db: &Path,
+    removed: &[String],
+    held: &[String],
+    now_ms: u64,
+) -> Result<usize> {
+    let held_fresh: Vec<String> = match open_connection(db) {
+        Ok(conn) => {
+            let mut seen = conn.prepare("SELECT 1 FROM phone_list_commits WHERE device_id=?1")?;
+            let mut fresh = Vec::new();
+            for id in held {
+                if !seen.exists([id])? {
+                    fresh.push(id.clone());
+                }
+            }
+            fresh
+        }
+        // the database is unavailable: journal everything (revoke_devices below reports the error)
+        Err(_) => held.to_vec(),
+    };
+    let mut ids: Vec<String> = removed.to_vec();
+    for id in held_fresh {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let wiped = revoke_devices(db, &ids, now_ms)?;
+    if !held.is_empty() {
+        let conn = open_connection(db)?;
+        for id in held {
+            conn.execute(
+                "INSERT OR IGNORE INTO phone_list_commits(device_id) VALUES(?1)",
+                [id],
+            )?;
+        }
+    }
+    Ok(wiped)
 }
 
 /// Opening the store: commits journaled revocations, and those the phone list still holds, before

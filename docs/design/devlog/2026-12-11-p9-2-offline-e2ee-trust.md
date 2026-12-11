@@ -126,6 +126,14 @@ are random per pairing (`random_id()` in `phones.rs`), so the P2 is not reachabl
 callers. Red-first observed: the truncation test (cut before, inside, and to empty) and the
 no-replay-after-re-pairing test failed on `67048d496db` and pass now.
 
+Follow-up on `3444fe23092`: the marker was accepted, but a marker write that also failed still let
+`phones.json` save the removal with the id only inside it. Fix: `Phones::save` first writes every
+pending id to the marker and refuses to save when it cannot, so no durable removal exists without a
+durable revocation; store open reads only the marker. The phone list's own retries skip ids already
+committed from the marker (`revoke_for_phone_list`), closing the round's P2 for that path too.
+Red-first observed: the marker-write-failure test and the retry-after-re-pairing test failed on
+`3444fe23092` and pass now.
+
 ## Open Gaps
 
 1. The host engine is not yet called from the phone WebSocket routes or the approval executor:

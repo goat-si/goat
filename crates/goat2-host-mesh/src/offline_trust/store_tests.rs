@@ -705,3 +705,56 @@ fn an_unreadable_phone_list_without_pending_revocations_does_not_block() {
     let _phones = crate::phones::Phones::load(dir.path());
     assert!(open(&db, dek(1), Limits::default()).is_ok());
 }
+
+#[tokio::test]
+async fn a_removal_is_not_saved_while_not_even_the_marker_takes_its_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(crate::phones::Phones::load(dir.path()));
+    phones.add_phone_for_test(DEVICE, &"A".repeat(43));
+    let db = db_path(dir.path());
+    let journal = db.with_file_name("offline-trust.pending-revocations.json");
+    let marker_tmp = db.with_file_name("offline-trust.phone-list-pending.json.tmp");
+    for broken in [&db, &journal, &marker_tmp] {
+        std::fs::create_dir_all(broken).unwrap();
+    }
+    assert!(phones.remove(&[DEVICE.to_owned()]).await.is_err());
+    // nothing durable forgets the phone without a durable revocation behind it
+    let list = dir.path().join("mesh").join("phones.json");
+    assert!(
+        !std::fs::read_to_string(&list)
+            .unwrap_or_default()
+            .contains(DEVICE)
+    );
+    assert!(!db.with_file_name(super::PHONE_LIST_PENDING_FILE).exists());
+    // still broken: a retry saves nothing either
+    assert!(phones.remove(&[]).await.is_err());
+    assert!(
+        !std::fs::read_to_string(&list)
+            .unwrap_or_default()
+            .contains(DEVICE)
+    );
+    for broken in [&db, &journal, &marker_tmp] {
+        std::fs::remove_dir(broken).unwrap();
+    }
+    let _ = phones.remove(&[]).await;
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| t.active));
+}
+
+#[tokio::test]
+async fn the_phone_list_retry_does_not_undo_a_re_pairing_either() {
+    let dir = tempfile::tempdir().unwrap();
+    remove_with_storage_broken(dir.path(), || {}).await;
+    let db = db_path(dir.path());
+    // the store commits the marker's revocation, then the device is re-paired
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    assert!(store.reinstate_device(DEVICE).unwrap());
+    let fresh = Phone::pair(&store);
+    drop(store);
+    // the phone list still holds the id (marker and phones.json) and retries it at load
+    let _phones = crate::phones::Phones::load(dir.path());
+    assert!(!db.with_file_name(super::PHONE_LIST_PENDING_FILE).exists());
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| !t.active));
+    assert_eq!(store.uplink_key_for_test(DEVICE).unwrap().0, fresh.epoch);
+}

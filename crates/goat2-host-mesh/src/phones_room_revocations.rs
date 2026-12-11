@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::{Phones, Store, write_atomic};
+use super::{Phones, Store, now_ms, write_atomic};
 
 pub(super) const ROOM_REVOCATIONS_FILE: &str = "phones.room-revocations.json";
 /// Pen's account.room.rotate takes at most this many keys per call.
@@ -41,23 +41,9 @@ impl Phones {
             .and_then(|p| p.parent().and_then(Path::parent).map(Path::to_path_buf))
     }
 
-    /// Revokes removed phones in `<data dir>/mesh/offline-trust.sqlite`: an active tombstone, their
-    /// offline queues and uplink keys wiped. Needs no data key, so it works while that key is unavailable.
-    pub(super) fn tombstone_offline_trust(
-        &self,
-        ids: &[String],
-        at_ms: u64,
-    ) -> Result<(), crate::offline_trust::OfflineTrustError> {
-        let Some(dir) = self.room_data_dir() else {
-            return Ok(());
-        };
-        crate::offline_trust::revoke_devices(&crate::offline_trust::db_path(&dir), ids, at_ms)
-            .map(|_| ())
-    }
-
-    /// Tombstones `removed` plus any earlier removal the offline store has not taken; whatever fails
-    /// stays in memory for the next removal (the store's own journal keeps it across a restart when
-    /// it could be written). True when nothing is left.
+    /// Tombstones `removed` plus any earlier removal the offline store has not taken (those skip
+    /// devices already committed from the marker). Whatever fails stays in memory and in the marker
+    /// for the next removal or load; without the marker, save() refuses. True when nothing is left.
     pub(super) fn tombstone_offline_trust_with_retry(
         &self,
         removed: Vec<String>,
@@ -67,39 +53,61 @@ impl Phones {
             .offline_unrevoked
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let mut ids = std::mem::take(&mut *held);
-        for id in removed {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-        if ids.is_empty() {
+        let earlier = std::mem::take(&mut *held);
+        let removed: Vec<String> = removed
+            .into_iter()
+            .filter(|id| !earlier.contains(id))
+            .collect();
+        if removed.is_empty() && earlier.is_empty() {
             return true;
         }
-        let db = self
+        let Some(db) = self
             .room_data_dir()
-            .map(|dir| crate::offline_trust::db_path(&dir));
-        match self.tombstone_offline_trust(&ids, at_ms) {
-            Ok(()) => {
-                if let Some(db) = &db
-                    && let Err(e) = crate::offline_trust::clear_phone_list_pending(db)
-                {
+            .map(|dir| crate::offline_trust::db_path(&dir))
+        else {
+            return true;
+        };
+        match crate::offline_trust::revoke_for_phone_list(&db, &removed, &earlier, at_ms) {
+            Ok(_) => {
+                if let Err(e) = crate::offline_trust::clear_phone_list_pending(&db) {
                     tracing::warn!(%e, "the offline revocation marker could not be cleared; the store skips what it committed");
                 }
                 true
             }
             Err(e) => {
                 tracing::warn!(%e, "removed phones could not be tombstoned in the offline trust store; retried with the next removal");
-                // an independent record the store reads at open, whatever happens to phones.json
-                if let Some(db) = &db
-                    && let Err(e) = crate::offline_trust::mark_phone_list_pending(db, &ids, at_ms)
-                {
-                    tracing::warn!(%e, "the offline revocation marker could not be written either");
+                let mut ids = earlier;
+                ids.extend(removed);
+                // an independent record the store reads at open; save() refuses without it
+                if let Err(e) = crate::offline_trust::mark_phone_list_pending(&db, &ids, at_ms) {
+                    tracing::warn!(%e, "the offline revocation marker could not be written either; the removal is not saved");
                 }
                 *held = ids;
                 false
             }
         }
+    }
+
+    /// Before phones.json is written: the pending offline revocations it would drop phones for must be
+    /// in the marker first, or the phone list is not saved (a restart then still lists those phones
+    /// instead of forgetting them unrevoked).
+    pub(super) fn secure_offline_marker(&self) -> std::io::Result<()> {
+        let held = self
+            .offline_unrevoked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if held.is_empty() {
+            return Ok(());
+        }
+        let Some(dir) = self.room_data_dir() else {
+            return Ok(());
+        };
+        crate::offline_trust::mark_phone_list_pending(
+            &crate::offline_trust::db_path(&dir),
+            &held,
+            now_ms(),
+        )
     }
 
     /// At load: the ids the offline revocation marker still holds (retried, then the marker cleared).
