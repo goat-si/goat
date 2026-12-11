@@ -400,6 +400,39 @@ describe("AccountMenuPopover", () => {
     unmount();
   });
 
+  it("requires explicit machine selection when selectedEnvironmentId is a remote peer or stale even with one paired host", () => {
+    mocks.workspace.environments = [
+      { id: "env-1", environmentId: "env-1", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    for (const unmatchedId of ["remote:env-1:peer-mac", "stale-env-99"]) {
+      mocks.openMobileMediaStudio.mockReset();
+      mocks.fleetUi.selectedEnvironmentId = unmatchedId;
+      const onClose = vi.fn();
+      const { host, unmount } = renderPopover({ open: true, onClose });
+
+      const mediaButton = findButtonByLabelPrefix(host, "Media Studio");
+      expect(mediaButton).not.toBeNull();
+
+      act(() => {
+        mediaButton?.click();
+      });
+      // Must NOT silently fall back to env-1! Demands explicit machine pick.
+      expect(mocks.openMobileMediaStudio).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="account-menu-media-machine-picker"]')).not.toBeNull();
+
+      const macStudioButton = findButtonByLabelPrefix(host, "Mac Studio");
+      expect(macStudioButton).not.toBeNull();
+      act(() => {
+        macStudioButton?.click();
+      });
+      expect(mocks.openMobileMediaStudio).toHaveBeenCalledWith({ environmentId: "env-1" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      unmount();
+    }
+  });
+
   it("navigates to the Settings stack route on Android when Settings is pressed", () => {
     mocks.platform.OS = "android";
     const onClose = vi.fn();

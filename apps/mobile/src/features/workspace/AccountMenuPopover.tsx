@@ -119,9 +119,12 @@ export function AccountMenuPopover(props: {
     : workspace.environments.filter((env) => env.connectionState === "connected").length;
   const selectedMediaEnvironment = demo.enabled
     ? null
-    : (workspace.environments.find((env) => env.environmentId === fleetUi.selectedEnvironmentId) ??
-      (workspace.environments.length === 1 ? workspace.environments[0] : null) ??
-      null);
+    : fleetUi.selectedEnvironmentId !== null
+      ? (workspace.environments.find((env) => env.environmentId === fleetUi.selectedEnvironmentId) ??
+        null)
+      : workspace.environments.length === 1
+        ? (workspace.environments[0] ?? null)
+        : null;
   const hasMediaMachines = !demo.enabled && workspace.environments.length > 0;
   const displayName = demo.enabled ? demo.accountName : gt("GOAT");
   const machineStatus =
@@ -155,7 +158,7 @@ export function AccountMenuPopover(props: {
       );
       return;
     }
-    if (workspace.environments.length > 1) {
+    if (workspace.environments.length > 0) {
       setPickingMediaMachine(true);
     }
   };
