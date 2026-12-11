@@ -70,6 +70,7 @@ All runs on the branch working tree over d6eb0895143.
   - card-less thread read it (1 read, expected 0)
   - the banner was present at 450 ms after 3 busy answers
   - the fail-closed test needs the exported retry schedule (absent on base)
+- Independent review r1 (Codex gpt-6.1-terra, high) of d4d7d94391: P0/P1 count 0, one P2 (Open Gaps 3).
 - GREEN: the same two files -> 4 passed. Also the agents folder with the banner test -> 19 files, 123 tests passed.
 - Checkpoint, turn diff, background diff, timeline, agents, rollback and BotChat tests (64 files) -> 467 passed after
   the guard test change.
@@ -92,3 +93,8 @@ tests.
    `not_available` answers as "no checkpoints here".
 2. The rollback dialog's fresh safety read (`refreshThreadCheckpoints`) does not retry busy answers. Its own
    Retry button covers it; low severity.
+3. P2 from review r1 (no P0/P1): in a cold subagent transcript the changed-file cards no longer get the host's
+   reverted marks. `apps/web/src/v1/seam/goat2/timeline/turnDiffFromHost.ts` takes those only from the checkpoint
+   list, so a child restored from another client reads unreverted until its own view loads the list. Next step: read
+   the list in a quiet read-only mode (marks only, no rollback controls, no load banner), or carry the reverted mark on the
+   per-turn answer; add a cold-cache test.
