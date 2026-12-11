@@ -5044,6 +5044,8 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
                 shape: "circle".into(),
                 color: "#225588".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: ModelSelection {
                 instance_id: "codex".into(),
@@ -5104,6 +5106,8 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
                 shape: "circle".into(),
                 color: "blue".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: ModelSelection {
                 instance_id: "codex".into(),

@@ -45,6 +45,107 @@ function resolveDropRefs(input: {
   ];
 }
 
+/** A sortable row's drag as the context half sees it (v1 ThreadContextDragSubject). */
+export interface ThreadContextDragSubject {
+  readonly key: string;
+  readonly title: string;
+  /** The element whose left and right edges count as "inside the list". */
+  readonly list: Element | null;
+  /** The dragged row, to find the list's scroller (a virtualized list scrolls inside its list element). */
+  readonly origin?: Element | null | undefined;
+  readonly refs?: ReadonlyArray<ScopedThreadRef> | undefined;
+}
+
+function isOutsideList(list: Element | null, point: { x: number; y: number }): boolean {
+  if (list === null || !list.isConnected) return false;
+  const bounds = list.getBoundingClientRect();
+  return point.x < bounds.left || point.x > bounds.right;
+}
+
+const SIDEBAR_SCROLLER_SELECTOR = '[data-thread-sidebar-scroll], [data-slot="scroll-area-viewport"]';
+
+/** The nearest element that scrolls the dragged row: a marked sidebar scroller, else the first scrolling ancestor. */
+function scrollViewportOf(subject: ThreadContextDragSubject): Element | null {
+  const start = subject.origin ?? subject.list;
+  for (let node = start?.parentElement ?? null; node !== null && node !== node.ownerDocument.body; node = node.parentElement) {
+    if (node.matches(SIDEBAR_SCROLLER_SELECTOR)) return node;
+    const overflowY = getComputedStyle(node).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) return node;
+  }
+  return null;
+}
+
+export interface ThreadContextDrag {
+  /** Names the dragged row once its drag starts (DndContext onDragStart). */
+  readonly begin: (subject: ThreadContextDragSubject) => void;
+  /** A SidebarPointerSensor onMove: true (the move is claimed from sorting) while the pointer is past the list's edge. */
+  readonly move: (point: { x: number; y: number }) => boolean;
+  /** A SidebarPointerSensor onDrop: past the list's edge it hands the thread over and claims the release from sorting. */
+  readonly drop: (point: { x: number; y: number }) => boolean;
+  /** Clears the drag (the sensor's onFinish). */
+  readonly end: () => void;
+}
+
+/**
+ * The context half of a sortable sidebar row drag (v1 useThreadContextDrag, Sidebar.tsx:1461-1492): past the list's
+ * left or right edge the drag carries the thread to a composer or the Mux stage, and inside it the row sorts as usual.
+ * The returned object and its functions keep their identity for the component's lifetime, so a sensor options object
+ * built from them stays the same object (PERF-P0-05); onContextDragChange is read when it fires.
+ */
+export function useThreadContextDrag(options: { readonly onContextDragChange?: (contextDrag: boolean) => void } = {}): ThreadContextDrag {
+  const optionsRef = useLatestRef(options);
+  const [drag] = useState<ThreadContextDrag>(() => {
+    let subject: ThreadContextDragSubject | null = null;
+    let dropRefs: ReadonlyArray<ThreadContextDropRef> = [];
+    let contextDrag = false;
+    let scroll: { readonly viewport: Element; readonly top: number } | null = null;
+    const setContextDrag = (next: boolean) => {
+      if (contextDrag === next) return;
+      contextDrag = next;
+      optionsRef.current.onContextDragChange?.(next);
+    };
+    // A sort drag that reached the list's edge may have auto-scrolled it; the hand-over puts the list back.
+    const restoreScroll = () => {
+      if (scroll !== null && scroll.viewport.scrollTop !== scroll.top) scroll.viewport.scrollTop = scroll.top;
+    };
+    return {
+      begin: (next) => {
+        subject = next;
+        dropRefs = resolveDropRefs({ threadKey: next.key, title: next.title, refs: next.refs });
+        const viewport = scrollViewportOf(next);
+        scroll = viewport === null ? null : { viewport, top: viewport.scrollTop };
+        setContextDrag(false);
+      },
+      move: (point) => {
+        const outside = subject !== null && dropRefs.length > 0 && isOutsideList(subject.list, point);
+        setContextDrag(outside);
+        if (subject === null || !outside) {
+          endThreadContextDrag();
+          return false;
+        }
+        restoreScroll();
+        moveThreadContextDrag(point, { title: subject.title, count: dropRefs.length });
+        return true;
+      },
+      drop: (point) => {
+        if (subject === null || dropRefs.length === 0 || !isOutsideList(subject.list, point)) return false;
+        restoreScroll();
+        dropThreadContext(point, dropRefs);
+        // A release past the list's edge never sorts, whether or not a composer or the stage took the drop.
+        return true;
+      },
+      end: () => {
+        subject = null;
+        dropRefs = [];
+        scroll = null;
+        setContextDrag(false);
+        endThreadContextDrag();
+      },
+    };
+  });
+  return drag;
+}
+
 export function useThreadContextDragHandle(input: {
   readonly threadKey: string;
   readonly title: string;

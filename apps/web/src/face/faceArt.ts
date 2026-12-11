@@ -43,24 +43,54 @@ export interface FaceEyeCentres {
 export function faceArt(state: GoatBotFaceState, { left: LEFT, right: RIGHT, y: EYE_Y }: FaceEyeCentres): GoatBotHeadArt {
   const eyePair = (halfWidth: number, halfHeight: number, drop: number) =>
     capsule(LEFT, EYE_Y + drop, halfWidth, halfHeight, LEAN) + " " + capsule(RIGHT, EYE_Y + drop, halfWidth, halfHeight, -LEAN);
+  const cx = (LEFT + RIGHT) / 2;
+  const mouthY = EYE_Y + 3.45;
   switch (state) {
     // Looking down at what it reads; the sweep is faceMotion's.
-    case "reading": return { eyes: eyePair(0.81, 1.48, 0.7), strokes: "", sleepMark: false };
-    case "working": return { eyes: eyePair(HALF_WIDTH, 1.02, 0.3), strokes: "", sleepMark: false };
-    case "waiting": return { eyes: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN), strokes: arc(LEFT, EYE_Y + 0.6, 1.4, -1.8), sleepMark: false };
-    case "failed": return {
-      eyes: "",
-      strokes: "M" + n(LEFT + 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(LEFT - 1.2) + " " + n(EYE_Y + 0.8) +
-        " M" + n(RIGHT - 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(RIGHT + 1.2) + " " + n(EYE_Y + 0.8),
-      sleepMark: false,
-    };
-    case "finished": return { eyes: "", strokes: arc(LEFT, EYE_Y + 0.9, 1.4, -2.4) + " " + arc(RIGHT, EYE_Y + 0.9, 1.4, -2.4), sleepMark: false };
-    case "sleeping": return {
-      eyes: "",
-      strokes: "M" + n(LEFT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(LEFT + 1.3) + " M" + n(RIGHT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(RIGHT + 1.3),
-      sleepMark: true,
-    };
-    default: return { eyes: eyePair(HALF_WIDTH, HALF_HEIGHT, 0), strokes: "", sleepMark: false };
+    case "reading":
+      return {
+        eyes: eyePair(0.81, 1.48, 0.7),
+        strokes: "",
+        sleepMark: false,
+        accent: "M" + n(cx - 1.1) + " " + n(EYE_Y + 4.05) + " H" + n(cx + 1.1),
+      };
+    case "working":
+      return {
+        eyes: eyePair(HALF_WIDTH, 1.02, 0.3),
+        strokes: "",
+        sleepMark: false,
+        accent: arc(cx, EYE_Y + 3.65, 1.05, 0.55),
+      };
+    case "waiting":
+      return {
+        eyes: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN),
+        strokes: arc(LEFT, EYE_Y + 0.6, 1.4, -1.8),
+        sleepMark: false,
+        accent: arc(cx, mouthY, 1.25, 0.9),
+      };
+    case "failed":
+      return {
+        eyes: "",
+        strokes: "M" + n(LEFT + 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(LEFT - 1.2) + " " + n(EYE_Y + 0.8) +
+          " M" + n(RIGHT - 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(RIGHT + 1.2) + " " + n(EYE_Y + 0.8),
+        sleepMark: false,
+        accent: arc(cx, EYE_Y + 4.2, 1.25, -0.9),
+      };
+    case "finished":
+      return {
+        eyes: "",
+        strokes: arc(LEFT, EYE_Y + 0.9, 1.4, -2.4) + " " + arc(RIGHT, EYE_Y + 0.9, 1.4, -2.4),
+        sleepMark: false,
+        accent: arc(cx, EYE_Y + 3.25, 1.6, 1.45),
+      };
+    case "sleeping":
+      return {
+        eyes: "",
+        strokes: "M" + n(LEFT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(LEFT + 1.3) + " M" + n(RIGHT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(RIGHT + 1.3),
+        sleepMark: true,
+      };
+    default:
+      return { eyes: eyePair(HALF_WIDTH, HALF_HEIGHT, 0), strokes: "", sleepMark: false };
   }
 }
 

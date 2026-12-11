@@ -113,8 +113,22 @@ async function requestJson<T>(
   return parsed as T;
 }
 
-export function fetchMediaCapabilities(signal?: AbortSignal): Promise<MediaCapabilitiesResponse> {
-  return requestJson<MediaCapabilitiesResponse>("/api/media-gen/capabilities", { method: "GET", ...(signal ? { signal } : {}) });
+/** Appends `?machine=<nodeId>` (or `&machine=<nodeId>`) when targeting a remote fleet peer. */
+export function withMachineQuery(path: string, machineId?: string | null): string {
+  const trimmed = machineId?.trim();
+  if (!trimmed) return path;
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}machine=${encodeURIComponent(trimmed)}`;
+}
+
+export function fetchMediaCapabilities(
+  signal?: AbortSignal,
+  machineId?: string | null,
+): Promise<MediaCapabilitiesResponse> {
+  return requestJson<MediaCapabilitiesResponse>(
+    withMachineQuery("/api/media-gen/capabilities", machineId),
+    { method: "GET", ...(signal ? { signal } : {}) },
+  );
 }
 
 export function setMediaProviderEnabledViaApi(
@@ -150,12 +164,16 @@ export function generateImageViaApi(
   threadId: string | null,
   args: MediaGenerateImageArgs,
   signal?: AbortSignal,
+  machineId?: string | null,
 ): Promise<MediaGenerationResult> {
-  return requestJson<MediaGenerationResult>("/api/media-gen/generate-image", {
-    method: "POST",
-    body: threadId ? { threadId, ...args } : args,
-    ...(signal ? { signal } : {}),
-  });
+  return requestJson<MediaGenerationResult>(
+    withMachineQuery("/api/media-gen/generate-image", machineId),
+    {
+      method: "POST",
+      body: threadId ? { threadId, ...args } : args,
+      ...(signal ? { signal } : {}),
+    },
+  );
 }
 
 export function editImageViaApi(
@@ -195,8 +213,15 @@ export function saveMediaOutputViaApi(
 }
 
 /** One page of the host's media library (`query` from buildMediaLibraryQuery, leading "?" included). */
-export function fetchMediaLibraryViaApi(query: string, signal?: AbortSignal): Promise<MediaLibraryPage> {
-  return requestJson<MediaLibraryPage>(`/api/media-gen/library${query}`, { method: "GET", signal });
+export function fetchMediaLibraryViaApi(
+  query: string,
+  signal?: AbortSignal,
+  machineId?: string | null,
+): Promise<MediaLibraryPage> {
+  return requestJson<MediaLibraryPage>(
+    withMachineQuery(`/api/media-gen/library${query}`, machineId),
+    { method: "GET", signal },
+  );
 }
 
 /** The library item recorded for a chat thread's generated attachment, or null when it is not in the library. */

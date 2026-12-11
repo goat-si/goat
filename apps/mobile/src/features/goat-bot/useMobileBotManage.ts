@@ -91,6 +91,8 @@ export function useMobileBotManage(environmentId: EnvironmentId | null, botName 
         purpose: changes.purpose ?? "",
         defaultModelSelection: model,
         ...(changes.color == null ? {} : { color: changes.color }),
+        ...(changes.avatarImageUrl ? { avatarImageUrl: changes.avatarImageUrl } : {}),
+        ...(changes.avatarImageUrl && changes.avatarCrop ? { avatarCrop: changes.avatarCrop } : {}),
       });
       return typeof result === "string" ? result : result.bot;
     },

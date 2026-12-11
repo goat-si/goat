@@ -117,7 +117,73 @@ fn is_default_trust_origin(origin: &BotTrustOrigin) -> bool {
     *origin == BotTrustOrigin::LocalOwner
 }
 
-/// A bot's face, drawn by `packages/bot-face`.
+/// Validates a host-managed custom bot avatar path (`/api/bots/avatars/av_<32hex>.<ext>`).
+pub fn is_valid_bot_avatar_path(path: &str) -> bool {
+    let Some(filename) = path.strip_prefix("/api/bots/avatars/") else {
+        return false;
+    };
+    is_valid_bot_avatar_filename(filename)
+}
+
+/// Validates the filename component of a host-managed custom bot avatar (`av_<32hex>.<ext>`).
+pub fn is_valid_bot_avatar_filename(filename: &str) -> bool {
+    let Some(rest) = filename.strip_prefix("av_") else {
+        return false;
+    };
+    let Some((hex, ext)) = rest.split_once('.') else {
+        return false;
+    };
+    hex.len() == 32
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && matches!(ext, "png" | "jpg" | "webp" | "gif")
+}
+
+/// Validates a custom bot avatar crop framing mode.
+pub fn is_valid_bot_avatar_crop(crop: &str) -> bool {
+    matches!(crop, "circle" | "rounded" | "square")
+}
+
+fn deserialize_bot_avatar_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(deserializer)?;
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !is_valid_bot_avatar_path(trimmed) {
+        return Err(serde::de::Error::custom(
+            "imageUrl must be a host-managed /api/bots/avatars/av_<32hex>.<ext> path",
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn deserialize_bot_avatar_crop<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(deserializer)?;
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !is_valid_bot_avatar_crop(trimmed) {
+        return Err(serde::de::Error::custom(
+            "imageCrop must be one of: circle, rounded, square",
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BotFace {
@@ -125,6 +191,22 @@ pub struct BotFace {
     pub color: String,
     /// The GOAT mark instead of a generated face.
     pub goat: bool,
+    /// Optional host-stored custom avatar image path (`/api/bots/avatars/av_<32hex>.<ext>`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_bot_avatar_url"
+    )]
+    #[ts(optional)]
+    pub image_url: Option<String>,
+    /// Optional crop framing for custom avatar images (`"circle" | "rounded" | "square"`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_bot_avatar_crop"
+    )]
+    #[ts(optional)]
+    pub image_crop: Option<String>,
 }
 
 /// `main` is the GOAT bot; every other bot is a `member`.
@@ -626,6 +708,8 @@ mod tests {
                 shape: "square".into(),
                 color: "#112233".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             role: BotRole::Member,
             session_thread_id: ThreadId::new("thr-iso"),

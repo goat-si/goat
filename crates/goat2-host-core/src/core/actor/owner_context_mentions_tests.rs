@@ -325,6 +325,8 @@ async fn restricted_lineages_still_refuse_the_persons_mention() {
         shape: "circle".into(),
         color: "blue".into(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     };
     let make_bot = |name: &str| {
         crate::bot::registry::create_bot(

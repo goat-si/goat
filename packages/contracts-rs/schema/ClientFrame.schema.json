@@ -287,7 +287,7 @@
       ]
     },
     "BotFace": {
-      "description": "A bot's face, drawn by `packages/bot-face`.",
+      "description": "A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.",
       "properties": {
         "color": {
           "type": "string"
@@ -295,6 +295,20 @@
         "goat": {
           "description": "The GOAT mark instead of a generated face.",
           "type": "boolean"
+        },
+        "imageCrop": {
+          "description": "Optional crop framing for custom avatar images (`\"circle\" | \"rounded\" | \"square\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageUrl": {
+          "description": "Optional host-stored custom avatar image path (`/api/bots/avatars/av_<32hex>.<ext>`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "shape": {
           "type": "string"
