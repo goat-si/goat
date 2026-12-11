@@ -34,6 +34,7 @@ pub(super) async fn launch_on_remote_peer(
         return e;
     }
 
+    let dispatch = host.inner.mesh.remote_dispatch();
     let correlation_id = new_id("corr");
     let local_placer = WsHost::this_machine(host)
         .map(|m| m.node_id)
@@ -62,11 +63,10 @@ pub(super) async fn launch_on_remote_peer(
     // Phase 1: Dial & handshake BEFORE inserting provisional dispatched entry so we bind the exact
     // authenticated Pen `peer_node_id` (no hijackable `peer.name` fallback; works for deviceId and
     // case-insensitive aliases; pre-send errors cleanly release keyed clientRequestId) (P0-3, P1-2).
-    let mut client =
-        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
-            Ok(c) => c,
-            Err(err) => return err,
-        };
+    let mut client = match open_and_handshake_peer_rpc(dispatch, peer_host).await {
+        Ok(c) => c,
+        Err(err) => return err,
+    };
     if requires_session_caps && !client.supports_session_caps {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return SurfaceResult::err(
@@ -210,13 +210,7 @@ pub(super) async fn launch_on_remote_peer(
         );
     }
     {
-        let mut guard = host
-            .inner
-            .mesh
-            .remote_dispatch()
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.persisted.record_dispatch(DispatchedThread {
             correlation_id: correlation_id.clone(),
             origin_thread_id: caller.thread_id.clone(),
@@ -229,18 +223,10 @@ pub(super) async fn launch_on_remote_peer(
             report_delivery,
             created_at: now_rfc3339(),
         });
-        host.inner
-            .mesh
-            .remote_dispatch()
-            .persist_locked(&guard.persisted);
+        dispatch.persist_locked(&guard.persisted);
     }
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-        host.inner.mesh.remote_dispatch().await_result(
-            host,
-            &correlation_id,
-            &caller.thread_id,
-            None,
-        );
+        dispatch.await_result(host, &correlation_id, &caller.thread_id, None);
     }
 
     // Only send `callerThreadTitle` and `launchedBy` when the peer explicitly advertises
@@ -296,9 +282,11 @@ pub(super) async fn launch_on_remote_peer(
     // refuses bots, workers, side chats, forks, launched threads and any capability below
     // personal); an outside MCP client has no caller card. An older peer gets no field and
     // records no personal origin. The live card is checked again under the capability send
-    // fence, held until the peer answers the launch: a bot capability, memory or ceiling change
-    // takes that fence exclusively (`send_fence_pause`), so no restriction lands between this
-    // check and the frame that carries the vouch (the local launch holds it across creation).
+    // fence, held until the frame that carries the vouch is written: a bot capability, memory or
+    // ceiling change takes that fence exclusively (`send_fence_pause`), so no restriction lands
+    // between this check and that frame (the local launch holds it across creation). It is not
+    // held while the peer answers: the peer keeps the vouch it received whatever changes here, and
+    // a change must not wait on a slow peer (Spot-Check P1 #15).
     let may_vouch =
         client.supports_personal_origin && !requires_session_caps && caller_card.is_some();
     let capability_fence = if may_vouch {
@@ -312,6 +300,11 @@ pub(super) async fn launch_on_remote_peer(
             .store
             .card(&caller.thread_id)
             .is_some_and(|live| !requires_remote_session_capabilities(host, Some(&live), None));
+    // Tests hold a launch here: its vouch is decided and its frame not yet written.
+    let point = client_request_id.as_deref().unwrap_or_default();
+    dispatch
+        .pause_point(&format!("remote-launch-vouched:{point}"))
+        .await;
     let fallback_model_selection = caller_card
         .map(|card| card.engine.model_selection.clone())
         .or_else(|| resolve_outside_client_model_selection(host, None));
@@ -342,21 +335,14 @@ pub(super) async fn launch_on_remote_peer(
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
-    let sent = send_peer_rpc(client, body).await;
-    drop(capability_fence);
+    let sent = send_peer_rpc_releasing(client, body, capability_fence).await;
     let (resp, peer_node_id, peer_name) = match sent {
         Ok(ok) => ok,
         Err(err) => {
             // The provisional ledger remains on uncertain outcomes. The caller saw an error, so it
             // does not wait on this result: its own completion wake is not held for it.
-            host.inner
-                .mesh
-                .remote_dispatch()
-                .record_card_hold_for_node(host, &peer_node_id);
-            host.inner
-                .mesh
-                .remote_dispatch()
-                .settle_awaited(host, &correlation_id);
+            dispatch.record_card_hold_for_node(host, &peer_node_id);
+            dispatch.settle_awaited(host, &correlation_id);
             return err;
         }
     };
@@ -366,30 +352,15 @@ pub(super) async fn launch_on_remote_peer(
             lane.failed();
         }
         // Explicit refusal from Peer B: nothing started, clean up provisional entry.
-        let mut guard = host
-            .inner
-            .mesh
-            .remote_dispatch()
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.persisted.forget_dispatch(&correlation_id);
-        host.inner
-            .mesh
-            .remote_dispatch()
-            .persist_locked(&guard.persisted);
+        dispatch.persist_locked(&guard.persisted);
         drop(guard);
-        host.inner
-            .mesh
-            .remote_dispatch()
-            .settle_awaited(host, &correlation_id);
+        dispatch.settle_awaited(host, &correlation_id);
         return resp.into_surface();
     }
 
-    host.inner
-        .mesh
-        .remote_dispatch()
-        .record_card_hold_for_node(host, &peer_node_id);
+    dispatch.record_card_hold_for_node(host, &peer_node_id);
 
     let mut value = resp.value.unwrap_or_else(|| json!({}));
     let remote_thread_id = value
@@ -415,13 +386,7 @@ pub(super) async fn launch_on_remote_peer(
     // Where the launcher's log stands now: a wait of an unwatched dispatch is settled there.
     let settled_seq = host.inner.store.last_seq(&caller.thread_id).unwrap_or(0);
     {
-        let mut guard = host
-            .inner
-            .mesh
-            .remote_dispatch()
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
         if final_correlation_id != correlation_id {
             guard.persisted.forget_dispatch(&correlation_id);
             // A cancel queued while the launch was in flight follows the id the peer kept.
@@ -453,10 +418,7 @@ pub(super) async fn launch_on_remote_peer(
         guard
             .persisted
             .settle_unwatched_wait(&final_correlation_id, settled_seq);
-        host.inner
-            .mesh
-            .remote_dispatch()
-            .persist_locked(&guard.persisted);
+        dispatch.persist_locked(&guard.persisted);
     }
     // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
     // this launch was in flight, so the stop it sent could not name the remote thread yet.
@@ -464,29 +426,20 @@ pub(super) async fn launch_on_remote_peer(
     if remote_thread_id.is_some()
         && let Some(reason) = crate::bot::tools::narrowed_reason(host, &caller.thread_id)
     {
-        host.inner.mesh.remote_dispatch().queue_cancel(
+        dispatch.queue_cancel(
             &final_correlation_id,
             &reason,
             Some(goat2_contracts::StoppedBy::ToolsChanged),
         );
     }
-    if remote_thread_id.is_some()
-        && host
-            .inner
-            .mesh
-            .remote_dispatch()
-            .has_pending_cancel(&final_correlation_id)
-    {
+    if remote_thread_id.is_some() && dispatch.has_pending_cancel(&final_correlation_id) {
         let h = host.clone();
         tokio::spawn(async move {
             run_pending_cancels(&h, chrono::Utc::now().timestamp_millis(), true).await;
         });
     }
     // A thread a person has open just launched onto this machine: keep its link.
-    host.inner
-        .mesh
-        .remote_dispatch()
-        .refresh_child_machines(host);
+    dispatch.refresh_child_machines(host);
     if work_kind == RemoteWorkKind::Launch
         && !deduplicated
         && let Some(card) = caller_card

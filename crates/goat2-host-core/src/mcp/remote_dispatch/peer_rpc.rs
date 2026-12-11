@@ -12,14 +12,17 @@ pub async fn rpc_round_trip(
     body: PeerRpcBody,
     deadline: tokio::time::Instant,
 ) -> Result<PeerRpcResponse, SurfaceResult> {
-    rpc_round_trip_with_id(client, body, deadline, new_id("rpc")).await
+    rpc_round_trip_with_id(client, body, deadline, new_id("rpc"), None).await
 }
 
+/// [rpc_round_trip] with its request id. `fence` (a send fence) is dropped once the request is
+/// written or could not be: never held while the peer answers (Spot-Check P1 #15).
 pub(super) async fn rpc_round_trip_with_id(
     client: &mut PeerRpcClient,
     body: PeerRpcBody,
     deadline: tokio::time::Instant,
     req_id: String,
+    fence: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 ) -> Result<PeerRpcResponse, SurfaceResult> {
     // This RPC owns its socket exclusively for the duration of this mutable borrow.
     let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame, .. } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
@@ -81,6 +84,7 @@ pub(super) async fn rpc_round_trip_with_id(
                 true,
             )
         })?;
+    drop(fence);
 
     let response = loop {
         let next = tokio::time::timeout_at(deadline, client.socket.next())
@@ -168,11 +172,20 @@ pub(super) fn old_peer_rejected_commits(commits_read: bool, response: &PeerRpcRe
 /// single overall deadline, then close the stream. Post-send failures return `host_unavailable`
 /// (uncertain outcome).
 pub(super) async fn send_peer_rpc(
-    mut client: PeerRpcClient,
+    client: PeerRpcClient,
     body: PeerRpcBody,
 ) -> Result<(PeerRpcResponse, String, String), SurfaceResult> {
-    let deadline = client.deadline;
-    let response = rpc_round_trip(&mut client, body, deadline).await?;
+    send_peer_rpc_releasing(client, body, None).await
+}
+
+/// [send_peer_rpc] that drops `fence` once the request is written ([rpc_round_trip_with_id]).
+pub(super) async fn send_peer_rpc_releasing(
+    mut client: PeerRpcClient,
+    body: PeerRpcBody,
+    fence: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+) -> Result<(PeerRpcResponse, String, String), SurfaceResult> {
+    let (deadline, req_id) = (client.deadline, new_id("rpc"));
+    let response = rpc_round_trip_with_id(&mut client, body, deadline, req_id, fence).await?;
     // Bounded close so a stalled peer can never hang post-response teardown.
     let close_at = (tokio::time::Instant::now() + Duration::from_millis(500)).min(deadline);
     let _ = tokio::time::timeout_at(close_at, client.socket.close(None)).await;
