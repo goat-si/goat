@@ -20,9 +20,11 @@ export function fakeFoldSettledTurns(lines: readonly LogLine[]): { readonly line
   const starts = lines.flatMap((line, index) => (line.type === "run.started" ? [{ index, runId: line.runId }] : []));
   const omit = new Set<number>();
   const foldedTurns: FoldedTurnDigest[] = [];
-  for (let turn = 0; turn + 1 < starts.length; turn += 1) {
-    const { index: start, runId } = starts[turn]!;
-    const end = starts[turn + 1]!.index;
+  for (const [turn, current] of starts.entries()) {
+    const following = starts[turn + 1];
+    if (following === undefined) break;
+    const { index: start, runId } = current;
+    const end = following.index;
     const finished = lines.slice(start, end).find((line) => line.type === "run.finished" && line.runId === runId);
     if (!finished) continue;
     const items = lines.slice(start, end).flatMap((line, offset) =>
@@ -47,7 +49,7 @@ export function fakeFoldSettledTurns(lines: readonly LogLine[]): { readonly line
       digest.omittedItems += 1;
       digest.omittedBytes += encodedBytes(line) + 1;
     }
-    const elapsed = Date.parse(finished.at) - Date.parse(lines[start]!.at);
+    const elapsed = Date.parse(finished.at) - Date.parse(lines[start]?.at ?? "");
     if (digest.omittedItems > 0) foldedTurns.push(Number.isFinite(elapsed) && elapsed >= 0 ? { ...digest, durationMs: elapsed } : digest);
   }
   return { lines: lines.filter((_, index) => !omit.has(index)), foldedTurns };
