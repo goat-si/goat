@@ -17,6 +17,8 @@ pub(super) struct PressureState {
     disk_retired: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, u64>>,
     disk_overflow: Mutex<Option<DiskOverflow>>,
     disk_refresh: tokio::sync::Notify,
+    /// Disk monitor passes finished so far (tests wait for the pass a refresh request starts).
+    disk_passes: std::sync::atomic::AtomicU64,
     pressure_refresh: Arc<tokio::sync::Notify>,
     disk_sequence_floor: std::sync::atomic::AtomicU64,
     resource_sampled: std::sync::atomic::AtomicBool,
@@ -41,6 +43,7 @@ impl PressureState {
             disk_retired: Mutex::new(HashMap::new()),
             disk_overflow: Mutex::new(None),
             disk_refresh: tokio::sync::Notify::new(),
+            disk_passes: std::sync::atomic::AtomicU64::new(0),
             pressure_refresh: Arc::new(tokio::sync::Notify::new()),
             disk_sequence_floor: std::sync::atomic::AtomicU64::new(0),
             resource_sampled: std::sync::atomic::AtomicBool::new(false),
@@ -179,6 +182,15 @@ impl Host {
             .pressure
             .disk_sequence_floor
             .store(floor, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Disk monitor passes finished so far.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn disk_monitor_passes_for_test(&self) -> u64 {
+        self.inner
+            .pressure
+            .disk_passes
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(super) fn apply_disk_read(
@@ -539,6 +551,14 @@ impl Host {
         let task = tokio::spawn(async move {
             let mut active = host.inner.sched.watch_active();
             loop {
+                // This pass reads the volumes as they are now, so it serves every refresh asked
+                // for before it: drop a stored wake-up. An overflow onset asks twice (the new
+                // overflow volume, then the hard hold it publishes) and must not read twice.
+                // A request made while the pass reads still runs the next pass.
+                {
+                    use futures_util::FutureExt;
+                    let _ = host.inner.pressure.disk_refresh.notified().now_or_never();
+                }
                 let mut paths: Vec<_> = host
                     .inner
                     .pressure
@@ -581,6 +601,10 @@ impl Host {
                 while let Some((path, value)) = reads.next().await {
                     let _ = host.apply_disk_read(&path, value, interval);
                 }
+                host.inner
+                    .pressure
+                    .disk_passes
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
                 let mut deadline = disk_schedule::next_deadline(
                     clock_origin,
                     tokio::time::Instant::now(),
