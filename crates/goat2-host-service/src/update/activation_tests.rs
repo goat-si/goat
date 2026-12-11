@@ -5,6 +5,78 @@ use super::*;
 #[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
+#[test]
+fn shared_launcher_lock_and_service_activation() {
+    use std::process::Command;
+    if let Some(mode) = std::env::var_os("GOAT_LOCK_TEST_MODE") {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let a = home.join("a");
+        let b = home.join("b");
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&a).unwrap();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let guard = lock_update(&a).unwrap();
+            ready_tx.send(()).unwrap();
+            done_rx.recv().unwrap();
+            drop(guard);
+        });
+        ready_rx.recv().unwrap();
+        fs::write(bin.join("goat2"), "installed by the first updater").unwrap();
+        let before = snapshot_launchers(&bin).unwrap();
+        let result = if mode == "prefix" {
+            lock_update(&b).map(|_| ())
+        } else {
+            crate::service::activate::run(&home.join("data"), "v1")
+                .map(|_| ())
+                .map_err(|(_, e)| e)
+        };
+        let after = snapshot_launchers(&bin).unwrap();
+        done_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let error = result.expect_err("concurrent activation must be refused");
+        assert!(error.contains("another update"), "{error}");
+        assert_eq!(before, after);
+        return;
+    }
+    let mut failures = Vec::new();
+    for mode in ["prefix", "service"] {
+        let home = tempfile::tempdir().unwrap();
+        let fake_bin = home.path().join("fake-bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        for name in ["launchctl", "systemctl"] {
+            use std::os::unix::fs::PermissionsExt;
+            let command = fake_bin.join(name);
+            fs::write(&command, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(command, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let exe = home.path().join("a/versions/v1/goat2-host");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let output = Command::new(exe)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", &fake_bin)
+            .env("GOAT_LOCK_TEST_MODE", mode)
+            .arg("--exact")
+            .arg("update::activation::tests::shared_launcher_lock_and_service_activation")
+            .arg("--nocapture")
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            failures.push(format!(
+                "{mode}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 struct Prefix {
     _dir: tempfile::TempDir,
     prefix: PathBuf,
