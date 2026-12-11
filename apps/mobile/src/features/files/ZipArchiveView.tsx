@@ -5,12 +5,12 @@ import {
   boundedZip,
 } from "@goat/client-runtime/zip/bounded-zip";
 import type { EnvironmentId } from "@goat/contracts";
-import { filePreviewDelimiter, parseDelimitedPreview } from "@goat/shared/delimitedPreview";
+import { filePreviewDelimiter, parseDelimitedPreview } from "@goat2/client/delimited-preview";
 import {
   decodeFilePreviewText,
   filePreviewKind,
   hostPreviewMimeTypeFromExtension,
-} from "@goat/shared/filePreview";
+} from "@goat2/client/file-preview";
 import { LegendList } from "@legendapp/list/react-native";
 import { fetch } from "expo/fetch";
 import { File } from "expo-file-system";

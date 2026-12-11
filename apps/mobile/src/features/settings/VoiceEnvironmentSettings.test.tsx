@@ -13,7 +13,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
 vi.mock("@goat/client-runtime/voice-input", () => ({}));
-vi.mock("@goat/shared/speechRecommendation", () => ({ recommendSpeechModel: () => null }));
+vi.mock("@goat2/client/speech-recommendation", () => ({ recommendSpeechModel: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { children?: ReactNode }) => <p>{props.children}</p>,
 }));

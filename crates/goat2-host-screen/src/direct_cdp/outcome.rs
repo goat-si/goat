@@ -1,4 +1,4 @@
-//! Outcome helpers in the browser helper's wire shape (apps/browser-helper/src/tabActions.ts), parsed
+//! Outcome helpers in the browser helper's wire shape (the retired Node helper's tabActions.ts), parsed
 //! into [ScreenTabOutcome] at the port boundary exactly like answers from the Node helper.
 
 use goat2_contracts::screen_relay::ScreenTabOutcome;

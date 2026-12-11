@@ -27,6 +27,28 @@ struct Layer<'a> {
     state: &'static str,
 }
 
+fn valid_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_ref(name: &str) -> bool {
+    !name.is_empty()
+        && name != "@"
+        && !name.starts_with(['-', '/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.contains("//")
+        && !name.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, ':' | '~' | '^' | '?' | '*' | '[' | '\\')
+        })
+        && name
+            .split('/')
+            .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
 fn parse_layer(value: &Value) -> Result<Layer<'_>, ForgeError> {
     let number = value
         .get("number")
@@ -44,6 +66,9 @@ fn parse_layer(value: &Value) -> Result<Layer<'_>, ForgeError> {
         None => None,
         Some(v) => Some(v.as_str().ok_or(ForgeError::Transport)?),
     };
+    if !valid_ref(branch) || sha.is_some_and(|sha| !valid_sha(sha)) {
+        return Err(ForgeError::Transport);
+    }
     let state = match value.get("state") {
         None | Some(Value::Null) => "",
         Some(v) => v.as_str().ok_or(ForgeError::Transport)?,
@@ -109,6 +134,13 @@ pub(super) async fn run(
         {
             return Err(ForgeError::Transport);
         }
+        let stack_base = stack
+            .get("base")
+            .and_then(|v| v.as_str().or_else(|| v.get("ref").and_then(Value::as_str)))
+            .ok_or(ForgeError::Transport)?;
+        if !valid_ref(stack_base) {
+            return Err(ForgeError::Transport);
+        }
         for field in ["node_id", "html_url"] {
             if stack
                 .get(field)
@@ -157,6 +189,14 @@ pub(super) async fn run(
         .get("expectedStackHeads")
         .and_then(Value::as_array)
         .ok_or(ForgeError::Transport)?;
+    if expected.iter().any(|entry| {
+        !entry
+            .get("headSha")
+            .and_then(Value::as_str)
+            .is_some_and(valid_sha)
+    }) {
+        return Err(ForgeError::Transport);
+    }
     if open.is_empty()
         || open.len() != expected.len()
         || open.iter().any(|layer| {
@@ -253,6 +293,14 @@ async fn cascade(
     layers: &[&Layer<'_>],
     merged: Option<&str>,
 ) -> Result<(), ForgeError> {
+    if !valid_ref(base)
+        || merged.is_some_and(|sha| !valid_sha(sha))
+        || layers
+            .iter()
+            .any(|layer| !valid_ref(layer.branch) || layer.sha.is_none_or(|sha| !valid_sha(sha)))
+    {
+        return Err(ForgeError::Transport);
+    }
     let git = cx.credentialed_git(remote).map_err(failure)?;
     let run = |args: Vec<String>, allow| {
         let git = &git;
@@ -277,6 +325,7 @@ async fn cascade(
         "fetch".into(),
         "--quiet".into(),
         "--no-tags".into(),
+        "--".into(),
         "origin".into(),
         format!("+refs/heads/{base}:refs/remotes/origin/{base}"),
     ];
@@ -297,6 +346,7 @@ async fn cascade(
             vec![
                 "merge-base".into(),
                 "--is-ancestor".into(),
+                "--".into(),
                 sha.into(),
                 first.into(),
             ],
@@ -318,7 +368,12 @@ async fn cascade(
                 sha.to_owned()
             } else {
                 run(
-                    vec!["merge-base".into(), parent_old.clone(), sha.into()],
+                    vec![
+                        "merge-base".into(),
+                        "--".into(),
+                        parent_old.clone(),
+                        sha.into(),
+                    ],
                     false,
                 )
                 .await?
@@ -329,12 +384,16 @@ async fn cascade(
         } else {
             parent_old.clone()
         };
+        if index == 0 && merged_parent.is_none() && !valid_sha(&upstream) {
+            return Err(ForgeError::Transport);
+        }
         run(
             vec![
                 "checkout".into(),
                 "--quiet".into(),
                 "--detach".into(),
                 sha.into(),
+                "--".into(),
             ],
             false,
         )
@@ -345,6 +404,7 @@ async fn cascade(
                 "--quiet".into(),
                 "--onto".into(),
                 parent_new.clone(),
+                "--".into(),
                 upstream,
             ],
             true,
@@ -359,12 +419,16 @@ async fn cascade(
             .stdout
             .trim()
             .to_owned();
+        if !valid_sha(&rebased) {
+            return Err(ForgeError::Transport);
+        }
         if rebased != sha {
             run(
                 vec![
                     "push".into(),
                     "--quiet".into(),
                     format!("--force-with-lease=refs/heads/{}:{sha}", layer.branch),
+                    "--".into(),
                     "origin".into(),
                     format!("{rebased}:refs/heads/{}", layer.branch),
                 ],

@@ -43,7 +43,7 @@ import {
 import {
   appendCodexArtifactTemplateUsePrompt,
   type CodexArtifactTemplate,
-} from "@goat/shared/codexArtifactTemplates";
+} from "@goat2/client/codex-artifact-templates";
 import { useDeadlinePassed } from "../../lib/clock";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,

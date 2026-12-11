@@ -190,3 +190,12 @@ func ParseAck(s string) (uint64, bool) {
 	n, err := strconv.ParseUint(rest, 10, 64)
 	return n, err == nil && n <= maxAck
 }
+
+// RelayKey is what tells two relay URLs apart: RelayOrigin (https and wss, http and ws, case, :443 and a trailing slash
+// do not), or the trimmed text for a URL RelayOrigin refuses.
+func RelayKey(raw string) string {
+	if o, err := RelayOrigin(raw); err == nil {
+		return o
+	}
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}

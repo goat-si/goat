@@ -646,13 +646,13 @@ crate::open_enum! {
 mod tests;
 
 /// The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless
-/// browser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent
+/// Rust DirectCDP backend: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent
 /// egress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenBrowserPolicy {
     /// Grows by one with each change within one host start; a browser ignores a policy older than the one it holds
-    /// (the floor resets when the desktop attaches or the helper starts).
+    /// (the floor resets when the desktop attaches or the headless backend starts).
     #[serde(with = "crate::serde_util::safe_u64")]
     #[ts(as = "u64")]
     #[schemars(with = "u64", range(max = 9007199254740991u64))]

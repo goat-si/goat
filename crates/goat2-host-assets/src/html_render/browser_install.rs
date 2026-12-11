@@ -1,7 +1,7 @@
 //! Browser discovery and pinned Chrome for Testing installation for HTML preview.
 //!
 //! Paths, overrides and the system candidate list come from `goat2_host_kit::chromium`, which the
-//! headless browser helper's readiness probe reads too, so both use one `chrome-headless-shell` cache.
+//! Rust DirectCDP backend reads too, so both use one `chrome-headless-shell` cache.
 //!
 //! The download is untrusted until both its length and digest match the pinned release. Extract
 //! into a private staging directory, reject escaping paths and links, then publish by rename.
@@ -171,7 +171,7 @@ fn install_root(roots: Vec<PathBuf>) -> Result<PathBuf, String> {
 }
 
 /// Installs the pinned `chrome-headless-shell` into the first cache root once and waits for it: the headless
-/// browser helper calls this on first use when it found no explicit, system or cached browser. A cached pinned
+/// Rust DirectCDP backend calls this on first use when it found no explicit, system or cached browser. A cached pinned
 /// shell is returned without any download; concurrent callers (and a running html.preview install) share one
 /// download. Refuses without touching the network when `GOAT2_BROWSER_AUTO_INSTALL=0`.
 pub async fn ensure_headless_shell(data_dir: &Path) -> Result<PathBuf, String> {
@@ -193,14 +193,14 @@ fn helper_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
     roots
 }
 
-/// Installs the headless browser for the browser helper; the shape of goat2-host-screen's `BrowserInstallFn`.
+/// Installs the headless browser for the DirectCDP backend; the shape of goat2-host-screen's `BrowserInstallFn`.
 pub type HelperInstaller = std::sync::Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PathBuf, String>> + Send>>
         + Send
         + Sync,
 >;
 
-/// [ensure_headless_shell] for `data_dir`, as the headless browser helper's first-use installer.
+/// [ensure_headless_shell] for `data_dir`, as the DirectCDP backend's first-use installer.
 pub fn helper_installer(data_dir: PathBuf) -> HelperInstaller {
     std::sync::Arc::new(move || {
         let data_dir = data_dir.clone();
@@ -237,10 +237,10 @@ async fn ensure_in(
     result.unwrap_or_else(|| Err("The browser install stopped before it finished.".to_owned()))
 }
 
-/// Uses `GOAT2_BROWSER_HELPER_EXECUTABLE` when set (a missing path is an error, as in the browser
-/// helper), else a system browser, else the pinned shell in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
+/// Uses `GOAT2_BROWSER_HELPER_EXECUTABLE` when set (a missing path is an error, as in the DirectCDP
+/// backend), else a system browser, else the pinned shell in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
 /// or the data directory's root. Otherwise starts one background install per cache root (into the
-/// first root, the one the browser helper is told about; shared with [ensure_headless_shell]) and
+/// first root, the one DirectCDP uses; shared with [ensure_headless_shell]) and
 /// immediately returns a retryable message; failures remain visible. `GOAT2_BROWSER_AUTO_INSTALL=0`
 /// refuses instead of downloading.
 pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {

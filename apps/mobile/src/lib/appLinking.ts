@@ -1,4 +1,4 @@
-import { isSchemeOnlyUrl } from "@goat/shared/mobileAppIdentity";
+import { isSchemeOnlyUrl } from "@goat2/client/mobile-app-identity";
 import type { NavigationState, PartialState } from "@react-navigation/native";
 
 /**

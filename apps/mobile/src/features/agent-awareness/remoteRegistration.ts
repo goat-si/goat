@@ -7,7 +7,7 @@ import {
   mergeAgentAwarenessRegistrationPreferences,
 } from "./registrationPolicy";
 export { mergeAgentAwarenessRegistrationPreferences } from "./registrationPolicy";
-import { isGoatConnectPushAvailable as isConnectPushEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectPushAvailable as isConnectPushEnabled } from "@goat2/client/goat-connect";
 import { type LiveActivity } from "expo-widgets";
 import {
   configureAndroidAgentNotifications,

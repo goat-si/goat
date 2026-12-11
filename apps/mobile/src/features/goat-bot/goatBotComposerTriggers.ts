@@ -8,7 +8,7 @@ import {
   dedupeProviderSkillsByName,
   isProviderSkillUserInvocable,
 } from "@goat2/client/provider-skills";
-import type { ComposerTrigger } from "@goat/shared/composerTrigger";
+import type { ComposerTrigger } from "@goat2/client/composer-trigger";
 import { formatThreadLink } from "@goat/shared/threadLinks";
 import { USAGE_LIMITS_COMMAND } from "@goat/shared/usageLimits";
 

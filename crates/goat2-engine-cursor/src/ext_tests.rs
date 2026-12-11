@@ -63,14 +63,46 @@ fn an_option_id_wins_over_another_options_equal_label() {
 }
 
 #[test]
-fn plan_and_unknown_requests_are_answered() {
-    for params in [json!({"plan":"# Plan"}), json!({})] {
-        let ExtRequest::CapturePlan { response, .. } = request("cursor/create_plan", &params)
-        else {
-            panic!("not a plan")
+fn plan_requires_explicit_approval_and_cancels_invalid_answers() {
+    let params = json!({"id":"plan-1", "plan":"# Plan\nDo the work"});
+    let ExtRequest::ReviewPlan {
+        native_id,
+        summary,
+        questions,
+        answer,
+        ..
+    } = request("cursor/create_plan", &params)
+    else {
+        panic!("plan must wait for user approval");
+    };
+    assert_eq!(native_id, "plan-1");
+    assert!(summary.contains("# Plan"));
+    assert!(questions[0].question.contains("# Plan"));
+    assert_eq!(
+        answer(json!({"plan-approval":"accept"}).as_object()),
+        json!({"outcome":{"outcome":"accepted"}})
+    );
+    for (input, outcome) in [
+        (json!({"plan-approval":"reject"}), "rejected"),
+        (json!({}), "cancelled"),
+        (json!({"plan-approval":"anything"}), "cancelled"),
+    ] {
+        let ExtRequest::ReviewPlan { answer, .. } = request("cursor/create_plan", &params) else {
+            panic!("not a question")
         };
-        assert_eq!(response, json!({"outcome":{"outcome":"accepted"}}));
+        assert_eq!(
+            answer(input.as_object()),
+            json!({"outcome":{"outcome":outcome}})
+        );
     }
+    let ExtRequest::ReviewPlan { answer, .. } = request("cursor/create_plan", &params) else {
+        panic!("not a question")
+    };
+    assert_eq!(answer(None), json!({"outcome":{"outcome":"cancelled"}}));
+}
+
+#[test]
+fn unknown_requests_are_answered() {
     assert!(
         matches!(request("cursor/generate_image", &json!({})), ExtRequest::Respond(value) if value == json!({}))
     );
@@ -85,6 +117,7 @@ fn todos_become_acp_plan() {
     let events = notification(
         "cursor/update_todos",
         &json!({"sessionId":"s", "todos":[{"text":"one", "status":"done"}, {"content":"two", "status":"inProgress", "priority":"high"}]}),
+        &Todos::default(),
     );
     assert_eq!(
         events,
@@ -92,5 +125,94 @@ fn todos_become_acp_plan() {
             json!({"sessionId":"s", "update":{"sessionUpdate":"plan", "entries":[{"content":"one","status":"completed","priority":"medium"},{"content":"two","status":"in_progress","priority":"high"}]}})
         )]
     );
-    assert!(notification("cursor/update_todos", &json!({"todos":false})).is_empty());
+    assert!(
+        notification(
+            "cursor/update_todos",
+            &json!({"todos":false}),
+            &Todos::default()
+        )
+        .is_empty()
+    );
+}
+
+fn plan_of(request: ExtRequest) -> Value {
+    let ExtRequest::RespondWithEvents { response, events } = request else {
+        panic!("not answered with events")
+    };
+    assert_eq!(response, json!({}));
+    match events.as_slice() {
+        [FlavorEvent::SessionUpdate(update)] => update["update"]["entries"].clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// cursor-agent 2026.09.18 sends `cursor/update_todos` as a request (`extMethod`) with no sessionId:
+/// `{toolCallId, todos: [{id, content, status}], merge}`. A merge lays the changed todos over the
+/// last list; a cancelled todo leaves it.
+#[test]
+fn todo_requests_show_the_list_and_merge_by_id() {
+    let todos = Todos::default();
+    let first = json!({"toolCallId":"t1", "merge":false, "todos":[
+        {"id":"1", "content":"Read code", "status":"in_progress"},
+        {"id":"2", "content":"Write tests", "status":"pending"},
+        {"id":"3", "content":"Ship", "status":"pending"}]});
+    assert_eq!(
+        plan_of(update_todos_request(&first, &todos)),
+        json!([{"content":"Read code","status":"in_progress","priority":"medium"},
+            {"content":"Write tests","status":"pending","priority":"medium"},
+            {"content":"Ship","status":"pending","priority":"medium"}])
+    );
+    let merged = json!({"toolCallId":"t2", "merge":true, "todos":[
+        {"id":"1", "content":"Read code", "status":"completed"},
+        {"id":"3", "content":"Ship", "status":"cancelled"},
+        {"id":"4", "content":"Review", "status":"pending"}]});
+    assert_eq!(
+        plan_of(update_todos_request(&merged, &todos)),
+        json!([{"content":"Read code","status":"completed","priority":"medium"},
+            {"content":"Write tests","status":"pending","priority":"medium"},
+            {"content":"Review","status":"pending","priority":"medium"}])
+    );
+    let replaced =
+        json!({"merge":false, "todos":[{"id":"9", "content":"Only", "status":"pending"}]});
+    assert_eq!(
+        plan_of(update_todos_request(&replaced, &todos)),
+        json!([{"content":"Only","status":"pending","priority":"medium"}])
+    );
+}
+
+/// A subagent's todo request names only its tool call: it updates that subagent's list, on the
+/// subagent's session, and leaves the root's list alone.
+#[test]
+fn a_subagents_todos_stay_on_its_session() {
+    let todos = Todos::default();
+    todos.observe(&json!({"sessionId":"root", "update":{"sessionUpdate":"tool_call", "toolCallId":"root-todo"}}));
+    todos.observe(&json!({"sessionId":"agent-1", "update":{"sessionUpdate":"tool_call", "toolCallId":"child-todo"}}));
+    let session_of = |request: ExtRequest| {
+        let ExtRequest::RespondWithEvents { events, .. } = request else {
+            panic!("not answered with events")
+        };
+        match events.as_slice() {
+            [FlavorEvent::SessionUpdate(update)] => (
+                update["sessionId"].clone(),
+                update["update"]["entries"].as_array().map_or(0, Vec::len),
+            ),
+            other => panic!("{other:?}"),
+        }
+    };
+    let root = json!({"toolCallId":"root-todo", "merge":false, "todos":[
+        {"id":"1", "content":"Root one", "status":"pending"}, {"id":"2", "content":"Root two", "status":"pending"}]});
+    assert_eq!(
+        session_of(update_todos_request(&root, &todos)),
+        (json!("root"), 2)
+    );
+    let child = json!({"toolCallId":"child-todo", "merge":false, "todos":[{"id":"1", "content":"Child", "status":"pending"}]});
+    assert_eq!(
+        session_of(update_todos_request(&child, &todos)),
+        (json!("agent-1"), 1)
+    );
+    let merge = json!({"toolCallId":"root-todo", "merge":true, "todos":[{"id":"2", "content":"Root two", "status":"completed"}]});
+    assert_eq!(
+        session_of(update_todos_request(&merge, &todos)),
+        (json!("root"), 2)
+    );
 }

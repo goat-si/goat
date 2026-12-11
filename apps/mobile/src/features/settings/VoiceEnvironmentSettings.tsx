@@ -18,7 +18,7 @@ import {
   removeEnvironmentSpeechModelEffect,
 } from "@goat/client-runtime/voice-input";
 import * as Option from "effect/Option";
-import { recommendSpeechModel } from "@goat/shared/speechRecommendation";
+import { recommendSpeechModel } from "@goat2/client/speech-recommendation";
 import { useEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

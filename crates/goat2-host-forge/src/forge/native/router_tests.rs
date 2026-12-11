@@ -538,10 +538,11 @@ async fn the_gitea_token_check_follows_the_forgejo_route() {
 #[test]
 fn production_selection_routes_selected_providers_native_only_when_a_backend_exists() {
     let context = NativeContext::default();
-    let unset = RouterForgeBackend::from_selection(None, NativeSelection::parse(None), &context);
+    let helper_off =
+        RouterForgeBackend::from_selection(None, NativeSelection::parse(Some("0")), &context);
     assert!(
-        unset.is_inert(),
-        "unset GOAT2_FORGE_NATIVE without a helper keeps the host without a forge backend"
+        helper_off.is_inert(),
+        "GOAT2_FORGE_NATIVE=0 without a helper keeps the host without a forge backend"
     );
     let selected = RouterForgeBackend::from_selection(
         None,
@@ -558,4 +559,105 @@ fn production_selection_routes_selected_providers_native_only_when_a_backend_exi
         };
         assert_eq!(selected.route(provider.slug()), expected, "{provider:?}");
     }
+}
+
+/// A helper factory that counts its calls and builds a helper whose program does not exist, so
+/// a test can tell whether the router asked for one.
+fn counting_helper(
+    calls: &std::sync::atomic::AtomicUsize,
+) -> Option<Arc<crate::forge::helper::HelperBackend>> {
+    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Some(Arc::new(crate::forge::helper::HelperBackend::new(
+        crate::forge::helper::HelperConfig {
+            program: std::env::temp_dir().join("goat2-no-forge-helper-here"),
+            args: Vec::new(),
+            initialize: json!({ "protocol": 1, "driver": "v1" }),
+            timeout: std::time::Duration::from_secs(1),
+            initialization_timeout: None,
+            run_as_node: false,
+        },
+    )))
+}
+
+// Step 6A: with GOAT2_FORGE_NATIVE unset every provider is native, and the production router
+// never builds the forge helper, so nothing can start the Node child.
+#[test]
+fn unset_routes_all_seven_providers_natively_and_never_builds_the_helper() {
+    let context = NativeContext::default();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let router = RouterForgeBackend::production(
+        NativeSelection::parse(None),
+        || counting_helper(&calls),
+        &context,
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(router.helper().is_none());
+    assert!(!router.is_inert());
+    for provider in NativeProvider::ALL {
+        assert!(
+            providers::build(provider, &context).is_some(),
+            "{provider:?} has a native backend"
+        );
+        assert_eq!(
+            router.route(provider.slug()),
+            Route::Native(provider),
+            "{provider:?}"
+        );
+    }
+    // A provider slug the router does not know is refused, never sent to a helper.
+    assert_eq!(router.route("gitea"), Route::Refused);
+    // The GitLab CLI login and the Gitea token check come from the native side too.
+    assert!(
+        router
+            .gitlab_cli_source("/data".into(), "https://gitlab.com".into(), None)
+            .is_some()
+    );
+    // A refused value refuses everything without building a helper either.
+    let refused = RouterForgeBackend::production(
+        NativeSelection::parse(Some("github,gitea")),
+        || counting_helper(&calls),
+        &context,
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(refused.route("github"), Route::Refused);
+}
+
+#[test]
+fn the_escape_hatch_builds_the_helper_and_routes_every_provider_to_it() {
+    let context = NativeContext::default();
+    for value in ["0", "off", "false", "helper", "none"] {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let router = RouterForgeBackend::production(
+            NativeSelection::parse(Some(value)),
+            || counting_helper(&calls),
+            &context,
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{value}"
+        );
+        assert!(router.helper().is_some(), "{value}");
+        for provider in NativeProvider::ALL {
+            assert_eq!(
+                router.route(provider.slug()),
+                Route::Helper,
+                "{value} {provider:?}"
+            );
+        }
+        assert_eq!(router.route("gitea"), Route::Helper, "{value}");
+    }
+    // A partial list keeps the helper for the providers it leaves there.
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let partial = RouterForgeBackend::production(
+        NativeSelection::parse(Some("github")),
+        || counting_helper(&calls),
+        &context,
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        partial.route("github"),
+        Route::Native(NativeProvider::Github)
+    );
+    assert_eq!(partial.route("gitlab"), Route::Helper);
 }

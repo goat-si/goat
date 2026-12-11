@@ -17,7 +17,7 @@ import {
   ScreenScrollViewBottomInset,
 } from "../../components/ui/ScreenScrollView";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import * as Dialog from "../../components/ui/Dialog";
 import { MemoryEnvironmentEntry } from "./SettingsMemoryEntryPoints";
 import { useMobileGoatBotHomeSettings } from "../goat-bot/useMobileGoatBotHomeSettings";
@@ -54,7 +54,7 @@ import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { filterSettingsSections } from "./settings-search";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useGT, useLanguagePreference } from "../../i18n/I18nProvider";
-import { nativeLanguageName } from "@goat/client-runtime/locales";
+import { nativeLanguageName } from "@goat2/client/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 
 export function SettingsRouteScreen() {

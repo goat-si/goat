@@ -905,16 +905,30 @@ pub fn sync_system_login_file_into_profile(acp_dir: &Path, user_home: &Path) -> 
         }
         Err(()) => return false,
     };
-    if !serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .is_some_and(|v| v.is_object())
-    {
+    let Ok(system_token) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    if !system_token.is_object() {
         return false;
     }
-    if let Ok(Some(existing)) = read_regular_file_no_follow(&dest, MAX_OAUTH_TOKEN_BYTES)
-        && existing == bytes
-    {
-        return false;
+    if let Ok(Some(existing)) = read_regular_file_no_follow(&dest, MAX_OAUTH_TOKEN_BYTES) {
+        if existing == bytes {
+            return false;
+        }
+        // Preserve a newer refresh for the same credential; a different refresh token can be
+        // an account switch and must take precedence even if its expiry is earlier.
+        if let Ok(profile_token) = serde_json::from_slice::<Value>(&existing)
+            && let Some(refresh) = system_token
+                .get("refresh_token")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            && profile_token.get("refresh_token").and_then(Value::as_str) == Some(refresh)
+            && let Some(system_expiry) = system_token.get("expiry_date").and_then(Value::as_u64)
+            && let Some(profile_expiry) = profile_token.get("expiry_date").and_then(Value::as_u64)
+            && profile_expiry > system_expiry
+        {
+            return false;
+        }
     }
     write_atomic_private_file(acp_dir, "antigravity-oauth-token", &bytes)
 }
@@ -1425,6 +1439,37 @@ mod tests {
             parse_login_status_output("Error: not signed in; run 'agy login' to sign in"),
             None
         );
+    }
+
+    #[test]
+    fn system_login_sync_does_not_overwrite_a_refreshed_profile_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let system = home.join(".gemini/antigravity-cli");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        let source = system.join("antigravity-oauth-token");
+        let dest = profile.join("antigravity-oauth-token");
+        std::fs::write(
+            &source,
+            r#"{"access_token":"old","refresh_token":"same","expiry_date":1000}"#,
+        )
+        .unwrap();
+        assert!(sync_system_login_file_into_profile(&profile, &home));
+        let fresh = r#"{"access_token":"new","refresh_token":"same","expiry_date":2000}"#;
+        std::fs::write(&dest, fresh).unwrap();
+        sync_system_login_file_into_profile(&profile, &home);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), fresh);
+        let system_fresh =
+            r#"{"access_token":"system-new","refresh_token":"same","expiry_date":3000}"#;
+        std::fs::write(&source, system_fresh).unwrap();
+        assert!(sync_system_login_file_into_profile(&profile, &home));
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), system_fresh);
+        let switched = r#"{"access_token":"switched","refresh_token":"other","expiry_date":500}"#;
+        std::fs::write(&source, switched).unwrap();
+        assert!(sync_system_login_file_into_profile(&profile, &home));
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), switched);
     }
 
     #[test]

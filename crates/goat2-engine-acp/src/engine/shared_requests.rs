@@ -129,6 +129,12 @@ impl Shared {
                 ExtRequest::Respond(result) => {
                     let _ = responder.respond(result);
                 }
+                ExtRequest::RespondWithEvents { response, events } => {
+                    for event in events {
+                        self.on_flavor_event(event);
+                    }
+                    let _ = responder.respond(response);
+                }
                 ExtRequest::Unhandled => {
                     let _ = responder
                         .respond_with_error(agent_client_protocol::Error::method_not_found());
@@ -150,6 +156,33 @@ impl Shared {
                         emit(self, event);
                     }
                     let _ = responder.respond(response);
+                }
+                ExtRequest::ReviewPlan {
+                    markdown,
+                    fallback,
+                    native_id,
+                    summary,
+                    questions,
+                    answer,
+                } => {
+                    let mut out = Vec::new();
+                    if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                        let markdown = markdown
+                            .or_else(|| turn.projector.last_proposed_plan())
+                            .unwrap_or(fallback);
+                        turn.projector.proposed_plan(markdown, &mut out);
+                    }
+                    for event in out {
+                        emit(self, event);
+                    }
+                    self.on_ext_question(
+                        native_id,
+                        summary,
+                        questions,
+                        answer,
+                        self.provider_native_request(&params),
+                        responder,
+                    );
                 }
                 ExtRequest::AskUser {
                     native_id,
@@ -279,7 +312,12 @@ impl Shared {
                 let _ = responder.respond(value);
                 return;
             }
-            Some(ExtRequest::Unhandled | ExtRequest::CapturePlan { .. }) => {
+            Some(
+                ExtRequest::Unhandled
+                | ExtRequest::RespondWithEvents { .. }
+                | ExtRequest::CapturePlan { .. }
+                | ExtRequest::ReviewPlan { .. },
+            ) => {
                 let _ = responder.respond(cancelled());
                 return;
             }

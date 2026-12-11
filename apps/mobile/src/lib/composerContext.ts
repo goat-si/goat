@@ -4,8 +4,8 @@ import type { ComposerModelMentionOccurrence } from "@goat2/client/composer-mode
 export { collectComposerModelTokens } from "./composerModelTokens";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { serializeLegacyContextMessage } from "@goat/shared/composerContextLegacySend";
-import { filePreviewKind } from "@goat/shared/filePreview";
-import { videoMimeType } from "@goat/shared/video";
+import { filePreviewKind } from "@goat2/client/file-preview";
+import { videoMimeType } from "@goat2/client/video-mime";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,

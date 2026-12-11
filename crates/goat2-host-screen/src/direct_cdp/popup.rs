@@ -1,4 +1,4 @@
-//! Popup adoption (apps/browser-helper/src/tabPopups.ts and tabManager.ts registerPopupPage): a page
+//! Popup adoption (the retired Node helper's tabPopups.ts and tabManager.ts registerPopupPage): a page
 //! opened by an agent tab (`window.open`, `target=_blank`) becomes the managed tab
 //! `<rootOpener>:popup:<n>` of the same thread.
 //!

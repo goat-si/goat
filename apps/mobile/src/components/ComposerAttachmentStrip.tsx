@@ -4,8 +4,8 @@ import { composerImageGallery } from "../lib/composerImageGallery";
 import { LEGACY_COMPOSER_PREVIEW_DIRECTORY } from "@goat/contracts/legacyT3Names";
 import { SymbolView } from "./ui/AppSymbol";
 import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
-import { imageMimeType } from "@goat/shared/image";
-import { videoMimeType } from "@goat/shared/video";
+import { imageMimeType } from "@goat2/client/image-mime";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { useEffect, useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, View } from "react-native";
 

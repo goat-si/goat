@@ -1796,6 +1796,8 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tower-layer",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
@@ -2379,6 +2381,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
@@ -2386,6 +2389,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zstd",
 ]
 
 [[package]]

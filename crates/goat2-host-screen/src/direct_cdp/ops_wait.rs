@@ -1,4 +1,4 @@
-//! verify_state and wait_for (parity with apps/browser-helper/src/conditions.ts and tabWait.ts).
+//! verify_state and wait_for (parity with the retired Node helper's conditions.ts and tabWait.ts).
 //!
 //! A CSS-selector or text condition waits inside the page (MutationObserver + animation frame in the
 //! isolated world) instead of polling observe(); role selectors, refs, points and state checks keep the

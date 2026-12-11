@@ -1,5 +1,5 @@
 import { useIsFocused } from "@react-navigation/native";
-import { secondTick } from "@goat/client-runtime/clock";
+import { secondTick } from "@goat2/client/clock";
 import { useSyncExternalStore } from "react";
 
 import { useAppActive } from "../../lib/appState";

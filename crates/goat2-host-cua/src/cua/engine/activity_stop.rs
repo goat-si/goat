@@ -204,6 +204,7 @@ impl ActivityHandle {
         let (state, next_expiry) = self.snapshot_with_next();
         self.send_state(state);
         self.schedule_expiry_timer(next_expiry, true);
+        self.live_frames_signal.bump();
     }
 
     pub(super) fn touch_session(&self, thread: &ThreadId) {
@@ -337,6 +338,55 @@ pub(super) struct EngineStopHandle {
 }
 
 impl EngineStopHandle {
+    pub(super) fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
+        *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        self.overlay_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_active_for_suppression();
+        hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
+        let targets: Vec<ScreenTargetRef> = self
+            .active_cursor_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, target)| target)
+            .collect();
+        if let Some(phases) = self
+            .cursor_phases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            for target in &targets {
+                phases.ended(target, CursorHideReason::Ended);
+            }
+        }
+        let released = inner.leases.release_all();
+        inner.foreground_window_leases.clear();
+        let now = now_ms();
+        {
+            let mut pause = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+            for thread in &released {
+                pause.owner_ended(thread.as_str(), now);
+            }
+        }
+        inner.monitor = None;
+        inner.cursor_synced = None;
+        inner.secret_fill_host_key = None;
+        inner.unconfirmed_stop_fence = true;
+        self.unconfirmed_stop_fenced
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for bound in inner.bound.values_mut() {
+            retire_driver_reads(bound);
+        }
+        self.live_frames_signal.bump();
+    }
+
     pub(super) fn publish_state(&self, state: goat2_contracts::ComputerUseControlState) {
         if let Some(observer) = self
             .control_observer

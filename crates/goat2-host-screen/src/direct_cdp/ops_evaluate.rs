@@ -1,4 +1,4 @@
-//! evaluate (parity with the "evaluate" case of apps/browser-helper/src/tabActions.ts).
+//! evaluate (parity with the "evaluate" case of the retired Node helper's tabActions.ts).
 //!
 //! The expression runs in the page's main world. Before that, expressions that read cookies are
 //! refused ([super::evaluate_guard]); after it, the result passes the static redaction rules and a

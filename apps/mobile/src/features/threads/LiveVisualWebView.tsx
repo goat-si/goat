@@ -83,9 +83,9 @@ export interface LiveVisualPatchPayload {
   readonly runtimeJs?: string | undefined;
 }
 
-type VizChartRuntimeModule = typeof import("@goat/shared/vizChartRuntime");
+type VizChartRuntimeModule = typeof import("@goat2/client/viz-chart-runtime");
 
-// Matches `@goat/shared/vizChartRuntime`'s `needsChartRuntime` so non-chart
+// Matches `@goat2/client/viz-chart-runtime`'s `needsChartRuntime` so non-chart
 // widgets never trigger a dynamic import or inject a single byte of runtime.
 const MOBILE_CHART_RUNTIME_PRECHECK_RE =
   /\b(?:new\s+(?:window\.)?Chart\s*\(|Chart\.register\b|Chart\.defaults\b|GoatViz\b)|(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)/i;
@@ -98,7 +98,7 @@ function loadVizChartRuntimeModule(): Promise<VizChartRuntimeModule> {
     return Promise.resolve(cachedVizChartRuntimeModule);
   }
   if (!pendingVizChartRuntimePromise) {
-    pendingVizChartRuntimePromise = import("@goat/shared/vizChartRuntime").then(
+    pendingVizChartRuntimePromise = import("@goat2/client/viz-chart-runtime").then(
       (mod) => {
         cachedVizChartRuntimeModule = mod;
         return mod;

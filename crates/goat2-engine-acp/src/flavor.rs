@@ -476,9 +476,25 @@ pub enum ExtRequest {
     Unhandled,
     /// Answer now.
     Respond(Value),
+    /// Apply `events` as if the agent had sent them as notifications, then answer with `response`
+    /// (agents that send their notifications as requests, e.g. cursor-agent's `cursor/update_todos`
+    /// over the ACP SDK's `extMethod`).
+    RespondWithEvents {
+        response: Value,
+        events: Vec<FlavorEvent>,
+    },
     /// Ask the person and keep the request open until they answer (xAI `ask_user_question`,
     /// v1 grok `adapter.ts:200-230`). `answer` builds the reply.
     AskUser {
+        native_id: String,
+        summary: String,
+        questions: Vec<goat2_contracts::UserInputQuestion>,
+        answer: ExtAnswer,
+    },
+    /// Show a proposed plan and keep its review request open for the person.
+    ReviewPlan {
+        markdown: Option<String>,
+        fallback: String,
         native_id: String,
         summary: String,
         questions: Vec<goat2_contracts::UserInputQuestion>,
@@ -704,6 +720,10 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn session_mode_for(&self, _mode: RuntimeMode, _modes: Option<&ModeState>) -> Option<String> {
         None
     }
+    /// Select an advertised session mode for Plan interaction.
+    fn plan_session_mode(&self, choices: &[(String, String)]) -> Option<String> {
+        crate::registry::modes::plan_mode(choices).map(str::to_owned)
+    }
     /// How the session mode for `mode` is written. The default writes [Self::session_mode_for]
     /// with `session/set_mode` when the agent offers it and it is not current.
     fn mode_write(&self, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
@@ -838,6 +858,13 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 `extractSubagentSessionEvent`. `params` is the whole `session/update` params object.
     fn extract_subagent_session_event(&self, _params: &Value) -> Option<SubagentSessionEvent> {
         None
+    }
+    /// The agent reports its child sessions in its own `session/update` frames on ACP v1 too
+    /// (cursor-agent's `subagent_spawned` / `subagent_state_update`), so
+    /// [Self::extract_subagent_session_event] is read whatever protocol version was negotiated.
+    /// Off: only a negotiated ACP v2 agent's child-session events are read.
+    fn reports_subagent_sessions(&self) -> bool {
+        false
     }
     /// v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`, `adapter.ts:6394-6407`):
     /// when a turn completes, any remaining non-terminal subagent belonging to that turn

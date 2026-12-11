@@ -416,24 +416,25 @@ func openSecure(ctx context.Context, id *Identity, node *Node, kind byte, psk []
 func fallbackFor(allowed, direct, saved []string) []string {
 	onList := map[string]bool{}
 	for _, u := range allowed {
-		onList[strings.TrimRight(u, "/")] = true
+		onList[wire.RelayKey(u)] = true
 	}
 	known := false
 	for _, u := range saved {
-		known = known || onList[strings.TrimRight(u, "/")]
+		known = known || onList[wire.RelayKey(u)]
 	}
 	if !known {
 		return nil
 	}
 	have := map[string]bool{}
-	for _, list := range [][]string{direct, saved} {
-		for _, u := range list {
-			have[strings.TrimRight(u, "/")] = true
-		}
+	for _, u := range direct {
+		have[strings.TrimRight(u, "/")] = true
+	}
+	for _, u := range saved {
+		have[wire.RelayKey(u)] = true
 	}
 	var out []string
 	for _, u := range allowed {
-		if k := strings.TrimRight(u, "/"); !have[k] {
+		if k := wire.RelayKey(u); !have[k] && !have[strings.TrimRight(u, "/")] {
 			have[k] = true
 			out = append(out, u)
 		}

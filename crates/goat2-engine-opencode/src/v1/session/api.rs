@@ -53,7 +53,8 @@ impl Submission {
             | HttpError::Redirect
             | HttpError::Connect
             | HttpError::Timeout
-            | HttpError::InvalidUrl => Self::Rejected,
+            | HttpError::InvalidUrl
+            | HttpError::InsecureCredentials => Self::Rejected,
             HttpError::Interrupted | HttpError::TooLarge | HttpError::Decode => Self::Uncertain,
         }
     }

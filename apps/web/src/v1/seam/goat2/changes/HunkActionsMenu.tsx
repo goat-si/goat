@@ -2,7 +2,7 @@
 // Unstaged and Staged scopes, opened from the file's sticky header. Revert asks for a second click, and every action
 // offers Undo right after it lands (the host applies the same patch the other way). Host: `git_apply_patch`, which
 // runs `git apply --check` first so a hunk that changed since the diff was read changes nothing.
-import { useState, type MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { undoHunkAction, type HunkPatchAction } from "@goat2/client/hunk-patch";
 import { useClient } from "../../../../host/HostProvider.tsx";
@@ -66,7 +66,10 @@ export function HunkActionsMenu({
   const t = useWebT();
   const [open, setOpen] = useState(false);
   const [confirmingRevert, setConfirmingRevert] = useState<number | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  // The hunk row being applied, or "undo" while a toast's Undo runs. `inFlight` is the same fact
+  // read synchronously: the toast keeps the Undo handler of the render that showed it.
+  const [busy, setBusy] = useState<number | "undo" | null>(null);
+  const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const actions = fileHunkActions(fileDiff, scope);
   if (actions.length === 0) return null;
@@ -85,7 +88,12 @@ export function HunkActionsMenu({
       : (result.error?.message ?? t("changes.hunks.failed"));
 
   const undo = (action: HunkPatchAction, patch: string) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy("undo");
     void send(undoHunkAction(action), patch).then((result) => {
+      inFlight.current = false;
+      setBusy(null);
       if (result.ok) onApplied();
       else toastManager.add({ type: "error", title: t("changes.hunks.failed"), description: failureText(result) });
     });
@@ -93,10 +101,12 @@ export function HunkActionsMenu({
 
   const run = async (index: number, action: HunkPatchAction) => {
     const patch = hunkPatchFromFileDiff(fileDiff, index);
-    if (!patch || busy !== null) return;
+    if (!patch || inFlight.current) return;
+    inFlight.current = true;
     setBusy(index);
     setError(null);
     const result = await send(action, patch);
+    inFlight.current = false;
     setBusy(null);
     setConfirmingRevert(null);
     if (!result.ok) {

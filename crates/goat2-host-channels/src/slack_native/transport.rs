@@ -22,7 +22,8 @@ use crate::slack_helper::{SlackBridgeEvent, SlackTransport, SlackTransportError}
 #[derive(Debug, Clone)]
 pub struct NativeSlackOptions {
     pub api_base_url: String,
-    /// How long an inbound message waits for the host's commit before Slack is left un-ACKed.
+    /// How long an inbound message waits for the host's commit before Slack is left un-ACKed, at
+    /// most [DEFAULT_ACK_TIMEOUT] (inside Slack's 3 s ACK window).
     pub handoff_timeout: Duration,
     pub reconnect: ReconnectPolicy,
     /// Test seam: see [SlackHttp::host_rewrite].

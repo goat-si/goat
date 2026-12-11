@@ -1,5 +1,5 @@
 import { type ConnectionCatalogEntry, connectionRoutes } from "@goat/client-runtime/connection";
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import * as Option from "effect/Option";
 import type { EnvironmentId } from "@goat/contracts";
 import type { RelayClientEnvironmentRecord } from "@goat/contracts/relay";

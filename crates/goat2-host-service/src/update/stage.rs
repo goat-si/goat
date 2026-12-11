@@ -320,11 +320,17 @@ pub(super) fn stage_archive_verified(
         };
         let program = version_dir.join(node);
         let program = program.to_str().ok_or("non-UTF-8 staged Node path")?;
-        run_fresh_program(program, &["--version"], std::time::Duration::from_secs(10))
-            .map_err(|_| format!("the bundled Node ({node}) does not run on this machine"))?;
+        run_fresh_program(program, &["--version"], STAGED_PROGRAM_TIMEOUT)
+            .map_err(|e| format!("the bundled Node ({node}) does not run on this machine: {e}"))?;
     }
     Ok(stage)
 }
+
+/// How long a staged program (the bundled Node's `--version`, the host's `version`) may take to
+/// answer. A program that cannot run here fails at once (exec format, missing loader); the wait
+/// only covers a busy machine, where 10 s refused updates on a loaded macOS CI runner
+/// (ci:full 48662363407). The update stays refused if the program never answers.
+const STAGED_PROGRAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Run a program written a moment ago. On Linux a fork by any other thread between that write and
 /// its close keeps the write descriptor open in the child until it execs, and execve then fails
@@ -404,7 +410,7 @@ impl Stage {
             "goat2-host"
         });
         let program = exe.to_str().ok_or("non-UTF-8 host path")?;
-        let output = run_fresh_program(program, &["version"], std::time::Duration::from_secs(10))?;
+        let output = run_fresh_program(program, &["version"], STAGED_PROGRAM_TIMEOUT)?;
         let body: serde_json::Value = serde_json::from_str(&output)
             .map_err(|_| "staged host returned invalid version JSON")?;
         let version = body["version"]

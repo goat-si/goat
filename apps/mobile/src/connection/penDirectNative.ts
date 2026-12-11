@@ -1,10 +1,21 @@
 // The Pen native calls the Direct connection section makes (Part 8 TS-4), outside the component so React Compiler
 // compiles it (it does not lower import()).
+import type { LanDiscoveryStatus } from "@goat/mobile-pen-native";
 
 /** Whether this phone holds a Tailscale address; null when unknown (a hint, never proof). */
 export async function readPhoneTailnet(): Promise<boolean | null> {
   try {
     return await (await import("@goat/mobile-pen-native")).localTailnet();
+  } catch {
+    return null;
+  }
+}
+
+/** What iOS LAN discovery knows of one machine (zeroDirectCause); null on Android or an older native build. */
+export async function readLanDiscovery(nodeId: string): Promise<LanDiscoveryStatus | null> {
+  try {
+    const Pen = await import("@goat/mobile-pen-native");
+    return typeof Pen.lanDiscoveryStatus === "function" ? await Pen.lanDiscoveryStatus(nodeId) : null;
   } catch {
     return null;
   }

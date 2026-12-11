@@ -334,6 +334,7 @@ export type DesktopTrayAction =
   | { readonly kind: "open-bot"; readonly botId: string; readonly threadId: string };
 
 export interface Goat2DesktopBridge {
+  setSecretCapture?: (active: boolean, token: string) => Promise<{ applied: boolean }>;
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;

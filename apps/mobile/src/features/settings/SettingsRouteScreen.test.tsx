@@ -31,7 +31,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock("@goat/shared/goatConnect", () => ({
+vi.mock("@goat2/client/goat-connect", () => ({
   GOAT_CONNECT_COMING_SOON: {
     title: "GOAT Connect",
     status: "Unavailable",
@@ -135,7 +135,7 @@ vi.mock("../../i18n/I18nProvider", () => ({
   useGT: () => mocks.gt,
   useLanguagePreference: () => "en",
 }));
-vi.mock("@goat/client-runtime/locales", () => ({ nativeLanguageName: () => "English" }));
+vi.mock("@goat2/client/locales", () => ({ nativeLanguageName: () => "English" }));
 vi.mock("../../i18n/locales", () => ({ SUPPORTED_LOCALES: ["en", "ko"] }));
 
 import { SettingsRouteScreen } from "./SettingsRouteScreen";

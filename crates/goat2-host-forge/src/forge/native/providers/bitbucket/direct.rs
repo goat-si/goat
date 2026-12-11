@@ -77,10 +77,14 @@ impl Direct<'_> {
             );
         }
         self.bound.credential.before_send(method)?;
-        let response = client
-            .send(request)
-            .await
-            .map_err(|_| ForgeError::Transport)?;
+        let response = match client.send(request).await {
+            Ok(response) => response,
+            Err(crate::forge::native::ForgeHttpError::Fenced(error)) => {
+                self.bound.credential.not_sent(method);
+                return Err(error);
+            }
+            Err(_) => return Err(ForgeError::Transport),
+        };
         if !(200..300).contains(&response.status()) {
             return Err(ForgeError::Transport);
         }

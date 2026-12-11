@@ -1,4 +1,4 @@
-import { isGoatConnectPushEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectPushEnabled } from "@goat2/client/goat-connect";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
 import { supportsAndroidAgentNotifications } from "./androidNotifications";

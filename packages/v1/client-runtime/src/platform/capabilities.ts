@@ -26,13 +26,33 @@ export interface Goat2PenSocketOpenOptions {
    * resumed socket for it: one of the two closes when the race ends.
    */
   readonly replacement?: true;
+  /**
+   * The upgrade probe's dial (connectedLease): before it dials, the platform gives the machine's
+   * direct candidates their head start again, so a relay that won an earlier dial does not win this
+   * one by default.
+   */
+  readonly preferDirect?: true;
 }
+
+/** The path a Pen socket's session took: a direct session, or one a relay carries. */
+export type Goat2PenPath = "direct" | "relay";
+
+/** A Pen socket; a platform that can tell which path the session took answers penPath. */
+export type Goat2PenSocketLike = Socket.WebSocketLike & {
+  /** The open session's path, or null while unknown, after close, or on a platform that cannot tell. */
+  readonly penPath?: () => Promise<Goat2PenPath | null>;
+};
 
 export class Goat2PenSocket extends Context.Service<Goat2PenSocket, {
   readonly open: (
     target: Goat2PenConnectionTarget,
     options?: Goat2PenSocketOpenOptions,
-  ) => Socket.WebSocketLike;
+  ) => Goat2PenSocketLike;
+  /**
+   * Emits when the platform finds a new direct candidate for the machine (LAN discovery resolved
+   * it); a lease on a relay then runs its upgrade probe soon. Absent where there is no discovery.
+   */
+  readonly directCandidates?: (nodeId: string) => Stream.Stream<void>;
 }>()("@goat/client-runtime/platform/capabilities/Goat2PenSocket") {}
 
 export interface PreparedSshEnvironment {
