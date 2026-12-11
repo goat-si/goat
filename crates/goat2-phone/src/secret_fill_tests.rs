@@ -137,6 +137,20 @@ fn spawn_secret_daemon(
             let id = req["id"].clone();
             let method = req["method"].as_str().unwrap_or("").to_owned();
             let params = req["params"].clone();
+            if matches!(method.as_str(), "status" | "ping") {
+                let resp = json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {
+                        "code": "method_not_found",
+                        "message": format!("unknown method {method}")
+                    }
+                });
+                let mut bytes = serde_json::to_vec(&resp).unwrap();
+                bytes.push(b'\n');
+                let _ = write_half.write_all(&bytes).await;
+                continue;
+            }
             seen_t
                 .lock()
                 .unwrap()
@@ -389,6 +403,14 @@ async fn p1_3_stale_foreground_switch_to_denied_app_and_unknown_bundle_refuse_mu
             let method = req["method"].as_str().unwrap_or("").to_owned();
             let params = req["params"].clone();
             let resp = match method.as_str() {
+                "status" | "ping" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {
+                        "code": "method_not_found",
+                        "message": format!("unknown method {method}")
+                    }
+                }),
                 "observe" => {
                     let fg = bundle_t.lock().unwrap().clone();
                     let mut detail = json!({

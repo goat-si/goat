@@ -431,6 +431,8 @@ impl CommandEngine {
                 end_x,
                 end_y,
                 duration_ms,
+                motion,
+                edge,
             } => {
                 if let Some(obs) = last_obs.as_ref() {
                     if obs.secure_screen_detected {
@@ -440,9 +442,16 @@ impl CommandEngine {
                             json!({ "method": method }),
                         );
                     }
-                    if point_hits_secure_element(obs, f64::from(start_x), f64::from(start_y))
-                        || point_hits_secure_element(obs, f64::from(end_x), f64::from(end_y))
-                    {
+                    if obs.elements.iter().any(|el| {
+                        el.is_secure
+                            && crate::swipe::segment_intersects_box(
+                                f64::from(start_x),
+                                f64::from(start_y),
+                                f64::from(end_x),
+                                f64::from(end_y),
+                                &el.bounds,
+                            )
+                    }) {
                         return refused(
                             active_snapshot,
                             "policy_denied",
@@ -457,6 +466,8 @@ impl CommandEngine {
                     "endX": end_x,
                     "endY": end_y,
                     "durationMs": duration_ms,
+                    "motion": motion,
+                    "edge": edge,
                 });
                 (
                     DriverCommand::Swipe {
@@ -465,6 +476,8 @@ impl CommandEngine {
                         end_x,
                         end_y,
                         duration_ms,
+                        motion,
+                        edge,
                     },
                     detail,
                 )

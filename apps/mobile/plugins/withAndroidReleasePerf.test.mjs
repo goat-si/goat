@@ -11,6 +11,22 @@ const { applyReleasePerfToAppBuildGradle, copyArtProfiles } = require("./withAnd
 
 const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
+/** Java classes named by the JNIEXPORT Java_<package>_<Class>_<method> symbols in the native sources under modules/. */
+function jniExportedClasses() {
+  const modulesRoot = NodePath.join(MOBILE_ROOT, "modules");
+  const classes = new Set();
+  for (const file of NodeFS.readdirSync(modulesRoot, { recursive: true })) {
+    if (!/\.(c|cc|cpp)$/.test(file) || /(^|\/)(node_modules|build|\.cxx)\//.test(file)) continue;
+    const source = NodeFS.readFileSync(NodePath.join(modulesRoot, file), "utf8");
+    for (const [, symbol] of source.matchAll(/\bJNIEXPORT\b[^;{(]*?\b(Java_\w+)\s*\(/g)) {
+      // JNI mangling: "_" separates names, "_1" is a literal underscore, "__" starts an overload signature.
+      const names = symbol.slice("Java_".length).split("__")[0].split(/_(?![0-9])/);
+      classes.add(names.slice(0, -1).join(".").replaceAll("_1", "_"));
+    }
+  }
+  return [...classes].sort();
+}
+
 // The shape of Expo's prebuild template android/app/build.gradle (SDK 58), trimmed to the blocks the plugin edits.
 const TEMPLATE_APP_BUILD_GRADLE = `apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
@@ -199,6 +215,18 @@ describe("Android release performance plugin", () => {
     expect(rules).toContain("-keep class penbridge.** { *; }");
     expect(rules).toContain("-keep class expo.modules.goatterminal.GhosttyBridge { native <methods>; }");
     expect(exp.plugins).toContain("./plugins/withAndroidReleasePerf.cjs");
+  });
+
+  it("keeps the native methods of every class the modules' JNI sources export symbols for", () => {
+    const { exp } = getConfig(MOBILE_ROOT, { skipSDKVersionRequirement: true });
+    const entry = exp.plugins.find((plugin) => Array.isArray(plugin) && plugin[0] === "expo-build-properties");
+    const rules = entry[1].android.extraProguardRules.split("\n");
+    const classes = jniExportedClasses();
+    expect(classes).toEqual(
+      expect.arrayContaining(["expo.modules.goathighlights.HighlightsNative", "expo.modules.goatterminal.GhosttyBridge"]),
+    );
+    // R8 renames a class whose native methods are unkept, so its JNI symbols stop resolving (UnsatisfiedLinkError).
+    for (const cls of classes) expect(rules).toContain(`-keep class ${cls} { native <methods>; }`);
   });
 
   it("copies checked-in ART baseline and startup profiles into the app module", async () => {

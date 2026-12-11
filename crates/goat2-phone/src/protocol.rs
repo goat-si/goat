@@ -369,6 +369,14 @@ fn default_swipe_duration_ms() -> u64 {
     250
 }
 
+fn is_default_swipe_motion(motion: &SwipeMotion) -> bool {
+    *motion == SwipeMotion::Flick
+}
+
+fn is_default_digitizer_edge(edge: &DigitizerEdge) -> bool {
+    *edge == DigitizerEdge::None
+}
+
 fn default_wait_timeout_ms() -> u64 {
     5_000
 }
@@ -408,6 +416,10 @@ pub enum PhoneCommand {
             alias = "duration_ms"
         )]
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "is_default_swipe_motion")]
+        motion: SwipeMotion,
+        #[serde(default, skip_serializing_if = "is_default_digitizer_edge")]
+        edge: DigitizerEdge,
     },
     Fill {
         #[serde(rename = "refId", alias = "ref_id", alias = "ref")]
@@ -581,6 +593,10 @@ pub enum DriverCommand {
         end_x: i32,
         end_y: i32,
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "is_default_swipe_motion")]
+        motion: SwipeMotion,
+        #[serde(default, skip_serializing_if = "is_default_digitizer_edge")]
+        edge: DigitizerEdge,
     },
     FillText {
         target: ElementRef,
