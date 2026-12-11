@@ -33,6 +33,9 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
                 | Command::GitPreparePullRequestThread { .. }
                 | Command::GitPull { .. }
                 | Command::CreateProject { .. }
+                // New folder: a late repeat must never make a folder again after it was moved or removed.
+                | Command::WorkspaceCreateDirectory { .. }
+                | Command::CreateDirectory { .. }
                 | Command::StopThread { .. }
                 | Command::PromoteToSteer { .. }
                 | Command::PullRequestRunAction { .. }
@@ -746,6 +749,14 @@ mod tests {
     fn command_receipts_classification() {
         let checkout: Command = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"req", "clientRequestId":"key", "cwd":"/repo", "reference":"7", "mode":"local"})).unwrap();
         assert!(is_durable_receipt_command(&checkout));
+        // New folder: a late repeat replays the first answer, never a second folder.
+        for frame in [
+            json!({"type":"workspace_create_directory","reqId":"r","clientRequestId":"k","cwd":"/repo","threadId":"t","relativePath":"a"}),
+            json!({"type":"create_directory","reqId":"r","clientRequestId":"k","parentPath":"/repo","name":"a"}),
+        ] {
+            let command: Command = serde_json::from_value(frame).unwrap();
+            assert!(is_durable_receipt_command(&command));
+        }
         let common = || ("req".to_owned(), "key".to_owned(), "thread".into());
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::ForkThread {

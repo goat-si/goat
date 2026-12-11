@@ -12,6 +12,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         ClientFrame::WorkspaceListEntries { machine, .. }
         | ClientFrame::WorkspaceReadFile { machine, .. }
         | ClientFrame::WorkspaceWriteFile { machine, .. }
+        | ClientFrame::WorkspaceCreateDirectory { machine, .. }
         | ClientFrame::WorkspaceAssetUrl { machine, .. }
         | ClientFrame::WorkspaceGitStatus { machine, .. }
         | ClientFrame::WorkspaceSearchEntries { machine, .. }
@@ -103,6 +104,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
         || matches!(
             frame,
             ClientFrame::WorkspaceWriteFile { .. }
+                | ClientFrame::WorkspaceCreateDirectory { .. }
                 | ClientFrame::TerminalOpen { .. }
                 | ClientFrame::TerminalOpenTui { .. }
                 | ClientFrame::TerminalRestart { .. }

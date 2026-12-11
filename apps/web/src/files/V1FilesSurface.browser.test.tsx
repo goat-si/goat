@@ -223,6 +223,7 @@ class ScriptedHost implements Transport {
   refuseWatch = false;
   threadScope = false;
   writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
+  createFrames: Array<Extract<ClientFrame, { type: "workspace_create_directory" }>> = [];
   entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
   entriesByCwd = new Map<string, Array<{ path: string; kind: "file" | "directory" }>>();
   listFrames: Array<Extract<ClientFrame, { type: "workspace_list_entries" }>> = [];
@@ -295,6 +296,15 @@ class ScriptedHost implements Transport {
       this.writes.push({ path: frame.relativePath, contents: frame.contents });
       this.files.set(frame.relativePath, frame.contents);
       this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceFileWritten: { relativePath: frame.relativePath, version: "v" + (this.writes.length + 1) } } });
+    } else if (frame.type === "workspace_create_directory") {
+      // New folder: the host refuses a taken name and otherwise lists the folder from then on.
+      this.createFrames.push(frame);
+      if (this.entries.some((entry) => entry.path === frame.relativePath)) {
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "conflict", reason: "already_exists", message: "A file or folder with this name already exists.", retryable: false } });
+      } else {
+        this.entries = [...this.entries, { path: frame.relativePath, kind: "directory" }];
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceDirectoryCreated: { relativePath: frame.relativePath } } });
+      }
     } else if (frame.type === "workspace_asset_url") {
       this.assets.push(frame.relativePath);
       const relativeUrl = this.assetUrls.get(frame.relativePath) ?? "/api/assets/t0k3n/" + frame.relativePath;
@@ -837,4 +847,40 @@ it("does not loop workspace_list_entries when an absolute or failing ancestor pa
     .toBe(1);
   await settleFrames();
   expect(host.listFrames.filter((f) => f.directoryPath === "missing").length).toBe(1);
+});
+
+it("makes a new folder from the tree header: Esc leaves, a taken name stays to fix, Enter makes it and selects it (New folder)", async () => {
+  const { userEvent } = await import("vitest/browser");
+  const host = new ScriptedHost();
+  host.entries = [
+    { path: "a.txt", kind: "file" },
+    { path: "src", kind: "directory" },
+  ];
+  const box = mountScripted(host);
+  await expect.poll(() => rowAttribute(box, "a.txt", "data-item-path"), { timeout: 10_000 }).toBe("a.txt");
+  const button = () => box.querySelector<HTMLButtonElement>("[data-files-tree] [data-files-new-folder]");
+  const field = () => box.querySelector<HTMLInputElement>("[data-new-folder-field] input");
+  expect(button()?.getAttribute("aria-label")).toBe("New folder");
+
+  button()!.click();
+  await expect.poll(() => field() !== null && document.activeElement === field()).toBe(true);
+  expect(box.querySelector("[data-new-folder-field] label")?.textContent).toBe("New folder in w");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => field()).toBeNull();
+  expect(host.createFrames).toHaveLength(0);
+
+  button()!.click();
+  await expect.poll(() => field() !== null && document.activeElement === field()).toBe(true);
+  await userEvent.keyboard("src{Enter}");
+  await expect
+    .poll(() => box.querySelector('[data-new-folder-field] [role="alert"]')?.textContent)
+    .toBe("A file or folder with this name already exists.");
+  expect(field()).not.toBeNull();
+  await userEvent.fill(field()!, "drafts");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => field()).toBeNull();
+  expect(host.createFrames.map((frame) => frame.relativePath)).toEqual(["src", "drafts"]);
+  expect(host.createFrames.at(-1)).toMatchObject({ cwd: "/w", threadId: "p3f-test" });
+  await expect.poll(() => rowAttribute(box, "drafts/", "data-item-path"), { timeout: 10_000 }).toBe("drafts/");
+  await expect.poll(() => rowAttribute(box, "drafts/", "aria-selected"), { timeout: 10_000 }).toBe("true");
 });

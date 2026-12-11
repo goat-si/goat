@@ -39,6 +39,9 @@ pub(crate) async fn execute_peer_projects_frame(
     }
     | ClientFrame::CreateProject {
         client_request_id, ..
+    }
+    | ClientFrame::CreateDirectory {
+        client_request_id, ..
     } = &mut *frame
     {
         *client_request_id = peer_project_request_id(peer_node_id, client_request_id);
@@ -73,9 +76,10 @@ pub(crate) async fn execute_peer_projects_frame(
                 ..Default::default()
             }
         }
-        frame @ (ClientFrame::OpenProjectFolder { .. } | ClientFrame::CreateProject { .. }) => {
-            Box::pin(WsHost::command(host, frame)).await?
-        }
+        // New folder: this host's own command (its checks and durable receipt), as create_project.
+        frame @ (ClientFrame::OpenProjectFolder { .. }
+        | ClientFrame::CreateProject { .. }
+        | ClientFrame::CreateDirectory { .. }) => Box::pin(WsHost::command(host, frame)).await?,
         _ => {
             return Err(command_error(
                 Reason::InvalidRequest,

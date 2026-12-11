@@ -1312,6 +1312,9 @@ async fn locked_admission<'a>(
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
+            // A New folder touches the disk (a slow share): never under the command lock, as a save.
+            | Command::WorkspaceCreateDirectory { .. }
+            | Command::CreateDirectory { .. }
             | Command::GetTurnItem { .. }
             | Command::CreateAssetUrl { .. }
             // Waits up to stop_agents_wait for runs to end: never under the command lock.
@@ -1735,7 +1738,9 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::ForgetMachine { .. }
         | Command::ForkThread { .. }
         | Command::TrustMachine { .. }
-        | Command::WorkspaceWriteFile { .. } => 0,
+        | Command::WorkspaceWriteFile { .. }
+        | Command::WorkspaceCreateDirectory { .. }
+        | Command::CreateDirectory { .. } => 0,
         Command::OpenMachine { .. }
         | Command::RetryMachine { .. }
         | Command::LocateThread { .. }

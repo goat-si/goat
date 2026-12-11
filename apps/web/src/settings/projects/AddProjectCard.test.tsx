@@ -7,7 +7,7 @@ import { HostProvider } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { parseCloneRepositoryInput } from "./projectHelpers.ts";
-import { AddProjectCard, type CloneRepositoryHandler } from "./AddProjectCard.tsx";
+import { AddProjectCard, newFolderTarget, type CloneRepositoryHandler } from "./AddProjectCard.tsx";
 
 const mocks = vi.hoisted(() => ({
   projectSettingsToast: vi.fn(),
@@ -65,6 +65,7 @@ function mountCard(options: {
   readonly onCreated?: (id: string) => void;
   readonly onCancel?: () => void;
   readonly onCloneRepository?: CloneRepositoryHandler;
+  readonly machine?: { readonly nodeId: string; readonly name: string };
 }) {
   const command =
     options.command ??
@@ -95,6 +96,7 @@ function mountCard(options: {
         children: createElement(AddProjectCard, {
           onCreated,
           onCancel,
+          ...(options.machine ? { machine: options.machine } : {}),
           ...(options.onCloneRepository ? { onCloneRepository: options.onCloneRepository } : {}),
         }),
       }),
@@ -514,5 +516,73 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(host.textContent).toContain("저장소 URL");
     expect(host.textContent).toContain("복제 프로토콜");
     expect(host.querySelector("[data-clone-fallback]")).toBeNull();
+  });
+});
+
+async function pressKey(el: HTMLElement, key: string) {
+  await act(async () => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe("AddProjectCard -> New folder", () => {
+  const folderInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>("#add-project-folder-input")!;
+  const newFolderInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>("[data-new-folder-field] input");
+
+  it("makes the folder in the typed parent, then puts its path in the folder field", async () => {
+    const command = vi.fn(async (frame: { type: string }) =>
+      frame.type === "create_directory"
+        ? { type: "command_result" as const, reqId: "r", ok: true as const, value: { directoryCreated: { name: "new-app", fullPath: "/Users/dev/Developer/new-app" } } }
+        : { type: "command_result" as const, reqId: "r", ok: true as const, value: { directoryBrowse: { parentPath: "/Users/dev/Developer", entries: [] } } },
+    );
+    const { host } = mountCard({ command: command as unknown as HostClient["command"] });
+    await typeInto(folderInput(host), "~/Developer/new-app");
+    await click(getButton(host, "New folder"));
+    const field = newFolderInput(host)!;
+    expect(field.value).toBe("new-app");
+    expect(host.querySelector("[data-new-folder-field] label")?.textContent).toBe("New folder in ~/Developer/");
+    await pressKey(field, "Enter");
+    expect(command).toHaveBeenCalledWith({ type: "create_directory", parentPath: "~/Developer/", name: "new-app" });
+    expect(newFolderInput(host)).toBeNull();
+    expect(folderInput(host).value).toBe("/Users/dev/Developer/new-app");
+  });
+
+  it("asks the chosen machine, keeps the field open with the host's refusal, and Esc leaves without a request", async () => {
+    const command = vi.fn(async (frame: { type: string }) =>
+      frame.type === "create_directory"
+        ? { type: "command_result" as const, reqId: "r", ok: false as const, error: { code: "conflict", reason: "already_exists", message: "A file or folder with this name already exists.", retryable: false } }
+        : { type: "command_result" as const, reqId: "r", ok: true as const, value: { directoryBrowse: { parentPath: "/home/dev", entries: [] } } },
+    );
+    const machine = { nodeId: "cc-07", name: "Studio" };
+    const { host } = mountCard({ command: command as unknown as HostClient["command"], machine });
+    await click(getButton(host, "New folder"));
+    const field = newFolderInput(host)!;
+    expect(host.querySelector("[data-new-folder-field] label")?.textContent).toBe("New folder in ~/");
+    await typeInto(field, "taken");
+    await pressKey(field, "Enter");
+    expect(command).toHaveBeenCalledWith({ type: "create_directory", parentPath: "~/", name: "taken", machine });
+    expect(host.querySelector('[data-new-folder-field] [role="alert"]')?.textContent).toBe(
+      "A file or folder with this name already exists.",
+    );
+    expect(newFolderInput(host)).not.toBeNull();
+    await typeInto(newFolderInput(host)!, "../up");
+    await pressKey(newFolderInput(host)!, "Enter");
+    expect(host.querySelector('[data-new-folder-field] [role="alert"]')?.textContent).toContain("plain folder name");
+    expect(command.mock.calls.filter(([frame]) => frame.type === "create_directory")).toHaveLength(1);
+    await pressKey(newFolderInput(host)!, "Escape");
+    expect(newFolderInput(host)).toBeNull();
+    expect(folderInput(host).value).toBe("");
+  });
+
+  it("reads the typed path as the folder to make it in", () => {
+    expect(newFolderTarget("", [], null)).toEqual({ parent: "~/", name: "" });
+    expect(newFolderTarget("~/code/", [], null)).toEqual({ parent: "~/code/", name: "" });
+    expect(newFolderTarget("/srv/app", [], null)).toEqual({ parent: "/srv/", name: "app" });
+    expect(newFolderTarget("/srv/app", [{ name: "app", fullPath: "/srv/app" }], null)).toEqual({ parent: "/srv/app/", name: "" });
+    expect(newFolderTarget("/picked/dir", [], "/picked/dir")).toEqual({ parent: "/picked/dir/", name: "" });
+    expect(newFolderTarget("C:\\work\\new", [], null)).toEqual({ parent: "C:\\work\\", name: "new" });
+    expect(newFolderTarget("draft", [], null)).toEqual({ parent: "~/", name: "draft" });
   });
 });

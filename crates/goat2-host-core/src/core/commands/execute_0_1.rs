@@ -99,6 +99,88 @@ pub(super) async fn execute_0(
                 Err(failure) => Err(failure.to_command_error().into()),
             }
         }
+        // The Files tree's New folder: the named thread's workspace on this host, as a save resolves it.
+        Command::WorkspaceCreateDirectory {
+            thread_id,
+            relative_path,
+            ..
+        } => {
+            let card = store
+                .card(&thread_id)
+                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+            if card.kind != ThreadKind::User && card.workspace.is_none() {
+                return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot
+                    .to_command_error()
+                    .into());
+            }
+            if card.workspace.as_ref().is_some_and(|workspace| {
+                workspace.preparation.is_some()
+                    && workspace.preparation != Some(goat2_contracts::WorktreePreparation::Ready)
+            }) {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace is not ready.",
+                ));
+            }
+            let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+                .await
+                .map_err(|_| {
+                    Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
+                })?;
+            if cwd.trim().is_empty() {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace is unavailable.",
+                ));
+            }
+            let internal = host.inner.opts.data_dir.clone();
+            let made = tokio::task::spawn_blocking(move || {
+                if !crate::files::file_io::known_workspace(&cwd, &[std::path::PathBuf::from(&cwd)])
+                {
+                    return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
+                }
+                let made = crate::files::file_io::create_directory(
+                    cwd.as_str(),
+                    &relative_path,
+                    Some(&internal),
+                );
+                if made.is_ok() {
+                    crate::files::FilesService::shared().search_written(cwd.as_str());
+                }
+                made
+            })
+            .await
+            .map_err(|_| command_error(Reason::Internal, "making the folder did not finish"))?;
+            match made {
+                Ok(made) => Ok(CommandValue {
+                    workspace_directory_created: Some(made),
+                    ..Default::default()
+                }),
+                Err(failure) => Err(failure.to_command_error().into()),
+            }
+        }
+        // Add project's New folder under the folder it is browsing on this host.
+        Command::CreateDirectory {
+            parent_path, name, ..
+        } => {
+            let internal = host.inner.opts.data_dir.clone();
+            let made = tokio::task::spawn_blocking(move || {
+                crate::files::file_io::create_browsed_directory(
+                    &parent_path,
+                    &name,
+                    Some(&internal),
+                )
+            })
+            .await
+            .map_err(|_| command_error(Reason::Internal, "making the folder did not finish"))?;
+            match made {
+                Ok(entry) => Ok(CommandValue {
+                    directory_created: Some(entry),
+                    ..Default::default()
+                }),
+                Err(failure) => Err(failure.to_command_error().into()),
+            }
+        }
         Command::ForgetMachine { node_id, .. } => {
             let links = host.inner.mesh.pen_links_expect();
             match links {

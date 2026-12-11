@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "새 프로젝트 이름",
   "settings.projects.add.nameOptionalLabel": "프로젝트 이름 (선택)",
   "settings.projects.add.nameOptionalPlaceholder": "폴더 이름에서 자동 설정",
+  "settings.projects.add.newFolder": "새 폴더",
   "settings.projects.add.suggestionsAria": "추천 폴더",
   "settings.projects.add.title": "프로젝트 추가",
   "settings.projects.add.titleAria": "새 프로젝트 이름",

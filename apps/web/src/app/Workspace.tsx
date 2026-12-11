@@ -655,6 +655,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}), ...(machine ? { machine } : {}) });
         return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
       }}
+      createDirectory={async (parentPath, name, machine) => {
+        const r = await client.command({ type: "create_directory", parentPath, name, ...(machine ? { machine } : {}) });
+        return (r.ok ? r.value?.directoryCreated : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
+      }}
       cloneProject={async (input) => {
         const result = await client.cloneProject(input);
         const started = result.value?.projectCloneStarted;
