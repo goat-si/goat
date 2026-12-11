@@ -71,10 +71,10 @@ function LucideSymbolGlyph({ name, color, size = 16 }: { readonly name: string; 
 }
 
 export function ProjectIconBadge({
-  title,
   icon,
   size = 32,
 }: {
+  /** The project's name; the badge no longer draws letters from it (owner 2026-12-11), callers keep passing it. */
   readonly title: string;
   readonly icon?: ProjectIcon | null | undefined;
   readonly size?: number;
@@ -104,11 +104,8 @@ export function ProjectIconBadge({
       content = <LucideSymbolGlyph name={icon.name} color={fg} size={Math.round(size * 0.54)} />;
     }
   } else {
-    content = (
-      <span style={{ ...text(size >= 32 ? 12 : 11, MUTED, 600), letterSpacing: "0.02em" }}>
-        {deriveProjectMonogram(title)}
-      </span>
-    );
+    // No icon chosen: the neutral folder, never a monogram of the title (owner 2026-12-11).
+    content = <LucideSymbolGlyph name="folder" color={MUTED} size={Math.round(size * 0.54)} />;
   }
 
   return (

@@ -1,5 +1,5 @@
 import { isScratchProject } from "@goat2/client-runtime/state/projects";
-import { ProjectIconColor, type ProjectIconOverride } from "@goat2/contracts";
+import type { ProjectIconColor, ProjectIconOverride } from "@goat2/contracts";
 import { isProjectFaviconFallbackUrl } from "@goat2/client/project-favicon";
 import type { AppSymbolName } from "../components/ui/AppSymbol";
 
@@ -32,24 +32,6 @@ export function projectMonogram(projectName: string): string {
     (words.length > 1 ? Array.from(words.at(-1) ?? "")[0] : glyphs.at(-1)) ??
     first;
   return Array.from(`${first}${second}`.toUpperCase()).slice(0, 2).join("");
-}
-
-export function projectMonogramColor(projectName: string): ProjectIconColor {
-  const seed = projectName.normalize("NFKC").trim().toLocaleLowerCase("en-US") || "project";
-  let index = 0;
-  for (const glyph of seed) {
-    index = (index * 31 + (glyph.codePointAt(0) ?? 0)) % ProjectIconColor.literals.length;
-  }
-  return ProjectIconColor.literals[index] ?? "blue";
-}
-
-export function projectAutoMonogram(projectTitle: string): ProjectIconGlyph | null {
-  if (!projectTitle.trim()) return null;
-  return {
-    kind: "monogram",
-    text: projectMonogram(projectTitle),
-    color: projectMonogramColor(projectTitle),
-  };
 }
 
 export function resolveProjectIconGlyph(
@@ -96,7 +78,8 @@ export function resolveProjectChipIcon(
   if (glyph) return glyph;
   const url = faviconUrl();
   if (url && !isProjectFaviconFallbackUrl(url)) return { kind: "favicon", uri: url };
-  return projectAutoMonogram(project.title);
+  // No repository logo: the chip keeps its plain thread icon, never a coloured monogram of the title (owner 2026-12-11).
+  return null;
 }
 
 const PROJECT_ICON_COLOR_CLASSES: Record<
