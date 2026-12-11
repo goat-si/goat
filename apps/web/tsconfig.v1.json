@@ -1,5 +1,5 @@
 {
-  "//": "Typechecks the lifted v1 tree from the entry GOAT 2 uses (@v1/surfaces = src/v1/seam/goat2/surfaces.ts); tsc follows imports, so only reachable v1 files are checked, with v1's compiler options (v1 apps/web/tsconfig.json). tsconfig.v1.paths.json is hand-maintained and checked against the alias maps by scripts/check-v1-graph.mjs. Whole tree: tsconfig.v1-all.json.",
+  "//": "Typechecks the lifted v1 tree from the entry GOAT 2 uses (@v1/surfaces = src/v1/seam/goat2/surfaces.ts); tsc follows imports, so only reachable v1 files are checked. Its compiler options match tsconfig.json (Stage 3 PR-3: module ESNext, verbatimModuleSyntax and erasableSyntaxOnly from tsconfig.base.json, types vite/client only) so src/v1 can later join tsconfig.json; v1's paths are the remaining difference. tsconfig.v1.paths.json is hand-maintained and checked against the alias maps by scripts/check-v1-graph.mjs. Whole tree: tsconfig.v1-all.json.",
   "extends": ["../../tsconfig.base.json", "./tsconfig.v1.paths.json"],
   "compilerOptions": {
     "jsx": "react-jsx",
