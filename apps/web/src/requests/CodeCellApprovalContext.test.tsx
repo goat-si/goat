@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
-import { useV1RequestDock } from "@v1/surfaces";
+import { useV1RequestDock } from "../surfaces.ts";
 import { item } from "../host/fakeHost.ts";
 import {
   CodeCellApprovalContext,

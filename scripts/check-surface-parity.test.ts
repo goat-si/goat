@@ -253,7 +253,7 @@ test("paired diff: parses -U0 diffs, renames and header-looking content", () => 
   ].join("\n");
   assert.deepEqual(parseUnifiedDiff(diff), [
     { path: "a.ts", lines: ["-- removed line that looks like a header", "++ added line that looks like a header"], positions: [1, 1], removed: [true, false] },
-    { path: "new.ts", lines: [], positions: [], removed: [] },
+    { path: "new.ts", lines: [], positions: [], removed: [], basePath: "old.ts" },
   ]);
   assert.deepEqual(parseUnifiedDiff("diff --git a/b.rs b/b.rs\n+++ b/b.rs\n@@ -10,2 +9,0 @@\n-fn gone() {\n-}\n")[0]?.positions, [10, 11]);
 });
@@ -329,6 +329,29 @@ test("paired diff: deleting or renaming a scoped rule counts (measured on the ba
   assert.equal(checkPairedDiff([ruleDomain], renamed, new Map(), read, readBase).findings.length, 1);
   const unknownBase = [{ path: "crates/c/src/machine.rs", lines: ["    return 1;"], positions: [3], removed: [true] }];
   assert.equal(checkPairedDiff([ruleDomain], unknownBase, new Map(), read).findings.length, 1, "an unreadable base counts the line");
+});
+
+test("paired diff: a moved file's edit outside its scopes is measured on the base version at its old path", () => {
+  const before = ['import { webT } from "../../../../i18n/index.ts";', "export const LARGE_PASTE_THRESHOLD_BYTES = 32 * 1024;"].join("\n");
+  const after = ['import { webT } from "../i18n/index.ts";', "export const LARGE_PASTE_THRESHOLD_BYTES = 32 * 1024;"].join("\n");
+  const diff = [
+    "diff --git a/apps/web/src/old/composer/largePaste.ts b/apps/web/src/composer/largePaste.ts",
+    "similarity index 99%",
+    "rename from apps/web/src/old/composer/largePaste.ts",
+    "rename to apps/web/src/composer/largePaste.ts",
+    "--- a/apps/web/src/old/composer/largePaste.ts",
+    "+++ b/apps/web/src/composer/largePaste.ts",
+    "@@ -1 +1 @@",
+    '-import { webT } from "../../../../i18n/index.ts";',
+    '+import { webT } from "../i18n/index.ts";',
+  ].join("\n");
+  const domain: PairedDomain = { ...pasteDomain, members: pasteDomain.members.map((m) => (m.surface === "web" ? { ...m, paths: ["apps/web/src/composer/largePaste.ts"], scopes: ["LARGE_PASTE_THRESHOLD_BYTES"] } : m)) };
+  const read = (path: string) => (path === "apps/web/src/composer/largePaste.ts" ? after : undefined);
+  const readBase = (path: string) => (path === "apps/web/src/old/composer/largePaste.ts" ? before : undefined);
+  assert.deepEqual(checkPairedDiff([domain], parseUnifiedDiff(diff), new Map(), read, readBase).findings, []);
+  // The same edit to the scoped constant still counts.
+  const edited = parseUnifiedDiff(diff.replace("+import { webT } from \"../i18n/index.ts\";", "+export const LARGE_PASTE_THRESHOLD_BYTES = 16 * 1024;"));
+  assert.equal(checkPairedDiff([domain], edited, new Map(), () => "export const LARGE_PASTE_THRESHOLD_BYTES = 16 * 1024;", readBase).findings.length, 1);
 });
 
 test("paired diff: an object-literal return type is not the function body", () => {

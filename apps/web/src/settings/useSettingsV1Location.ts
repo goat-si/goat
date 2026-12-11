@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { setV1Location } from "@v1/surfaces";
+import { setV1Location } from "../surfaces.ts";
 import { SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 
 /**

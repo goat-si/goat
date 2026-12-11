@@ -11,7 +11,7 @@ import { hasDesktopOpener } from "../auth/signInTab.ts";
 import "./welcomeProviders.css";
 import { welcomeRows, welcomeStatus } from "./welcomeProviders.logic.ts";
 import { setWelcomeDefault } from "./welcomeSettings.ts";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 const names: Record<string, string> = { claudeAgent: "Claude", codex: "Codex", antigravity: "Antigravity" };
 const guides: Record<string, string> = { claudeAgent: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/quickstart/", antigravity: "https://antigravity.google/docs/getting-started?tab=cli" };

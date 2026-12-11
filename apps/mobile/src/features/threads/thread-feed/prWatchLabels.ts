@@ -1,5 +1,5 @@
 // Words for a pull request watch update on the phone (PrWatchEventRow); same wording as the web row
-// (apps/web/src/v1/seam/components/chat/PrWatchEventRow.tsx).
+// (apps/web/src/components/chat/PrWatchEventRow.tsx).
 import {
   freshPrWatchEvents,
   summarizePrWatchWake,

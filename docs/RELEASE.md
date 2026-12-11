@@ -164,7 +164,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
    - `cargo test --locked -p goat2-parity`
    - `pnpm -r typecheck`
    - `pnpm check:ratchets`
-   - `v1-graph-check`: `node apps/web/scripts/check-v1-graph.mjs`
+   - `web-flat-check`: `node apps/web/scripts/check-web-flat.mjs`
 4. **Stable promotion gates** (when `--channel stable`):
    - Annotated stable tag object binds directly to commit `<sha>` (`.object.type == "commit"` and `.object.sha == <sha>`).
    - A published non-draft prerelease nightly on `goat-si/goat2-releases` matching `(<shortSha>)` (explicitly referenced via `Promoted-From:` tag trailer or `nightly_tag` input, or uniquely matched), whose `goat2-release-manifest-nightly-*-<shortSha>.json` asset verifies `.commit == <full-40-char-sha>`.

@@ -16,7 +16,7 @@ import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
 import "./botHome.css";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export const BOT_ROUTINES_ROW_LIMIT = 2;
 /** The host pushes no scheduled-task events, so a visible card asks again this often (and when the window shows again). */

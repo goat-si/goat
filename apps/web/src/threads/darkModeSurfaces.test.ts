@@ -57,8 +57,8 @@ describe("dark mode surface tokens", () => {
     expect(appCss).not.toMatch(/\[data-sidebar\](?!=)/);
   });
 
-  it("aligns thread sidebar [data-v1] boundaries with semantic sidebar tokens in v1-entry.css", () => {
-    const entryCss = readSrc("v1/seam/v1-entry.css");
+  it("aligns thread sidebar [data-v1] boundaries with semantic sidebar tokens in lift-entry.css", () => {
+    const entryCss = readSrc("lift-entry.css");
     expect(entryCss).toContain("[data-v1][data-thread-sidebar-header]:is(.dark, .dark *)");
     expect(entryCss).toContain("[data-v1][data-thread-sidebar-list]:is(.dark, .dark *)");
     expect(entryCss).toContain("--background: var(--goat2-sidebar);");
@@ -86,8 +86,8 @@ describe("dark mode surface tokens", () => {
       "threads/ContextUsageRing.tsx",
       "providers/ModelChip.tsx",
       "providers/ProviderDetail.tsx",
-      "v1/seam/goat2/composer/V1ThreadComposer.tsx",
-      "v1/seam/goat2/composer/ComposerPromptEditor.tsx",
+      "composer/V1ThreadComposer.tsx",
+      "composer/ComposerPromptEditor.tsx",
       "App.tsx",
       "app/AppRoot.tsx",
       "app/Workspace.tsx",
@@ -126,10 +126,10 @@ describe("dark mode surface tokens", () => {
     expect(parts).not.toContain("data-bottom-merge-fade");
     expect(parts).toContain("var(--goat2-composer, #FFFFFF)");
 
-    const composer = readSrc("v1/seam/goat2/composer/V1ThreadComposer.tsx");
+    const composer = readSrc("composer/V1ThreadComposer.tsx");
     expect(composer).toContain('backgroundColor: "transparent"');
 
-    const editor = readSrc("v1/seam/goat2/composer/ComposerPromptEditor.tsx");
+    const editor = readSrc("composer/ComposerPromptEditor.tsx");
     expect(editor).toContain("text-foreground");
     expect(editor).toContain("text-muted-foreground");
     expect(editor).not.toContain("text-[#0D0D0D]");

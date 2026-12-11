@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import { V1AgentTimeLabel } from '@v1/surfaces'
-import { HintTooltip } from '@v1/hint-tooltip'
+import { V1AgentTimeLabel } from '../surfaces.ts'
+import { HintTooltip } from '../HintTooltip.tsx'
 import { useWebT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar, NeedsYouDot } from './AgentAvatar'
 import { agentName, agentTask } from './agentTitle'

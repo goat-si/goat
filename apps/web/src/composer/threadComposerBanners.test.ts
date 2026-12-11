@@ -1,0 +1,395 @@
+import { describe, expect, it } from "vitest";
+import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
+import { blankCard, item } from "../host/fakeHost.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import {
+  branchMismatchKey,
+  clearDismissedBranchMismatchesForTests,
+  deriveChildInputShells,
+  deriveComposerTasksPresentation,
+  derivePendingBackgroundWorkTasks,
+  deriveStopAgentsTargetsForChildren,
+  dismissBranchMismatchForSession,
+  extractThreadGoal,
+  extractThreadStartHold,
+  isBranchMismatchDismissedForSession,
+  shouldShowBranchMismatchBanner,
+} from "./threadComposerBanners.ts";
+
+const T = "2026-12-03T08:00:00.000Z";
+
+function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
+  return {
+    ...blankCard(id, "user", `Thread ${id}`, T, {
+      botId: null,
+      parent: null,
+      model: "gpt-6-astra",
+      cwd: "/tmp/repo",
+    }),
+    ...patch,
+  };
+}
+
+describe("threadComposerBanners pure derivations", () => {
+  it("derives GOAT 1 ComposerTasksProgress from latest todo_list, keeps durationMs, ignores proposed_plan, and hides completed idle list", () => {
+    const planItem: TurnItem = item("t1", "r1", "plan-1", T, {
+      type: "proposed_plan",
+      planId: "p-md",
+      markdown: "- [ ] ignored",
+      streaming: false,
+    });
+    expect(deriveComposerTasksPresentation([], { "plan-1": planItem }, true)).toBeNull();
+
+    const todo: TurnItem = item("t1", "r1", "todo-1", T, {
+      type: "todo_list",
+      planId: "p-1",
+      steps: [
+        { id: "1", text: "Step A", status: "completed", durationMs: 4200 },
+        { id: "2", text: "Step B", status: "running" },
+        { id: "3", text: "Step C", status: "pending" },
+      ],
+    });
+    const lines: LogLine[] = [{ type: "item.completed", seq: 1, at: T, runId: "r1", item: todo } as unknown as LogLine];
+    const active = deriveComposerTasksPresentation(lines, {}, true);
+    expect(active).toEqual({
+      progress: { step: "Step B", completedSteps: 1, totalSteps: 3, live: true },
+      steps: [
+        { step: "Step A", status: "completed", durationMs: 4200 },
+        { step: "Step B", status: "inProgress" },
+        { step: "Step C", status: "pending" },
+      ],
+    });
+
+    const allDone: TurnItem = item("t1", "r1", "todo-2", T, {
+      type: "todo_list",
+      planId: "p-1",
+      steps: [{ id: "1", text: "Step A", status: "completed" }],
+    });
+    const doneLines: LogLine[] = [{ type: "item.completed", seq: 2, at: T, runId: "r1", item: allDone } as unknown as LogLine];
+    expect(deriveComposerTasksPresentation(doneLines, {}, false)).toBeNull();
+    expect(deriveComposerTasksPresentation(doneLines, {}, true)?.progress.completedSteps).toBe(1);
+  });
+
+  it("derives pending background work only when parent is idle and unfenced, and builds stop_agents targets", () => {
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      childA: makeCard("childA", {
+        title: "Review PR",
+        parent: { threadId: "parent", byItemId: "i1" },
+        status: "running",
+        activeRunId: "run-a",
+        activeRunStartedAt: T,
+      }),
+      childDone: makeCard("childDone", {
+        title: "Finished worker",
+        parent: { threadId: "parent", byItemId: "i2" },
+        status: "idle",
+        activeRunId: null as unknown as string,
+      }),
+    };
+
+    expect(
+      derivePendingBackgroundWorkTasks({
+        parentThreadId: "parent",
+        cards,
+        isParentRunning: true,
+        fenced: false,
+      }),
+    ).toEqual([]);
+
+    const idleTasks = derivePendingBackgroundWorkTasks({
+      parentThreadId: "parent",
+      cards,
+      isParentRunning: false,
+      fenced: false,
+    });
+    expect(idleTasks).toHaveLength(1);
+    expect(idleTasks[0]).toMatchObject({
+      taskId: "childA",
+      kind: "subagent",
+      description: "Review PR",
+      childThreadId: "childA",
+      startedAt: T,
+    });
+
+    expect(deriveStopAgentsTargetsForChildren("parent", cards)).toEqual([
+      { kind: "thread", threadId: "childA", expectedRunId: "run-a" },
+    ]);
+  });
+
+  it("stops a remote parent's children on its machine, never a local child of a same-id local parent", () => {
+    const studio = { nodeId: "studio", name: "Mac Studio" };
+    const child = (id: string, machine?: typeof studio) => makeCard(id, {
+      parent: { threadId: "parent", byItemId: "i1" }, status: "running", activeRunId: `run-${id}`,
+      ...(machine ? { machine } : {}),
+    } as Partial<ThreadCard>);
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      localChild: child("localChild"),
+      [`:remote:["studio","remoteChild"]`]: child("remoteChild", studio),
+    };
+    expect(deriveStopAgentsTargetsForChildren("parent", cards, studio)).toEqual([
+      { kind: "thread", threadId: "remoteChild", expectedRunId: "run-remoteChild" },
+    ]);
+    expect(deriveStopAgentsTargetsForChildren("parent", cards)).toEqual([
+      { kind: "thread", threadId: "localChild", expectedRunId: "run-localChild" },
+    ]);
+  });
+
+  it("derives child input shells for approval vs question and handles remote cards", () => {
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      c1: makeCard("c1", {
+        title: "Approval child",
+        parent: { threadId: "parent", byItemId: "i1" },
+        status: "needs_you",
+        needsYou: { kind: "approval", summary: "Run cmd?" },
+        updatedAt: "2026-12-03T08:01:00.000Z",
+      }),
+      c2: makeCard("c2", {
+        title: "Question child",
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: "Parent",
+          via: "delegate_task",
+        },
+        status: "needs_you",
+        needsYou: { kind: "question", summary: "Which target?" },
+        updatedAt: "2026-12-03T08:02:00.000Z",
+      }),
+    };
+    const shells = deriveChildInputShells({ parentThreadId: "parent", cards });
+    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+      { id: "c1", title: "Approval child", approval: true },
+      { id: "c2", title: "Question child", approval: false },
+    ]);
+  });
+
+  it("derives no child input shells when no child needs input, and skips archived children", () => {
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      childOk: makeCard("childOk", { parent: { threadId: "parent", byItemId: "i1" }, status: "running" }),
+      archivedChild: makeCard("archivedChild", {
+        parent: { threadId: "parent", byItemId: "i2" },
+        status: "needs_you",
+        archivedAt: T,
+      }),
+    };
+    expect(deriveChildInputShells({ parentThreadId: "parent", cards })).toEqual([]);
+  });
+
+  it("adds an agent-only waiting child after the waiting child cards, titled from the agent", () => {
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      childA: makeCard("childA", {
+        title: "Database migration worker",
+        parent: { threadId: "parent", byItemId: "i1" },
+        status: "needs_you",
+        openAsks: 1,
+        needsYou: { kind: "approval", summary: "Run schema migration?" },
+      }),
+    };
+    const shells = deriveChildInputShells({
+      parentThreadId: "parent",
+      cards,
+      agents: [
+        { childThreadId: "childB", title: "Docs agent", needsYou: true },
+        { childThreadId: "childC", title: "Idle agent", needsYou: false },
+      ],
+    });
+    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+      { id: "childA", title: "Database migration worker", approval: true },
+      // No card to read a kind from: the banner treats it as an approval, as the legacy component did.
+      { id: "childB", title: "Docs agent", approval: true },
+    ]);
+  });
+
+  it("includes remote and launched children once each, deduplicating dual links and their agent entries", () => {
+    const studio = { nodeId: "peer-b", name: "Mac Studio" };
+    const remoteKey = threadKey("remoteTask", studio);
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      [remoteKey]: makeCard("remoteTask", {
+        title: "Remote build worker",
+        machine: studio,
+        // Launched on the Mac Studio by this (origin) machine's parent: the launch names the origin's node id.
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: "peer-a",
+          environmentLabel: "Origin Host",
+          threadTitle: "Parent",
+          via: "delegate_task",
+        },
+        status: "needs_you",
+        openAsks: 1,
+        needsYou: { kind: "approval", summary: "Approve remote deploy?" },
+        updatedAt: "2026-12-03T08:01:00.000Z",
+      }),
+      launchedLane: makeCard("launchedLane", {
+        title: "Launched feature lane",
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: "Parent",
+          via: "thread_launch",
+        },
+        status: "needs_you",
+        needsYou: { kind: "question", summary: "Which branch target?" },
+        updatedAt: "2026-12-03T08:02:00.000Z",
+      }),
+      bothLinks: makeCard("bothLinks", {
+        title: "Dual-linked worker",
+        parent: { threadId: "parent", byItemId: "i-both" },
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: "Parent",
+          via: "delegate_task",
+        },
+        status: "needs_you",
+        needsYou: { kind: "decision", summary: "Pick migration path" },
+        updatedAt: "2026-12-03T08:03:00.000Z",
+      }),
+    };
+    const shells = deriveChildInputShells({
+      parentThreadId: "parent",
+      cards,
+      agents: [
+        { childThreadId: "remoteTask", viewThreadId: remoteKey, title: "Remote build worker", needsYou: true },
+        { childThreadId: "bothLinks", title: "Dual-linked worker", needsYou: true },
+      ],
+    });
+    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+      { id: remoteKey, title: "Remote build worker", approval: true },
+      { id: "launchedLane", title: "Launched feature lane", approval: false },
+      { id: "bothLinks", title: "Dual-linked worker", approval: false },
+    ]);
+  });
+
+  it("parses optional provider goal safely and tracks branch mismatch dismissal per session", () => {
+    expect(extractThreadGoal(makeCard("p"))).toBeNull();
+    const withGoal = {
+      ...makeCard("p"),
+      goal: { objective: "Ship banners", status: "active", tokensUsed: 1000, checks: 2 },
+    } as ThreadCard;
+    expect(extractThreadGoal(withGoal)).toEqual({
+      objective: "Ship banners",
+      status: "active",
+      tokensUsed: 1000,
+      checks: 2,
+    });
+
+    clearDismissedBranchMismatchesForTests();
+    const key = branchMismatchKey("t1", { threadBranch: "feat/a", currentBranch: "main" });
+    expect(key).toBe("t1:feat/a:main");
+    expect(
+      shouldShowBranchMismatchBanner({
+        hasMismatch: true,
+        isDismissed: isBranchMismatchDismissedForSession(key),
+        composerHasContent: false,
+        wasShownForCurrentMismatch: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowBranchMismatchBanner({
+        hasMismatch: true,
+        isDismissed: isBranchMismatchDismissedForSession(key),
+        composerHasContent: true,
+        wasShownForCurrentMismatch: false,
+      }),
+    ).toBe(true);
+    dismissBranchMismatchForSession(key!);
+    expect(isBranchMismatchDismissedForSession(key)).toBe(true);
+    expect(
+      shouldShowBranchMismatchBanner({
+        hasMismatch: true,
+        isDismissed: isBranchMismatchDismissedForSession(key),
+        composerHasContent: true,
+        wasShownForCurrentMismatch: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("maps GOAT 2 ThreadCard.startHold into GOAT 1 copy when unfenced and matching activeRunId", () => {
+    expect(extractThreadStartHold(makeCard("p"))).toBeNull();
+
+    const unowned = makeCard("p", {
+      status: "running",
+      activeRunId: "run-1",
+      startHold: {
+        runId: "run-1",
+        reason: "unowned_turn",
+        nativeTurnId: "native-9",
+      },
+    });
+    expect(extractThreadStartHold(unowned)).toEqual({
+      runId: "run-1",
+      reason: "unowned_turn",
+      nativeTurnId: "native-9",
+      title: "Waiting for another Codex turn",
+      description:
+        "Codex is working on turn native-9 that no message here started, such as a goal continuation. This message starts when it ends.",
+    });
+
+    const survivor = makeCard("p", {
+      status: "running",
+      activeRunId: "run-2",
+      startHold: {
+        runId: "run-2",
+        reason: "restart_survivor",
+      },
+    });
+    expect(extractThreadStartHold(survivor)).toEqual({
+      runId: "run-2",
+      reason: "restart_survivor",
+      nativeTurnId: undefined,
+      title: "Waiting for an earlier Codex turn",
+      description:
+        "Codex is still working on a turn, which an earlier run of this thread started. This message starts when it ends.",
+    });
+
+    // Fenced or mismatched runId is suppressed.
+    expect(
+      extractThreadStartHold({
+        ...unowned,
+        fenced: { at: T, reason: "log_write_failed" },
+      }),
+    ).toBeNull();
+    expect(
+      extractThreadStartHold({
+        ...unowned,
+        activeRunId: "run-other",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("banner rows hand ThreadMode store keys (opened as they are)", () => {
+  const peer = { nodeId: "peer-studio", name: "Studio" };
+  // A remote parent whose provider-native agent names its child by a raw id this machine also holds.
+  const remoteParent = makeCard("parent", { machine: peer });
+  const cards: Record<string, ThreadCard> = { [threadKey("parent", peer)]: remoteParent, "native-child": makeCard("native-child") };
+  const parentKey = threadKey("parent", peer);
+
+  it("places a native agent's raw child id on the remote parent's machine, never the same-id local thread", () => {
+    const shells = deriveChildInputShells({ parentThreadId: parentKey, cards, parentCard: remoteParent, agents: [{ childThreadId: "native-child", title: "Native", needsYou: true }] });
+    expect(shells.map((s) => String(s.id))).toEqual([threadKey("native-child", peer)]);
+    const tasks = derivePendingBackgroundWorkTasks({ parentThreadId: parentKey, cards, parentCard: remoteParent, isParentRunning: false, fenced: false,
+      agents: [{ key: "native:1", lifecycle: "running", childThreadId: "native-child", title: "Native", createdAt: null } as never] });
+    expect(tasks.map((task) => (task as { childThreadId?: string }).childThreadId)).toEqual([threadKey("native-child", peer)]);
+  });
+
+  it("keeps a local parent's agent child on this machine", () => {
+    const local = { parent: makeCard("parent"), "native-child": makeCard("native-child") };
+    const shells = deriveChildInputShells({ parentThreadId: "parent", cards: local, agents: [{ childThreadId: "native-child", title: "Native", needsYou: true }] });
+    expect(shells.map((s) => String(s.id))).toEqual(["native-child"]);
+  });
+});

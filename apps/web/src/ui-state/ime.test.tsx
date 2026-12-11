@@ -2,7 +2,7 @@
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RailMorePopover } from "@v1/surfaces";
+import { RailMorePopover } from "../surfaces.ts";
 import { isImeComposingEvent } from "./ime.ts";
 import { NARROW_VIEWPORT_QUERY, useResponsiveSidebar } from "./useNarrowViewport.ts";
 import { SettingsNav } from "../settings/SettingsNav.tsx";

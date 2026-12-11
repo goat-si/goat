@@ -65,7 +65,7 @@ import {
   ThreadSidebarList,
   deriveStopAgentsTargetsForChildren,
   pendingBackgroundWorkHoldsTurn,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import type { ClientFrame, HostFrame, LogLine, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";

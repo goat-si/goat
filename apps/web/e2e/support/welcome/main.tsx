@@ -1,10 +1,10 @@
 // Acceptance-only entry: the production App and HostProvider with an isolated in-memory host.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { initializeAppearance, V1I18n } from "@v1/surfaces";
+import { initializeAppearance, V1I18n } from "../../../src/surfaces.ts";
 import "../../../src/app.css";
-import "../../../src/v1/index.css";
-import "../../../src/v1/seam/v1-entry.css";
+import "../../../src/index.css";
+import "../../../src/lift-entry.css";
 import { App } from "../../../src/App.tsx";
 import { HostProvider } from "../../../src/host/HostProvider.tsx";
 import { FakeHost } from "../../../src/host/fakeHost.ts";

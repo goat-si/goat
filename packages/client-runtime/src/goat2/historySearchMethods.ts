@@ -1,6 +1,6 @@
 // W4-1 history search on the phone: the session's goat2.history.search method. The request, the method name and the
 // result shapes are @goat2/client/history-search (the web dialog sends the same request,
-// apps/web/src/v1/seam/goat2/historySearch/historySearch.ts).
+// apps/web/src/historySearch/historySearch.ts).
 import {
   GOAT2_HISTORY_SEARCH_METHOD,
   historySearchRequest,

@@ -12,7 +12,7 @@ import type { ServerProviderEntry } from "./wire.ts";
 const confirmDialogMock = vi.fn<(message: string, options?: unknown) => Promise<boolean>>();
 const toastMock = vi.fn<(type: string, title: string, description?: string) => void>();
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../surfaces.ts", () => ({
   confirmDialog: (message: string, options?: unknown) => confirmDialogMock(message, options),
   projectSettingsToast: (type: string, title: string, description?: string) => toastMock(type, title, description),
 }));

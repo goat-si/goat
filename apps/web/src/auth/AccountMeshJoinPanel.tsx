@@ -2,7 +2,7 @@
 // joining, pending_approval (with short verification code + full fingerprint), waiting_for_online_member,
 // conflict_non_solo (fail-closed T2 protection), refused, and expired.
 import { useState } from "react";
-import { CheckIcon, CopyIcon, RefreshCwIcon } from "@v1/solar";
+import { CheckIcon, CopyIcon, RefreshCwIcon } from "../solarEntry.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import {

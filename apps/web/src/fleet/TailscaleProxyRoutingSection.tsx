@@ -3,7 +3,7 @@
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
-import { ChevronDownIcon, RefreshCwIcon, ShieldCheckIcon } from "@v1/solar";
+import { ChevronDownIcon, RefreshCwIcon, ShieldCheckIcon } from "../solarEntry.ts";
 import {
   refreshFleetRuntimeStatus,
   updateFleetRoutingSettings,

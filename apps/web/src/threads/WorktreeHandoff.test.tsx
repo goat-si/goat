@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { WorktreeHandoff } from "./WorktreeHandoff";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -4,7 +4,7 @@
 // with display: none + inert, never unmounting them, so their scroll, drafts and terminals stay exactly as they were.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { MuxNode, MuxPaneNode, MuxSplitNode } from "@goat2/client";
-import { MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, useThreadDragPoint } from "@v1/surfaces";
+import { MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, useThreadDragPoint } from "../surfaces.ts";
 import { LOCAL_HOST_ENVIRONMENT_ID, threadKey as makeThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";

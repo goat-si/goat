@@ -3,7 +3,7 @@ import { act, createElement, useEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../surfaces.ts", () => ({
   MUX_THREAD_DROP_EVENT: "goat-thread-context-drop",
   muxThreadDropTargetProps: () => ({ "data-thread-context-drop": "true" }),
   useThreadDragPoint: () => null,

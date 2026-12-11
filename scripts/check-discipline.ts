@@ -34,6 +34,15 @@ export function inspectLine(path, line, previous = '') {
   return out;
 }
 
+/**
+ * The lines a change adds. A moved file is followed (rename detection, no rename limit), so only the lines added or changed
+ * in it count: existing code is not re-checked when it moves (Stage 3 PR-6 moved 2400 web files).
+ */
+export function addedLines(range, cwd = process.cwd()) {
+  const diff = execFileSync('git', ['-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '-U0', ...range, '--'], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  return parseDiff(diff);
+}
+
 export function parseDiff(diff) {
   const result = []; let path = '', number = 0;
   for (const line of diff.split('\n')) {
@@ -51,9 +60,8 @@ function main() {
   const base = args[0] || process.env.DISCIPLINE_BASE || (event === 'pull_request' ? 'HEAD^1' : 'origin/goat2');
   const head = args[1] || 'HEAD';
   const range = args[0] || process.env.DISCIPLINE_BASE || event === 'pull_request' ? [base, head] : [`${base}...${head}`];
-  const diff = execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--no-renames', '--no-ext-diff', '-U0', ...range, '--'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const cache = new Map(); let count = 0;
-  for (const item of parseDiff(diff)) {
+  for (const item of addedLines(range)) {
     if (!cache.has(item.path)) {
       const content = execFileSync('git', ['show', `${head}:${item.path}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
       cache.set(item.path, content.split('\n'));

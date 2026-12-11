@@ -4,7 +4,7 @@ import { FakeHost } from "./fakeHost.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld } from "./demoWorld.ts";
-import { resolveHostThreadSearcher } from "@v1/surfaces";
+import { resolveHostThreadSearcher } from "../surfaces.ts";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const setup = async () => {

@@ -10,7 +10,7 @@ import {
   useThreadSidebarWidth,
   V1Boundary,
   V1UsageScreen,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";

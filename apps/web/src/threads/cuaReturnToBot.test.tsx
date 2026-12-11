@@ -8,7 +8,7 @@ import { createHostRoutinesStore } from "../settings/routines/hostAdapter.ts";
 import { RoutinesGlobalSettingsMain } from "../settings/routines/RoutinesGlobalSettingsMain.tsx";
 import { createHostSecretsStore } from "../settings/secrets/hostAdapter.ts";
 import { UiStore } from "../ui-state/uiState.ts";
-import { ThreadComputerUseStrip } from "@v1/surfaces";
+import { ThreadComputerUseStrip } from "../surfaces.ts";
 import { executeReturnToBotAction } from "./ThreadMode.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -20,6 +20,7 @@ import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
 import { measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
 import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
+import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
 import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRatchets } from "./ratchet-client-core.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
@@ -743,7 +744,7 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "legacy-worktree fail-closed save guard matching card.engine.cwd",
   },
-  "apps/web/src/v1/seam/state/entities.ts": {
+  "apps/web/src/state/entities.ts": {
     maxMatches: 1,
     reason: "quietCardKeyOf change-detection tuple tracking both engineCwd and effectiveCwd",
   },
@@ -755,15 +756,15 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 2,
     reason: "archived threads grouping by project folder when projectId is null",
   },
-  "apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarList.tsx": {
+  "apps/web/src/sidebar/ThreadSidebarList.tsx": {
     maxMatches: 2,
     reason: "sidebar fallback project group synthesis when projectId is null",
   },
-  "apps/web/src/v1/seam/goat2/sidebar/cardShell.ts": {
+  "apps/web/src/sidebar/cardShell.ts": {
     maxMatches: 1,
     reason: "sidebar fallback project id when projectId is null",
   },
-  "apps/web/src/v1/seam/goat2/remoteProject.ts": {
+  "apps/web/src/remoteProject.ts": {
     maxMatches: 1,
     reason: "a remote thread's repository folder name: its project root (engine cwd) when the card has no workspace root",
   },
@@ -771,15 +772,15 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "the repository key's folder: the project root (engine cwd) when the card has no workspace root; read-only git identity",
   },
-  "apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx": {
+  "apps/web/src/details/V1ThreadDetailsPopover.tsx": {
     maxMatches: 1,
     reason: "project lookup by workspaceRoot when card.projectId is null",
   },
-  "apps/web/src/v1/seam/goat2/palette/search.ts": {
+  "apps/web/src/palette/search.ts": {
     maxMatches: 2,
     reason: "projectNameOf lookup by workspaceRoot when card.projectId is null",
   },
-  "apps/web/src/v1/seam/goat2/terminal/projectScripts.tsx": {
+  "apps/web/src/terminal/projectScripts.tsx": {
     maxMatches: 1,
     reason: "threadProjectScriptsOf project lookup by workspaceRoot when card.projectId is null",
   },
@@ -796,7 +797,7 @@ function isRustOrWebProductionFile(file: string): boolean {
     return true;
   }
   if (norm.startsWith("apps/web/src/") && CODE_FILE_PATTERN.test(norm) && !DECLARATION_FILE_PATTERN.test(norm)) {
-    if (isTestCode(norm) || norm.startsWith("apps/web/src/v1/") && !norm.startsWith("apps/web/src/v1/seam/")) {
+    if (isTestCode(norm) || LIFTED_WEB_FILES.has(norm)) {
       return false;
     }
     // The fake host (fakeHost.ts and its fake-host/ layers) and the demo world are demo fixtures, not production.

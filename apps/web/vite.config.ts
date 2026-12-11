@@ -2,14 +2,13 @@
 // components allocate per render and rely on its memoization (PRD perf audit).
 import react from "@vitejs/plugin-react";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { chunkCycleGuardPlugin } from "./vite-plugin-chunk-cycle-guard.ts";
 import { entryIsolationPlugin } from "./vite-plugin-entry-isolation.ts";
-import { v1Aliases } from "./vite-plugin-v1.ts";
+import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(webRoot, "../..");
@@ -17,30 +16,23 @@ const repoRoot = path.resolve(webRoot, "../..");
 // Settings > About's open-source notices (lane P6-A): v1's generator (scripts/lib/third-party-licenses.ts, as v1
 // vite.config.ts:396-406) serves /third-party-licenses.json in dev and emits it into the build. GOAT 2 ships the web
 // bundle only (the host is Rust; apps/desktop has no npm runtime dependencies). The generator is loaded by URL, as
-// apps/mobile/metro.config.js does, so this config's typecheck does not follow it into its vite-plus types. Notice files
-// the config names at v1 paths (apps/web/src/...) were lifted under apps/web/src/v1/ (docs/PROVENANCE.md).
-function goat2NoticeFilePath(configured: string): string {
-  if (existsSync(path.join(repoRoot, configured)) || !configured.startsWith("apps/web/src/")) return configured;
-  return `apps/web/src/v1/${configured.slice("apps/web/src/".length)}`;
-}
+// apps/mobile/metro.config.js does, so this config's typecheck does not follow it into its vite-plus types.
 async function thirdPartyLicenses(): Promise<Plugin> {
   const lib = (await import(pathToFileURL(path.join(repoRoot, "scripts/lib/third-party-licenses.ts")).href)) as {
     thirdPartyLicensesPlugin(options: {
       bundleName: string;
       configFile: string;
       packageManifests: ReadonlyArray<{ bundle: string; path: string }>;
-      noticeFilePath: (configured: string) => string;
     }): Plugin;
   };
   return lib.thirdPartyLicensesPlugin({
     bundleName: "web",
     configFile: path.join(repoRoot, "third-party-licenses.config.json"),
     packageManifests: [{ bundle: "web", path: path.join(webRoot, "package.json") }],
-    noticeFilePath: goat2NoticeFilePath,
   });
 }
 
-// Workers build as their own graph: lifted v1 workers (P3-F large-file viewer, largeText.worker.ts) resolve v1 paths too.
+// Workers build as their own graph (P3-F large-file viewer, largeText.worker.ts) with the same resolve.alias.
 // P3-F PDF viewer, as v1 vite.config.ts:379 and :512-518: PDF.js wasm decoders are assets, kept under a fixed versioned
 // name because PDF.js resolves its decoder modules and ICC data relative to wasmUrl.
 /**
@@ -161,7 +153,6 @@ function demoArtifactRenderPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [
-    v1Aliases(webRoot),
     chunkCycleGuardPlugin(),
     entryIsolationPlugin(),
     react({ compiler: true }),
@@ -170,7 +161,9 @@ export default defineConfig({
     demoArtifactRenderPlugin(),
     thirdPartyLicenses(),
   ],
-  worker: { format: "es", plugins: () => [v1Aliases(webRoot)] },
+  resolve: { alias: webAlias },
+  optimizeDeps: { include: LIFTED_OPTIMIZE_DEPS },
+  worker: { format: "es" },
   assetsInclude: ["**/*.wasm", "**/*.glb"],
   build: {
     rolldownOptions: {

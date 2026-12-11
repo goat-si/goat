@@ -12,7 +12,7 @@ import {
   V1SettingsSection,
   V1SettingsSelect,
   type GeneralClientSettings,
-} from "@v1/surfaces";
+} from "../../surfaces.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 export interface GeneralSidebarSectionProps {

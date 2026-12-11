@@ -1,10 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "jsx": "react-jsx", "lib": ["ESNext", "DOM", "DOM.Iterable"], "module": "ESNext", "moduleResolution": "Bundler", "types": ["vite/client"],
-    "paths": { "@v1/surfaces": ["./src/v1/seam/goat2/surfaces.types.ts"], "@v1/hint-tooltip": ["./src/v1/seam/goat2/hintTooltip.types.ts"], "@v1/solar": ["./src/v1/seam/goat2/solarEntry.types.ts"], "@v1/rail-prefs": ["./src/v1/seam/goat2/railPrefsEntry.types.ts"], "@v1/ui-helpers": ["./src/v1/seam/goat2/uiHelpersEntry.types.ts"], "@goat2/contracts/legacyT3Names": ["../../packages/contracts/src/legacyT3Names.ts"] }
+    "jsx": "react-jsx", "lib": ["ESNext", "DOM", "DOM.Iterable"], "module": "ESNext", "moduleResolution": "Bundler", "types": ["vite/client"], "rewriteRelativeImportExtensions": false,
+    "paths": { "~/*": ["./src/*"], "@goat2/contracts/legacyT3Names": ["../../packages/contracts/src/legacyT3Names.ts"] }
   },
   "include": ["src", "vite.config.ts"],
-  "//": "src/v1 is the v1 lift, checked by tsconfig.v1.json (same compiler options as this file since Stage 3 PR-3; it adds v1's paths): GOAT 2 code reaches it only through @v1/surfaces, typed here by surfaces.types.ts, plus narrow entries for files seam code imports or that need only a small piece (@v1/hint-tooltip, @v1/solar, @v1/rail-prefs, @v1/ui-helpers, each typed by its *.types.ts beside surfaces.types.ts; PART_HOT_W4.md §6); tsconfig.v1.json checks each implementation against its types (devlog 070)",
-  "exclude": ["src/v1"]
+  "//": "One program for all of apps/web/src since Stage 3 PR-6 flattened the lifted GOAT 1 tree into src (devlog 2026-12-11-stage3-pr6-flatten-web-v1). ~/* is apps/web/src, as vite-resolve.ts webAlias maps it for Vite and Vitest. rewriteRelativeImportExtensions is off because nothing here is emitted by tsc (noEmit; Vite bundles) and lifted files import \"~/x.ts\" through the path map, which that emit option refuses (TS2877)."
 }

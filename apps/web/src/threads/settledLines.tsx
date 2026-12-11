@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { LogLine } from "../host/wire.ts";
 import type { ThreadView } from "../host/store.ts";
 import { useWebT } from "../i18n/index.ts";
-import { CHAT_LANE_PADDING } from "@v1/surfaces";
+import { CHAT_LANE_PADDING } from "../surfaces.ts";
 
 const NO_LINES: readonly LogLine[] = [];
 

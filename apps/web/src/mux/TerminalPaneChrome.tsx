@@ -13,7 +13,7 @@ import {
   type TerminalHostReach,
   type TerminalUxState,
 } from "@goat2/client";
-import { clearTerminalNeedsYou, setTerminalMuted, terminalSurface, useTerminalRuntime, useTerminalSurfacesVersion } from "@v1/surfaces";
+import { clearTerminalNeedsYou, setTerminalMuted, terminalSurface, useTerminalRuntime, useTerminalSurfacesVersion } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import { BellGlyph, CloseGlyph } from "./muxIcons.tsx";
 

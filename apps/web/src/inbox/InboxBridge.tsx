@@ -5,7 +5,7 @@
 // unreachable peer) are. The bounded per-thread watches are the fallback for a host that refuses or loses the stream
 // and for demo mode, which has no inbox items.
 import { useEffect, useRef, useState } from "react";
-import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";
+import { installGoat2InboxPort, setGoat2InboxSource } from "../surfaces.ts";
 import type { InboxFeed } from "@goat2/client";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";

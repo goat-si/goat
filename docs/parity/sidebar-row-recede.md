@@ -27,7 +27,7 @@ draws what dimming the whole row draws, up to rounding:
 
 - GPU Chrome on macOS, one receding row, animations paused: v1's markup against GOAT 2's, 68 of 12,768 pixels differ, by
   at most 1 of 255 per channel.
-- `apps/web/src/v1/seam/goat2/perf/threadsScreenSurfaces.browser.test.tsx` compares the row dimmed by parts with the same
+- `apps/web/src/perf/threadsScreenSurfaces.browser.test.tsx` compares the row dimmed by parts with the same
   row dimmed whole (at most 2 of 255) and checks hover brings every part to full ink.
 
 **Measured** (Apple M5 Pro, macOS 27.0, Chrome 157 with Metal, threads screen at 140 cards / 11 running with the open

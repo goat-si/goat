@@ -3,8 +3,8 @@
 // engine could not start. Retry or drop?"). What a person sees in this Mac's view of it: the hold in the composer's
 // dock with Resend and Drop, and the answer goes to the thread's machine.
 import { act, forwardRef } from "react";
-import type { V1ComposerEditorHandle } from "@v1/surfaces";
-import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "@v1/surfaces";
+import type { V1ComposerEditorHandle } from "../surfaces.ts";
+import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "../surfaces.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: { data: readonly unknown[]; renderItem: (info: { item: unknown; index: number }) => React.ReactNode }) => (
@@ -12,8 +12,8 @@ vi.mock("@legendapp/list/react", () => ({
   ),
 }));
 let editor: V1ComposerEditorHandle | null = null;
-vi.mock("@v1/surfaces", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@v1/surfaces")>();
+vi.mock("../surfaces.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../surfaces.ts")>();
   return { ...actual, V1ComposerEditor: forwardRef<V1ComposerEditorHandle, React.ComponentProps<typeof actual.V1ComposerEditor>>((props, ref) => <actual.V1ComposerEditor {...props} ref={(value) => { editor = value; if (typeof ref === "function") ref(value); else if (ref) ref.current = value; }} />) };
 });
 import { createRoot } from "react-dom/client";

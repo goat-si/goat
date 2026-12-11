@@ -4,7 +4,7 @@
 // in the scope selector gets a notice until device settings reach other machines.
 import { Suspense, useEffect, useState, type CSSProperties } from "react";
 import type { Project } from "@goat2/contracts-rs";
-import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "@v1/surfaces";
+import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "../surfaces.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";

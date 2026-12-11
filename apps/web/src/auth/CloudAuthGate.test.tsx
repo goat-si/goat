@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openExternalUrl } from "@v1/surfaces";
+import { openExternalUrl } from "../surfaces.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import {
   __resetCloudAccountStoreForTests,

@@ -19,7 +19,7 @@ shown only when that machine advertises the capability; an older machine keeps t
   `mode: worktree` from any peer ("A remote peer can prepare a PR only in the thread's existing workspace",
   crates/goat2-host-core/src/ws/remote_panel/mod.rs:65-77 @ `ddb7dce38`), and the two-host test asserts that refusal
   (crates/goat2-host/tests/remote_panels.rs:1113).
-- The web hides the button with `!machine` (apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailSurface.tsx:396) and
+- The web hides the button with `!machine` (apps/web/src/forge/V1PullRequestDetailSurface.tsx:396) and
   `prepare` returns early for `mode === "worktree" && machine` (usePrCheckout.ts:54).
 - No security reason is recorded. Inferred reason: there was no capability for the UI to learn whether an owner
   could do it, and the follow-up `start_thread` on the owner had not been proven with `existing_worktree`.
@@ -62,7 +62,7 @@ What already works on the owner (read in source):
 6. **Disk before fetch (round 1, P2).** `checkout_worktree` refuses a new PR worktree at the critical free-space level
    (`goat2_host_worktree::worktree::space`, v1 15 GiB / 5%) before staging any ref or object; reuse is never refused,
    as in `create_worktree`.
-7. **Web.** `useMachinePrWorktree` (apps/web/src/v1/seam/goat2/forge/useMachinePrWorktree.ts) reads
+7. **Web.** `useMachinePrWorktree` (apps/web/src/forge/useMachinePrWorktree.ts) reads
    `get_machine_new_thread_options` only while the Check out dialog is open and answers yes / no / unknown. Worktree is
    enabled for a machine only on yes; the "Worktree checkout is unavailable on <machine>" note shows only on no (or after a
    refusal), never while loading or after a failed read. `usePrCheckout.prepare` accepts worktree mode on such a machine;
@@ -119,7 +119,7 @@ No Orca code is copied (docs/PROVENANCE.md rows).
     A answers `remote_outdated`, and its forged `prWorktreeCheckout: true` is overwritten to false.
   - `remote_git_status_actions_branches_refs_diff_and_role_authorization`: the old refusal assertion now expects the
     owner's `forge_disabled` (that host has no forge) and an unchanged repository.
-- Browser (apps/web/src/v1/seam/goat2/forge/PrCheckout.browser.test.tsx): enabled for a capable owner (sends
+- Browser (apps/web/src/forge/PrCheckout.browser.test.tsx): enabled for a capable owner (sends
   `mode: worktree` + `machine`, starts with `existing_worktree` + `machine`); off with the note for an owner without it;
   a `remote_outdated` worktree refusal leaves Local working; a refused remote worktree start retries in worktree mode.
   Screenshots of both dialog states go in the PR description.

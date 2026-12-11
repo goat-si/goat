@@ -1,7 +1,7 @@
 // Dedicated top-level Routines rail screen (`mode: "routines"`).
 // Pairs the unified resizable RoutinesSidebar with the synchronized main floating well.
 import type { ReactNode } from "react";
-import { SidebarResizeHandle, useThreadSidebarWidth } from "@v1/surfaces";
+import { SidebarResizeHandle, useThreadSidebarWidth } from "../../surfaces.ts";
 import * as P from "../../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../../shell/TopBar.tsx";
 import { RoutinesSettingsMain, type RoutinesSettingsMainProps } from "../RoutinesSettingsPage.tsx";

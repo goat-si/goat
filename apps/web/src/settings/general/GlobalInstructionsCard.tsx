@@ -4,7 +4,7 @@
 // and isolated-thread scope without adding a 14th Settings page.
 import { useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { V1SettingsButton, V1SettingsSection } from "@v1/surfaces";
+import { V1SettingsButton, V1SettingsSection } from "../../surfaces.ts";
 import type { HostClient } from "../../host/client.ts";
 import {
   MEMORY_RULES_L1_MAX_CHARS,

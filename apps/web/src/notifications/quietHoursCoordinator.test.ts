@@ -3,7 +3,7 @@ import type { HostNotificationSettings, ThreadCard } from "@goat2/contracts-rs";
 import { startThreadNotifications, type NotificationEnv } from "./coordinator.ts";
 import { NotificationPrefs } from "./prefs.ts";
 import { blankCard } from "../host/fakeHost.ts";
-import { v1Notifications } from "@v1/surfaces";
+import { v1Notifications } from "../surfaces.ts";
 
 const T0 = "2026-11-29T00:00:00.000Z";
 const at = (minutes: number) => new Date(Date.parse(T0) + minutes * 60_000).toISOString();

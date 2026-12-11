@@ -1,6 +1,6 @@
 // Modular Account Profile & Identity Card extracted from AccountSettingsPage.tsx.
 import { useState, type CSSProperties } from "react";
-import { CheckIcon, CopyIcon, RefreshCwIcon, ShieldCheckIcon, UserRoundIcon } from "@v1/solar";
+import { CheckIcon, CopyIcon, RefreshCwIcon, ShieldCheckIcon, UserRoundIcon } from "../solarEntry.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";

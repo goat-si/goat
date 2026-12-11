@@ -1,6 +1,6 @@
 // Pure helpers adapting GOAT 2 child.started/child.reported, child cards, and native subagent
 // records into v1 OrchestrationV2TurnItem ("subagent" / "notification") and OrchestrationV2Subagent.
-// Lifters: apps/web/src/v1/seam/goat2/timeline/childSubagentRows.ts & apps/web/src/agents/project.ts.
+// Lifters: apps/web/src/timeline/childSubagentRows.ts & apps/web/src/agents/project.ts.
 import {
   ModelSelection,
   OrchestrationV2Subagent,

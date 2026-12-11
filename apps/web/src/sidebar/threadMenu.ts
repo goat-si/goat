@@ -1,0 +1,590 @@
+import { localizeHostError } from "../i18n/hostErrors";
+import { effectiveThreadCwd } from "../host/threadCwd.ts";
+// GOAT 2 seam (P5-T; owner 2026-11-30: port v1's sidebar thread context menu fully): the row menu is v1's
+// buildThreadActionMenuItems (lifted verbatim, components/threadActionMenu.logic.ts) over a host card, drawn by v1's
+// showContextMenuFallback (GOAT 2 has no native menu bridge). Items whose host command does not exist yet stay in
+// v1's place, disabled, with GOAT 2's "comes with a later update" note (never hidden). Items v1 shows only behind a
+// capability GOAT 2 does not have (bot follow, promote, find, branch, fork, SSH, guest share, turn into project,
+// project filter) stay off, as v1 leaves them off for a server without them. A thread on another machine filters by the
+// project here it shows under (remoteCardGroupOf), copies a link naming its machine, and keeps Project settings
+// disabled: Settings > Projects edits this machine's projects only (settingsScope.tsx SETTINGS_DEVICE_ONLY_PATHS).
+import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat2/contracts";
+import { formatThreadLink } from "~/runtime-overrides/shared/threadLinks.ts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
+import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { HostClient } from "../host/client.ts";
+import { remoteActionDetail, remoteProjectSettingsDetail } from "../host/remoteAction.ts";
+import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
+import { cardSnoozed } from "../host/cardSnooze.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import { canSnooze } from "@goat2/client-runtime/state/thread-settled";
+import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
+import { canStopSidebarDelegatedChild, isSidebarDelegatedChildThread } from "../components/Sidebar.logic.ts";
+import {
+  buildThreadActionMenuItems,
+  type ThreadActionMenuId,
+  type ThreadForkMenuState,
+} from "../components/threadActionMenu.logic.ts";
+import { toastManager } from "../components/ui/toast.tsx";
+import { showContextMenuFallback } from "../contextMenuFallback.ts";
+import { requestCustomSnooze } from "../components/CustomSnoozeDialog.tsx";
+import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { forkOperation } from "../forkOperation.ts";
+import { remoteCardGroupOf } from "./sidebarProjects.ts";
+import { setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "../newThreadDraft.ts";
+import { currentPalettePort } from "../palette/palettePort.ts";
+import { openThreadFindForId } from "../timeline/openThreadFind.ts";
+import { formatShortTimestamp } from "../timestampFormat.ts";
+import { getClientSettings } from "../hooks/useSettings.ts";
+import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
+import { webT } from "../i18n/index.ts";
+
+/** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
+export const LATER_UPDATE = "Comes with a later update";
+
+// "project-settings": no host forwards it, so on a remote card it is always disabled and its pick does nothing (this
+// machine's Settings would open with another machine's project id).
+const REMOTE_ACTIONS = new Set<string>([
+  "pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle",
+  "rename", "regenerate-title", "fork", "fork:current",
+  "fork:worktree", "project-settings",
+]);
+const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
+/** What a host with remoteThreadCommands forwards to a remote thread (REMOTE_THREAD_OPS); the rest stays disabled. */
+const FORWARDED_ACTIONS = new Set<string>(["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle", "rename", "regenerate-title"]);
+const isForwardedAction = (id: string) => FORWARDED_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
+/** Created on the thread's machine by a host with remoteSideChatFork (fork_thread with machine). */
+const FORK_ACTIONS = new Set<string>(["fork", "fork:current", "fork:worktree"]);
+
+/** What this host forwards to a remote thread's machine (host status flags; null until a host status arrives). */
+export interface RemoteThreadForwarding {
+  readonly remoteThreadCommands?: boolean | null;
+  readonly remoteSideChatFork?: boolean | null;
+}
+
+function remoteActionRuns(id: string, forwarding: RemoteThreadForwarding): boolean {
+  return (forwarding.remoteThreadCommands === true && isForwardedAction(id)) || (forwarding.remoteSideChatFork === true && FORK_ACTIONS.has(id));
+}
+
+function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, machine: { readonly name: string }, forwarding: RemoteThreadForwarding): ContextMenuItem<ThreadActionMenuId>[] {
+  return items.map((item) => ({
+    ...item,
+    ...(isRemoteAction(item.id) && !remoteActionRuns(item.id, forwarding)
+      ? {
+        disabled: true,
+        detail: item.id === "project-settings"
+          ? remoteProjectSettingsDetail(item.label, machine)
+          : remoteActionDetail(item.label, machine, FORK_ACTIONS.has(item.id) ? forwarding.remoteSideChatFork : forwarding.remoteThreadCommands),
+      }
+      : {}),
+    ...(item.children ? { children: disableRemoteActions(item.children, machine, forwarding) } : {}),
+  }));
+}
+
+/** v1 menu items without a live GOAT 2 handler yet (all sidebar thread actions are now wired). */
+const LATER: ReadonlySet<ThreadActionMenuId> = new Set();
+
+function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
+  return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item));
+}
+
+/** A snoozed card: the one rule every screen uses (host/cardSnooze.ts, the host's rules.rs is_snoozed, v1
+ * effectiveSnoozed), so a thread a newer question or a failure woke offers Snooze, not Wake. */
+export function cardIsSnoozed(card: ThreadCard, now: Date): boolean {
+  return cardSnoozed(card, now.getTime());
+}
+
+/** A settled card. The host writes settledOverride "settled" for a manual settle and for automatic settlement alike
+ * (thread_actions/mod.rs settle(), called by the auto-settle sweep too), as v1 does (Sidebar.logic.ts:1066 reads only
+ * settledOverride). */
+export function cardIsSettled(card: ThreadCard): boolean {
+  return card.settledOverride === "settled";
+}
+
+/** v1 canSnooze (threadSettled.ts:130) over the host card: an open request other than a question, or a queued run,
+ * refuses the snooze (the host refuses both: thread_actions/mod.rs Snooze), so the menu does not offer it. */
+export function cardCanSnooze(card: ThreadCard, now: Date): boolean {
+  const kind = card.needsYou?.kind ?? null;
+  return canSnooze(
+    {
+      hasPendingApprovals: kind !== null && kind !== "question",
+      hasPendingUserInput: kind === "question",
+      pendingSubagentRequest: null,
+      runtime: card.status === "queued" ? { status: "queued" } : null,
+    },
+    { now: now.toISOString() },
+  );
+}
+
+type WorkspaceWithWorktree = NonNullable<ThreadCard["workspace"]> & {
+  readonly worktreePath?: string | null | undefined;
+};
+
+/** Reads a card's worktreePath when present on the host ThreadCard workspace payload. */
+export function workspaceWorktreePath(card: ThreadCard): string | null {
+  const ws = card.workspace as WorkspaceWithWorktree | null | undefined;
+  return typeof ws?.worktreePath === "string" && ws.worktreePath.length > 0 ? ws.worktreePath : null;
+}
+
+/** Builds v1's ThreadForkMenuState for a GOAT 2 thread card (mirrors useForkPaletteItems.tsx). */
+export function threadForkMenuState(
+  card: ThreadCard,
+  options: { readonly connected?: boolean; readonly forking?: boolean } = {},
+): ThreadForkMenuState | null {
+  if (card.sideChatOf || card.kind === "bot") return null;
+  const worktreePath = workspaceWorktreePath(card);
+  const inWorktree = worktreePath !== null;
+  const canForkIntoWorktree = Boolean(card.workspace?.branch || inWorktree || card.projectId !== null);
+  return {
+    canFork: (options.connected ?? true) && options.forking !== true,
+    canForkIntoWorktree,
+    inWorktree,
+    needsServerUpdate: false,
+  };
+}
+
+export type DelegatedChildMenuId = "open" | "stop" | "archive";
+
+/** Context menu items for an open delegated subagent row (v1 Sidebar.tsx:2374-2402). */
+export function delegatedChildMenuItems(
+  shell: EnvironmentThreadShell,
+  options: { readonly isStopping?: boolean; readonly canStop?: boolean } = {},
+): ReadonlyArray<ContextMenuItem<DelegatedChildMenuId>> {
+  return [
+    { id: "open", label: webT("sidebar.childMenu.open") },
+    ...((options.canStop ?? canStopSidebarDelegatedChild(shell))
+      ? [{ id: "stop" as const, label: webT("sidebar.childMenu.stop"), disabled: options.isStopping === true }]
+      : []),
+    ...(isSidebarDelegatedChildThread(shell)
+      ? [{ id: "archive" as const, label: webT("sidebar.childMenu.archive"), disabled: !threadRuntimeCanArchive(shell.runtime) }]
+      : []),
+  ];
+}
+
+/** Confirmation toast title for sidebar clipboard copy actions. */
+export function copyToastTitle(what: string): string {
+  switch (what) {
+    case "path":
+      return webT("sidebar.copied.path");
+    case "branch":
+      return webT("sidebar.copied.branch");
+    case "thread link":
+      return webT("sidebar.copied.thread");
+    case "thread ID":
+      return webT("sidebar.copied.threadId");
+    default:
+      return webT("sidebar.copied.other");
+  }
+}
+
+/** The row's menu for one card: v1's items with GOAT 2's capabilities; the snooze presets it offers come back too.
+ * A search result cannot rename (v1 Sidebar.tsx:2496 canRename: !fromSearch; the editor lives on the list row). */
+export function threadMenuItems(
+  card: ThreadCard,
+  now: Date,
+  options: {
+    readonly fromSearch?: boolean;
+    readonly allowRename?: boolean;
+    readonly presets?: ReadonlyArray<SnoozePresetSetting>;
+    readonly timestampFormat?: TimestampFormat;
+    readonly projectFilter?: { readonly label: string; readonly isActive: boolean } | null;
+    readonly fork?: ThreadForkMenuState | null;
+    /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
+    readonly remoteThreadCommands?: boolean | null;
+    /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
+    readonly remoteSideChatFork?: boolean | null;
+  } = {},
+): { readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>; readonly snoozePresets: ReadonlyArray<SnoozePreset> } {
+  const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
+  const timestampFormat = options.timestampFormat ?? getClientSettings().timestampFormat;
+  const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), timestampFormat);
+  const snoozePresets = resolveSnoozePresets(now, { presets: presetSettings, formatTime });
+  const running = card.status === "running";
+  const branch = card.workspace?.branch?.trim() ? card.workspace.branch : null;
+  const items = buildThreadActionMenuItems({
+    canOperate: true,
+    canFind: true,
+    canRename: options.allowRename ?? (options.fromSearch !== true),
+    branch,
+    projectFilter: options.projectFilter ?? null,
+    fork: options.fork ?? null,
+    isPinned: card.pinnedAt != null,
+    isSettled: cardIsSettled(card),
+    autoSettleEnabled: card.autoSettleDisabledAt == null,
+    isSnoozed: cardIsSnoozed(card, now),
+    canSnoozeNow: cardCanSnooze(card, now),
+    // v1 Sidebar.tsx:2460: a request in progress shows "Regenerating…", disabled.
+    isRegeneratingTitle: card.titleRegeneration != null,
+    // v1 disables archive while a run is going (archive rejects attached providers).
+    isRunning: running,
+    // Live client-side read state (useReadBaselines / ThreadMode); hidden while running by buildThreadActionMenuItems.
+    hasCompletedRun: true,
+    supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
+    snoozePresets,
+  });
+  const served = card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options) : laterDisabled(items);
+  const withCopy = promoteCopyThread(served);
+  const clearItem = {
+    id: "clear-session" as ThreadActionMenuId,
+    label: webT("sidebar.menu.clearSession"),
+    icon: "rotate-ccw",
+    ...(card.machine && options.remoteThreadCommands !== true ? { disabled: true } : {}),
+  };
+  const archiveIndex = withCopy.findIndex((item) => item.id === "archive");
+  const withClear = archiveIndex >= 0
+    ? [...withCopy.slice(0, archiveIndex), clearItem, ...withCopy.slice(archiveIndex)]
+    : [...withCopy, clearItem];
+  return { items: withClear, snoozePresets };
+}
+
+/**
+ * "Copy thread" as a first-class item (owner 2026-12-10): first in the menu and out of the Copy submenu, which keeps
+ * Path, Branch and Thread ID. Copying needs no operate right and no forwarding host, so it is the same on a thread
+ * here, on a linked machine over Pen 2 or behind a hub. Pasting the link into a composer makes a thread chip.
+ */
+export function promoteCopyThread(
+  items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
+): ContextMenuItem<ThreadActionMenuId>[] {
+  const rest = items.map((item) =>
+    item.id === "copy" && item.children
+      ? { ...item, children: item.children.filter((child) => child.id !== "copy-thread") }
+      : item,
+  );
+  const [next, ...others] = rest;
+  return [
+    { id: "copy-thread", label: webT("sidebar.menu.copyThread"), icon: "copy" },
+    ...(next ? [{ ...next, separatorBefore: true }, ...others] : []),
+  ];
+}
+
+/**
+ * Markdown for "Copy > Thread". A thread on this machine: GOAT's thread link form. A thread on another machine: the
+ * machine-scoped link the composer writes for a remote thread chip (`thread:<node>:<id>`, both parts URI-encoded;
+ * client-runtime commandMethod.ts renderMappedReadableReference), which MarkdownThreadLink opens on that machine
+ * wherever it is pasted, so a bare id never resolves on the wrong machine.
+ */
+export function threadLinkMarkdown(card: Pick<ThreadCard, "id" | "title"> & { readonly machine?: { readonly nodeId: string } | null | undefined }): string {
+  // GOAT's own formatter: brackets in a title would break the link (and the chip a paste makes of it).
+  if (!card.machine) return formatThreadLink(card.id, card.title);
+  const label = card.title.replace(/[[\]\\\r\n]/g, " ").replace(/\s+/g, " ").trim() || card.id;
+  return `[Thread: ${label}](thread:${encodeURIComponent(card.machine.nodeId)}:${encodeURIComponent(card.id)})`;
+}
+
+/** The project group a card's "Filter by project" scopes to: its own project here, or for a thread on another machine
+ * the group it shows under (remoteCardGroupOf, as the list scope and the Projects view place it); null when none. */
+export function threadMenuProjectGroup(card: ThreadCard, projectGroups: ReadonlyArray<SidebarProjectSnapshot>): SidebarProjectSnapshot | null {
+  if (card.machine) return remoteCardGroupOf(card, projectGroups);
+  if (card.projectId === null) return null;
+  return projectGroups.find((project) =>
+    project.memberProjectRefs.some((ref) => ref.environmentId === GOAT2_ENVIRONMENT_ID && ref.projectId === card.projectId),
+  ) ?? null;
+}
+
+/** What a menu pick does: the host commands and the row's own actions. */
+export interface ThreadMenuActions {
+  readonly pin: () => void;
+  readonly unpin: () => void;
+  readonly settle: () => void;
+  readonly unsettle: () => void;
+  readonly snooze: (snoozedUntil: string) => void;
+  /** v1 "Custom…" (Sidebar.tsx:2524-2534): v1's custom snooze dialog (requestCustomSnooze), then snooze when chosen. */
+  readonly customSnooze: () => void;
+  readonly unsnooze: () => void;
+  readonly setAutoSettle: (enabled: boolean) => void;
+  readonly rename: () => void;
+  readonly regenerateTitle: () => void;
+  readonly markUnread?: (() => void) | undefined;
+  readonly clearSession?: (() => void) | undefined;
+  readonly archive: () => void;
+  readonly delete: () => void;
+  readonly copy: (text: string, what: string) => void;
+  readonly openProjectSettings: (projectId: string | null) => void;
+  readonly fork?: ((mode: "current" | "worktree") => void) | undefined;
+  readonly newThreadOnBranch?: ((branch: string) => void) | undefined;
+  readonly filterByProject?: (() => void) | undefined;
+}
+
+/** v1 Sidebar.tsx:2530-2690 (handleThreadContextMenu after the pick): run the picked item. Disabled items never come
+ * back from the menu; an id GOAT 2 does not serve does nothing. A remote card's action runs only when this host forwards
+ * it to the card's machine (the same rule threadMenuItems uses to enable it); otherwise it does nothing. */
+export function runThreadMenuPick(
+  picked: string,
+  card: ThreadCard,
+  snoozePresets: ReadonlyArray<SnoozePreset>,
+  now: Date,
+  actions: ThreadMenuActions,
+  options: {
+    readonly presets?: ReadonlyArray<SnoozePresetSetting>;
+    readonly timestampFormat?: TimestampFormat;
+    /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
+    readonly remoteThreadCommands?: boolean | null;
+    /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
+    readonly remoteSideChatFork?: boolean | null;
+  } = {},
+): void {
+  if (card.machine && isRemoteAction(picked) && !remoteActionRuns(picked, options)) return;
+  if (picked.startsWith("snooze:")) {
+    if (picked === "snooze:custom") return actions.customSnooze();
+    const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
+    const timestampFormat = options.timestampFormat ?? getClientSettings().timestampFormat;
+    const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), timestampFormat);
+    const preset = pickSnoozePreset({
+      shown: snoozePresets,
+      id: picked.slice("snooze:".length),
+      now,
+      presets: presetSettings,
+      formatTime,
+    });
+    if (preset) actions.snooze(preset.snoozedUntil);
+    return;
+  }
+  switch (picked) {
+    case "find": {
+      const key = threadKey(card.id, card.machine);
+      openThreadFindForId(key);
+      window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: key }));
+      return;
+    }
+    case "fork:current": return actions.fork?.("current");
+    case "fork:worktree": return actions.fork?.("worktree");
+    case "clear-session": return actions.clearSession?.();
+    case "new-thread-on-branch": {
+      const branch = card.workspace?.branch?.trim();
+      if (branch) actions.newThreadOnBranch?.(branch);
+      return;
+    }
+    case "filter-by-project": return actions.filterByProject?.();
+    case "pin": return actions.pin();
+    case "unpin": return actions.unpin();
+    case "settle": return actions.settle();
+    case "unsettle": return actions.unsettle();
+    case "unsnooze": return actions.unsnooze();
+    case "auto-settle:enabled":
+    case "auto-settle:disabled":
+      return actions.setAutoSettle(picked === "auto-settle:enabled");
+    case "rename": return actions.rename();
+    case "regenerate-title": return actions.regenerateTitle();
+    case "mark-unread":
+      if (actions.markUnread) actions.markUnread();
+      else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: threadKey(card.id, card.machine) }));
+      return;
+    case "archive": return actions.archive();
+    case "delete": return actions.delete();
+    case "copy-path": {
+      const cwd = effectiveThreadCwd(card);
+      if (cwd) actions.copy(cwd, "path");
+      return;
+    }
+    case "copy-branch": {
+      const branch = card.workspace?.branch?.trim();
+      if (branch) actions.copy(branch, "branch");
+      return;
+    }
+    case "copy-thread": return actions.copy(threadLinkMarkdown(card), "thread link");
+    case "copy-thread-id": return actions.copy(card.id, "thread ID");
+    case "project-settings": return actions.openProjectSettings(card.projectId);
+    default: return;
+  }
+}
+
+/** Copies text to the clipboard and shows a confirmation toast (or notifies onError when unavailable). */
+export function copySidebarText(text: string, what: string, onError: (message: string) => void): void {
+  const failed = () => onError(`Could not copy the ${what}: the clipboard is not available.`);
+  if (typeof navigator === "undefined" || !navigator.clipboard) {
+    failed();
+    return;
+  }
+  navigator.clipboard.writeText(text).then(
+    () => {
+      toastManager.add({ type: "success", title: copyToastTitle(what), description: text });
+    },
+    failed,
+  );
+}
+
+/** Forks a thread via live host `fork_thread` and navigates to the new thread (mirrors useForkPaletteItems.tsx). */
+export async function forkSidebarThread(input: {
+  readonly client: Pick<HostClient, "command"> | null;
+  readonly threadId: string;
+  readonly mode: "current" | "worktree";
+  readonly onOpenThread: (threadId: string) => void;
+}): Promise<boolean> {
+  if (!input.client) {
+    toastManager.add({
+      type: "error",
+      title: webT("sidebar.toast.forkFailed"),
+      description: webT("sidebar.toast.notConnected"),
+    });
+    return false;
+  }
+  return forkOperation({ client: input.client, threadId: input.threadId, open: input.onOpenThread,
+    ...(input.mode === "worktree" ? { worktree: { includeUncommitted: true } } : {}) });
+}
+
+/** Targets the new-thread draft at the card's project + branch/worktree and opens the new-thread view. */
+export function startSidebarThreadOnBranch(
+  card: ThreadCard,
+  branch: string,
+  logicalProjectKey: string | null,
+): void {
+  if (card.machine) {
+    // A thread on another machine: the draft starts there (start_thread with machine runs on that machine), in the
+    // thread's project, branch and worktree, as v1 opens the draft in the thread's own environment.
+    targetNewThreadMachine(card.machine);
+    if (card.projectId !== null) {
+      targetNewThread(scopeProjectRef(EnvironmentId.make(card.machine.nodeId), ProjectId.make(card.projectId)), null, true);
+    }
+    const worktreePath = workspaceWorktreePath(card);
+    setNewThreadWorkspace({ branch, worktreePath, envMode: worktreePath ? "worktree" : "local", startFromOrigin: false });
+    currentPalettePort()?.openNewThread();
+    return;
+  }
+  if (card.projectId !== null) {
+    targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(card.projectId)), logicalProjectKey);
+  }
+  const worktreePath = workspaceWorktreePath(card);
+  setNewThreadWorkspace({
+    branch,
+    worktreePath,
+    envMode: worktreePath ? "worktree" : "local",
+    startFromOrigin: false,
+  });
+  currentPalettePort()?.openNewThread();
+}
+
+/** v1 checkThreadOperations (Sidebar.tsx:678-688, 1834-1842 @ 916b5ccc1b2) before a pinned reorder: every remote pin
+ * it writes must be one this host forwards (host_status remoteMoreThreadCommands), else nothing is written and the
+ * person is told, so a drag across machines never half-applies (review P2 of S4). */
+export function pinnedReorderAllowed(
+  client: Partial<Pick<HostClient, "remoteMoreThreadCommands">> | null,
+  machines: ReadonlyArray<{ readonly nodeId: string } | null | undefined>,
+): boolean {
+  if (!machines.some(Boolean) || client?.remoteMoreThreadCommands?.() === true) return true;
+  toastManager.add({ type: "error", title: webT("sidebar.threadActionUnavailable.title"), description: webT("sidebar.threadActionUnavailable.description") });
+  return false;
+}
+
+/** Stops a running delegated subagent child via live host `stop_thread`, toasting on failure (v1 Sidebar.tsx:2331-2358). */
+export async function stopDelegatedChildThread(input: {
+  readonly client: Pick<HostClient, "command"> | null;
+  readonly threadId: string;
+  readonly machine?: import("@goat2/contracts-rs").MachineRef | null | undefined;
+}): Promise<boolean> {
+  if (!input.client) {
+    toastManager.add({ type: "error", title: webT("sidebar.toast.stopFailed"), description: webT("sidebar.toast.notConnected") });
+    return false;
+  }
+  try {
+    const result = await input.client.command({
+      type: "stop_thread",
+      threadId: input.threadId,
+      ...(input.machine ? { machine: input.machine } : {}),
+    });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: webT("sidebar.toast.stopFailed"),
+        ...(result.error?.message ? { description: localizeHostError(result.error.message) } : {}),
+      });
+      return false;
+    }
+    return true;
+  } catch (error) {
+    toastManager.add({
+      type: "error",
+      title: webT("sidebar.toast.stopFailed"),
+      ...(error instanceof Error && error.message ? { description: error.message } : {}),
+    });
+    return false;
+  }
+}
+
+/** Shows the sidebar thread context menu for a card and executes the picked action (v1 Sidebar.tsx:2436-2690). */
+export function openSidebarThreadMenu(input: {
+  readonly card: ThreadCard;
+  readonly position: { readonly x: number; readonly y: number };
+  readonly fromSearch?: boolean;
+  readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
+  readonly scopeKeys: ReadonlyArray<string>;
+  readonly setScopeKeys: (keys: ReadonlyArray<string>) => void;
+  readonly hostClient: Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">> | null;
+  readonly forkingRef: { current: boolean };
+  readonly onOpenThread: (threadId: string) => void;
+  readonly pinOrderKey: () => string | null;
+  readonly onPin: (threadId: string, orderKey: string | null) => void;
+  readonly onUnpin: (threadId: string) => void;
+  readonly onSettle: (threadId: string) => void;
+  readonly onUnsettle: (threadId: string) => void;
+  readonly onSnooze: (threadId: string, snoozedUntil: string) => void;
+  readonly onUnsnooze: (threadId: string) => void;
+  readonly onSetAutoSettle: (threadId: string, enabled: boolean) => void;
+  readonly onRenameStart: () => void;
+  readonly onRegenerateTitle: (threadId: string) => void;
+  readonly onMarkUnread?: ((threadId: string) => void) | undefined;
+  readonly onDelete: (threadId: string) => void;
+  readonly onArchive: (threadId: string) => void;
+  readonly onError: (message: string) => void;
+  readonly onOpenProjectSettings: (projectId: string | null) => void;
+}): void {
+  const { card, position, projectGroups, scopeKeys, setScopeKeys, hostClient, forkingRef } = input;
+  const threadProjectGroup = threadMenuProjectGroup(card, projectGroups);
+  const projectFilter =
+    threadProjectGroup && !threadProjectGroup.archived
+      ? { label: threadProjectGroup.displayName, isActive: scopeKeys.includes(threadProjectGroup.projectKey) }
+      : null;
+  // The flags as the host said them: null until its host status arrives, so a refusal names the right reason.
+  const remoteThreadCommands = hostClient ? (hostClient.remoteThreadCommands ? hostClient.remoteThreadCommands() : false) : null;
+  const remoteSideChatFork = hostClient ? (hostClient.remoteSideChatFork ? hostClient.remoteSideChatFork() : false) : null;
+  const fork = threadForkMenuState(card, {
+    connected: hostClient !== null && hostClient.getSnapshot().connection === "open",
+    forking: forkingRef.current,
+  });
+  const { items, snoozePresets } = threadMenuItems(card, new Date(), {
+    ...(input.fromSearch !== undefined ? { fromSearch: input.fromSearch } : {}),
+    projectFilter,
+    fork,
+    remoteThreadCommands,
+    remoteSideChatFork,
+  });
+  // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
+  const id = card.machine ? threadKey(card.id, card.machine) : card.id;
+  void showContextMenuFallback(items, position).then((picked) => {
+    if (picked === null) return;
+    runThreadMenuPick(picked, card, snoozePresets, new Date(), {
+      fork: (mode) => {
+        if (forkingRef.current) return;
+        forkingRef.current = true;
+        void forkSidebarThread({ client: hostClient, threadId: id, mode, onOpenThread: input.onOpenThread }).finally(() => {
+          forkingRef.current = false;
+        });
+      },
+      newThreadOnBranch: (branch) => startSidebarThreadOnBranch(card, branch, threadProjectGroup?.projectKey ?? null),
+      filterByProject: () => {
+        if (!threadProjectGroup) return;
+        setScopeKeys(scopeKeys.includes(threadProjectGroup.projectKey) ? [] : [threadProjectGroup.projectKey]);
+      },
+      pin: () => input.onPin(id, input.pinOrderKey()),
+      unpin: () => input.onUnpin(id),
+      settle: () => input.onSettle(id),
+      unsettle: () => input.onUnsettle(id),
+      snooze: (snoozedUntil) => input.onSnooze(id, snoozedUntil),
+      customSnooze: () => void requestCustomSnooze().then((choice) => { if (choice) input.onSnooze(id, choice.snoozedUntil); }),
+      unsnooze: () => input.onUnsnooze(id),
+      setAutoSettle: (enabled) => input.onSetAutoSettle(id, enabled),
+      rename: input.onRenameStart,
+      regenerateTitle: () => input.onRegenerateTitle(id),
+      markUnread: () => {
+        // Read state is keyed like the cards map (a remote card's machine-scoped key), never the bare id.
+        const readKey = threadKey(card.id, card.machine);
+        if (input.onMarkUnread) input.onMarkUnread(readKey);
+        else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: readKey }));
+      },
+      delete: () => input.onDelete(id),
+      archive: () => input.onArchive(id),
+      copy: (text, what) => copySidebarText(text, what, input.onError),
+      openProjectSettings: input.onOpenProjectSettings,
+    }, { remoteThreadCommands, remoteSideChatFork });
+  });
+}

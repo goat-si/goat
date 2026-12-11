@@ -2,7 +2,7 @@
 // --surface-shell geometry (zero right border, --goat2-sidebar-width resizable) and FE-COLOR-RESTRAINT-01.
 import type { CSSProperties, ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 import type {

@@ -22,7 +22,7 @@ import {
 import type { PermissionPromptOutcome } from "@goat2/client";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
-import { syncHostAgentCursorSettings } from "@v1/surfaces";
+import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import { ComputerUseInputGuardsCard } from "./ComputerUseInputGuardsCard.tsx";

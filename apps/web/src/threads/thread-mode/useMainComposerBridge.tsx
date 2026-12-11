@@ -1,7 +1,7 @@
 import { useLatestRef } from "../../lib/useLatest.ts";
 // The link between a main thread's composer and its side chat (split from ThreadMode.tsx).
 import { useEffect, useState } from "react";
-import { useV1ThreadComposerState } from "@v1/surfaces";
+import { useV1ThreadComposerState } from "../../surfaces.ts";
 import type { ThreadCard } from "../../host/wire.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";

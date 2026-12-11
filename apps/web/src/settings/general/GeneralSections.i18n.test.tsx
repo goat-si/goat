@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { V1I18n } from "@v1/surfaces";
+import { V1I18n } from "../../surfaces.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
 import { resolveSettingsMachineScope, type SettingsScopeMachine } from "../settingsScope.tsx";
 import { searchGeneralPageAndOtherSettings } from "../settingsSearch.ts";

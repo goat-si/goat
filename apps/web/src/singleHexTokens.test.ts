@@ -1,6 +1,6 @@
 // W7-3c Slice 6 regression guard:
 // Verifies the 3 single-hex files (`fleet/machineActions.tsx`, `settings/ProjectsSettingsPage.tsx`,
-// `v1/seam/goat2/sidebar/sidebar.css`) use exact same-hex `:root`-only tokens in `app.css`
+// `sidebar/sidebar.css`) use exact same-hex `:root`-only tokens in `app.css`
 // with no `html.dark` overrides (0 px visual diff in both Light and Dark modes).
 import fs from "node:fs";
 import path from "node:path";
@@ -49,7 +49,7 @@ describe("single-hex :root CSS tokens (W7-3c Slice 6)", () => {
     const files = [
       { path: "fleet/machineActions.tsx", token: "var(--goat2-danger-strong, #DC2626)" },
       { path: "settings/ProjectsSettingsPage.tsx", token: "var(--goat2-danger-text, #b42318)" },
-      { path: "v1/seam/goat2/sidebar/sidebar.css", token: "var(--goat2-status-live, #00bc7d)" },
+      { path: "sidebar/sidebar.css", token: "var(--goat2-status-live, #00bc7d)" },
     ] as const;
 
     for (const { path: filePath, token } of files) {

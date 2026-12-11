@@ -18,7 +18,7 @@ import {
   subscribeDeleteReceiptsChanged,
   V1SoftDeletedThreadsShelf,
   type V1SoftDeletedThreadReceipt,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 
 const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";

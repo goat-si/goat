@@ -1,7 +1,7 @@
 // P5-N: thread notifications for GOAT 2 (PRD part6/health.md 알림; docs/structure/71 §6 and owner O-5). A port of v1's
 // startThreadNotifications (apps/web/src/components/ThreadNotificationCoordinator.tsx @ 916b5ccc1b2) and its bot alert
 // presenter (components/goatBot/GoatBotAttentionNotifier.tsx:23-58) over GOAT 2's host cards, driving v1's own gate
-// (ThreadNotificationCoordinator.logic.ts, lifted verbatim, through @v1/surfaces) and v1's background announcer fold
+// (ThreadNotificationCoordinator.logic.ts, lifted verbatim, through surfaces.ts) and v1's background announcer fold
 // (backgroundThreadAnnouncement.ts, BackgroundThreadAnnouncer.tsx:33-83).
 // GOAT 2 differences (recorded in docs/PROVENANCE.md):
 // - Stopped runs: v1 read run.status and completionNotification (:582-584); GOAT 2 reads the card's latestRunOutcome
@@ -30,7 +30,7 @@ import type {
   V1NotificationGate,
   V1NotificationMode,
   v1Notifications,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import {
   allowsBotAlert,
   allowsThreadAlert,

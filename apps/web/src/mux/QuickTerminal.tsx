@@ -2,7 +2,7 @@
 // "Open terminal (Cmd+J)" ghost. No dialog: the terminal opens in the open thread's folder and lands in a pane beside it.
 // Terminals are thread-scoped on the host, so on the New chat screen both start that chat and open a terminal beside it
 // (newChatTerminal.ts); with neither an open thread nor a New chat they say why they are unavailable.
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { TerminalGlyph } from "./muxIcons.tsx";
 import "./mux.css";

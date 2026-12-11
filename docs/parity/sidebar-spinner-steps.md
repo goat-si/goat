@@ -29,5 +29,5 @@ recalculates only the spinners, ten times a second.
   and commits the sidebar layer. The compositor no longer produces a frame every vsync for the spinners; while a thread
   streams, the page paints every frame anyway.
 
-**Checked by** `apps/web/src/v1/seam/goat2/perf/threadsScreenSurfaces.browser.test.tsx`: the spinners run no CSS
+**Checked by** `apps/web/src/perf/threadsScreenSurfaces.browser.test.tsx`: the spinners run no CSS
 animation, turn together in 22.5 degree steps, and stop turning once off screen.

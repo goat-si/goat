@@ -5,7 +5,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { summarizeFleetHub } from "@goat2/client";
-import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
+import { ProviderUpdatesAction, V1Boundary } from "../surfaces.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useFleetControlSync, type FleetControlSyncResult } from "../fleet/fleetControlClient.ts";
 import { fleetMachineState, machineOnline } from "../fleet/machineState.ts";

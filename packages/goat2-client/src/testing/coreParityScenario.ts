@@ -1,6 +1,6 @@
 // Part 3 closing gate (devlog docs/design/devlog/2026-12-10-p3-close-3-web-mobile-parity-gate.md): the four core
 // state and contract transitions every client of the GOAT 2 host must read the same way. One scenario list, run by
-// @goat2/client (src/coreParity.test.ts), the web (apps/web/src/v1/seam/goat2/coreParity.test.ts) and the phone
+// @goat2/client (src/coreParity.test.ts), the web (apps/web/src/coreParity.test.ts) and the phone
 // (apps/mobile/src/lib/coreParity.test.ts). Each surface plugs in its own production fold (the web's shared hostStore
 // apply and inbox feed, the phone's goat2 threadProjection and decision projection, each one's live-visual fence
 // reader), so a fork on one surface fails all of its cases here instead of shipping.

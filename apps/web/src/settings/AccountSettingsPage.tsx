@@ -3,8 +3,8 @@
 // and full Account Management (profile, sign-out, mesh unbind, Danger Zone & Delete Account flow).
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
-import { confirmDialog } from "@v1/surfaces";
-import { LaptopIcon, SmartphoneIcon } from "@v1/solar";
+import { confirmDialog } from "../surfaces.ts";
+import { LaptopIcon, SmartphoneIcon } from "../solarEntry.ts";
 import { AccountMeshJoinPanel } from "../auth/AccountMeshJoinPanel.tsx";
 import {
   beginCloudSignIn,

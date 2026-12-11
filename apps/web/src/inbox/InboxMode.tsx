@@ -7,7 +7,7 @@ import {
   V1InboxDetail,
   V1InboxSidebar,
   type V1InboxFilter,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 
 export interface InboxModeProps {

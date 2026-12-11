@@ -4,7 +4,7 @@ import type { Project, WorktreeInventoryRow } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useWebT, webT as translate } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
-import { projectSettingsToast } from "@v1/surfaces";
+import { projectSettingsToast } from "../../surfaces.ts";
 import {
   CARD_STYLE,
   CardHeader,

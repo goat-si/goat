@@ -139,7 +139,7 @@
     "baseline": [
       {
         "entry": "utf8-byte-length",
-        "file": "apps/web/src/v1/seam/goat2/composer/largePaste.ts",
+        "file": "apps/web/src/composer/largePaste.ts",
         "symbol": "utf8ByteLength",
         "note": "TextEncoder copy beside the web paste chip"
       },
@@ -151,7 +151,7 @@
       },
       {
         "entry": "large-paste-threshold",
-        "file": "apps/web/src/v1/seam/goat2/composer/largePaste.ts",
+        "file": "apps/web/src/composer/largePaste.ts",
         "symbol": "LARGE_PASTE_THRESHOLD_BYTES",
         "note": "web composer copy of the 32 KiB threshold"
       },
@@ -163,7 +163,7 @@
       },
       {
         "entry": "asset-url-resolution",
-        "file": "apps/web/src/v1/seam/packages/client-runtime/src/state/assets.ts",
+        "file": "apps/web/src/runtime-overrides/client-runtime/state/assets.ts",
         "symbol": "resolveAssetUrl",
         "note": "web seam: no environment route prefix (the GOAT 2 host serves assets at its own origin)"
       },
@@ -663,7 +663,7 @@
         {
           "surface": "web",
           "paths": [
-            "apps/web/src/v1/seam/goat2/composer/largePaste.ts"
+            "apps/web/src/composer/largePaste.ts"
           ],
           "scopes": [
             "LARGE_PASTE_THRESHOLD_BYTES",
@@ -702,7 +702,7 @@
         {
           "surface": "web",
           "paths": [
-            "apps/web/src/v1/seam/packages/client-runtime/src/state/assets.ts"
+            "apps/web/src/runtime-overrides/client-runtime/state/assets.ts"
           ],
           "scopes": [
             "resolveAssetUrl"

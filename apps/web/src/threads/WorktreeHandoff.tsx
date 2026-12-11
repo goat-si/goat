@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useWebT } from "../i18n";
+import { useWebT } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
 import { isKnownWorktreeMcpSetupScriptStatus, type WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 

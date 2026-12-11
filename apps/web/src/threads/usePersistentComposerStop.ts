@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { V1ComposerRunStopBannerInput as ComposerRunStopBannerInput } from "@v1/surfaces";
+import type { V1ComposerRunStopBannerInput as ComposerRunStopBannerInput } from "../surfaces.ts";
 
 // GOAT 1 refs:
 // - apps/web/src/components/chat/useComposerStopState.ts:3-31 (10s timeout -> timedOut/unresponsive)

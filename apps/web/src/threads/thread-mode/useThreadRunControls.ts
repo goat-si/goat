@@ -1,7 +1,7 @@
 // Stop, held turn, background work and goal controls of a thread column (split from ThreadMode.tsx).
 import { useState } from "react";
 import { threadKey } from "../../host/threadIdentity.ts";
-import { stopParentBackgroundWork } from "@v1/surfaces";
+import { stopParentBackgroundWork } from "../../surfaces.ts";
 import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { usePersistentComposerStop } from "../usePersistentComposerStop.ts";
 import type { ThreadCard } from "../../host/wire.ts";

@@ -6,7 +6,7 @@ import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
 
 const state = vi.hoisted(() => ({ client: null as unknown, snapshot: null as FleetSnapshot | null, connected: true }));
 vi.mock("../host/HostProvider.tsx", () => ({ useOptionalHostClient: () => state.client }));
-vi.mock("@v1/surfaces", async (original) => ({ ...await original<typeof import("@v1/surfaces")>(), useFleetLoad: () => ({ snapshot: state.snapshot, connected: state.connected }) }));
+vi.mock("../surfaces.ts", async (original) => ({ ...await original<typeof import("../surfaces.ts")>(), useFleetLoad: () => ({ snapshot: state.snapshot, connected: state.connected }) }));
 import { PressureHoldBanner } from "./PressureHoldBanner.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

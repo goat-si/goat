@@ -1,5 +1,5 @@
 // Monochrome 1.75px stroke currentColor SVG icons for Help & Report dialogs (DESIGN.md ICON-SYSTEM-01).
-// Keeps apps/web/src/help/ cleanly decoupled from internal src/v1 paths.
+// Keeps apps/web/src/help/ cleanly decoupled from the lifted icon modules.
 import type { CSSProperties, SVGProps } from "react";
 
 export type HelpIconProps = SVGProps<SVGSVGElement> & { readonly style?: CSSProperties };

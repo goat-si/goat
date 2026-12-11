@@ -8,6 +8,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { checkCatalogLayout } from "./web-i18n-layout.ts";
+import { SEAM_WEB_FILES } from "./web-lift-manifest.ts";
 
 export const WEB_SRC = "apps/web/src";
 export const WEB_I18N_CONFIG = WEB_SRC + "/gt.config.json";
@@ -81,7 +82,8 @@ export function importsWebRuntime(file: string, source: string): boolean {
   const runtime = NodePath.posix.join(WEB_SRC, "i18n");
   for (const match of source.matchAll(RELATIVE_IMPORT)) {
     const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), match[2] ?? ""));
-    if (target === runtime || target === runtime + "/index" || target === runtime + "/index.ts") return true;
+    // A bare "i18n" folder import is not the runtime: src/i18n.tsx (the seam's V1I18n) sits beside the folder and wins.
+    if (target === runtime + "/index" || target === runtime + "/index.ts") return true;
   }
   return false;
 }
@@ -148,8 +150,8 @@ export function checkWebI18n(repoRoot: string): WebI18nReport {
   return { locales, keyCount: Object.keys(english).length, problems };
 }
 
-export const V1_SEAM = WEB_SRC + "/v1/seam";
-export const V1_CATALOGS = WEB_SRC + "/v1/i18n/translations";
+/** GOAT 1's lifted gt-react catalogs, one JSON file per language (GOAT 1 English values in en.json). */
+export const V1_CATALOGS = WEB_SRC + "/i18n/lifted-translations";
 
 // gt("..."), gt('...'), gt(`...`) and the same for msg(); the quote that opens the text closes it.
 const GT_CALL = /\b(?:gt|msg)\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
@@ -179,7 +181,7 @@ export function untranslatableGtText(source: string, known: ReadonlySet<string>)
 }
 
 /**
- * English that GOAT 2 seam code (apps/web/src/v1/seam) hands to GOAT 1's gt-react (gt("..."), msg("..."), <T>...</T>)
+ * English that GOAT 2 seam code (the seam files of apps/web/v1-lift-manifest.json) hands to GOAT 1's gt-react (gt("..."), msg("..."), <T>...</T>)
  * although GOAT 1's lifted catalog has no entry for it: such text stays English in every language. New GOAT 2 text
  * belongs in the GOAT 2 catalog (webT); web-i18n.test.ts caps this list so it only shrinks.
  */
@@ -188,9 +190,9 @@ export function untranslatableGtStrings(repoRoot: string): Array<{ readonly file
     Object.values(JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, V1_CATALOGS, "en.json"), "utf8")) as Record<string, string>),
   );
   const out: Array<{ readonly file: string; readonly text: string }> = [];
-  for (const file of sourceFiles(NodePath.join(repoRoot, V1_SEAM))) {
-    const relative = NodePath.relative(repoRoot, file).split(NodePath.sep).join("/");
-    for (const text of untranslatableGtText(NodeFS.readFileSync(file, "utf8"), known)) out.push({ file: relative, text });
+  for (const relative of [...SEAM_WEB_FILES].sort()) {
+    if (!/\.tsx?$/.test(relative) || /\.test\.tsx?$|\.d\.ts$/.test(relative)) continue;
+    for (const text of untranslatableGtText(NodeFS.readFileSync(NodePath.join(repoRoot, relative), "utf8"), known)) out.push({ file: relative, text });
   }
   return out;
 }

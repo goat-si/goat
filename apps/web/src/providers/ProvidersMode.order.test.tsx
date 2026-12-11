@@ -15,7 +15,7 @@ import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ProvidersMode } from "./ProvidersMode.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 
-vi.mock("@v1/surfaces", () => ({ confirmDialog: async () => true }));
+vi.mock("../surfaces.ts", () => ({ confirmDialog: async () => true }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

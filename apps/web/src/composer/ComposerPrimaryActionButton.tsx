@@ -1,7 +1,7 @@
 import type { CSSProperties, KeyboardEvent, MouseEvent } from "react";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { composerStopButtonProps } from "../threads/usePersistentComposerStop.ts";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export interface ComposerPrimaryActionStopState {
   readonly isStopping: boolean;

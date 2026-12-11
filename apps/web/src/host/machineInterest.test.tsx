@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
-import { loadDeferredSurfaces } from "@v1/surfaces";
+import { loadDeferredSurfaces } from "../surfaces.ts";
 import type { FleetSnapshot, HostSample, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "./client.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -15,7 +15,7 @@ import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
 import { FleetMode } from "../fleet/FleetMode.tsx";
 import { MachinesSettingsMain } from "../settings/MachinesSettingsPage.tsx";
 import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
-import { V1I18n } from "@v1/surfaces";
+import { V1I18n } from "../surfaces.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

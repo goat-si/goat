@@ -12,9 +12,9 @@ press transition (`transition-[box-shadow,scale]`, `[&:active:not([aria-haspopup
 browser promotes the Button only while it animates.
 
 **Measured** (headless Chromium 1.65 on Linux, threads screen, 140 cards / 11 running, the open running thread streaming;
-`apps/web/src/v1/seam/goat2/perf/threadsScreenSurfaces.browser.test.tsx`): 6 Buttons held `will-change`; compositing layers
+`apps/web/src/perf/threadsScreenSurfaces.browser.test.tsx`): 6 Buttons held `will-change`; compositing layers
 31 before, 22 after. The macOS IOSurface count the backlog row names was not measured (needs a Mac).
 
-**Checked by** `apps/web/src/v1/seam/goat2/perf/buttonAdaptation.test.ts` (putting the class back gives v1's bytes) and the
+**Checked by** `apps/web/src/perf/buttonAdaptation.test.ts` (putting the class back gives v1's bytes) and the
 surfaces test above (no Button on the threads screen holds `will-change`). `components/chat/ThreadDetailsControl.tsx` keeps
 v1's same class: it is not drawn on the measured screen.

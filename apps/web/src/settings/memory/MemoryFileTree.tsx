@@ -14,7 +14,7 @@ import {
 } from "./memoryViewModel.ts";
 import { buildMemoryPageSlug } from "./memoryPageSlug.ts";
 import "./memoryStyles.css";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../../HintTooltip.tsx";
 
 export interface MemoryFileTreeProps {
   readonly files: readonly MemoryFileEntry[];

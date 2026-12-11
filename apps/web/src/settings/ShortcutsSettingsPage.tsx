@@ -1,5 +1,5 @@
 // Settings › Shortcuts (W6-W4): Verbatim GOAT 1 KeybindingsSettingsPanel inside the [data-v1] boundary.
-import { ShortcutsSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { ShortcutsSettingsScreen, V1Boundary } from "../surfaces.ts";
 import { SETTINGS_KEYBINDINGS_PATH } from "./SettingsMode.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 

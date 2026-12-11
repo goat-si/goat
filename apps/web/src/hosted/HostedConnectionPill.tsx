@@ -6,7 +6,7 @@ import {
   ExternalLinkIcon,
   LockIcon,
   RefreshCwIcon,
-} from "@v1/solar";
+} from "../solarEntry.ts";
 import {
   buildNativeAppDeepLink,
   retryHostedConnection,

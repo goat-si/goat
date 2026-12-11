@@ -7,7 +7,7 @@ import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { buildReturnPatch, resetRailPrefs, type SettingsReturnContext, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { SkillsMcpSettingsScreen, V1Boundary, targetNewThreadMachine } from "@v1/surfaces";
+import { SkillsMcpSettingsScreen, V1Boundary, targetNewThreadMachine } from "../surfaces.ts";
 import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,

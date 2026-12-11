@@ -459,7 +459,7 @@ describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
   });
 
   it("ships its own unscoped spinner rule: v1's utility is scoped to [data-v1] and never reaches the bot home", () => {
-    // postcss.config.js runs Tailwind on src/v1 only and wraps v1 rules in :where([data-v1]); the panel is outside any
+    // postcss.config.js runs Tailwind on the lifted files only and wraps v1 rules in :where([data-v1]); the panel is outside any
     // [data-v1] boundary, so the spinner needs a GOAT 2 stylesheet. A real-browser check showed animation-name "none"
     // with the v1 class alone.
     const component = readFileSync(path.resolve(import.meta.dirname, "VisibleSpin.tsx"), "utf8");

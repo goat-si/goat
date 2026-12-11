@@ -1,5 +1,5 @@
 // Part 3 closing gate: the shared core scenarios (testing/coreParityScenario.ts) on @goat2/client itself, the folds
-// both surfaces build on. The web (apps/web/src/v1/seam/goat2/coreParity.test.ts) and the phone
+// both surfaces build on. The web (apps/web/src/coreParity.test.ts) and the phone
 // (apps/mobile/src/lib/coreParity.test.ts) run the same list through their own production folds.
 import type { DecisionItem } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";

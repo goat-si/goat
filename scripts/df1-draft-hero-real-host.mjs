@@ -178,7 +178,7 @@ try {
   await palette.getByRole("button", { name: /^(Create & )?Add/ }).click();
   await expect(palette).toHaveCount(0, { timeout: 15000 });
   await expect(page.locator("[data-new-thread-hero]")).toContainText("plain-project");
-  await expect.poll(() => page.evaluate(async () => { const d = await import("/src/v1/seam/goat2/newThreadDraft.ts"); const s = d.readNewThreadDraft(); return s.hostProjects.find(p => p.id === s.projectId)?.workspaceRoot; })).toBe(plainDir);
+  await expect.poll(() => page.evaluate(async () => { const d = await import("/src/newThreadDraft.ts"); const s = d.readNewThreadDraft(); return s.hostProjects.find(p => p.id === s.projectId)?.workspaceRoot; })).toBe(plainDir);
   await expect(toolbar.locator('[aria-label="Branch: main"]')).toHaveCount(0, { timeout: 15000 });
   await trayCheck("plain-project-1440");
   await page.setViewportSize({ width: 400, height: 1000 });

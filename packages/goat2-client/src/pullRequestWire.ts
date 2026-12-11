@@ -1,5 +1,5 @@
 // The host's pull request wire values (open string unions in @goat2/contracts-rs) narrowed to the closed sets a
-// client renders. Shared by the web seam (apps/web/src/v1/seam/state/pullRequests.ts) and the phone
+// client renders. Shared by the web seam (apps/web/src/state/pullRequests.ts) and the phone
 // (packages/client-runtime/src/goat2/prMethods.ts); each keeps its own mapping of the rest of a summary.
 
 /** A state the host may add later reads as open. */

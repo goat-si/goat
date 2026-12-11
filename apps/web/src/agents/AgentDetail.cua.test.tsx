@@ -8,7 +8,7 @@ import { INITIAL_COMPUTER_USE_STATE } from "@goat2/client";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { CommandResult, ThreadCard } from "../host/wire.ts";
-import { setV1Navigator } from "@v1/surfaces";
+import { setV1Navigator } from "../surfaces.ts";
 import { AgentDetail, type AgentDetailData } from "./AgentDetail.tsx";
 import type { AgentEntry } from "./model.ts";
 

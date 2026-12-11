@@ -8,7 +8,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { DANGER } from "./bot/ui.tsx";
-import { CheckIcon, CopyIcon, ExternalLinkIcon } from "@v1/solar";
+import { CheckIcon, CopyIcon, ExternalLinkIcon } from "../solarEntry.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "./AccountSignInSheet.tsx";
 import {
   CARD_STYLE,

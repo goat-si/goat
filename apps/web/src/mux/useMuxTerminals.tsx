@@ -34,7 +34,7 @@ import {
   terminalRuntimeOf,
   type MuxTerminalRow,
   type TerminalNeedsYouEvent,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";

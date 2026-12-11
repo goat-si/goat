@@ -2,7 +2,7 @@
 // Strictly follows #363 wire contracts & #364 /dev-design spec (flat surfaces, 1px hairline borders,
 // zero FAINT on readable copy, zero chromatic button fills, zero gradients/shadows/accent bars).
 import { useState, type CSSProperties, type FormEvent } from "react";
-import { confirmDialog } from "@v1/surfaces";
+import { confirmDialog } from "../surfaces.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
 import { StatusPill, type PillTone } from "../settings/projects/styles.tsx";
@@ -12,7 +12,7 @@ import {
   CopyIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
-} from "@v1/solar";
+} from "../solarEntry.ts";
 import {
   buildMcpClientJsonSnippet,
   createRemoteMcpClientToken,

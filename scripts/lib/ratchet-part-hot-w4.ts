@@ -1,13 +1,15 @@
 // PART_HOT W4 ratchets (docs/lanes/PART_HOT_W4.md §7): the shared Inner struct of goat2-host-core, its internal
-// dependencies and production lines, the apps/web/src/v1 seam leaks. The rules follow
-// docs/lanes/PART_HOT_W4_measure.py (inner, deps, forge, seam); host-core lines use this repo's Rust test-item rule.
-// v1-seam-pkg-v1-imports (D-2026-12-10-B) freezes the seam's debt on the lifted v1 packages alongside them.
+// dependencies and production lines. The rules follow docs/lanes/PART_HOT_W4_measure.py (inner, deps, forge); host-core
+// lines use this repo's Rust test-item rule. v1-seam-pkg-v1-imports (D-2026-12-10-B) freezes the seam's debt on the
+// lifted v1 packages alongside them. The two v1 seam import ratchets (web-v1-inward-imports, web-v1-lift-outward-imports)
+// retired when Stage 3 PR-6 flattened the lift into apps/web/src (devlog 2026-12-11-stage3-pr6-flatten-web-v1).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
 import { countLines, isProductionRust, isTestCode, rustTestItemSpans, scriptKindFor } from "./ratchet-source.ts";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
+import { SEAM_WEB_FILES } from "./web-lift-manifest.ts";
 
 export const PART_HOT_W4_RATCHET_IDS = [
   "host-core-inner-fields",
@@ -15,8 +17,6 @@ export const PART_HOT_W4_RATCHET_IDS = [
   "host-core-inner-pub-fields",
   "host-core-internal-deps",
   "host-core-src-lines",
-  "web-v1-inward-imports",
-  "web-v1-lift-outward-imports",
   "v1-seam-pkg-v1-imports",
 ] as const;
 
@@ -29,27 +29,14 @@ export const PART_HOT_W4_DESCRIPTIONS: Readonly<Record<PartHotW4RatchetId, strin
   "host-core-internal-deps": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)",
   "host-core-src-lines":
     "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)",
-  "web-v1-inward-imports":
-    "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, the v1 stylesheets allowed (PART_HOT_W4.md §6)",
-  "web-v1-lift-outward-imports":
-    "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md §6)",
   "v1-seam-pkg-v1-imports":
-    "Non-test files under apps/web/src/v1/seam importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)",
+    "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)",
 };
 
 const CORE_SRC = "crates/goat2-host-core/src";
 const INNER_FILE = `${CORE_SRC}/core/mod.rs`;
 const CORE_MANIFEST = "crates/goat2-host-core/Cargo.toml";
 const WEB_SRC = "apps/web/src";
-const WEB_V1 = `${WEB_SRC}/v1`;
-const WEB_V1_SEAM = `${WEB_V1}/seam`;
-/**
- * The v1 stylesheets main.tsx loads (PART_HOT_W4.md §6 allow-list): any GOAT 2 file may import them by path, so the
- * browser tests that render v1 surfaces load the same CSS as the app. The rule names import targets, not importers.
- */
-export const WEB_V1_INWARD_ALLOWED_TARGETS: ReadonlySet<string> = new Set([`${WEB_V1}/index.css`, `${WEB_V1_SEAM}/v1-entry.css`]);
-/** GOAT 1's lifted locale list, which imports the apps/web/src/gt.config.json mirror (PART_HOT_W4.md §6 allow-list). */
-export const WEB_V1_OUTWARD_ALLOWLIST: ReadonlySet<string> = new Set([`${WEB_V1}/i18n/locales.ts`]);
 
 export interface InnerField {
   readonly line: number;
@@ -125,44 +112,13 @@ export function rustProductionLineCount(text: string): number {
   return countLines(text) - testLines;
 }
 
-// PART_HOT_W4_measure.py IMP: from-imports and re-exports, import(...) and bare side-effect imports.
-const IMPORT_PATTERN =
-  /(?:import|export)\s[^'";]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|^\s*import\s*['"]([^'"]+)['"]/gmu;
-
-export interface SeamImport {
-  readonly line: number;
-  readonly specifier: string;
-  /** The repository path the specifier resolves to. */
-  readonly target: string;
-  readonly direction: "inward" | "outward";
-}
-
-/** Relative and ~/ imports of one apps/web/src .ts/.tsx file that cross the v1 seam (PART_HOT_W4_measure.py seam). */
-export function v1SeamImports(file: string, text: string): SeamImport[] {
-  const inV1 = file.startsWith(`${WEB_V1}/`);
-  const inSeam = file.startsWith(`${WEB_V1_SEAM}/`);
-  const out: SeamImport[] = [];
-  for (const match of text.matchAll(IMPORT_PATTERN)) {
-    const specifier = match[1] ?? match[2] ?? match[3] ?? "";
-    let target: string;
-    if (specifier.startsWith(".")) target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), specifier));
-    else if (specifier.startsWith("~/")) target = NodePath.posix.normalize(NodePath.posix.join(inV1 ? WEB_V1 : WEB_SRC, specifier.slice(2)));
-    else continue;
-    const line = countChar(text.slice(0, match.index), "\n") + 1;
-    const targetInV1 = target === WEB_V1 || target.startsWith(`${WEB_V1}/`);
-    if (!inV1 && targetInV1) out.push({ line, specifier, target, direction: "inward" });
-    if (inV1 && !inSeam && !targetInV1 && target.startsWith(`${WEB_SRC}/`)) out.push({ line, specifier, target, direction: "outward" });
-  }
-  return out;
-}
-
 const PKG_V1_SPECIFIER = /^@goat2\/(?:shared|client-runtime)(?:\/|$)/u;
 /** Calls whose first string argument names a module: require, and the vi/jest module mocks and actual loaders. */
 const MODULE_CALLS = new Set(["require", "mock", "doMock", "unmock", "importActual", "importMock", "requireActual", "requireMock"]);
 
-/** A production seam source file v1-seam-pkg-v1-imports counts: .ts/.tsx (and js) under apps/web/src/v1/seam, tests excluded. */
+/** A production seam source file v1-seam-pkg-v1-imports counts: a .ts/.tsx (or js) seam file of the manifest, tests excluded. */
 export function isV1SeamSource(file: string): boolean {
-  return file.startsWith(`${WEB_V1_SEAM}/`) && /\.[cm]?[jt]sx?$/u.test(file) && !file.endsWith(".d.ts") && !isTestCode(file);
+  return SEAM_WEB_FILES.has(file) && /\.[cm]?[jt]sx?$/u.test(file) && !file.endsWith(".d.ts") && !isTestCode(file);
 }
 
 /**
@@ -231,23 +187,7 @@ export function measurePartHotW4(repoRoot: string): Record<PartHotW4RatchetId, R
     })
     .sort((a, b) => b.line - a.line);
 
-  const inward: RatchetFinding[] = [];
-  const outward: RatchetFinding[] = [];
-  for (const file of listFiles(repoRoot, WEB_SRC)) {
-    if (!/\.tsx?$/u.test(file)) continue;
-    const imports = v1SeamImports(file, read(repoRoot, file));
-    const inwardHits = imports.filter((item) => item.direction === "inward" && !WEB_V1_INWARD_ALLOWED_TARGETS.has(item.target));
-    const outwardHits = WEB_V1_OUTWARD_ALLOWLIST.has(file) ? [] : imports.filter((item) => item.direction === "outward");
-    for (const [hits, sink, ratchet] of [
-      [inwardHits, inward, "web-v1-inward-imports"],
-      [outwardHits, outward, "web-v1-lift-outward-imports"],
-    ] as const) {
-      const first = hits[0];
-      if (first) sink.push(finding(ratchet, file, first.line, hits.map((item) => item.specifier).join(", ")));
-    }
-  }
-
-  const seamPkgV1 = listFiles(repoRoot, WEB_V1_SEAM)
+  const seamPkgV1 = listFiles(repoRoot, WEB_SRC)
     .filter(isV1SeamSource)
     .map((file) => v1SeamPkgV1ImportFinding(file, read(repoRoot, file)))
     .filter((item): item is RatchetFinding => item !== null);
@@ -260,8 +200,6 @@ export function measurePartHotW4(repoRoot: string): Record<PartHotW4RatchetId, R
       finding("host-core-internal-deps", CORE_MANIFEST, key.line, key.name),
     ),
     "host-core-src-lines": coreLines,
-    "web-v1-inward-imports": inward,
-    "web-v1-lift-outward-imports": outward,
     "v1-seam-pkg-v1-imports": seamPkgV1,
   };
 }

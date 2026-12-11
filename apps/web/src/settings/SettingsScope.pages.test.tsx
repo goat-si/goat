@@ -17,7 +17,7 @@ import {
   StorageSettingsScreen,
   V1Boundary,
   V1I18n,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
@@ -617,7 +617,7 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1Boundary>
       ),
     });
-    // SkillsMcpSettingsScreen is React.lazy in @v1/surfaces; wait for lazy mount + remote scope + live Mac B settings.
+    // SkillsMcpSettingsScreen is React.lazy in surfaces.ts; wait for lazy mount + remote scope + live Mac B settings.
     const themeSwitch = await waitForUi(() => {
       expect(container.querySelector("[data-mcp-remote-only]")).not.toBeNull();
       expect(container.querySelector("[data-global-skills-remote-only]")).not.toBeNull();

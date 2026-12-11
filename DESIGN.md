@@ -339,7 +339,7 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
 ## 9. Content Rendering (Markdown, Code/Diff, Inline Visualize)
 
 - **Global `[data-v1]` Token Bridge:** `[data-v1]` scopes inherit global `--surface-*`, `--fg-*`, and `--border-*` variables directly so Light/Dark palette updates propagate uniformly to markdown, code blocks, and diffs.
-- **Reading Width & Rich-Block Alignment (`v1-entry.css`, `botChatPolish.css`):**
+- **Reading Width & Rich-Block Alignment (`lift-entry.css`, `botChatPolish.css`):**
   - Default (`comfortable`) reading column (`--chat-content-max-width`) is **`52rem` (`832px`)** across thread timelines, bot calm timelines, and the unified composer (`wide`: `72rem` / `1152px`; `full`: `100%`), keeping ordinary prose (`p`, `ul`, `ol`, `blockquote`, `h1`–`h6`), code blocks, and work logs comfortable to scan.
   - **One alignment axis:** every rich block (Markdown tables, `live-html` visuals, `chart-json` charts, `html-render` pages, Mermaid diagrams) starts on the prose column's left edge at every width. There is no symmetric breakout; the `wide` / `full` chat width setting is the reader's lever for more room.
   - **Visuals, charts, `html-render` pages and Mermaid** take the column width. A Mermaid diagram starts on the prose edge (it has no frame of its own); a diagram wider than the column scales down or scrolls in its frame and keeps its expand action.

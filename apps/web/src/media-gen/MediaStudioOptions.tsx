@@ -2,7 +2,7 @@
 // model, ratio, quality, count, length) plus the reference / mask slots. One implementation, two placements.
 import type { ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 import {
   MEDIA_STUDIO_MAX_COUNT,
   MEDIA_STUDIO_MODES,

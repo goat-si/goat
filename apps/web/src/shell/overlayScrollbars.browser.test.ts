@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import "../app.css";
-import "../v1/index.css";
+import "../index.css";
 import { installOverlayScrollbars, SCROLL_HOVER_ATTRIBUTE, SCROLLBAR_HIDE_DELAY_MS, SCROLLING_ATTRIBUTE } from "./overlayScrollbars.ts";
 
 // The marks and computed styles that hide and show scrollbars (app.css + overlayScrollbars.ts).

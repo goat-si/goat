@@ -26,7 +26,7 @@ the desktop thread chip keeps a `subscribe_pull_request` open, and the host re-r
 detail every 60 seconds for it (about 300 modelled points/hour, 49% of GOAT's spend). T3 Code paints its chip from
 the thread's stored link snapshot and reads nothing for it. RL-C2 at `026a140b4b` removes the
 chip's mount-time `thread_pull_request` read but keeps the subscription
-(`apps/web/src/v1/seam/goat2/forge/V1ThreadPrChip.tsx:219` on that branch), so it saves only
+(`apps/web/src/forge/V1ThreadPrChip.tsx:219` on that branch), so it saves only
 6 points/hour; dropping the chip's subscription as well brings GOAT to 309. The rest of the gap is
 the linked-PR sync: GOAT asks one fingerprint batch per thread (40 requests/hour), where T3 Code
 batches all due pull requests in one summary request per sweep (12/hour). Batching linked threads
@@ -113,7 +113,7 @@ watch activity read is 17 points (`ReviewThreads` alone is 14) plus a detail cor
 | Desktop chip mount | 1 detail + 1 `gh pr list` | `thread_pull_request` with `refresh` on mount (`V1ThreadPrChip.tsx:207`) reads primary detail (`crates/goat2-host-forge/src/forge/host/thread_pr.rs:8`) |
 | Desktop chip subscription | 60 detail | `subscribe_pull_request` (`V1ThreadPrChip.tsx:258`) polls every 60 s (`DEFAULT_OPEN_POLL`, `crates/goat2-host-forge/src/forge/host.rs:81`; `crates/goat2-host-ports/src/forge/ws.rs:1044`, `:1069`), and the detail cache lives 60 s (`crates/goat2-host-forge/src/forge/mod.rs:45`), so each poll misses it |
 | Phone chip | 0 | `apps/mobile/src` never subscribes or calls `thread_pull_request`; it shows the card |
-| PR list (10 min) | 3 x `pr.list` | All + authored + reviewing on open (`apps/web/src/v1/seam/goat2/forge/V1PullRequestsScreen.tsx:434-439`); no timer |
+| PR list (10 min) | 3 x `pr.list` | All + authored + reviewing on open (`apps/web/src/forge/V1PullRequestsScreen.tsx:434-439`); no timer |
 
 ### GOAT points per hour by flow (calls counted, points modelled)
 

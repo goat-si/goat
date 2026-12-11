@@ -1,6 +1,6 @@
 // A pull request watch update (goat2-host-core core/pr_watch.rs) as one quiet event row: a single line that opens to
 // each pull request's status and its failing checks or comments with their links, never a person's bubble and never
-// the agent's instructions. Same design as the web row (apps/web/src/v1/seam/components/chat/PrWatchEventRow.tsx).
+// the agent's instructions. Same design as the web row (apps/web/src/components/chat/PrWatchEventRow.tsx).
 import type { PrWatchEvent, PrWatchItem, PrWatchWake } from "@goat2/client";
 import * as Haptics from "expo-haptics";
 import { Pressable, View, type ColorValue } from "react-native";

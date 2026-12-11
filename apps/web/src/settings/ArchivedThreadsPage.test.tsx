@@ -30,7 +30,7 @@ vi.mock("../host/useHostProjects.ts", () => ({
   useHostProjects: () => ({ projects: mocked.projects, unavailable: null }),
 }));
 
-vi.mock("../v1/components/ui/toast.tsx", () => ({
+vi.mock("../components/ui/toast.tsx", () => ({
   toastManager: {
     add: mocked.toastAdd,
     close: mocked.toastClose,
@@ -417,7 +417,7 @@ describe("ArchivedThreadsMain Recently deleted restore list", () => {
     expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).not.toBeNull();
 
     // Trigger an overlapping refresh (call #2) that hangs while user restores the row.
-    const { notifyDeleteReceiptsChanged } = await import("@v1/surfaces");
+    const { notifyDeleteReceiptsChanged } = await import("../surfaces.ts");
     act(() => {
       notifyDeleteReceiptsChanged();
     });

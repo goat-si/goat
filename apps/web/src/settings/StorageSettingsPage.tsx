@@ -1,7 +1,7 @@
 // Settings › Storage (Neon W8): v1's storage layout (seam goat2/StorageSettingsScreen.tsx) inside the
 // [data-v1] boundary, mounting P5-U2's exported DiskUsageSection, WorktreeSettingsSection,
 // WorktreeTableSection, and WorktreeCleanupPreviewPanel.
-import { StorageSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { StorageSettingsScreen, V1Boundary } from "../surfaces.ts";
 import { SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 import { DiskUsageSection } from "./storage/DiskUsageSection.tsx";
 import { WorktreeCleanupPreviewPanel } from "./storage/WorktreeCleanupPreviewPanel.tsx";

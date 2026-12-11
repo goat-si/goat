@@ -1,4 +1,4 @@
-import { AboutSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { AboutSettingsScreen, V1Boundary } from "../surfaces.ts";
 import { useState } from "react";
 import { isReadyDesktopUpdateStatus, useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";

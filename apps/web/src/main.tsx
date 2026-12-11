@@ -2,10 +2,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
 // v1 CSS scoped to [data-v1] (postcss.config.js); loaded with the app so the bot-home baselines prove it leaks nothing.
-import "./v1/index.css";
-import "./v1/seam/v1-entry.css";
+import "./index.css";
+import "./lift-entry.css";
 import "./popup/popupPolish.css";
-import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "@v1/surfaces";
+import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "./surfaces.ts";
 import { App } from "./App.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
@@ -49,7 +49,7 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
 
 if (new URLSearchParams(location.search).has("v1fixture")) {
   // CSS scoping / portal fixture for e2e/v1fixture.spec.ts: its own chunk, never part of the production entry.
-  void import("@v1/surfaces").then(({ loadV1Fixture }) => loadV1Fixture()).then((V1Fixture) => createRoot(rootEl).render(<V1Fixture />));
+  void import("./surfaces.ts").then(({ loadV1Fixture }) => loadV1Fixture()).then((V1Fixture) => createRoot(rootEl).render(<V1Fixture />));
 } else {
   // A real host (desktop, ?host=, hosted, or none) renders in this task; the fake host for ?fake= scenes and the
   // prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a ?fake= scene's UI state

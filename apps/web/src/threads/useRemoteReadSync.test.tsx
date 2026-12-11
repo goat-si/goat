@@ -23,10 +23,10 @@ const fakeClient = {
   remoteMarkRead: () => support,
 };
 vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => fakeClient }));
-vi.mock("@v1/surfaces", () => ({ remoteReadToast: vi.fn() }));
+vi.mock("../surfaces.ts", () => ({ remoteReadToast: vi.fn() }));
 
 const { useRemoteReadSync } = await import("./useRemoteReadSync.ts");
-const surfaces = await import("@v1/surfaces");
+const surfaces = await import("../surfaces.ts");
 const { HOST_WITHOUT_REMOTE_READS_NOTICE, REMOTE_READ_RETRY_MS } = await import("./remoteReadSync.ts");
 const { publishCardRevision } = await import("../host/cardRevisions.ts");
 

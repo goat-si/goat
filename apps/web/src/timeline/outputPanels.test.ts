@@ -1,0 +1,58 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+// Lane F (owner P1 2026-12-01; recorded in scripts/v1-lift.d/timeline_render.txt): v1's two output panels render a failed
+// read through seam OutputLoadError. Without the import and the one changed line, each lifted file is v1's byte for byte.
+const IMPORT = 'import { OutputLoadError } from "./OutputLoadError";\n';
+// Checkpoint safety (rescue port of 781fad223c, docs/PROVENANCE.md): the inspector's ready-checkpoint "Roll back" button
+// renders through seam CheckpointRollbackButton (one import + one block), which also shows it inert while checkpoints load or fail.
+const ROLLBACK_IMPORT = 'import { CheckpointRollbackButton } from "./CheckpointRollbackButton";\n';
+const ROLLBACK_ADAPTED = '          {props.onRollbackCheckpoint ? <CheckpointRollbackButton ready={support.checkpoint?.status === "ready"} sourceThreadId={props.projectedItem.sourceThreadId} onRollback={() => props.onRollbackCheckpoint?.({ checkpointId: item.checkpointId, scopeId: item.scopeId })} /> : null}\n';
+const ROLLBACK_ORIGINAL = [
+  '          {props.onRollbackCheckpoint && support.checkpoint?.status === "ready" ? (',
+  "            <Button",
+  '              size="xs"',
+  '              variant="outline"',
+  "              onClick={() =>",
+  "                props.onRollbackCheckpoint?.({",
+  "                  checkpointId: item.checkpointId,",
+  "                  scopeId: item.scopeId,",
+  "                })",
+  "              }",
+  "            >",
+  '              <RotateCcwIcon className="size-3" />',
+  "              Roll back",
+  "            </Button>",
+  "          ) : null}",
+  "",
+].join("\n");
+const FILES = [
+  { file: "CommandOutputPanel.tsx", v1: "26cbb02cd6e7ca2e49c04751bd8f5613bcb27aa625ad6ff26bf9a466ef86d223",
+    adapted: "    if (error) return <OutputLoadError error={error} />;", original: "    if (error) return <div className=\"text-destructive\">Couldn&apos;t load output: {error}</div>;" },
+  { file: "V2ItemInspector.tsx", v1: "34ff28f886d9ebed06316e07220c460ace7d36a96d16e9d35bf1e56ca62342f5",
+    adapted: "    <OutputLoadError error={props.error} />", original: "    <div className=\"text-destructive\">Couldn&apos;t load output: {props.error}</div>" },
+];
+
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/);
+// map them back before comparing with the GOAT 1 bytes.
+const undoPackageRename = (source: string) =>
+  source.replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
+
+describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
+  for (const f of FILES) {
+    it(f.file + " is v1's byte for byte without the adaptation", () => {
+      let source = readFileSync(fileURLToPath(new URL("../components/chat/" + f.file, import.meta.url)), "utf8");
+      expect(source.split(IMPORT).length - 1).toBe(1);
+      expect(source.split(f.adapted).length - 1).toBe(1);
+      source = source.replace(IMPORT, () => "").replace(f.adapted, () => f.original);
+      if (f.file === "V2ItemInspector.tsx") {
+        expect(source.split(ROLLBACK_IMPORT).length - 1).toBe(1);
+        expect(source.split(ROLLBACK_ADAPTED).length - 1).toBe(1);
+        source = source.replace(ROLLBACK_IMPORT, () => "").replace(ROLLBACK_ADAPTED, () => ROLLBACK_ORIGINAL);
+      }
+      expect(createHash("sha256").update(undoPackageRename(source)).digest("hex")).toBe(f.v1);
+    });
+  }
+});

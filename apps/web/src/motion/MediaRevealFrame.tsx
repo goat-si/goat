@@ -4,7 +4,7 @@ import {
   resolveMediaRevealState,
   type MediaRevealPhase,
 } from "@goat2/client/motion";
-import { observeVisibleAnimation } from "@v1/ui-helpers";
+import { observeVisibleAnimation } from "../uiHelpersEntry.ts";
 import type { CSSProperties, ReactNode } from "react";
 import { isDocumentReducedMotion } from "./motionClock.ts";
 

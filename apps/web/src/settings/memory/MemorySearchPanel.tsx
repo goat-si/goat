@@ -1,6 +1,6 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 import type { FormEvent } from "react";
-import { V1Boundary, V1SettingsSelect } from "@v1/surfaces";
+import { V1Boundary, V1SettingsSelect } from "../../surfaces.ts";
 import type { MemoryIncompleteReason, MemoryScope, MemorySearchResult } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";

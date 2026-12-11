@@ -141,17 +141,9 @@
       "max": 119679,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
-    "web-v1-inward-imports": {
-      "max": 0,
-      "description": "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, the v1 stylesheets allowed (PART_HOT_W4.md \u00a76)"
-    },
-    "web-v1-lift-outward-imports": {
-      "max": 0,
-      "description": "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md \u00a76)"
-    },
     "v1-seam-pkg-v1-imports": {
       "max": 201,
-      "description": "Non-test files under apps/web/src/v1/seam importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)"
+      "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
       "max": 91,

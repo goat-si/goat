@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadDeferredSurfaces } from "@v1/surfaces";
-import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "@v1/surfaces";
+import { loadDeferredSurfaces } from "../surfaces.ts";
+import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "../surfaces.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { buildFakeAccountSnapshot } from "../auth/cloudAccountClient.ts";
 import { AccountSettingsMain } from "../settings/AccountSettingsPage.tsx";

@@ -326,7 +326,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
       commentsTruncated: false,
       reviewThreads: [
         {
-          id: "demo-t-7704-1", path: "apps/web/src/v1/seam/goat2/forge/PullsScreen.browser.test.tsx", line: 42, side: "right", isResolved: false, isOutdated: false,
+          id: "demo-t-7704-1", path: "apps/web/src/forge/PullsScreen.browser.test.tsx", line: 42, side: "right", isResolved: false, isOutdated: false,
           comments: [{ id: "demo-tc-7704-1", author: AUTHOR_MIRA, body: "The snapshot now reads the description first:\n\n```suggestion\n  expect(summary.firstChild).toHaveTextContent(\"Description\");\n```", createdAt: minusMinutes(nowMs, 30), url: `https://${host}/${repository}/pull/7704#discussion_r301` }],
         },
       ],

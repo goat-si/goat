@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SettingsRouteContent } from "./SettingsRouteContent.tsx";
 import { DEFAULT_UI, UiStore } from "../ui-state/uiState.ts";
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../surfaces.ts", () => ({
   V1Boundary: ({ children }: any) => children,
   SkillsMcpSettingsScreen: () => null,
   scrollToSettingsTarget: () => {},

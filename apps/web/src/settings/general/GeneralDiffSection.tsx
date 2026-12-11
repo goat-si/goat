@@ -9,7 +9,7 @@ import {
   V1SettingsSection,
   V1SettingsSelect,
   V1SettingsSwitch,
-} from "@v1/surfaces";
+} from "../../surfaces.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 export function GeneralDiffSection() {

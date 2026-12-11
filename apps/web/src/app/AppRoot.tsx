@@ -1,10 +1,11 @@
 // The app root: scene gating, the providers and app-wide mounts around the workspace.
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { useClient } from "../host/HostProvider.tsx";
+import type { StorageCleanupFeed } from "../host/client.ts";
 import { type UiStore } from "../ui-state/uiState.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadNotifications } from "../notifications/ThreadNotifications.tsx";
-import { ComputerUseEmergencyStopCoordinator, RemoteViewerIndicator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "@v1/surfaces";
+import { ComputerUseEmergencyStopCoordinator, RemoteViewerIndicator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "../surfaces.ts";
 import { InboxBridge } from "../inbox/InboxBridge.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
@@ -99,7 +100,8 @@ function WithProviders({ children }: { children: ReactNode }) {
       },
     });
     installCleanupPort({
-      watch: (cb) => client.watchStorageCleanup(cb),
+      // The wire feed keeps a report entry's kind open for newer hosts; v1's panel types the three kinds it renders.
+      watch: (cb) => client.watchStorageCleanup(cb as (feed: StorageCleanupFeed) => void),
       respond: async (input) => { const result = await client.respondWorktreeCleanupPreview(input); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup failed."); },
     });
     // P5-U: the snooze menu and Settings > General snooze rows read the host's snooze settings (C5-32).

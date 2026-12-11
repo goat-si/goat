@@ -104,8 +104,8 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    single checks there: `cargo check --workspace --all-targets` 87 s, `cargo test -p goat2-contracts` 56 s,
    `pnpm -r typecheck` 123 s, `pnpm check:ratchets` 24 s. Each bisect step costs one such stage (8-12 min there).
    Historically, the lift check required a pinned GOAT 1 checkout; its absence on cc-12 stopped prechecks.
-   Stage 3 PR-1 retired that check. The current v1 graph gate runs
-   `node apps/web/scripts/check-v1-graph.mjs` and needs no GOAT 1 checkout or network.
+   Stage 3 PR-1 retired that check. The current web flat gate runs
+   `node apps/web/scripts/check-web-flat.mjs` and needs no GOAT 1 checkout or network.
 4. **Gate once, on the tip**, with exactly the gate `lane-merge.sh` runs for one squash, but over the whole train
    (`BASE..HEAD`), cheapest stage first so a red train fails early (owner 2026-12-05):
    1. `pnpm install --frozen-lockfile`; **compile**: `cargo fmt --check`, `cargo check --workspace --all-targets
@@ -113,7 +113,7 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    2. **cheap combined checks** (seconds to minutes; red: 4): `cargo test -p goat2-contracts` (generated drift,
       roundtrip, fixture inventory) when `goat2-contracts`, `packages/contracts-rs`, a root manifest or any crate that
       depends on `goat2-contracts` changed; `pnpm -r typecheck` when TS or contracts changed; `pnpm check:ratchets`;
-      the v1 graph check when its web configuration, graph script, lifted modules or `packages/v1/` changed; the conflict-marker check;
+      the web flat check when `apps/web/` changed; the conflict-marker check;
    3. **long stage** (red: 1): for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and
       `goat2-parity` for `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when
       `goat2-host` is tested and `cargo build -p goat2-host --bins` when `goat2-parity` is tested; then the Pen gate
@@ -181,7 +181,7 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate, except for the following desk rule.
    If `goat2` moves during a Rust gate only through TS/docs-only squashes (no `crates/`, `Cargo.*`, or
    `packages/contracts`), let the round finish. When green, replant onto the new tip and rerun only
-   `pnpm -r typecheck`, `pnpm check:ratchets` and `node apps/web/scripts/check-v1-graph.mjs`, then land. Restart the
+   `pnpm -r typecheck`, `pnpm check:ratchets` and `node apps/web/scripts/check-web-flat.mjs`, then land. Restart the
    round if new squashes touch Rust/contracts or the replant conflicts. TS/docs lanes keep self-landing during gates.
 6. **CI once, on the tip.** Since lane `goat2_ci_fast` a push to `goat2` runs only the fast checks (Repo Hygiene,
    `Fast TypeScript checks`, `Fast Rust check`): the train's local gate is the real gate, the push run a smoke

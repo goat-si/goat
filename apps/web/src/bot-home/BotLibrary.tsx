@@ -5,7 +5,7 @@
 // Library tab is open, so nothing is projected while Home shows (D6).
 import { useId, useState } from "react";
 import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
-import { confirmDialog } from "@v1/surfaces";
+import { confirmDialog } from "../surfaces.ts";
 import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";

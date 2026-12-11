@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@v1/surfaces", () => ({}));
+vi.mock("../surfaces.ts", () => ({}));
 vi.mock("../threads/mainComposer.ts", () => ({ getMainComposer: () => null }));
 
 import { createMuxLayout, splitPane } from "@goat2/client";

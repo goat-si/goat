@@ -846,17 +846,16 @@ jobs:
         working-directory: pen
         run: go test -count=1 ./internal/ident/
 
-      # The release script's local gate "v1-graph-check" (scripts/goat2-release.ts), run on every push so a release
-      # never finds it red: the hand-maintained alias and bridge config of apps/web/src/v1 agrees with
-      # tsconfig.v1.paths.json and every import of the v1 graph resolves (docs/PROVENANCE.md "Lift lock graduated").
-      # Node built-ins only, so this job needs no pnpm install.
-      - name: v1 graph check (apps/web/scripts/check-v1-graph.mjs)
+      # The release script's local gate "web-flat-check" (scripts/goat2-release.ts), run on every push so a release
+      # never finds it red: the GOAT 1 lift stays flattened into apps/web/src (no lift folder, v1 alias import or retired
+      # v1 config) and apps/web/v1-lift-manifest.json names real files (Stage 3 PR-6). Node built-ins only, no pnpm install.
+      - name: web flat check (apps/web/scripts/check-web-flat.mjs)
         shell: bash
         run: |
           set -euo pipefail
-          node apps/web/scripts/check-v1-graph.mjs
+          node apps/web/scripts/check-web-flat.mjs
           # Each rule must fail on a tree that breaks it.
-          node --test apps/web/scripts/check-v1-graph.test.mjs
+          node --test apps/web/scripts/check-web-flat.test.mjs
 
   # Lightweight change & PR-policy classifier for fast push/PR jobs (job-level filter rather than workflow-level
   # `paths:` so Repo Hygiene and PR Fast Gate always produce explicit green evidence on docs-only and Draft PRs and
@@ -1051,12 +1050,6 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
-      # Repo Hygiene runs the v1 graph check without node_modules; here every npm subpath of the v1 graph is also
-      # resolved against the installed package's exports (apps/web/scripts/check-v1-graph.mjs rule 3).
-      - name: v1 graph check with installed packages
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: node apps/web/scripts/check-v1-graph.mjs
-
       # @goat2/client's own suite (no other job runs it), then the Part 3 parity gate: the shared scenarios
       # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's and the phone's own folds, so a
       # change to the client core, the contracts, the web or the phone that splits the two fails here (~5 s).
@@ -1064,7 +1057,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/client test
-          pnpm --filter @goat2/web exec vitest run --project unit src/v1/seam/goat2/coreParity.test.ts src/v1/seam/goat2/timeline/embeddedScriptTokens.test.ts
+          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts
           pnpm --filter @goat/mobile exec vp test run --project unit src/lib/coreParity.test.ts src/lib/highlights.parity.test.ts
 
   fast-rust:

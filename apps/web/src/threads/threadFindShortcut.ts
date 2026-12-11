@@ -5,8 +5,8 @@
 // popover, and shortcut capture in Settings. A side chat finds in itself. A bot's split thread (SplitThreadPane) finds in itself when it holds focus
 // or covers the bot chat (the narrow takeover leaves the chat inert).
 import { useEffect } from "react";
-import { isConfirmDialogActive, openThreadFindForId, resolveKeybindingCommand } from "@v1/surfaces";
-import { isBrowserSurfaceFocused } from "@v1/ui-helpers";
+import { isConfirmDialogActive, openThreadFindForId, resolveKeybindingCommand } from "../surfaces.ts";
+import { isBrowserSurfaceFocused } from "../uiHelpersEntry.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { readDomShortcutContext, type ShortcutKeyEventLike } from "../ui-state/shortcuts.ts";
 

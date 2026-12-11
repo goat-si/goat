@@ -13,7 +13,7 @@ const catalog = (locale: string): Catalog => {
 };
 // GOAT 1's lifted catalog (hash keys), for rows the lifted v1 components render through gt-react.
 const v1Catalog = (locale: string): Catalog =>
-  JSON.parse(fs.readFileSync(new URL("../src/v1/i18n/translations/" + locale + ".json", import.meta.url), "utf8")) as Catalog;
+  JSON.parse(fs.readFileSync(new URL("../src/i18n/lifted-translations/" + locale + ".json", import.meta.url), "utf8")) as Catalog;
 const v1Text = (locale: string, english: string): string => {
   const hash = Object.entries(v1Catalog("en")).find(([, text]) => text === english)?.[0];
   if (!hash) throw new Error("GOAT 1 catalog has no " + english);

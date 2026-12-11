@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
   surface: { blocked: [] as boolean[], atBottom: true, output: null as null | (() => void), scrolled: 0 },
 }));
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../surfaces.ts", () => ({
   useTerminalRuntime: () => state.runtime,
   useTerminalSurfacesVersion: () => 1,
   clearTerminalNeedsYou: vi.fn(),

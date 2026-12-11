@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
-import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
+import { confirmDialog, V1QRCodeSvg } from "../surfaces.ts";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { PAIRING_OUTCOME as OUTCOME, phoneCommandMessage as message, type PhonePairing, type PhonesFeed } from "../host/phones.ts";

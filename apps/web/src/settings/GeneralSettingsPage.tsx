@@ -9,7 +9,7 @@ import {
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
 import {

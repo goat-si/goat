@@ -1,5 +1,5 @@
 // Tiny dependency-free bridge so both native GOAT 2 settings pages and lifted v1 settings screens
-// can surface GOAT 1's partial-save "All environments" toast without a circular @v1/surfaces import.
+// can surface GOAT 1's partial-save "All environments" toast without a circular surfaces.ts import.
 
 export type SettingsScopeToastType = "error" | "warning" | "info" | "success";
 

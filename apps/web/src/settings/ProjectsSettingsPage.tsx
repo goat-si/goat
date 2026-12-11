@@ -20,7 +20,7 @@ import {
   openPathInFavoriteEditor,
   projectSettingsToast,
   projectTitleNeedsUpdate,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import { AddProjectCard } from "./projects/AddProjectCard.tsx";
 import { ProjectCheckoutsCard } from "./projects/ProjectCheckoutsCard.tsx";
 import { ProjectIconBadge, ProjectIconEditorRow } from "./projects/ProjectIconBadge.tsx";

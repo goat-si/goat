@@ -19,7 +19,7 @@ capability runs the wiring check below before it claims done.
 | **Build and test** | Any code change: pick the check depth, keep builds small, child-process tests | `cargo test -p <crate>`, `pnpm -r typecheck`, `pnpm check:ratchets` | [build and test](references/build-and-test.md) |
 | **Pull request** | Opening or updating a PR: local review, discipline check, template, CI slices, screenshots | `node scripts/check-discipline.ts origin/goat2 HEAD` | [pull requests](references/pull-requests.md) |
 | **Land** | Getting a PR or branch onto `goat2`: squash on green fast CI, READY, desk gate | `gh pr merge --squash --match-head-commit <head>` | [landing](references/landing.md) |
-| **GOAT 1 lift** | Porting behaviour GOAT 1 already has | pinned GOAT 1 commit `916b5ccc1b2`, `docs/PROVENANCE.md`, `node apps/web/scripts/check-v1-graph.mjs` | [GOAT 1 lifts](references/v1-lift.md) |
+| **GOAT 1 lift** | Porting behaviour GOAT 1 already has | pinned GOAT 1 commit `916b5ccc1b2`, `docs/PROVENANCE.md`, `node apps/web/scripts/check-web-flat.mjs` | [GOAT 1 lifts](references/v1-lift.md) |
 | **Release** | Cutting a Nightly or stable build | `node scripts/goat2-release.ts --check-only` | [release](references/release.md) |
 | **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
 | **Machine setup** | A build machine lacks kache, Go or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |

@@ -1,5 +1,5 @@
 // Rich block alignment (lane goat2_chat_rich_block_alignment, owner report 2026-12-07): in the desktop chat a Markdown
-// table broke out of the prose column on both sides (v1-entry.css forced a symmetric breakout on every table, live-html,
+// table broke out of the prose column on both sides (lift-entry.css forced a symmetric breakout on every table, live-html,
 // chart, html-render and Mermaid block). Every rich block now starts on the paragraph's left edge at every width: short
 // tables fill the column and stop there, a wide table scrolls inside its own frame (which may use the right gutter), and
 // visuals and diagrams take the column width. Measured in the real thread view and the bot chat (scene v1-rich-blocks).

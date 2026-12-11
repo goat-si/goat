@@ -6,7 +6,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
-import { TriangleAlertIcon } from "@v1/solar";
+import { TriangleAlertIcon } from "../solarEntry.ts";
 import {
   SANS_FONT,
   cardSurfaceStyle,

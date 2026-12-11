@@ -5,7 +5,7 @@
 // offline machines into "Offline machines". A row whose terminal needs the person shows a dot. Every row is an
 // embedded libghostty-vt terminal of a thread: a click opens it, a drag puts it in a pane.
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { terminalRuntimeOf, useTerminalRuntimeRevision, type MuxTerminalRow } from "@v1/surfaces";
+import { terminalRuntimeOf, useTerminalRuntimeRevision, type MuxTerminalRow } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useMinuteNow } from "./minuteNow.ts";
 import { beginMuxDrag } from "./muxDrag.ts";

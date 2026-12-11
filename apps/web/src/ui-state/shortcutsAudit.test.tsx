@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
-import { useEscEmergencyStop } from "@v1/surfaces";
+import { useEscEmergencyStop } from "../surfaces.ts";
 import { readDomShortcutContext, resolveDailyShortcut } from "./shortcuts.ts";
 import { liveDailyShortcutLookup } from "./v1ShortcutsDispatch.ts";
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Project, ProjectScript, ProjectScriptIcon } from "@goat2/contracts-rs";
 import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
-import { confirmDialog } from "@v1/surfaces";
+import { confirmDialog } from "../../surfaces.ts";
 import {
   draftFromProjectScript,
   emptyScriptDraft,

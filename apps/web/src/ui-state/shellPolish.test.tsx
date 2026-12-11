@@ -10,7 +10,7 @@ import {
   resolveGoat2RailDestinations,
   SidebarResizeHandle,
   useThreadSidebarWidth,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import {
   addToRail,
   moveRailItem,
@@ -648,18 +648,18 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
   it("wires fluid gutters on ancestor containers, portals ExpandedImageDialog, and lets FleetSidebar fill resizable width", () => {
     const srcRoot = path.resolve(import.meta.dirname, "..");
 
-    const timelineSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/timeline/V1ThreadTimeline.tsx"), "utf8");
+    const timelineSrc = fs.readFileSync(path.join(srcRoot, "timeline/V1ThreadTimeline.tsx"), "utf8");
     expect(timelineSrc).toContain('data-goat2-timeline-root=""');
     expect(timelineSrc).toContain("min-w-0");
 
-    const entryCss = fs.readFileSync(path.join(srcRoot, "v1/seam/v1-entry.css"), "utf8");
+    const entryCss = fs.readFileSync(path.join(srcRoot, "lift-entry.css"), "utf8");
     expect(entryCss).toContain("[data-v1] [data-goat2-timeline-root]");
     expect(entryCss).toContain("container: goat2-markdown-pane / inline-size;");
     expect(entryCss).toContain("padding-inline: clamp(16px, 4.5cqi, 48px);");
     // Composer sets its own fluid paddingInline directly without !important or self container-type.
     expect(entryCss).not.toMatch(/\[data-v1\]\[data-goat2-composer\]/);
 
-    const composerSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/composer/V1ThreadComposer.tsx"), "utf8");
+    const composerSrc = fs.readFileSync(path.join(srcRoot, "composer/V1ThreadComposer.tsx"), "utf8");
     // Footer row keeps its fluid base gutters; the GOAT 1 narrow compacting (ComposerControlsBar: <=560px mode and
     // effort go icon-only, <=420px the model label too) is layered on in the same cn() call.
     expect(composerSrc).toContain('"flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.5 pe-2 pb-1.5 [--composer-control-text-scale:0.8]",');
@@ -668,17 +668,17 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(composerSrc).toContain('className="ms-0 flex shrink-0 flex-nowrap items-center justify-end gap-0.5"');
     expect(composerSrc).toContain("clamp(12px, 3.5cqi, 24px)");
 
-    const sideChatSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/sideChat/V1SideChatSurface.tsx"), "utf8");
+    const sideChatSrc = fs.readFileSync(path.join(srcRoot, "sideChat/V1SideChatSurface.tsx"), "utf8");
     expect(sideChatSrc).toContain('containerType: "inline-size"');
 
     const threadColumnSrc = fs.readFileSync(path.join(srcRoot, "threads/thread-mode/ThreadColumn.tsx"), "utf8");
     expect(threadColumnSrc).toContain('data-thread-main=""');
     expect(threadColumnSrc).toContain('containerType: "inline-size"');
 
-    const expandedImgSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/components/chat/ExpandedImageDialog.tsx"), "utf8");
+    const expandedImgSrc = fs.readFileSync(path.join(srcRoot, "components/chat/ExpandedImageDialog.tsx"), "utf8");
     expect(expandedImgSrc).toContain("createPortal(dialog, v1PortalRoot())");
 
-    const fleetScreenSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/fleet/FleetScreen.tsx"), "utf8");
+    const fleetScreenSrc = fs.readFileSync(path.join(srcRoot, "fleet/FleetScreen.tsx"), "utf8");
     expect(fleetScreenSrc).toContain('<nav aria-label={tr("fleet.sidebar.ariaLabel")}');
     expect(fleetScreenSrc).toContain('width: "100%"');
     expect(fleetScreenSrc).not.toMatch(/<nav aria-label=\{tr\("fleet\.sidebar\.ariaLabel"\)\}[^>]*width:\s*256/);

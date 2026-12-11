@@ -3,7 +3,7 @@
 // snake_case built-ins (`read_file`, `run_command`), and shell wrappers (`/bin/zsh -lc "cd ... && ..."`)
 // into concise, human-readable single-line labels.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { presentWorkerCommand, presentWorkerMcpToolCall } from "@v1/surfaces";
+import { presentWorkerCommand, presentWorkerMcpToolCall } from "../surfaces.ts";
 import type { WorkStep } from "../host/deriveThread.ts";
 import type { TurnItem } from "../host/wire.ts";
 

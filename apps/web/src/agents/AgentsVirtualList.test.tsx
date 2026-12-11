@@ -50,7 +50,7 @@ vi.mock('./AgentAvatar', () => ({
   AgentAvatar: () => createElement('span', { 'data-testid': 'mock-avatar' }),
 }))
 
-vi.mock('@v1/surfaces', async () => {
+vi.mock('../surfaces.ts', async () => {
   const React = await import('react')
   return {
     V1ProviderSubagentRow: () => createElement('div', { 'data-testid': 'mock-provider-row' }),
