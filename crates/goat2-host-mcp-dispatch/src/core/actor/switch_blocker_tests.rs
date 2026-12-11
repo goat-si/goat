@@ -378,7 +378,7 @@ async fn non_engine_runless_request_refuses_switch_without_interrupting_active_r
         .await
         .unwrap()
         .expect_err("switch must be refused while a non-engine runless request is open");
-    assert_eq!(err.code, Reason::InvalidRequest);
+    assert_eq!(err.code, crate::api::Reason::InvalidRequest);
     assert!(
         err.message.contains("Answer the open request"),
         "unexpected refusal message: {}",
