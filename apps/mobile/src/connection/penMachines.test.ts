@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { createPenMachines, type PenMachine } from "./penMachines";
 
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -42,5 +42,32 @@ describe("Pen machines", () => {
     expect(await completed).toMatchObject({ phoneKeyRef: "goat.pen.key.new", environmentId: "env-1" });
     expect(await machines.load(nodeId)).toMatchObject({ phoneKeyRef: "goat.pen.key.new", environmentId: "env-1", label: "Mac" });
     expect(targets[0]).toMatchObject({ phoneKeyRef: "goat.pen.key.new" });
+  });
+
+  it("tells the offline data when a machine lists this phone again and when it refuses it", async () => {
+    const s = gatedStorage();
+    const offline = {
+      refused: vi.fn(async (_environmentId: string | undefined) => {}),
+      admitted: vi.fn(async (_environmentId: string | undefined) => {}),
+    };
+    const machines = createPenMachines(s.storage, async () => {}, async (relays) => [...relays], offline);
+    await machines.put(machine);
+    // No environment yet: nothing was ever saved for it.
+    await machines.markRefused(nodeId, 5);
+    expect(offline.refused).not.toHaveBeenCalled();
+
+    await machines.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
+    expect(offline.admitted.mock.calls).toEqual([["env-1"]]);
+
+    await machines.markRefused(nodeId, 6);
+    expect(offline.refused.mock.calls).toEqual([["env-1"]]);
+
+    // Editing routes registers the machine again but is no answer from it.
+    await machines.setManualDirect(nodeId, []);
+    expect(offline.admitted).toHaveBeenCalledTimes(1);
+
+    const other = "bbbbbbbbbbbbbbbbbbbbbbbbba";
+    await machines.putCompletedMachine({ ...machine, nodeId: other }, { environmentId: "env-2", label: "Studio" });
+    expect(offline.admitted.mock.calls).toEqual([["env-1"], ["env-2"]]);
   });
 });

@@ -1,0 +1,98 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { createOfflineRevocation } from "./offlineRevocation";
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
+  it("fails a refused machine's offline data closed once per refusal", async () => {
+    const wipeRevoked = vi.fn(async (_environmentId: string) => {});
+    const reinstate = vi.fn(async (_environmentId: string) => {});
+    const revocation = createOfflineRevocation({ wipeRevoked, reinstate });
+
+    await revocation.refused("env-1");
+    // Every redial after a removal gets the same answer: the data is wiped once, not on every dial.
+    await revocation.refused("env-1");
+    await revocation.refused("env-1");
+
+    expect(wipeRevoked.mock.calls).toEqual([["env-1"]]);
+    expect(reinstate).not.toHaveBeenCalled();
+  });
+
+  it("ignores a refusal for a machine whose environment is not known yet", async () => {
+    const wipeRevoked = vi.fn(async (_environmentId: string) => {});
+    const revocation = createOfflineRevocation({ wipeRevoked, reinstate: async () => {} });
+    await revocation.refused(undefined);
+    await revocation.refused("");
+    expect(wipeRevoked).not.toHaveBeenCalled();
+  });
+
+  it("lifts the refusal only after the wipe that came first has finished", async () => {
+    const order: string[] = [];
+    const wipeGate = deferred();
+    const revocation = createOfflineRevocation({
+      wipeRevoked: async (environmentId) => {
+        order.push(`wipe:start:${environmentId}`);
+        await wipeGate.promise;
+        order.push(`wipe:end:${environmentId}`);
+      },
+      reinstate: async (environmentId) => {
+        order.push(`reinstate:${environmentId}`);
+      },
+    });
+
+    const refused = revocation.refused("env-1");
+    const admitted = revocation.admitted("env-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(["wipe:start:env-1"]);
+    wipeGate.resolve();
+    await Promise.all([refused, admitted]);
+    expect(order).toEqual(["wipe:start:env-1", "wipe:end:env-1", "reinstate:env-1"]);
+  });
+
+  it("wipes again when the same machine refuses after it was listed again", async () => {
+    const wipeRevoked = vi.fn(async (_environmentId: string) => {});
+    const reinstate = vi.fn(async (_environmentId: string) => {});
+    const revocation = createOfflineRevocation({ wipeRevoked, reinstate });
+
+    await revocation.refused("env-1");
+    await revocation.admitted("env-1");
+    await revocation.refused("env-1");
+
+    expect(wipeRevoked).toHaveBeenCalledTimes(2);
+    expect(reinstate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps machines apart", async () => {
+    const wipeRevoked = vi.fn(async (_environmentId: string) => {});
+    const revocation = createOfflineRevocation({ wipeRevoked, reinstate: async () => {} });
+    await revocation.refused("env-1");
+    await revocation.refused("env-2");
+    expect(wipeRevoked.mock.calls).toEqual([["env-1"], ["env-2"]]);
+  });
+
+  it("reports a failed wipe, never throws it, and tries again on the next refusal", async () => {
+    const errors: Array<[string, unknown]> = [];
+    let fail = true;
+    const wipeRevoked = vi.fn(async (_environmentId: string) => {
+      if (fail) throw new Error("disk full");
+    });
+    const revocation = createOfflineRevocation({
+      wipeRevoked,
+      reinstate: async () => {},
+      onError: (operation, error) => errors.push([operation, error]),
+    });
+
+    await expect(revocation.refused("env-1")).resolves.toBeUndefined();
+    expect(errors.map(([operation]) => operation)).toEqual(["wipe"]);
+    fail = false;
+    await revocation.refused("env-1");
+    expect(wipeRevoked).toHaveBeenCalledTimes(2);
+  });
+});

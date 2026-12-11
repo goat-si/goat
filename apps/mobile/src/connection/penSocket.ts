@@ -42,6 +42,11 @@ export interface PenSocketOptions {
   preferDirect?: boolean;
   /** Whether the app is in the foreground; an upgrade dial (preferDirect) fails at once when it is not. */
   isForeground?: () => boolean;
+  /**
+   * Called when the machine answers that it no longer lists this phone (removed or replaced there): the definite
+   * refusal, never a plain 4401. Machine sockets only; a pairing socket's refusal is the machine store's.
+   */
+  onNotListed?: () => void;
 }
 
 let nextRequest = 0;
@@ -507,6 +512,13 @@ export class PenSocket implements Socket.WebSocketLike {
     const live = liveMachineSockets.get(this.options.nodeId);
     if (live?.delete(this) === true && live.size === 0) liveMachineSockets.delete(this.options.nodeId);
     const failure = penFailureOf(this.failure, code);
+    if (failure === "not-listed") {
+      try {
+        this.options.onNotListed?.();
+      } catch {
+        // the owner's hook never changes how this socket closes
+      }
+    }
     if (this.pathRecorded) {
       this.pathRecorded = false;
       penPaths.closed(this.options.nodeId, this.requestId, failure);

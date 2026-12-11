@@ -2,6 +2,7 @@ import { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { MAX_MANUAL_DIRECT_ROUTES, classifyDirectCandidate, mergeDirectRoutes, parseManualDirectRoute } from "@goat2/client";
 import { EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
+import { offlineRevocation as appOfflineRevocation, type OfflineRevocation } from "./offlineRevocation";
 import { nodeItems, serialized, type SecureItems } from "./penSecureItems";
 
 export interface PenMachine {
@@ -49,7 +50,16 @@ function checkManualDirect(routes: readonly string[]): void {
 export const MACHINE_INDEX_KEY = "goat.pen.machines";
 export const MACHINE_KEY_PREFIX = "goat.pen.machine.";
 
-export function createPenMachines(storage: PenMachineStorage, register: (target: Goat2PenConnectionTarget) => Promise<void>, filter: (relays: readonly string[], direct?: readonly string[]) => Promise<string[]>) {
+/**
+ * `offline` hears the machine's answers about this phone (P9-2): `admitted` when it names this phone (phone_hello),
+ * `refused` when it no longer lists it. The machine's offline approval data fails closed on the second.
+ */
+export function createPenMachines(
+  storage: PenMachineStorage,
+  register: (target: Goat2PenConnectionTarget) => Promise<void>,
+  filter: (relays: readonly string[], direct?: readonly string[]) => Promise<string[]>,
+  offline: Pick<OfflineRevocation, "refused" | "admitted"> = appOfflineRevocation,
+) {
   const items = nodeItems(storage, MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, "Pen machine record");
   const write = <T>(operation: () => Promise<T>) => serialized(storage, "pen-machines", operation);
   const read = async (nodeId: string): Promise<PenMachine | undefined> => {
@@ -84,6 +94,7 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
       await items.set(nodeId, JSON.stringify(next));
       return next;
     });
+    await offline.admitted(environmentId);
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
@@ -135,6 +146,7 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
       });
       return undefined;
     }
+    await offline.admitted(environmentId);
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
@@ -164,10 +176,15 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     if (saved.environmentId && saved.label) await register(targetOf(saved, saved.environmentId, saved.label));
     return saved;
   };
-  const markRefused = (nodeId: string, at: number) => write(async () => {
-    const machine = await read(nodeId);
-    if (!machine) throw new Error("Pen machine is unavailable");
-    await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
-  });
+  const markRefused = async (nodeId: string, at: number) => {
+    const environmentId = await write(async () => {
+      const machine = await read(nodeId);
+      if (!machine) throw new Error("Pen machine is unavailable");
+      await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
+      return machine.environmentId;
+    });
+    // A machine refused before its identity was read never had offline data saved under an environment.
+    if (environmentId !== undefined) await offline.refused(environmentId);
+  };
   return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect };
 }
