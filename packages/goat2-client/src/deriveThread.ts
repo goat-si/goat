@@ -1,12 +1,12 @@
 // Derived transcript view and fenced-thread presentation (extracted from store.ts to keep files modular).
-import type { Fold, QueuedInput, RequestOpened, ThreadCard, TurnItem } from "@goat2/contracts-rs";
+import type { Fold, InputSource, QueuedInput, RequestOpened, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { ThreadView } from "./hostStore.ts";
 import { askAnswer } from "./askAnswer.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { exhaustiveDefault } from "./exhaustive.ts";
 import { createQueueReplay, pendingQueuedInputs, queueRows } from "./queueFold.ts";
 
-export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: "user" | "system" | "child" | "slack" }
+export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: InputSource["kind"] }
 export interface TranscriptBot { kind: "bot"; key: string; text: string; at: string; streaming: boolean }
 export interface WorkStep { key: string; verb: string; detail: string; extra?: string; status: TurnItem["status"] }
 export interface TranscriptWork { kind: "work"; key: string; runId: string; startedAt: string; finishedAt: string | null; outcome: string | null; steps: WorkStep[] }

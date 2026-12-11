@@ -1,0 +1,30 @@
+name = "goat2-channels-bridge"
+main = "src/index.ts"
+compatibility_date = "2025-10-01"
+
+routes = [
+  { pattern = "channels.trygoat.ai", custom_domain = true }
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "goat2-channels-db"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "HOST_HUB"
+class_name = "HostHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HostHub"]
+
+[triggers]
+crons = ["*/2 * * * *"]
+
+[vars]
+BRIDGE_PUBLIC_ORIGIN = "https://channels.trygoat.ai"
+ENTITLEMENT_ISSUER = "https://auth.trygoat.ai"
+ENTITLEMENT_JWKS_URL = "https://auth.trygoat.ai/v1/keys"
+ENTITLEMENT_AUDIENCE = "pen-relay"
+MAX_REVOCATION_STALENESS_SECS = "300"

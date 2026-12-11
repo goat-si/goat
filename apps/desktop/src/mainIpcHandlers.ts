@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, nativeImage, Notification, shell, type IpcM
 import { DesktopPowerGuard, isPowerSaveBlockMode, validatePowerSaveKey } from "./app/DesktopPowerGuard.ts";
 import { handleSecretCapture, SecretCaptureGuard } from "./app/SecretCaptureGuard.ts";
 import {
+  buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
   validateOpenFilePath,
   type DesktopThreadDeepLink,
@@ -434,6 +435,10 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (classified.kind === "thread") {
       deliverThreadDeepLink(classified);
       return true;
+    }
+    if (classified.kind === "oauth_callback") {
+      const targetUrl = buildOAuthCallbackAppUrl(classified, b.applicationUrl);
+      return targetUrl !== null && openAppLink(targetUrl);
     }
     return openAppLink(classified.url);
   }

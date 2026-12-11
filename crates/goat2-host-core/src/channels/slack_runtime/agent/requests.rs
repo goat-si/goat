@@ -217,12 +217,7 @@ pub(super) async fn request_open(
         })
 }
 
-pub(crate) enum CardPost {
-    Posted(Card),
-    NotSent { retry_after_ms: Option<u64> },
-    Refused,
-    Settled,
-}
+pub(crate) use slack_ops::CardPost;
 
 #[allow(clippy::too_many_arguments)] // reason: one call's fields, as its callers hold them (moved unchanged)
 pub(crate) async fn post_card(
@@ -259,77 +254,21 @@ pub(crate) async fn post_card(
         return CardPost::Refused;
     };
     let (blocks, fallback) = card_message(request, &text, &buttons);
-    let params = |text: String, username: Option<&str>| {
-        let mut params = json!({
-            "connectionId": connection_id,
-            "leaseSeq": lease_seq,
-            "replyAddress": {
-                "channelId": address.channel_id,
-                "threadTs": address.thread_ts,
-                "teamId": address.team_id,
-                "replyBroadcast": false,
-            },
-            "text": text,
-            "blocks": blocks,
-        });
-        if let Some(name) = username {
-            params["username"] = json!(name);
-            params["iconUrl"] = json!(GOAT_ICON);
-        }
-        params
-    };
-    let customized = bot_name.is_some() && rt.agent.customize_ok(connection_id);
-    let mut answer = call(
-        rt,
-        "slack/post",
-        params(fallback.clone(), bot_name.as_deref().filter(|_| customized)),
+    slack_ops::post_request_card(
+        &rt.slot,
+        &rt.manager,
+        &rt.agent,
+        connection_id,
+        lease_seq,
+        address,
+        bot_name.as_deref(),
+        blocks,
+        fallback,
+        text,
+        question,
+        REQUEST_TIMEOUT,
     )
-    .await;
-    if customized
-        && refused_scope(&answer)
-        && let Some(name) = &bot_name
-    {
-        // No chat:write.customize: the name goes before the text (Slack posted nothing).
-        rt.agent.mark_no_customize(connection_id);
-        answer = call(
-            rt,
-            "slack/post",
-            params(format!("{name}: {fallback}"), None),
-        )
-        .await;
-    }
-    match answer {
-        Ok(answer) => match answer.get("outcome").and_then(Value::as_str) {
-            Some("delivered") => match answer.get("ts").and_then(Value::as_str) {
-                Some(ts) => CardPost::Posted(Card {
-                    channel_id: address.channel_id.clone(),
-                    ts: ts.to_owned(),
-                    text,
-                    question,
-                }),
-                None => CardPost::Settled,
-            },
-            Some("retryable") => CardPost::NotSent {
-                retry_after_ms: answer.get("retryAfterMs").and_then(Value::as_u64),
-            },
-            Some("permanent") => CardPost::Refused,
-            outcome => {
-                tracing::debug!(connection = %connection_id, ?outcome, "Slack request card not posted");
-                CardPost::Settled
-            }
-        },
-        Err(
-            SlackTransportError::NotSent(_)
-            | SlackTransportError::Unavailable(_)
-            | SlackTransportError::Refused(_),
-        ) => CardPost::NotSent {
-            retry_after_ms: None,
-        },
-        Err(err) => {
-            debug_failure("request card", rt, connection_id, &err);
-            CardPost::Settled
-        }
-    }
+    .await
 }
 
 /// A request a card was posted for closed without a click here (answered in GOAT, expired,
@@ -376,21 +315,18 @@ pub(super) async fn settle_card(
     card_text: Option<&str>,
     outcome: &str,
 ) {
-    let body = match card_text {
-        Some(text) => format!("{text}\n\n{outcome}"),
-        None => outcome.to_owned(),
-    };
-    let params = json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "channelId": channel_id,
-        "ts": ts,
-        "text": clamp(outcome, SECTION_TEXT_LIMIT),
-        "blocks": [section(&body)],
-    });
-    if let Err(err) = call(rt, "slack/update_message", params).await {
-        debug_failure("card update", rt, connection_id, &err);
-    }
+    slack_ops::settle_request_card(
+        &rt.slot,
+        &rt.manager,
+        connection_id,
+        lease_seq,
+        channel_id,
+        ts,
+        card_text,
+        outcome,
+        REQUEST_TIMEOUT,
+    )
+    .await;
 }
 
 /// A Block Kit button was clicked on a request card. The click acts only when the person may act

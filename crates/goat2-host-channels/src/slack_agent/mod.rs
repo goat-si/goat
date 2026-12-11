@@ -9,6 +9,7 @@
 //!   with the GOAT icon, or `<name>: ` before the text without `chat:write.customize`.
 
 pub mod cards;
+pub mod ops;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

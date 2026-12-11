@@ -13,6 +13,7 @@ import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
 import type { ArtifactWriteValue } from "./ArtifactWriteValue.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
+import type { BotChannelResult } from "./BotChannelResult.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
 import type { BotProfile } from "./BotProfile.ts";
@@ -564,6 +565,11 @@ revokedSecretId?: string,
  * Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer.
  */
 slackChannel?: SlackChannelResult,
+/**
+ * Result of `bot_channel`: unified Slack/Discord/Telegram channel op answer
+ * (never carries stored credentials).
+ */
+botChannel?: BotChannelResult,
 /**
  * Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
  */

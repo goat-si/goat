@@ -8,6 +8,7 @@ import type { ArtifactKind } from "./ArtifactKind.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
+import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
@@ -583,6 +584,11 @@ machine?: MachineRef, } | { "type": "slack_channel", reqId: string, clientReques
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
+ */
+machine?: MachineRef, } | { "type": "bot_channel", reqId: string, clientRequestId: string, request: BotChannelOp,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots` and `host_status.botChannels` are true).
  */
 machine?: MachineRef, } | { "type": "proactive_action", reqId: string, clientRequestId: string, action: ProactiveAction, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**

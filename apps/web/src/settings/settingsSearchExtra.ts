@@ -248,7 +248,11 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: SETTINGS_BOTS_CHANNELS_PATH,
     pageLabelKey: "settings.section.botsChannels",
     targetId: "channels",
-    keywords: ["channels", "slack", "telegram", "discord", "messaging", "bots", "routing"],
+    keywords: [
+      "channels", "slack", "telegram", "discord", "messaging", "bots", "routing",
+      "oauth", "byob", "botfather", "trygoat_ai_bot", "workspaces", "server", "deep link",
+      "채널", "슬랙", "디스코드", "텔레그램",
+    ],
   }),
   defineExtraEntry({
     id: "page-memory",

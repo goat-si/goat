@@ -2,13 +2,18 @@
 //! connection and its linked people), the ping view, and the token-free opt-in save a paired
 //! phone may make. Moved out of goat2-host-core's `slack_runtime::command`.
 
+use std::time::Instant;
+
 use goat2_contracts::{
-    SlackChannelResult, SlackConnectionConfig, SlackConnectionStatus, SlackLinkedUserView,
-    SlackPingView, SlackToolOptIns,
+    ChannelAttachmentCapability, ChannelAuthMode, ChannelBotBinding, ChannelConnectionConfig,
+    ChannelConnectionMode, ChannelConnectionStatus, ChannelScope, SlackAuthMode, SlackBotBinding,
+    SlackChannelResult, SlackChannelScope, SlackConnectionConfig, SlackConnectionStatus,
+    SlackLinkCodeView, SlackLinkedUserView, SlackPingView, SlackToolOptIns,
 };
 
-use super::{SlackChannelManager, SlackManagerError, SlackPingReport};
+use super::{SlackChannelManager, SlackConfigureRequest, SlackManagerError, SlackPingReport};
 use crate::slack_bridge::rfc3339;
+use crate::slack_oauth::SlackOAuthTokenBundle;
 
 impl SlackChannelManager {
     /// The saved connection (none before the first save) and its linked Slack users.
@@ -92,5 +97,183 @@ impl SlackChannelManager {
         }
         self.persist_tool_opt_ins(connection_id)?;
         self.settings_result(connection_id, now_ms)
+    }
+
+    /// Disables the connection (preserving saved credentials), stops its lease, and returns the
+    /// refreshed settings snapshot.
+    pub fn disconnect_result(
+        &self,
+        connection_id: &str,
+        holder: &str,
+        now_ms: u64,
+    ) -> Result<SlackChannelResult, SlackManagerError> {
+        self.configure_connection(
+            SlackConfigureRequest {
+                connection_id: connection_id.to_owned(),
+                ..SlackConfigureRequest::default()
+            },
+            now_ms,
+        )?;
+        self.stop_connection(connection_id, holder, now_ms)?;
+        self.settings_result(connection_id, now_ms)
+    }
+
+    /// Issues a one-time DM link code and returns the refreshed settings snapshot carrying it.
+    pub fn issue_link_code_result(
+        &self,
+        connection_id: &str,
+        owner_account_id: &str,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> Result<SlackChannelResult, SlackManagerError> {
+        let issued = self.issue_link_code(connection_id, owner_account_id, now_ms, ttl_ms)?;
+        let mut result = self.settings_result(connection_id, now_ms)?;
+        result.link_code = Some(SlackLinkCodeView {
+            code: issued.code,
+            expires_at: rfc3339(issued.expires_at_ms),
+        });
+        Ok(result)
+    }
+
+    /// Unlinks `slack_user_id` for `connection_id`'s workspace and returns refreshed settings.
+    pub fn unlink_user_result(
+        &self,
+        connection_id: &str,
+        slack_user_id: &str,
+        now_ms: u64,
+    ) -> Result<SlackChannelResult, SlackManagerError> {
+        let team = self
+            .get_connection(connection_id, now_ms)?
+            .and_then(|c| c.team_id)
+            .unwrap_or_default();
+        self.unlink_user(connection_id, &team, slack_user_id)?;
+        self.settings_result(connection_id, now_ms)
+    }
+
+    /// Runs `test_ping` and merges the latency-timed `SlackPingView` into the settings snapshot.
+    pub fn ping_result(
+        &self,
+        connection_id: &str,
+        now_ms: u64,
+    ) -> Result<SlackChannelResult, SlackManagerError> {
+        let started = Instant::now();
+        let report = self.test_ping(connection_id, now_ms);
+        let mut result = self.settings_result(connection_id, now_ms)?;
+        let latency = started.elapsed().as_millis() as u64;
+        result.ping = Some(self.ping_view(connection_id, report, result.config.as_ref(), latency));
+        Ok(result)
+    }
+
+    /// Queries the live channel list over `slot` under `lease_seq`, redacting any transport error.
+    pub async fn list_channels_over_slot(
+        &self,
+        slot: &crate::slack_bridge::TransportSlot,
+        connection_id: &str,
+        lease_seq: Option<u64>,
+    ) -> Result<Vec<goat2_contracts::SlackChannelSummary>, String> {
+        let Some(lease_seq) = lease_seq else {
+            return Err(
+                "Slack is not connected on this host; connect it to list its channels".into(),
+            );
+        };
+        let answer = slot
+            .request(
+                "slack/list_channels",
+                serde_json::json!({ "connectionId": connection_id, "leaseSeq": lease_seq }),
+                crate::slack_bridge::POST_TIMEOUT,
+            )
+            .await
+            .map_err(|err| self.redact_error(connection_id, &err.to_string()))?;
+        Ok(crate::slack_bridge::channel_summaries(&answer))
+    }
+}
+
+pub fn map_slack_status(s: SlackConnectionStatus) -> ChannelConnectionStatus {
+    match s {
+        SlackConnectionStatus::Disabled => ChannelConnectionStatus::Disabled,
+        SlackConnectionStatus::Connecting => ChannelConnectionStatus::Connecting,
+        SlackConnectionStatus::Connected => ChannelConnectionStatus::Connected,
+        SlackConnectionStatus::Reconnecting => ChannelConnectionStatus::Reconnecting,
+        SlackConnectionStatus::Error => ChannelConnectionStatus::Error,
+    }
+}
+
+pub fn to_slack_auth_mode(m: ChannelAuthMode) -> SlackAuthMode {
+    match m {
+        ChannelAuthMode::Linked => SlackAuthMode::Linked,
+        ChannelAuthMode::Workspace => SlackAuthMode::Workspace,
+    }
+}
+
+pub fn to_slack_scope(s: ChannelScope) -> SlackChannelScope {
+    match s {
+        ChannelScope::All => SlackChannelScope::All,
+        ChannelScope::Listed => SlackChannelScope::Listed,
+    }
+}
+
+pub fn to_slack_bindings(bs: Vec<ChannelBotBinding>) -> Vec<SlackBotBinding> {
+    bs.into_iter()
+        .map(|b| SlackBotBinding {
+            channel_id: b.scope_id,
+            bot_id: b.bot_id,
+        })
+        .collect()
+}
+
+/// Projects a [`SlackConnectionConfig`] + optional OAuth bundle into the unified wire contract.
+pub fn slack_to_unified_config(
+    cfg: SlackConnectionConfig,
+    oauth: Option<&SlackOAuthTokenBundle>,
+) -> ChannelConnectionConfig {
+    let mode = if oauth.is_some() && !cfg.has_app_token {
+        ChannelConnectionMode::OAuthManaged
+    } else {
+        ChannelConnectionMode::Byob
+    };
+    ChannelConnectionConfig {
+        connection_id: cfg.connection_id,
+        platform: goat2_contracts::ChannelPlatform::Slack,
+        mode,
+        enabled: cfg.enabled,
+        status: map_slack_status(cfg.status),
+        display_name: oauth
+            .and_then(|b| b.team_name.clone())
+            .or_else(|| cfg.team_id.clone()),
+        external_scope_id: cfg.team_id.or_else(|| oauth.map(|b| b.team_id.clone())),
+        bot_handle: cfg
+            .bot_user_id
+            .or_else(|| oauth.and_then(|b| b.bot_user_id.clone())),
+        has_app_token: cfg.has_app_token,
+        has_bot_token: cfg.has_bot_token || oauth.is_some(),
+        has_user_token: cfg.has_user_token,
+        has_signing_secret: cfg.has_signing_secret,
+        has_public_key: false,
+        auth_mode: match cfg.auth_mode {
+            SlackAuthMode::Linked => ChannelAuthMode::Linked,
+            SlackAuthMode::Workspace => ChannelAuthMode::Workspace,
+        },
+        unlinked_runtime_mode_ceiling: cfg.unlinked_runtime_mode_ceiling,
+        channel_scope: match cfg.channel_scope {
+            SlackChannelScope::All => ChannelScope::All,
+            SlackChannelScope::Listed => ChannelScope::Listed,
+        },
+        allowed_scope_ids: cfg.allowed_channel_ids,
+        bot_bindings: cfg
+            .bot_bindings
+            .into_iter()
+            .map(|b| ChannelBotBinding {
+                scope_id: b.channel_id,
+                bot_id: b.bot_id,
+                label: None,
+            })
+            .collect(),
+        attachment_capability: ChannelAttachmentCapability {
+            inbound_direct: true,
+            outbound_direct: true,
+            note: None,
+        },
+        last_error: cfg.last_error,
+        remote_revoke_warning: None,
     }
 }

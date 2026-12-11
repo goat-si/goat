@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
+  parseOAuthCallbackDeepLink,
   parseThreadLinkUrl,
   registerDefaultProtocolClients,
   resolveProtocolRegistrationSchemes,
@@ -44,6 +46,59 @@ describe("deepLinks", () => {
     assert.equal(classifyIncomingDeepLink("goat://app/settings", appUrl), null);
     assert.equal(classifyIncomingDeepLink("https://evil.example/goat-thread", appUrl), null);
     assert.equal(classifyIncomingDeepLink(undefined, appUrl), null);
+  });
+
+  it("classifies and routes valid goat2://oauth/callback links and rejects invalid schemes, paths, or duplicate params", () => {
+    const appUrl = "goat2://app/";
+    for (const scheme of ["goat2", "goat2-dev", "goat2-preview"] as const) {
+      const raw = `${scheme}://oauth/callback?state=st_123&handoff=hd_456&platform=discord`;
+      const classified = classifyIncomingDeepLink(raw, appUrl);
+      assert.deepEqual(classified, {
+        kind: "oauth_callback",
+        scheme,
+        state: "st_123",
+        handoff: "hd_456",
+        platform: "discord",
+        url: raw,
+      });
+      if (classified?.kind !== "oauth_callback") {
+        assert.fail("expected oauth_callback deep link");
+      }
+      assert.equal(
+        buildOAuthCallbackAppUrl(classified, appUrl),
+        "goat2://app/settings/channels#state=st_123&channel_oauth=hd_456&platform=discord",
+      );
+    }
+
+    // Error callback without handoff is also classified safely
+    assert.deepEqual(parseOAuthCallbackDeepLink("goat2://oauth/callback?state=st_1&error=access_denied"), {
+      kind: "oauth_callback",
+      scheme: "goat2",
+      state: "st_1",
+      error: "access_denied",
+      url: "goat2://oauth/callback?state=st_1&error=access_denied",
+    });
+
+    // Reject untrusted schemes, wrong hosts/paths, fragments, userinfo, missing/duplicate params
+    for (const bad of [
+      "https://oauth/callback?state=s&handoff=h",
+      "goat://oauth/callback?state=s&handoff=h",
+      "goat2-nightly://oauth/callback?state=s&handoff=h",
+      "goat2://oauth/other?state=s&handoff=h",
+      "goat2://oauth/callback/extra?state=s&handoff=h",
+      "goat2://settings/callback?state=s&handoff=h",
+      "goat2://user@oauth/callback?state=s&handoff=h",
+      "goat2://oauth:1234/callback?state=s&handoff=h",
+      "goat2://oauth/callback?state=s&handoff=h#frag",
+      "goat2://oauth/callback?handoff=h",
+      "goat2://oauth/callback?state=s",
+      "goat2://oauth/callback?state=s&state=s2&handoff=h",
+      "goat2://oauth/callback?state=s&handoff=h&handoff=h2",
+      "goat2://oauth/callback?state=&handoff=h",
+    ]) {
+      assert.equal(parseOAuthCallbackDeepLink(bad), null, `expected null for ${bad}`);
+      assert.equal(classifyIncomingDeepLink(bad, appUrl), null, `expected null classification for ${bad}`);
+    }
   });
 
   it("registers protocol clients safely without hijacking goat-thread in Dev", () => {

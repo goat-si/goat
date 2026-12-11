@@ -1,0 +1,233 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "ChannelAttachmentCapability": {
+      "description": "Honest per-mode direct file transfer capabilities (0 B bridge egress invariant).",
+      "properties": {
+        "inboundDirect": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outboundDirect": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "inboundDirect",
+        "outboundDirect"
+      ],
+      "type": "object"
+    },
+    "ChannelAuthMode": {
+      "description": "Identity authorization policy for inbound external channel messages.\n\nDefaults to [`ChannelAuthMode::Linked`] so unlinked external senders are denied unless an owner\nexplicitly opts into [`ChannelAuthMode::Workspace`].",
+      "enum": [
+        "linked",
+        "workspace"
+      ],
+      "type": "string"
+    },
+    "ChannelBotBinding": {
+      "description": "Maps an external scope (channel ID, guild ID, or chat ID) to a specific GOAT bot.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scopeId",
+        "botId"
+      ],
+      "type": "object"
+    },
+    "ChannelConnectionMode": {
+      "description": "How a bot channel connection authenticates with its upstream platform.",
+      "oneOf": [
+        {
+          "const": "oauthManaged",
+          "description": "1-click GOAT-managed OAuth / Deep-Link onboarding via the zero-egress bridge.",
+          "type": "string"
+        },
+        {
+          "const": "byob",
+          "description": "Bring-your-own-bot credentials stored locally on the host.",
+          "type": "string"
+        }
+      ]
+    },
+    "ChannelConnectionStatus": {
+      "description": "Runtime lifecycle status of a multi-platform bot channel connection.",
+      "enum": [
+        "disabled",
+        "connecting",
+        "connected",
+        "reconnecting",
+        "error"
+      ],
+      "type": "string"
+    },
+    "ChannelPlatform": {
+      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "enum": [
+        "slack",
+        "discord",
+        "telegram"
+      ],
+      "type": "string"
+    },
+    "ChannelScope": {
+      "description": "Which channels/guilds/chats a connection accepts inbound messages from.",
+      "enum": [
+        "all",
+        "listed"
+      ],
+      "type": "string"
+    },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Non-secret configuration and status snapshot for a multi-platform bot channel connection.\n\nWrite-only credentials never appear in this struct; only boolean presence flags are exposed.",
+  "properties": {
+    "allowedScopeIds": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "attachmentCapability": {
+      "$ref": "#/$defs/ChannelAttachmentCapability",
+      "default": {
+        "inboundDirect": false,
+        "outboundDirect": false
+      }
+    },
+    "authMode": {
+      "$ref": "#/$defs/ChannelAuthMode",
+      "default": "linked"
+    },
+    "botBindings": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ChannelBotBinding"
+      },
+      "type": "array"
+    },
+    "botHandle": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "channelScope": {
+      "$ref": "#/$defs/ChannelScope",
+      "default": "all"
+    },
+    "connectionId": {
+      "type": "string"
+    },
+    "displayName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "externalScopeId": {
+      "description": "Provider-verified scope identifier (`team_id` for Slack, `guild_id` for Discord, `chat_id` for Telegram).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hasAppToken": {
+      "default": false,
+      "type": "boolean"
+    },
+    "hasBotToken": {
+      "default": false,
+      "type": "boolean"
+    },
+    "hasPublicKey": {
+      "default": false,
+      "type": "boolean"
+    },
+    "hasSigningSecret": {
+      "default": false,
+      "type": "boolean"
+    },
+    "hasUserToken": {
+      "default": false,
+      "type": "boolean"
+    },
+    "lastError": {
+      "description": "Redacted error summary; never contains raw credentials.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "$ref": "#/$defs/ChannelConnectionMode",
+      "default": "byob"
+    },
+    "platform": {
+      "$ref": "#/$defs/ChannelPlatform"
+    },
+    "remoteRevokeWarning": {
+      "description": "Non-fatal warning when local removal succeeded but upstream/bridge unbind failed.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/ChannelConnectionStatus",
+      "default": "disabled"
+    },
+    "unlinkedRuntimeModeCeiling": {
+      "$ref": "#/$defs/RuntimeMode",
+      "default": "approval-required"
+    }
+  },
+  "required": [
+    "connectionId",
+    "platform",
+    "enabled"
+  ],
+  "title": "ChannelConnectionConfig",
+  "type": "object"
+}

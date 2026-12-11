@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Which channels/guilds/chats a connection accepts inbound messages from.",
+  "enum": [
+    "all",
+    "listed"
+  ],
+  "title": "ChannelScope",
+  "type": "string"
+}

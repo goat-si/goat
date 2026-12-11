@@ -4,9 +4,17 @@
 import type { ReactNode } from "react";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
+import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { ChannelChromeIcon, ComputerChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy } from "./copy.ts";
-import { computersHubState, useSlackHubState, type ComputersHubState, type SlackHubState } from "./connectStatus.ts";
+import {
+  computersHubState,
+  useChannelsHubState,
+  useSlackHubState,
+  type ChannelsHubState,
+  type ComputersHubState,
+  type SlackHubState,
+} from "./connectStatus.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
 
@@ -112,27 +120,66 @@ export function HubCard({ label, lines, dataAttr }: { readonly label: string; re
 export interface ConnectHubProps {
   readonly computers: ComputersHubState;
   readonly slack: SlackHubState;
+  readonly channels?: ChannelsHubState | undefined;
   readonly onOpenComputers: () => void;
   readonly onOpenChannels: () => void;
 }
 
-export function ConnectHub({ computers, slack, onOpenComputers, onOpenChannels }: ConnectHubProps) {
+function multiChannelStatus(
+  channels: ChannelsHubState | undefined,
+  slack: SlackHubState,
+  copy: BotSidebarCopy,
+  webT: (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string,
+): { readonly text: string; readonly dot: DotState } {
+  if (!channels || channels.kind !== "ready") return slackStatus(slack, copy);
+  if (channels.status === "connected") {
+    if (channels.connectedPlatforms.length === 1 && channels.connectedCount === 1) {
+      const only = channels.connectedPlatforms[0];
+      const platformKey: WebTranslationKey =
+        only === "discord"
+          ? "settings.channels.platform.discord"
+          : only === "telegram"
+            ? "settings.channels.platform.telegram"
+            : "settings.channels.platform.slack";
+      return { text: webT("settings.channels.hub.connectedOne", { platform: webT(platformKey) }), dot: "on" };
+    }
+    return { text: webT("settings.channels.hub.connectedMany", { count: channels.connectedCount }), dot: "on" };
+  }
+  switch (channels.status) {
+    case "connecting":
+      return { text: webT("settings.channels.hub.connecting"), dot: "unknown" };
+    case "reconnecting":
+      return { text: webT("settings.channels.hub.reconnecting"), dot: "unknown" };
+    case "error":
+      return { text: webT("settings.channels.hub.error"), dot: "off" };
+    case "off":
+      return { text: webT("settings.channels.hub.off"), dot: "off" };
+    case "not_set_up":
+      return slack.kind === "ready" && slack.status !== "not_set_up"
+        ? slackStatus(slack, copy)
+        : { text: webT("settings.channels.hub.notSetUp"), dot: "off" };
+  }
+}
+
+export function ConnectHub({ computers, slack, channels, onOpenComputers, onOpenChannels }: ConnectHubProps) {
   const copy = useBotSidebarCopy();
+  const webT = useWebT();
   return (
     <HubCard
       label={copy.hubLabel}
       lines={[
         { id: "computers", iconKind: "computer", icon: <ComputerChromeIcon size={15} />, label: copy.hubComputers, status: computersStatus(computers, copy), onOpen: onOpenComputers, a11y: copy.hubOpenComputers },
-        { id: "channels", iconKind: "channel", icon: <ChannelChromeIcon size={15} />, label: copy.hubChannels, status: slackStatus(slack, copy), onOpen: onOpenChannels, a11y: copy.hubOpenChannels },
+        { id: "channels", iconKind: "channel", icon: <ChannelChromeIcon size={15} />, label: copy.hubChannels, status: multiChannelStatus(channels, slack, copy, webT), onOpen: onOpenChannels, a11y: copy.hubOpenChannels },
       ]}
     />
   );
 }
 
-/** The Connect Hub on the live host: the shared fleet feed and the shared Slack status. */
+/** The Connect Hub on the live host: the shared fleet feed and unified channel status. */
 export function HostConnectHub({ onOpenComputers, onOpenChannels }: { readonly onOpenComputers: () => void; readonly onOpenChannels: () => void }) {
   const feed = useFleetFeed();
   const everConnected = useHostSelector((s) => s.everConnected === true, Object.is);
   const slack = useSlackHubState();
-  return <ConnectHub computers={computersHubState(feed, everConnected)} slack={slack} onOpenComputers={onOpenComputers} onOpenChannels={onOpenChannels} />;
+  const channels = useChannelsHubState();
+  return <ConnectHub computers={computersHubState(feed, everConnected)} slack={slack} channels={channels} onOpenComputers={onOpenComputers} onOpenChannels={onOpenChannels} />;
 }

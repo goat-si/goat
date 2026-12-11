@@ -1,0 +1,24 @@
+{
+  "$defs": {
+    "SecretPlaintext": {
+      "description": "Write-only secret plaintext carried on client create and rotate commands.\nNever printed in `Debug` output, never echoed in deserialization errors, and never returned on\nany host frame.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Input payload for completing an OAuth / Deep-Link onboarding transaction.",
+  "properties": {
+    "handoffCode": {
+      "$ref": "#/$defs/SecretPlaintext"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "handoffCode"
+  ],
+  "title": "ChannelOAuthCompleteInput",
+  "type": "object"
+}

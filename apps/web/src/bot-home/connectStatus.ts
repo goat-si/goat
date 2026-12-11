@@ -3,10 +3,11 @@
 // view that shows it; it runs when the first view mounts and again each time the host link opens. Unknown states stay
 // unknown (checking, host offline, not on this host): none of them reads as "not set up" (UX-STATE-01).
 import { useSyncExternalStore } from "react";
-import type { FleetSnapshot } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig, ChannelConnectionStatus, ChannelPlatform, FleetSnapshot } from "@goat2/contracts-rs";
 import { machineOnline } from "../fleet/machineState.ts";
 import type { FleetFeed, HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { createBotChannelHostPort, type BotChannelHostState } from "../settings/botChannelHostAdapter.ts";
 import { createSlackHostPort, type SlackHostState } from "../settings/slackHostAdapter.ts";
 import type { SlackConnectionStatus } from "../settings/slackSettingsModel.ts";
 
@@ -109,6 +110,134 @@ export function slackStatusStore(client: HostClient, load: (client: HostClient) 
 
 export function useSlackHubState(): SlackHubState {
   const store = slackStatusStore(useClient());
+  return useSyncExternalStore(store.subscribe, store.get);
+}
+
+export type ChannelsHubState =
+  | { readonly kind: "checking" }
+  | { readonly kind: "offline" }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "error" }
+  | {
+      readonly kind: "ready";
+      readonly totalCount: number;
+      readonly connectedCount: number;
+      readonly connectedPlatforms: readonly ChannelPlatform[];
+      readonly status: "not_set_up" | "off" | Exclude<ChannelConnectionStatus, "disabled">;
+    };
+
+const CHANNELS_CHECKING: ChannelsHubState = { kind: "checking" };
+const CHANNELS_OFFLINE: ChannelsHubState = { kind: "offline" };
+
+export function channelsHubState(state: BotChannelHostState | null): ChannelsHubState {
+  if (state === null) return CHANNELS_CHECKING;
+  switch (state.kind) {
+    case "disconnected":
+      return CHANNELS_OFFLINE;
+    case "unavailable":
+      return { kind: "unavailable" };
+    case "error":
+      return { kind: "error" };
+    case "ready":
+      return summarizeChannelConnections(state.connections);
+  }
+}
+
+function summarizeChannelConnections(connections: readonly ChannelConnectionConfig[]): ChannelsHubState {
+  if (connections.length === 0) {
+    return { kind: "ready", totalCount: 0, connectedCount: 0, connectedPlatforms: [], status: "not_set_up" };
+  }
+  const connected = connections.filter((c) => c.status === "connected");
+  const platforms: ChannelPlatform[] = [];
+  for (const p of ["slack", "discord", "telegram"] as const) {
+    if (connected.some((c) => c.platform === p)) platforms.push(p);
+  }
+  const status: "off" | Exclude<ChannelConnectionStatus, "disabled"> =
+    connected.length > 0
+      ? "connected"
+      : connections.some((c) => c.status === "reconnecting")
+        ? "reconnecting"
+        : connections.some((c) => c.status === "connecting")
+          ? "connecting"
+          : connections.some((c) => c.status === "error")
+            ? "error"
+            : "off";
+  return {
+    kind: "ready",
+    totalCount: connections.length,
+    connectedCount: connected.length,
+    connectedPlatforms: platforms,
+    status,
+  };
+}
+
+interface ChannelsStore {
+  readonly get: () => ChannelsHubState;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+const channelsStores = new WeakMap<HostClient, ChannelsStore>();
+
+export function channelsStatusStore(
+  client: HostClient,
+  load: (client: HostClient) => Promise<BotChannelHostState> = (c) => createBotChannelHostPort(c).load(),
+): ChannelsStore {
+  const existing = channelsStores.get(client);
+  if (existing) return existing;
+  let state: ChannelsHubState = CHANNELS_CHECKING;
+  let generation = 0;
+  let wasOpen = false;
+  let stopConnection: (() => void) | null = null;
+  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  const listeners = new Set<() => void>();
+  const set = (next: ChannelsHubState) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+  const read = (quiet = false) => {
+    const mine = ++generation;
+    if (!quiet) set(CHANNELS_CHECKING);
+    load(client).then(
+      (next) => { if (mine === generation) set(channelsHubState(next)); },
+      () => { if (mine === generation) set({ kind: "error" }); },
+    );
+  };
+  const store: ChannelsStore = {
+    get: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        const snapshot = client.getSnapshot();
+        wasOpen = snapshot.connection === "open";
+        if (wasOpen) queueMicrotask(() => read());
+        else state = snapshot.everConnected === true ? CHANNELS_OFFLINE : CHANNELS_CHECKING;
+        stopConnection = client.subscribe(() => {
+          const open = client.getSnapshot().connection === "open";
+          if (open && !wasOpen) read();
+          else if (!open && wasOpen) { generation++; set(CHANNELS_OFFLINE); }
+          wasOpen = open;
+        });
+        refreshTimer = setInterval(() => {
+          if (wasOpen && (typeof document === "undefined" || document.visibilityState === "visible")) read(true);
+        }, SLACK_REFRESH_MS);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size > 0) return;
+        generation++;
+        stopConnection?.();
+        stopConnection = null;
+        if (refreshTimer !== null) clearInterval(refreshTimer);
+        refreshTimer = null;
+      };
+    },
+  };
+  channelsStores.set(client, store);
+  return store;
+}
+
+export function useChannelsHubState(): ChannelsHubState {
+  const store = channelsStatusStore(useClient());
   return useSyncExternalStore(store.subscribe, store.get);
 }
 

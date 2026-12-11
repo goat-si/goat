@@ -108,6 +108,9 @@ impl ClientFrame {
             | Self::SlackChannel {
                 client_request_id, ..
             }
+            | Self::BotChannel {
+                client_request_id, ..
+            }
             | Self::ProactiveAction {
                 client_request_id, ..
             }

@@ -64,24 +64,54 @@ function makePort(
 }
 
 describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => {
-  it("defines provider tokens in :root and dark/high-contrast danger overrides in app.css", () => {
+  it("defines provider tokens in :root and their dark/high-contrast overrides in app.css", () => {
     const appCss = readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
     const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const highContrastBlock = appCss.match(/html\[data-high-contrast="true"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     const darkHighContrastBlock =
       appCss.match(/html\.dark\[data-high-contrast="true"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
 
-    const sharedTokens: ReadonlyArray<readonly [string, string]> = [
-      ["--goat2-status-ready", "#1F9D55"],
-      ["--goat2-status-info", "#2F6FED"],
-      ["--goat2-status-warn", "#C27A0E"],
-      ["--goat2-status-idle", "#B4B4B4"],
-      ["--goat2-focus-ring", "#0169CC"],
+    // Status and focus tokens per theme. Since #5344 they derive from the theme's semantic colors (mixed toward ink
+    // for text contrast) and every dark and high-contrast block overrides them.
+    const statusTokens: ReadonlyArray<readonly [string, Record<"root" | "dark" | "highContrast" | "darkHighContrast", string>]> = [
+      ["--goat2-status-ready", {
+        root: "color-mix(in srgb, var(--goat2-fleet-ok) 65%, var(--goat2-ink))",
+        dark: "color-mix(in srgb, var(--goat2-fleet-online) 70%, var(--goat2-ink))",
+        highContrast: "color-mix(in srgb, var(--goat2-fleet-ok) 55%, var(--goat2-ink))",
+        darkHighContrast: "color-mix(in srgb, var(--goat2-fleet-online) 55%, var(--goat2-ink))",
+      }],
+      ["--goat2-status-info", {
+        root: "color-mix(in srgb, var(--goat2-accent-blue) 80%, var(--goat2-ink))",
+        dark: "var(--goat2-accent-blue)",
+        highContrast: "color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink))",
+        darkHighContrast: "color-mix(in srgb, var(--goat2-accent-blue) 55%, var(--goat2-ink))",
+      }],
+      ["--goat2-status-warn", {
+        root: "color-mix(in srgb, var(--goat2-fleet-warm) 65%, var(--goat2-ink))",
+        dark: "color-mix(in srgb, var(--goat2-fleet-warm) 65%, var(--goat2-ink))",
+        highContrast: "color-mix(in srgb, var(--goat2-fleet-warm) 55%, var(--goat2-ink))",
+        darkHighContrast: "color-mix(in srgb, var(--goat2-fleet-warm) 55%, var(--goat2-ink))",
+      }],
+      ["--goat2-status-idle", {
+        root: "var(--goat2-muted)",
+        dark: "var(--goat2-muted)",
+        highContrast: "var(--goat2-muted)",
+        darkHighContrast: "var(--goat2-muted)",
+      }],
+      ["--goat2-focus-ring", {
+        root: "#0169CC",
+        dark: "var(--goat2-accent-blue)",
+        highContrast: "color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink))",
+        darkHighContrast: "color-mix(in srgb, var(--goat2-accent-blue) 55%, var(--goat2-ink))",
+      }],
     ];
 
-    for (const [token, hex] of sharedTokens) {
-      expect(rootBlock).toContain(`${token}: ${hex};`);
-      expect(darkBlock).not.toContain(`${token}:`);
+    for (const [token, values] of statusTokens) {
+      expect(rootBlock).toContain(`${token}: ${values.root};`);
+      expect(darkBlock).toContain(`${token}: ${values.dark};`);
+      expect(highContrastBlock).toContain(`${token}: ${values.highContrast};`);
+      expect(darkHighContrastBlock).toContain(`${token}: ${values.darkHighContrast};`);
     }
 
     // Light :root danger tokens and canonical placement (--goat2-danger right above --goat2-danger-border).

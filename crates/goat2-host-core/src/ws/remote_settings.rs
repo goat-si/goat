@@ -593,6 +593,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::SlackChannel {
         client_request_id, ..
     }
+    | ClientFrame::BotChannel {
+        client_request_id, ..
+    }
     | ClientFrame::ListSecrets {
         client_request_id, ..
     }
@@ -859,6 +862,12 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::DeleteBot { .. }
             | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }) => run_filtered(host, &filter, own).await,
+            own @ ClientFrame::BotChannel { .. } => {
+                if !host.bot_channels_enabled() {
+                    return Err(crate::core::commands::bot_channels_disabled_error());
+                }
+                run_filtered(host, &filter, own).await
+            }
             own @ ClientFrame::UpsertMcpServer { .. } => {
                 let mut value = boxed_command(host, own).await?;
                 value.mcp_server = value

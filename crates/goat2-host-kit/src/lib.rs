@@ -12,6 +12,7 @@ pub mod armed_timer;
 pub mod auth;
 pub mod backoff;
 pub mod build_info;
+pub mod channel_ssrf;
 pub mod chromium;
 pub mod data_dir;
 pub mod fleet_routing;
