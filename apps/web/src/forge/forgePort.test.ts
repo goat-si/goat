@@ -276,7 +276,7 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     };
     h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["pull_request_diff"] } as unknown as HostFrame);
     expect((await sentDiff({ number: 1 })).mergeProof).toBeUndefined();
-    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["pull_request_diff", "pull_request_diff_merge_proof"] } as unknown as HostFrame);
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_diff", "pull_request_diff_merge_proof"] } as unknown as HostFrame);
     expect((await sentDiff({ number: 2 })).mergeProof).toBe(true);
     // Another machine's host may be older than this one: its diff is read without the report.
     expect((await sentDiff({ number: 3, machine: { nodeId: "peer-a", name: "Peer A" } })).mergeProof).toBeUndefined();

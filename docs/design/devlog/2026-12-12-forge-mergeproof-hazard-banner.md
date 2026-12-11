@@ -22,3 +22,26 @@ NOT RUN: final-head gates, visual evidence and independent review.
 
 ## Open Gaps
 Verify final head and the real fake-host scene in light and dark; check older peer behavior and diff cache isolation.
+
+## Compatibility gate (2026-12-12, coordinator lane)
+
+Inferred from code at `907259c81ed`: `PullRequestDiffArgs` is `deny_unknown_fields`
+(`crates/goat2-contracts/src/forge_pr.rs:464`) and `mergeProof` arrived in #5189 (2026-12-11). A host older than that
+decodes the diff frame with closed fields and refuses the whole read, so always sending `mergeProof: true` would break
+the diff itself on such hosts, including another machine's older host reached through this one.
+
+Decision: the host advertises `pull_request_diff_merge_proof` in `pullRequestMethods`
+(`crates/goat2-host-ws/src/ws/feeds_status.rs`), and the forge port forwards `mergeProof` only when this machine's
+host advertises it and the diff is not on another machine (`apps/web/src/forge/forgePort.ts`, `getPullRequestDiff`).
+Otherwise the field is dropped and the banner shows its unavailable state. Another machine's diff gets the report once
+peers advertise per-machine forge capabilities (follow-up).
+
+Proof: `forgePort.test.ts` "asks for the merge hazard report only from a local host that advertises it" fails before
+the gate (`mergeProof` sent without the capability) and passes after; `forge_wiring.rs`
+`p1_5_host_status_forge_switch_and_preflight_readiness` asserts the advertised name.
+
+Gate note: `pnpm --filter @goat2/web test -- <names>` passes the names after `--` to Vitest and runs the whole web
+unit suite; the focused commands are `pnpm --filter @goat2/web exec vitest run --project unit src/forge/forgePort.test.ts`
+and `pnpm --filter @goat2/web exec vitest run --project browser src/forge/PrMergeProofBanner.browser.test.tsx
+src/forge/Code.browser.test.tsx`. `src/composer/V1ThreadComposer.test.tsx` "places voice immediately before send"
+(2 tests) also fails on origin/goat2 without this branch.

@@ -643,15 +643,18 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled || !diffSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
-      const key = JSON.stringify([scope, input.cwd, input.cursor ?? null, input.commit ?? null, input.path ?? null, input.mergeProof ?? false, input.revision?.baseSha ?? null, input.revision?.headSha ?? null]);
+      // The merge hazard report goes only to this machine's host when it advertises it: a host older than the field
+      // decodes the diff frame with closed fields and refuses the whole read, and another machine's host may be older.
+      const mergeProof = input.mergeProof === true && machineNodeId === undefined && prWriteMethods.has("pull_request_diff_merge_proof");
+      const key = JSON.stringify([scope, input.cwd, input.cursor ?? null, input.commit ?? null, input.path ?? null, mergeProof, input.revision?.baseSha ?? null, input.revision?.headSha ?? null]);
       if (!input.refresh) {
         const cached = readFreshLru(diffCache, key);
         if (cached !== undefined) return cached;
       }
       const generation = timelineGeneration.get(scope) ?? 0, epoch = diffEpoch;
       return coalesced(`pull_request_diff:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
-        const { refresh: _refresh, ...request } = input;
-        const result = await client.pullRequestDiff(request);
+        const { refresh: _refresh, mergeProof: _mergeProof, ...request } = input;
+        const result = await client.pullRequestDiff(mergeProof ? { ...request, mergeProof } : request);
         if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request diff.");
         const value = result.value?.pullRequestDiff;
         if (!value) throw new Error("Invalid pull_request_diff response from host.");
