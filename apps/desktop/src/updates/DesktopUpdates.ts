@@ -115,6 +115,11 @@ export class DesktopUpdates {
     this.listeners.add(listener); return () => this.listeners.delete(listener);
   }
   private set(state: DesktopUpdateState) {
+    // The app on disk was replaced: the restart warning is latched until the person relaunches. Late results of checks,
+    // restores or channel switches that started before it update the other fields but never hide it.
+    if (this.isBundleUnlinked() && state.status !== "unlinked_bundle_restart_required" && state.status !== "relaunching") {
+      state = { ...state, ...buildUnlinkedBundlePatch(this.options.updateLogPath) };
+    }
     if (this.retainedDiagnostic && state.message !== this.retainedDiagnostic.value) this.retainedDiagnostic = null;
     this.seq += 1;
     const stamped: DesktopUpdateState = { ...state, epoch: this.epoch, seq: this.seq };
