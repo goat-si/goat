@@ -314,10 +314,9 @@ async fn hard_latch_wakes_idle_disk_monitor_and_keeps_fast_cadence() {
     assert!(tokio::time::Instant::now().duration_since(sampled_at) <= Duration::from_secs(30));
 }
 
-/// An overflow onset asks the idle disk monitor for a refresh twice: once for the new overflow
-/// volume and once for the hard hold it publishes. Both requests come before the monitor runs,
-/// so one pass serves them; a second, identical pass would re-read every volume (CI flake
-/// `overflow_requeues_a_warm_run_and_rechecks_its_cwd`, ci:full 48738045388).
+/// An overflow onset needs one disk pass, both for the new overflow volume and for the hard hold
+/// it publishes; a second, identical pass re-read every volume, the held run's cwd included (CI
+/// flake `overflow_requeues_a_warm_run_and_rechecks_its_cwd`, ci:full 48738045388).
 #[tokio::test(start_paused = true)]
 async fn overflow_onset_wakes_the_idle_disk_monitor_for_one_pass() {
     let dir = tempfile::tempdir().unwrap();

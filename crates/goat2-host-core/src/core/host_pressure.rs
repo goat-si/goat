@@ -433,6 +433,7 @@ impl Host {
         now: std::time::SystemTime,
         sequence: Option<u64>,
     ) -> bool {
+        let mut created = false;
         let mut overflow = self
             .inner
             .pressure
@@ -446,6 +447,7 @@ impl Host {
             if *total == 0 {
                 return false;
             }
+            created = true;
             *overflow = Some(DiskOverflow {
                 key: key.clone(),
                 path: path.to_owned(),
@@ -459,7 +461,6 @@ impl Host {
                     .hard_admission_enabled
                     .then(|| self.inner.sched.hold_new_runs()),
             });
-            self.inner.pressure.disk_refresh.notify_one();
         }
         let entry = overflow.as_mut().expect("overflow exists");
         if entry.path != path
@@ -540,7 +541,11 @@ impl Host {
         reading.disk_available_bytes = snapshot.disk_available_bytes;
         reading.disk_total_bytes = snapshot.disk_total_bytes;
         drop(cache);
-        self.publish_pressure(snapshot);
+        // A new overflow volume needs a disk pass. Ask once: the hard hold this publication
+        // turns on may already have asked, and a second request is a second full pass.
+        if !self.publish_pressure(snapshot) && created {
+            self.inner.pressure.disk_refresh.notify_one();
+        }
         // Release queued starts only after publishing the recovered snapshot.
         drop(cleared);
         true
@@ -552,9 +557,9 @@ impl Host {
             let mut active = host.inner.sched.watch_active();
             loop {
                 // This pass reads the volumes as they are now, so it serves every refresh asked
-                // for before it: drop a stored wake-up. An overflow onset asks twice (the new
-                // overflow volume, then the hard hold it publishes) and must not read twice.
-                // A request made while the pass reads still runs the next pass.
+                // for before it: drop a stored wake-up (two requests that land before the pass,
+                // say a disk overflow and a resource hard hold, must not read every volume
+                // twice). A request made while the pass reads still runs the next pass.
                 {
                     use futures_util::FutureExt;
                     let _ = host.inner.pressure.disk_refresh.notified().now_or_never();
@@ -758,7 +763,8 @@ impl Host {
         }
     }
 
-    pub(super) fn publish_pressure(&self, mut snapshot: crate::pressure::Snapshot) {
+    /// Publishes a reading; true when it woke the disk monitor (a hard hold began).
+    pub(super) fn publish_pressure(&self, mut snapshot: crate::pressure::Snapshot) -> bool {
         if let Some(overflow) = self
             .inner
             .pressure
@@ -806,11 +812,13 @@ impl Host {
         let hard_hold = snapshot.hard_hold;
         self.inner.pressure.pressure_now.send_replace(snapshot);
         self.inner.sched.set_pressure(level, hard_hold);
-        if hard_hold && !before.hard_hold {
+        let hold_began = hard_hold && !before.hard_hold;
+        if hold_began {
             self.inner.pressure.disk_refresh.notify_one();
             self.inner.pressure.pressure_refresh.notify_one();
         }
         self.inner.sched.touch();
+        hold_began
     }
 
     pub fn has_resource_reading(&self) -> bool {
