@@ -71,8 +71,8 @@ Baseline `origin/goat2` 4a069f08b8 (2026-12-11).
 
 ## Open Gaps
 
-- P2: the 9 files in `KNOWN_UNSCANNED_TAILWIND` lose those styles today. Next step for their owners: check the UI renders
-  inside `[data-v1]`, add the file to the manifest's seam list and delete its entry.
+- Resolved in [2026-12-11-tailwind-source-coverage-zero](./2026-12-11-tailwind-source-coverage-zero.md): the 9 files in
+  `KNOWN_UNSCANNED_TAILWIND` render inside `[data-v1]`, are in the manifest's seam list, and the list is empty.
 - P2: Repo Hygiene runs the check without `node_modules`, so the Tailwind part runs only locally, in lane-merge and in the
   release gate. Running `node apps/web/scripts/check-web-flat.mjs` in a CI job that installs dependencies (Fast
   TypeScript checks) would enforce it on every PR; that is a `.github/workflows/ci.yml` change outside this lane.
