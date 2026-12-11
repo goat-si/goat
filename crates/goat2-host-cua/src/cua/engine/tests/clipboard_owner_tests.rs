@@ -309,11 +309,14 @@ async fn tab_copy_and_app_paste_share_cell_clipboard_provenance() {
         "app paste before tab copy",
     );
 
-    // Tab copy advances the clipboard by +2 (e.g., HTML + text/plain in Chromium).
+    // A Chromium tab copy moves the counter once on every platform's bound: on macOS it declares
+    // the pasteboard once and then writes every representation (HTML, plain text, Chromium source
+    // types). Measured on macOS with Chrome 157 through CDP `commands: ["copy"]`, the path
+    // `tab.press("cmd+c")` takes: changeCount +1 in 8 of 8 copies, rich HTML and textarea alike.
     let before = engine
         .begin_cell_clipboard_copy(&cell.thread, &cell.cell_id)
         .await;
-    board.external.fetch_add(2, Ordering::SeqCst);
+    board.external.fetch_add(1, Ordering::SeqCst);
     engine
         .finish_cell_clipboard_copy(&cell.thread, &cell.cell_id, before, true)
         .await;
@@ -333,10 +336,25 @@ async fn tab_copy_and_app_paste_share_cell_clipboard_provenance() {
     board.external.fetch_add(1, Ordering::SeqCst);
     assert!(!engine.cell_owns_clipboard(&cell.thread, &cell.cell_id).await);
     assert_paste_blocked(
-        engine.call(cell, AppMethod::PressKey, press("cmd+v")).await,
+        engine.call(cell.clone(), AppMethod::PressKey, press("cmd+v")).await,
         "app paste after external write",
     );
     assert_eq!(pastes_sent(&log), 1);
+
+    // A tab copy that moved the counter by +2 follows the platform bound: a Windows/Linux
+    // multi-format write owns it; on macOS the second move is another writer, so nothing is owned.
+    let before = engine
+        .begin_cell_clipboard_copy(&cell.thread, &cell.cell_id)
+        .await;
+    board.external.fetch_add(2, Ordering::SeqCst);
+    engine
+        .finish_cell_clipboard_copy(&cell.thread, &cell.cell_id, before, true)
+        .await;
+    assert_eq!(
+        engine.cell_owns_clipboard(&cell.thread, &cell.cell_id).await,
+        crate::cua::desktop::clipboard_owner::MAX_COPY_CHANGE_DELTA >= 2,
+        "a +2 tab copy is the cell's own only where one copy may move the counter more than once",
+    );
 }
 
 #[cfg(unix)]
