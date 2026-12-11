@@ -40,7 +40,7 @@ interface FakeHostInternals {
 
 /**
  * Mounts the long thread with answers of very different heights (a code block of 2 to 91 lines), `markers` appended to
- * chosen turns' answers, and a live run that streams a word into a new answer every 60 ms.
+ * chosen turns' answers, and a live run that streams a word into a new answer every fourth frame.
  */
 async function mountStreamingLongThread(markers: Readonly<Record<number, string>>) {
   await page.viewport(1440, 900)
@@ -66,17 +66,19 @@ async function mountStreamingLongThread(markers: Readonly<Record<number, string>
   const internals = fake as unknown as FakeHostInternals
   internals.append(internals.world.threads[OWNER_LONG_THREAD], { type: 'run.started', runId: 'live-run', inputIds: [], generation: 1, engineRef: null })
   let streaming = true
+  let frame = 0
   let offset = 0
   let word = 0
+  // One streamed word every fourth frame (about 15 a second), for as long as the test runs.
   const stream = () => {
     if (!streaming) return
+    requestAnimationFrame(stream)
+    if (frame++ % 4 !== 0) return
     const subId = [...internals.threadSubs].find(([, threadId]) => threadId === OWNER_LONG_THREAD)?.[0]
-    if (subId) {
-      const text = 'streamed word ' + word++ + (word % 8 === 0 ? '\n\n' : ' ')
-      internals.emit({ type: 'text_append', subId, threadId: OWNER_LONG_THREAD, itemId: 'live-answer', offset, text, streamKind: 'assistant_text' })
-      offset += text.length
-    }
-    setTimeout(stream, 60)
+    if (!subId) return
+    const text = 'streamed word ' + word++ + (word % 8 === 0 ? '\n\n' : ' ')
+    internals.emit({ type: 'text_append', subId, threadId: OWNER_LONG_THREAD, itemId: 'live-answer', offset, text, streamKind: 'assistant_text' })
+    offset += text.length
   }
   stream()
   // Find reads an older page as it opens on a query; that page has landed once no page request is in flight.

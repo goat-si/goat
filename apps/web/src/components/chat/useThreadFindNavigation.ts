@@ -6,6 +6,10 @@ import { useThreadFindHighlights } from "./threadFindHighlights";
 const FIND_MATCH_VIEW_MARGIN = 96;
 /** Jumps after the first when the match's row is still not on screen once one lands. */
 const FIND_JUMP_RETRIES = 2;
+/** Frames after a reveal in which rows that settle late (measured heights, code, images) cannot carry the match away. */
+const FIND_SETTLE_FRAMES = 30;
+/** Corrections in one settle window; a scroll clamped at the end of the list cannot spend the window retrying. */
+const FIND_SETTLE_CORRECTIONS = 5;
 const FIND_SCROLL_VIEWPORT_SELECTOR =
   'pre, .chat-markdown-table-container [data-slot="scroll-area-viewport"]';
 
@@ -34,6 +38,26 @@ interface RevealState {
   settledMatch: string | null;
   activeRange: Range | null;
   revealedMatch: string | null;
+  /** The revealed match kept in view while rows settle; reader input ends it. */
+  settling: { key: string; framesLeft: number; correctionsLeft: number } | null;
+}
+
+/** How far the match is outside the band the reveal keeps it in, or null when it cannot be measured. */
+function matchOffset(
+  range: Range,
+  container: HTMLElement | null,
+  contentInsetEndAdjustment: number,
+): { readonly rect: DOMRect; readonly delta: number } | null {
+  const rect = range.getBoundingClientRect();
+  const viewport = container?.getBoundingClientRect();
+  if (!viewport || rect.height === 0) return null;
+  const margin = Math.min(
+    FIND_MATCH_VIEW_MARGIN,
+    Math.max(0, (viewport.height - contentInsetEndAdjustment - rect.height) / 2),
+  );
+  const top = viewport.top + margin;
+  const bottom = viewport.bottom - margin - contentInsetEndAdjustment;
+  return { rect, delta: rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0 };
 }
 
 /**
@@ -56,6 +80,7 @@ function revealThreadFindMatch(
     state.positioning = null;
     state.settledMatch = null;
     state.revealedMatch = null;
+    state.settling = null;
     return;
   }
   const list = listRef.current;
@@ -117,37 +142,47 @@ function revealThreadFindMatch(
     else if (rect.right > viewport.right)
       horizontalViewport.scrollLeft += rect.right - viewport.right + 16;
   }
-  const rect = range.getBoundingClientRect();
-  const viewport = container?.getBoundingClientRect();
-  if (!viewport || rect.height === 0) return;
-  const margin = Math.min(
-    FIND_MATCH_VIEW_MARGIN,
-    Math.max(0, (viewport.height - contentInsetEndAdjustment - rect.height) / 2),
-  );
-  const top = viewport.top + margin;
-  const bottom = viewport.bottom - margin - contentInsetEndAdjustment;
-  const delta = rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0;
+  const offset = matchOffset(range, container, contentInsetEndAdjustment);
+  if (!offset) return;
   // A jump still in flight measures again once it lands; finishing here would
   // skip the pass that corrects where the jump really ended.
   if (state.positioning?.key === matchKey && state.settledMatch !== matchKey) return;
   state.revealedMatch = matchKey;
+  if (state.settling?.key !== matchKey) {
+    const settling = {
+      key: matchKey,
+      framesLeft: FIND_SETTLE_FRAMES,
+      correctionsLeft: FIND_SETTLE_CORRECTIONS,
+    };
+    state.settling = settling;
+    // Rows that measure after the reveal can move the match out of view, and
+    // nothing else re-reads it: place it again whenever it left the band (an
+    // older page landing in the same frame can undo a correction), until the
+    // rows settle or the reader takes over.
+    const watch = () => {
+      if (state.settling !== settling || !stillCurrent() || settling.framesLeft-- <= 0) {
+        if (state.settling === settling) state.settling = null;
+        return;
+      }
+      const current = state.activeRange;
+      const now = current?.startContainer.isConnected
+        ? matchOffset(current, readInputs().container, readInputs().contentInsetEndAdjustment)
+        : null;
+      if (now && Math.abs(now.delta) >= 1 && settling.correctionsLeft-- > 0) {
+        state.revealedMatch = null;
+        revealAgain();
+      }
+      requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
+  }
   const scrollNode = list?.getScrollableNode();
-  if (Math.abs(delta) < 1 || !scrollNode) return;
+  if (Math.abs(offset.delta) < 1 || !scrollNode) return;
   // The match's text is rendered, so its distance is measured: scroll the node
   // by it. A LegendList scrollTo would leave a pending target that its
   // visible-content anchoring re-resolves when an older page lands before the
   // scroll finishes, moving the view by the page's height a second time.
-  const scrolledFrom = scrollNode.scrollTop;
-  scrollNode.scrollTop = scrolledFrom + delta;
-  // Rows that measure after the scroll can move the match again; measure once
-  // more next frame, unless nothing moved (the scroll was already at its end).
-  requestAnimationFrame(() => {
-    if (!stillCurrent()) return;
-    if (scrollNode.scrollTop === scrolledFrom && range.getBoundingClientRect().top === rect.top)
-      return;
-    state.revealedMatch = null;
-    revealAgain();
-  });
+  scrollNode.scrollTop += offset.delta;
 }
 
 export function useThreadFindNavigation({
@@ -187,6 +222,7 @@ export function useThreadFindNavigation({
     settledMatch: null,
     activeRange: null,
     revealedMatch: null,
+    settling: null,
   });
   const readInputs = useEffectEvent((): RevealInputs => ({
     matchKey,
@@ -196,6 +232,18 @@ export function useThreadFindNavigation({
     contentInsetEndAdjustment,
     container,
   }));
+  // oxlint-disable-next-line goat/react-effect-budget -- reader input in the timeline ends the settle window, so a reveal never pulls against the reader's own scroll
+  useEffect(() => {
+    if (!container) return;
+    const readerTookOver = () => {
+      stateRef.current.settling = null;
+    };
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const type of events) container.addEventListener(type, readerTookOver, { passive: true, capture: true });
+    return () => {
+      for (const type of events) container.removeEventListener(type, readerTookOver, { capture: true });
+    };
+  }, [container]);
   const requestedPagesRef = useRef<{ key: string | null; pages: Set<string> }>({
     key: null,
     pages: new Set(),
