@@ -84,6 +84,8 @@ it("bounds mounted file rows and navigates to the last row in a large folder", a
   treeElement.focus();
   treeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, composed: true }));
   await expect.poll(() => Boolean(shadow()?.querySelector('[data-item-path="file-4999.txt"]'))).toBe(true);
+  // The last of the 5,000 files is loaded and drawn, and the tree still mounts only a window of rows.
+  expect(shadow()!.querySelectorAll('[role="treeitem"]').length).toBeLessThan(100);
   treeElement.dispatchEvent(new KeyboardEvent("keydown", { key: " ", ctrlKey: true, bubbles: true, composed: true }));
   await expect.poll(() => shadow()?.querySelector('[data-item-path="file-4999.txt"]')?.getAttribute("aria-selected")).toBe("true");
   const rowRect = shadow()!.querySelector<HTMLElement>('[data-item-path="file-4999.txt"]')!.getBoundingClientRect();
