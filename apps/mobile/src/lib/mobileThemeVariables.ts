@@ -22,7 +22,7 @@ export function getMobileThemeRuntimeVariables(
     ? defaults[appearance]
     : getMobileThemeVariables(themeId, appearance);
   const frame = themeColorWithAlpha(
-    variables[usesDefaultPalette ? "--color-row-hover" : "--color-drawer"],
+    variables[usesDefaultPalette && appearance === "light" ? "--color-row-hover" : "--color-drawer"],
     1,
   );
   if (platform === "ios" && usesDefaultPalette && appearance === "light") {

@@ -24,7 +24,7 @@ export type MemoryV2SemanticState =
   | "disabled" | "not_downloaded" | "downloading" | "ready_warm" | "ready_unloaded" | "fallback_fts_only" | "error";
 export type MemoryV2FileGroup =
   | "core" | "conflicts" | "projects" | "machines" | "companies" | "people"
-  | "concepts" | "sites" | "agent" | "bots" | "episodic" | "threads" | "other";
+  | "concepts" | "sites" | "agent" | "bots" | "episodic" | "threads" | "other" | "tasks" | "external";
 export type MemoryV2HistoryRunKind = "dreaming" | "extraction" | "edit" | "remove" | "revert";
 export type MemoryV2DreamStage = "collect" | "consolidate" | "gate" | "commit";
 
@@ -34,6 +34,7 @@ export interface MemoryV2FileItem {
   readonly title: string;
   readonly group: MemoryV2FileGroup;
   readonly botId?: string | null;
+  readonly entityKind?: string;
   readonly bytes: number;
   readonly updatedAt: string;
   readonly synced: boolean;
@@ -134,6 +135,7 @@ export interface MemoryV2Snapshot {
     readonly peers: readonly MemoryV2SyncPeer[];
   };
   readonly storage: MemoryV2StorageBreakdown;
+  readonly externalSources?: { readonly state: "ready" | "error"; readonly sources: readonly { readonly id: string; readonly label: string; readonly state: string; readonly fileCount: number; readonly lastIndexedAt?: string }[] };
   readonly files: readonly MemoryV2FileItem[];
   readonly historyRuns: readonly MemoryV2HistoryRun[];
   readonly bots: readonly MemoryV2BotConfig[];
@@ -200,16 +202,16 @@ interface ConfigOverrides {
   readonly botIsolation?: Readonly<Record<string, boolean>>;
 }
 
-export const FORBIDDEN_MEMORY_JARGON_PATTERN = /\b(?:journal|journals|vector|vectors|hlc|lww)\b/i;
+export const FORBIDDEN_MEMORY_JARGON_PATTERN = /\b(?:vector|vectors|hlc|lww)\b/i;
 
 const FILE_GROUP_ORDER: readonly MemoryV2FileGroup[] = [
-  "core", "conflicts", "projects", "machines", "companies", "people",
-  "concepts", "sites", "agent", "bots", "episodic", "threads", "other",
+  "core", "people", "projects", "agent", "tasks", "episodic", "external",
+  "concepts", "sites", "machines", "bots", "threads", "conflicts", "companies", "other",
 ];
 const FILE_GROUP_LABELS: Readonly<Record<MemoryV2FileGroup, string>> = {
   core: "Core", conflicts: "Conflicts", projects: "Projects", machines: "Machines",
   companies: "Companies", people: "People", concepts: "Concepts", sites: "Sites",
-  agent: "Agent", bots: "Bots", episodic: "Recent notes", threads: "Threads", other: "Other",
+  tasks: "Tasks", external: "External Sources", agent: "Playbooks", bots: "Bots", episodic: "Recent notes", threads: "Threads", other: "Other",
 };
 const DREAM_STAGE_ORDER: readonly { readonly id: MemoryV2DreamStage; readonly label: string }[] = [
   { id: "collect", label: "Collect" },
@@ -559,6 +561,7 @@ function MemoryV2ConnectedScreen({
   }, [undo, touchingUndo, screenReader, undoBusy, removing, online]);
   const [forgetTarget, setForgetTarget] = useState<MemoryV2FileItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [entityFilter, setEntityFilter] = useState("all");
   const [historyFilter, setHistoryFilter] = useState<"all" | MemoryV2HistoryRunKind>("all");
   const [expandedRunIds, setExpandedRunIds] = useState<readonly string[]>([]);
   const [showDiffMeta, setShowDiffMeta] = useState(false);
@@ -578,10 +581,12 @@ function MemoryV2ConnectedScreen({
     { value: "30d", label: gt("30 days") },
     { value: "90d", label: gt("90 days") },
   ];
+  const entityLabels: Readonly<Record<string, string>> = { person: gt("Person"), org: gt("Organization"), school: gt("School"), course: gt("Course"), service: gt("Service"), place: gt("Place"), other: gt("Other") };
+  const sourceStateLabels: Readonly<Record<string, string>> = { ready: gt("Ready"), indexing: gt("Indexing"), error: gt("Error"), missing: gt("Missing") };
   const groupLabels: Readonly<Record<MemoryV2FileGroup, string>> = {
-    core: gt("Core"), conflicts: gt("Conflicts"), projects: gt("Projects"), machines: gt("Machines"),
-    companies: gt("Companies"), people: gt("People"), concepts: gt("Concepts"), sites: gt("Sites"),
-    agent: gt("Agent"), bots: gt("Bots"), episodic: gt("Recent notes"), threads: gt("Threads"), other: gt("Other"),
+    tasks: gt("Tasks"), external: gt("External Sources"), core: gt("Me"), conflicts: gt("Conflicts"), projects: gt("Work & Projects"), machines: gt("Machines"),
+    companies: gt("Companies"), people: gt("People & Orgs"), concepts: gt("Concepts"), sites: gt("Sites"),
+    agent: gt("Playbooks"), bots: gt("Bots"), episodic: gt("Journal"), threads: gt("Threads"), other: gt("Other"),
   };
   const historyFilters: readonly { readonly id: "all" | MemoryV2HistoryRunKind; readonly label: string }[] = [
     { id: "all", label: gt("All") },
@@ -631,7 +636,12 @@ function MemoryV2ConnectedScreen({
   const syncEnabled = overrides.syncEnabled ?? baseSnapshot.sync.enabled;
 
   const visibleFiles = baseSnapshot.files.filter((file) => !removedPaths.includes(file.path));
-  const groupedSections = groupMemoryV2Files(visibleFiles, scope);
+  const entityKinds = [...new Set(visibleFiles.flatMap((file) => fileMatchesScope(file, scope) && file.group === "people" && file.entityKind ? [file.entityKind] : []))].sort();
+  const activeEntityFilter = entityKinds.includes(entityFilter) ? entityFilter : "all";
+  const fileSections = groupMemoryV2Files(visibleFiles.filter((file) => file.group !== "external" && (file.group !== "people" || activeEntityFilter === "all" || file.entityKind === activeEntityFilter)), scope);
+  const insertExternalAt = fileSections.findIndex((section) => FILE_GROUP_ORDER.indexOf(section.group) > FILE_GROUP_ORDER.indexOf("external"));
+  const groupedSections = [...fileSections];
+  groupedSections.splice(insertExternalAt < 0 ? groupedSections.length : insertExternalAt, 0, { group: "external", label: "External Sources", files: [] });
   const searchHits = searchState.hits.filter((hit) => {
     if (removedPaths.includes(hit.path)) return false;
     if (scope === "all") return true;
@@ -961,7 +971,7 @@ function MemoryV2ConnectedScreen({
               ) : null}
             </SettingsSection>
 
-            {groupedSections.length === 0 ? (
+            {fileSections.length === 0 ? (
               <SettingsSection title={gt("Memory files")}>
                 <View className="gap-1 px-4 py-4">
                   <Text textRole="body" className="font-goat-medium text-foreground">{gt("No memory files yet")}</Text>
@@ -970,9 +980,22 @@ function MemoryV2ConnectedScreen({
                   </Text>
                 </View>
               </SettingsSection>
-            ) : (
-              groupedSections.map((section) => (
+            ) : null}
+            {groupedSections.map((section) => section.group === "external" ? (
+                <SettingsSection key="external" title={gt("External Sources")} footer={gt("Add or remove folders in Settings > Memory on a desktop.")}>
+              {!baseSnapshot.externalSources || baseSnapshot.externalSources.state === "error" ? (
+                <View className="px-4 py-3"><Text textRole="footnote" className="text-foreground-muted">{gt("External sources could not be loaded.")}</Text></View>
+              ) : baseSnapshot.externalSources.sources.length === 0 ? (
+                <View className="px-4 py-3"><Text textRole="footnote" className="text-foreground-muted">{gt("No external sources yet.")}</Text></View>
+              ) : baseSnapshot.externalSources.sources.map((source) => (
+                <SettingsRow key={source.id} icon="folder" label={source.label} value={gt("{state} · {count} files · Last indexed {date}", { state: sourceStateLabels[source.state] ?? source.state, count: source.fileCount, date: dateLabel(source.lastIndexedAt ?? null) })} valuePosition="below" />
+              ))}
+            </SettingsSection>
+              ) : (
                 <SettingsSection key={section.group} title={groupLabels[section.group]}>
+                  {section.group === "people" && entityKinds.length > 0 ? <View className="flex-row flex-wrap gap-2 px-4 py-3">{["all", ...entityKinds].map((kind) => (
+                    <Pressable key={kind} accessibilityRole="button" accessibilityState={{ selected: activeEntityFilter === kind }} onPress={() => setEntityFilter(kind)} className="min-h-11 min-w-11 justify-center px-2"><Text textRole="footnote" className={activeEntityFilter === kind ? "font-goat-semibold text-foreground" : "text-foreground-muted"}>{kind === "all" ? gt("All") : (entityLabels[kind] ?? kind)}</Text></Pressable>
+                  ))}</View> : null}
                   {section.files.map((file) => (
                     <SettingsRow
                       key={file.path}
@@ -983,8 +1006,7 @@ function MemoryV2ConnectedScreen({
                     />
                   ))}
                 </SettingsSection>
-              ))
-            )}
+              ))}
 
             {selectedFile ? (
               <SettingsSection

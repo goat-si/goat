@@ -252,6 +252,9 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "  historyControls,\n  hostFoldedTurns,\n  onExpandHostFoldedTurn,\n", "  historyControls,\n");
   s = cut(s, "    expandedRunIds: visibleExpandedRunIds,\n    hostFoldedTurns,\n", "    expandedRunIds: visibleExpandedRunIds,\n");
   s = cut(s, "    onToggleTurnFold,\n    onExpandHostFoldedTurn: onExpandHostFoldedTurn ?? null,\n", "    onToggleTurnFold,\n");
+  // Thread find (#5329, 2026-12-12): find keeps visible-content anchoring, so an older page find reads while it is
+  // open does not push the rows under the reader down by the page's height.
+  s = cut(s, "              // Find keeps the anchoring: an older page that find reads while it is open would\n              // otherwise push the rows under the reader down by the page's height.\n              maintainVisibleContentPosition={\n                citationPositioning ||\n", "              maintainVisibleContentPosition={\n                findActive ||\n                citationPositioning ||\n");
   return undoPackageRename(s);
 }
 

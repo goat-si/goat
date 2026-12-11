@@ -5,7 +5,7 @@
 //! `McpHost::grant` never knows it, so it cannot call GOAT's own tools, and it opens exactly one
 //! server. Every call re-checks the thread's scope ([super::McpOAuthScope]) and the server's
 //! current URL, so taking a server out of a bot's allowlist or editing its URL stops a running
-//! session at its next call. Requests carrying an `Origin` are refused (browsers never reach
+//! session at its next call; so does turning the server off. Requests carrying an `Origin` are refused (browsers never reach
 //! this path; `http_guard` refuses them first). Upstream redirects are never followed and their
 //! `Location` is not passed back. The upstream bearer is added here and never returned.
 
@@ -263,6 +263,16 @@ async fn handle_gateway(
         );
     }
     let settings = broker.settings.get();
+    if matches!(
+        settings.mcp_servers.get(&server),
+        Some(goat2_contracts::McpServerConfig::Http { enabled: false, .. })
+    ) {
+        return refusal(
+            StatusCode::FORBIDDEN,
+            "mcp_gateway_server_disabled",
+            format!("The MCP server '{server}' is turned off in GOAT Settings."),
+        );
+    }
     if McpOAuthBroker::http_url(&settings, &server).as_deref() != Some(grant.upstream_url.as_str())
     {
         return refusal(
@@ -302,6 +312,7 @@ async fn handle_gateway(
         };
         match up.send(&fresh).await {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                broker.mark_rejected(&server, &fresh).await;
                 return sign_in_required(&server, &body);
             }
             Ok(resp) => resp,

@@ -313,7 +313,8 @@ export function MemorySearchPanel({
                       type="button"
                       className="memory-chip-btn"
                       data-memory-search-hit={hit.path}
-                      onClick={() => onSelectFile(hit.path)}
+                      disabled={hit.kind === "external"}
+                      onClick={hit.kind === "external" ? undefined : () => onSelectFile(hit.path)}
                       style={{
                         all: "unset",
                         boxSizing: "border-box",
@@ -326,7 +327,7 @@ export function MemorySearchPanel({
                         borderRadius: 8,
                         border: "1px solid var(--goat2-border, #ECECEC)",
                         backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                        cursor: "pointer",
+                        cursor: hit.kind === "external" ? "default" : "pointer",
                         textAlign: "left",
                       }}
                     >
@@ -352,6 +353,11 @@ export function MemorySearchPanel({
                           <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
                             {lineLabel}
                           </span>
+                          {hit.kind === "external" && hit.externalSource ? (
+                            <span data-memory-external-source="" style={text(12, MUTED, 600)}>
+                              {hit.externalSource.label} · {webT("fleet.remoteMcp.scopeRead")}
+                            </span>
+                          ) : null}
                           {badgeText ? (
                             <span
                               data-memory-match-kind={matchKind}

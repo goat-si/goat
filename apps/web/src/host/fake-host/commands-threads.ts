@@ -7,7 +7,7 @@ import { fakeCleanBuildArtifacts, fakeRemoveWorktree } from "../fakeWorktreeInve
 import { ATTACHMENT_UPLOAD_URL_TTL_MS,isKnownTurnItem } from "@goat2/contracts-rs";
 import { listFakeRefs } from "../fakeRefs.ts";
 import { searchFakeThreads } from "../fakeSearch.ts";
-import { demoSearchEntries } from "../fakeWorkspace.ts";
+import { demoProjectListing, demoSearchEntries } from "../fakeWorkspace.ts";
 import type { CommandResult,ThreadCard,ThreadDeleteReceipt } from "../wire.ts";
 import { TUI_HOLDS,type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,cascadeStamp,demoWorkspace } from "./helpers.ts";
@@ -23,7 +23,7 @@ export type ThreadCommandType =
   | "create_phone_invite" | "answer_phone_pairing" | "create_attachment_upload_url" | "list_computer_use_apps"
   | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing"
   | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "live_view_navigate" | "live_view_remote_guard" | "cancel_phone_invite"
-  | "remove_phones" | "browse_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
+  | "remove_phones" | "browse_directory" | "create_directory" | "workspace_create_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
   | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
   | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "resolve_request" | "work_stall_stop"
   | "work_stall_wait" | "stop_thread" | "stop_held_turn" | "goal_control" | "stop_agents" | "resume_queue"
@@ -236,6 +236,52 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         const directoryBrowse = this.browseDirectories[frame.partialPath];
         if (directoryBrowse) return this.ok({ directoryBrowse });
         return this.fail("not_available", "Browsing the host's folders is not available in this demo.");
+      }
+      // New folder under a browsed folder: the folder joins that listing (this host's or the named machine's) and gets
+      // its own empty listing, as the real host's next browse would answer.
+      case "create_directory": {
+        if (frame.machine) {
+          const refused = this.remoteAddProjectRefusal(frame.machine.nodeId, frame.machine.name);
+          if (refused) return refused;
+        }
+        const listings = frame.machine ? this.world.machineBrowse?.[frame.machine.nodeId] : this.browseDirectories;
+        const refuse = (code: string, reason: string, message: string): Omit<CommandResult, "reqId"> =>
+          ({ type: "command_result", ok: false, error: { code, reason, message, retryable: false } }) as Omit<CommandResult, "reqId">;
+        const name = frame.name;
+        if (name.trim() !== name || name === "." || name === ".." || /[\\/]/u.test(name) || name === ".git") {
+          return refuse("invalid_request", "invalid_name", "The folder name is not valid.");
+        }
+        const home = listings?.["~/"]?.parentPath;
+        const parent = (frame.parentPath.startsWith("~") && home ? home + frame.parentPath.slice(1) : frame.parentPath).replace(/\/+$/u, "");
+        const found = listings ? Object.entries(listings).find(([, l]) => l.parentPath === parent) : undefined;
+        if (!listings || !found) return refuse("not_found", "parent_missing", "The parent folder does not exist.");
+        const [key, listing] = found;
+        if (listing.entries.some((entry) => entry.name === name)) {
+          return refuse("conflict", "already_exists", "A file or folder with this name already exists.");
+        }
+        const made = { name, fullPath: parent + "/" + name };
+        listings[key] = { ...listing, entries: [...listing.entries, made].sort((a, b) => a.name.localeCompare(b.name)) };
+        const empty = { parentPath: made.fullPath, entries: [] };
+        listings[made.fullPath + "/"] = empty;
+        if (frame.parentPath.endsWith("/")) listings[frame.parentPath + name + "/"] = empty;
+        return this.ok({ directoryCreated: made });
+      }
+      // The Files tree's New folder in the demo workspace (a/b nests); a taken name is refused as the host does.
+      case "workspace_create_directory": {
+        const segments = frame.relativePath.split("/").filter((s) => s !== "" && s !== ".");
+        const refuse = (code: string, reason: string, message: string): Omit<CommandResult, "reqId"> =>
+          ({ type: "command_result", ok: false, error: { code, reason, message, retryable: false } }) as Omit<CommandResult, "reqId">;
+        if (segments.length === 0 || segments.some((s) => s === ".." || s === ".git" || s.trim() !== s)) {
+          return refuse("invalid_request", "invalid_name", "The folder name is not valid.");
+        }
+        const created = this.createdWorkspaceFolders.get(frame.cwd) ?? new Set<string>();
+        const path = segments.join("/");
+        const parent = segments.slice(0, -1).join("/");
+        const listed = demoProjectListing(frame.cwd, parent)?.entries.some((entry) => entry.path === path) ?? false;
+        if (listed || created.has(path)) return refuse("conflict", "already_exists", "A file or folder with this name already exists.");
+        for (let depth = 1; depth <= segments.length; depth++) created.add(segments.slice(0, depth).join("/"));
+        this.createdWorkspaceFolders.set(frame.cwd, created);
+        return this.ok({ workspaceDirectoryCreated: { relativePath: path } });
       }
       case "open_machine":
       case "set_machine_interest":

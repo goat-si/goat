@@ -12,8 +12,9 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
 const THREADS: usize = 20;
-/// About ten WAL frames per finished run: enough runs to pass GOAT 1's frame limit.
-const RUNS: usize = 4_000;
+/// About two WAL frames per finished run (the card row has no secondary indexes to update): enough
+/// runs to pass GOAT 1's frame limit.
+const RUNS: usize = 20_000;
 /// GOAT 1's `backpressureFrames`.
 const V1_PAUSE_FRAMES: i64 = 32_768;
 /// The store's `journal_size_limit` (`src/index.rs` `JOURNAL_SIZE_LIMIT_BYTES`).

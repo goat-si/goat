@@ -1,8 +1,10 @@
 import { isDuoDevice } from "../../lib/device-type";
 import { Platform } from "react-native";
-import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+// The context module, not the layout component: composers and bot screens read these hooks, and
+// the layout module's graph (navigation, presentation state, expo) must not load with them.
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
-import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { useWorkspaceTabs } from "./workspace-tabs-context";
 import { workspaceUsesColumns } from "./workspace-tabs-state";
 
 function useWorkspacePage() {

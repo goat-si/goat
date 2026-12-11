@@ -17,14 +17,14 @@ type NodeProps = {
   accessibilityState?: { selected?: boolean };
   accessibilityActions?: ReadonlyArray<{ name: string }>;
   importantForAccessibility?: string;
-  onLayout?: () => void;
+  onLayout?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void;
   onPress?: () => void;
   onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
 };
 vi.mock("react-native", () => {
   const Node = (props: NodeProps) => {
     // Like a native view, it lays out once when it mounts.
-    useEffect(() => props.onLayout?.(), []);
+    useEffect(() => props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 64 } } }), []);
     const activate =
       props.onPress ??
       (props.accessibilityActions?.some((action) => action.name === "activate")
@@ -48,7 +48,14 @@ vi.mock("react-native", () => {
     );
   };
   const Modal = ({ children }: { children?: ReactNode }) => children;
-  return { View: Node, Pressable: Node, ScrollView: Node, Modal, Platform: { OS: "android" } };
+  return {
+    View: Node,
+    Pressable: Node,
+    ScrollView: Node,
+    Modal,
+    Platform: { OS: "android" },
+    useWindowDimensions: () => ({ width: 412, height: 915, fontScale: 1, scale: 2.625 }),
+  };
 });
 // Material buttons publish a Role.Button node and toggle buttons a checkable (toggleable) node;
 // either is labelled only by a semantics({ contentDescription }) modifier.
@@ -166,16 +173,6 @@ vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("../../features/threads/ThreadComputerUseHistory", () => ({
   ThreadComputerUseHistory: () => null,
 }));
-// The app bar's header menus, rendered as a real call site; the header itself only lays out the
-// trailing controls here, and its header icon button stays the real one.
-vi.mock("./AndroidScreenHeader", async () => {
-  const actual =
-    await vi.importActual<typeof import("./AndroidScreenHeader")>("./AndroidScreenHeader");
-  return {
-    ...actual,
-    AndroidScreenHeader: (props: { trailing?: ReactNode }) => props.trailing ?? null,
-  };
-});
 vi.mock("./useToolbarLayout", () => ({
   useToolbarLayout: () => ({ paddingTop: 0, paddingBottom: 0 }),
 }));
@@ -185,7 +182,12 @@ vi.mock("../../features/layout/workspace-sidebar-toolbar", () => ({
 }));
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
 vi.mock("./AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("./NativeAppBar.android", () => ({ NativeAppBar: () => null }));
+// The app bar's header menus, rendered as a real call site: the real header splits its actions and
+// merges a trailing ellipsis menu into its overflow button; the Material bar only lays out the
+// action controls here.
+vi.mock("./NativeAppBar.android", () => ({
+  NativeAppBar: (props: { actions?: ReactNode }) => props.actions ?? null,
+}));
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { Pressable } from "react-native";
 import { ThreadInspectorHistory } from "../../features/threads/useThreadHistoryMenu";

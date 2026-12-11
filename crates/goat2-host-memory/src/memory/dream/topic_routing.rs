@@ -218,6 +218,8 @@ pub(super) fn concept_page_for_bullets(bullets: &[String]) -> String {
 #[derive(Debug, Default)]
 pub(super) struct ConceptFactIndex {
     claims: Vec<(String, TopicClaim)>,
+    /// Memory v3 routing index (`TAXONOMY.md` hints, names of existing taxonomy pages).
+    pub(super) taxonomy: goat2_memory::taxonomy::TaxonomyIndex,
 }
 
 impl ConceptFactIndex {
@@ -234,7 +236,10 @@ impl ConceptFactIndex {
                 claims.push((root.clone(), claim));
             }
         }
-        Self { claims }
+        Self {
+            claims,
+            taxonomy: goat2_memory::taxonomy::TaxonomyIndex::default(),
+        }
     }
 
     pub(super) async fn load(service: &MemoryService) -> Result<Self, MemoryError> {
@@ -249,9 +254,14 @@ impl ConceptFactIndex {
                 Err(e) => return Err(e),
             }
         }
-        Ok(Self::from_pages(
-            pages.iter().map(|(p, c)| (p.as_str(), c.as_str())),
-        ))
+        let mut index = Self::from_pages(pages.iter().map(|(p, c)| (p.as_str(), c.as_str())));
+        let root = service.memory_root().to_path_buf();
+        index.taxonomy = tokio::task::spawn_blocking(move || {
+            goat2_memory::taxonomy::TaxonomyIndex::load(&root, None)
+        })
+        .await
+        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+        Ok(index)
     }
 
     /// Main page already holding a claim this bullet would supersede (same fact key, or same

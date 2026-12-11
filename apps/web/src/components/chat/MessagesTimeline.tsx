@@ -1496,8 +1496,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
               {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={endMaintenance}
+              // Find keeps the anchoring: an older page that find reads while it is open would
+              // otherwise push the rows under the reader down by the page's height.
               maintainVisibleContentPosition={
-                findActive ||
                 citationPositioning ||
                 (restoringThreadPosition && rememberedPosition?.atEnd === false)
                   ? false

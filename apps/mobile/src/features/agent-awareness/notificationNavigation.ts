@@ -21,8 +21,10 @@ import { isHomeInboxTabActive } from "../workspace/connection-surface";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
+import { sharedNotificationFatiguePolicy } from "./notificationFatiguePolicy";
 import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./mobilePresence";
 import { startMobileNotificationDismissSync } from "./mobileNotificationDismissRuntime";
+import { startLocalAgentActivityLazily } from "./localAgentActivityRuntime";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 import { notePushChannelsReady, startPenPushRegistration } from "./penPushRuntime";
@@ -30,6 +32,10 @@ import { ensureGoatPushChannels } from "./pushChannels";
 
 // A cold-start tap may come before the paired machines load; past this the doorbell opens its fallback screen.
 const DOORBELL_CATALOG_WAIT_MS = 5_000;
+
+// Loaded on first use so the Live Activity and Watch modules stay out of the startup graph.
+const loadLocalAgentActivity = () =>
+  import("./localAgentActivityApp").then((module) => module.startAppLocalAgentActivity);
 
 function screenTask(state: NavigationState): ReactNavigation.RootParamList["GoatBot"] | undefined {
   const route = state.routes[state.index];
@@ -100,6 +106,7 @@ export function useAgentNotificationNavigation(
             deepLinkOnScreen.current,
             AppState.currentState === "active",
             onInboxScreen,
+            sharedNotificationFatiguePolicy,
           ),
         );
       },
@@ -146,6 +153,12 @@ export function useAgentNotificationNavigation(
           task?.taskId === target.taskId
         );
       }),
+    [registry],
+  );
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep one Live Activity and Watch feed for the app session.
+  useEffect(
+    () => startLocalAgentActivityLazily(registry, loadLocalAgentActivity),
     [registry],
   );
 

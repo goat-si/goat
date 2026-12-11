@@ -743,6 +743,7 @@ async fn handle_manual_handoff(state: &AccountHttpState, req: LoginHandoffReques
                 "loginUrl": login_url,
                 "expiresIn": 60,
                 "interval": 1,
+                "hasHostPhones": super::pending_http::host_has_paired_phones_flag(state.data_dir.as_deref()),
             });
             let status_payload = match state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
                 Ok(val) => build_status_payload(state, Some(&val), Some(&login_url)),

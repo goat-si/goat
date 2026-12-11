@@ -17,6 +17,24 @@ import { fakeFoldSettledTurns } from "./fakeFold.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
 import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
 
+/** A demo listing with the folders New folder made in that folder (a folder that exists only that way lists too). */
+function withCreatedFolders(
+  listing: NonNullable<CommandValue["workspaceListing"]> | undefined,
+  created: ReadonlySet<string> | undefined,
+  directoryPath: string,
+): NonNullable<CommandValue["workspaceListing"]> | undefined {
+  if (created === undefined) return listing;
+  const prefix = directoryPath === "" ? "" : directoryPath + "/";
+  const children = [...created].filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes("/"));
+  if (listing === undefined && !created.has(directoryPath)) return undefined;
+  const entries = [...(listing?.entries ?? [])];
+  for (const path of children) {
+    if (!entries.some((entry) => entry.path === path)) entries.push({ path, kind: "directory" });
+  }
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { entries, truncated: listing?.truncated ?? false };
+}
+
 export abstract class FakeHostDispatch extends FakeHostForgeCommands {
 
   send(frame: ClientFrame) {
@@ -240,9 +258,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.terminals.subscribe(frame);
         return;
       case "subscribe_workspace": {
-        // The demo tree never changes, so a watch only confirms which folders exist.
-        const directories = frame.directories.filter(demoFolderExists);
-        const failed = frame.directories.filter((d) => !demoFolderExists(d));
+        // The demo tree changes only by New folder, so a watch only confirms which folders exist.
+        const created = this.createdWorkspaceFolders.get(frame.cwd);
+        const exists = (d: string) => demoFolderExists(d) || created?.has(d) === true;
+        const directories = frame.directories.filter(exists);
+        const failed = frame.directories.filter((d) => !exists(d));
         this.emit({ type: "workspace_watching", subId: frame.subId, directories, ...(failed.length > 0 ? { failed } : {}) });
         return;
       }
@@ -367,7 +387,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     if (frame.type === "workspace_list_entries") {
-      const listing = demoProjectListing(frame.cwd, frame.directoryPath);
+      const listing = withCreatedFolders(
+        demoProjectListing(frame.cwd, frame.directoryPath),
+        this.createdWorkspaceFolders.get(frame.cwd),
+        frame.directoryPath,
+      );
       this.emit({
         ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
         reqId: frame.reqId,
