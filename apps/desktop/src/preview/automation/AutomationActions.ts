@@ -949,7 +949,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const timeoutMs = Math.max(1, Math.min(options?.timeoutMs ?? 400, left ?? 400));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const probed = await Promise.race([
-        probe(ref.tabId, target.backendNodeId, { ...(target.frameId !== undefined ? { frameId: target.frameId } : {}), ...(options?.point ? { point: options.point } : {}) }),
+        probe(ref.tabId, target.backendNodeId, { ...(target.frameId !== undefined ? { frameId: target.frameId } : {}), ...(options?.point ? { point: options.point } : {}), ...(options?.hostPoint ? { hostPoint: options.hostPoint } : {}) }),
         new Promise<"unavailable">((resolve) => { timer = setTimeout(() => resolve("unavailable"), timeoutMs); }),
       ]).finally(() => clearTimeout(timer));
       if (probed === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");

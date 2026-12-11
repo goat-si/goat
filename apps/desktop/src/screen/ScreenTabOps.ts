@@ -201,7 +201,7 @@ async function resolveTargetPoint(
   scrollStepId: string,
   state: StepState,
   preResolvedNode?: { readonly backendNodeId: number; readonly frameId?: string },
-): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string } | ScreenTabOutcome> {
+): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string; readonly scrolled?: boolean } | ScreenTabOutcome> {
   if (target.kind === "point") return toCssPoint(port, tabRef, target.point);
   const node = preResolvedNode ?? (await resolveTargetNode(port, tabRef, target));
   if ("kind" in node) return state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : node;
@@ -234,16 +234,17 @@ async function resolveTargetPoint(
     }
     if (state.now() >= state.deadline) return failStep(state, "expired");
     const settledCenter = await readQuadCenter();
-    if (settledCenter) return { ...settledCenter, ...nodeTarget };
+    if (settledCenter) return { ...settledCenter, ...nodeTarget, scrolled: true };
   } else if (quadAfter) {
-    return { ...quadAfter, ...nodeTarget };
+    // The node's box did not move: the scroll into view changed nothing on the page.
+    return { ...quadAfter, ...nodeTarget, scrolled: false };
   }
   if (state.now() >= state.deadline) return failStep(state, "expired");
   const boxRes = await lease.send("DOM.getBoxModel", nodeTarget);
   if (isRefusal(boxRes)) return failStep(state, boxRes.reason);
   const model = boxRes.result["model"] as Record<string, CdpProjected> | undefined;
   const center = quadCenter(model?.["content"]);
-  return center ? { ...center, ...nodeTarget } : failStep(state, "unavailable");
+  return center ? { ...center, ...nodeTarget, scrolled: true } : failStep(state, "unavailable");
 }
 
 async function sendEffectStep(
@@ -404,9 +405,10 @@ export async function serveExtendedTabOp(input: {
       const outcome = await withLease(port, tabRef, async (lease) => {
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode);
         if ("kind" in pt) return pt;
-        // The scroll into view is not the click: a target still clipped or covered is refused before any mouse event.
+        // The scroll into view is not the click: a target still clipped or covered is refused before any mouse event,
+        // as nothing sent when the scroll moved nothing, else as scrolled_* (the page scrolled, no click went out).
         const blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline);
-        if (blocked) return refused(blocked);
+        if (blocked) return refused(pt.scrolled === false ? blocked : `scrolled_${blocked}`);
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {

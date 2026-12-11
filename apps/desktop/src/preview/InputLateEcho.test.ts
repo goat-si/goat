@@ -72,5 +72,32 @@ describe("agent input echoes judged by when the guest saw the input", () => {
     assert.deepEqual(before.controllers, ["human"], "a press the guest saw before the agent's input began is not covered by its grace");
     before.detach();
   });
+
+  it("keeps an expired echo matchable for reports still queued behind another late one", async () => {
+    const h = setup();
+    let seenA = 0;
+    let seenB = 0;
+    await h.input.withAgentInputInjection("tab_new", async () => { seenA = h.wallNow(); h.advance(2); }, { kind: "pointer", echo: { kind: "pointer", x: 100, y: 100, button: 0 } });
+    h.advance(AGENT_INPUT_RELEASE_GRACE_MS + 150); // A's grace window is over: only its echo entry can cover A
+    await h.input.withAgentInputInjection("tab_new", async () => { seenB = h.wallNow(); h.advance(2); }, { kind: "pointer", echo: { kind: "pointer", x: 300, y: 300, button: 0 } });
+    h.advance(AGENT_INPUT_ECHO_TTL_MS + 800);
+    // Main gets to both reports late, B first: handling B must not drop A's entry.
+    h.report({}, { kind: "pointer", x: 300, y: 300, button: 0, sentAt: seenB });
+    h.report({}, { kind: "pointer", x: 100, y: 100, button: 0, sentAt: seenA });
+    assert.deepEqual(h.controllers, [], "both of the agent's clicks stay the agent's");
+    h.detach();
+  });
+
+  it("a person's click seen before a matching remote live-view input is not taken as its echo", () => {
+    const h = setup();
+    const personAt = h.wallNow();
+    h.advance(100);
+    const settle = h.input.noteRemoteInput("tab_new", { kind: "pointer", x: 50, y: 50, button: 0 });
+    settle(true);
+    h.advance(100);
+    h.report({}, { kind: "pointer", x: 50, y: 50, button: 0, sentAt: personAt });
+    assert.deepEqual(h.controllers, ["human"]);
+    h.detach();
+  });
 });
 

@@ -6,7 +6,7 @@ import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
 import { newAutomationEpoch, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
-import { CLICK_TARGET_SCRIPT } from "../preview/automation/ClickTargetProbe.ts";
+import { CLICK_TARGET_SCRIPT, FRAME_HOST_SCRIPT } from "../preview/automation/ClickTargetProbe.ts";
 import { makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
@@ -16,11 +16,11 @@ const reqId = (n: number) => `${EPOCH}.click-target:${n}`;
 
 type ProbeAnswer = "visible" | "not_in_viewport" | "occluded" | "unknown" | "unavailable";
 
-async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: number }) {
+async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: number; readonly scrollMoves?: boolean; readonly frameId?: string }) {
   const store = createTabStore(makeTestPort("darwin").port);
   const sent: Array<{ readonly method: string; readonly params: Record<string, unknown> }> = [];
-  const probes: Array<{ readonly backendNodeId: number; readonly point?: { readonly x: number; readonly y: number } }> = [];
-  const top = opts.quadTop ?? 100;
+  const probes: Array<{ readonly backendNodeId: number; readonly point?: { readonly x: number; readonly y: number }; readonly hostPoint?: { readonly x: number; readonly y: number }; readonly frameId?: string }> = [];
+  let top = opts.quadTop ?? 100;
   const ports = createAutomationPorts({
     epoch: EPOCH,
     newTabId: () => "t-click",
@@ -47,8 +47,8 @@ async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: nu
       observeSources: async () => "unavailable",
       ...(opts.probe !== undefined
         ? {
-            probeClickTarget: async (_tabId: string, backendNodeId: number, probeOpts?: { readonly point?: { readonly x: number; readonly y: number } }) => {
-              probes.push({ backendNodeId, ...(probeOpts?.point ? { point: probeOpts.point } : {}) });
+            probeClickTarget: async (_tabId: string, backendNodeId: number, probeOpts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number }; readonly hostPoint?: { readonly x: number; readonly y: number } }) => {
+              probes.push({ backendNodeId, ...(probeOpts?.point ? { point: probeOpts.point } : {}), ...(probeOpts?.hostPoint ? { hostPoint: probeOpts.hostPoint } : {}), ...(probeOpts?.frameId ? { frameId: probeOpts.frameId } : {}) });
               return opts.probe as ProbeAnswer;
             },
           }
@@ -61,6 +61,7 @@ async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: nu
           sent.push({ method, params });
           if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
+          if (method === "DOM.scrollIntoViewIfNeeded" && opts.scrollMoves) top -= 40;
           if (method === "DOM.getContentQuads") return { quads: [[10, top, 110, top, 110, top + 20, 10, top + 20]] };
           return {};
         },
@@ -72,7 +73,7 @@ async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: nu
   const click = (n: number) =>
     serveExtendedTabOp({
       port, op: "click", id: reqId(n), tabRef: ref,
-      request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 77 } } },
+      request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 77, ...(opts.frameId ? { frameId: opts.frameId } : {}) } } },
       deadline: Date.now() + 60_000, now: () => Date.now(), maxReplyBytes: 65_536,
     });
   const mouseEvents = () => sent.filter((each) => each.method === "Input.dispatchMouseEvent").length;
@@ -93,6 +94,25 @@ test("a click on a covered ref is refused occluded and nothing is sent", async (
   assert.deepEqual(await h.click(2), { kind: "refused", reason: "occluded" });
   assert.equal(h.mouseEvents(), 0);
   h.destroy();
+});
+
+test("when the scroll into view moved the page, a still clipped target reports the scroll and no click", async () => {
+  const h = await setup({ probe: "not_in_viewport", scrollMoves: true });
+  assert.deepEqual(await h.click(2), { kind: "refused", reason: "scrolled_not_in_viewport" });
+  assert.equal(h.mouseEvents(), 0, "the click never went out");
+  assert.equal(h.sent.filter((each) => each.method === "DOM.scrollIntoViewIfNeeded").length, 1, "the scroll did");
+  h.destroy();
+});
+
+test("a frame target is checked inside its frame and against the top document at the click point", async () => {
+  const h = await setup({ probe: "occluded", frameId: "child-frame" });
+  assert.deepEqual(await h.click(2), { kind: "refused", reason: "occluded" });
+  assert.deepEqual(h.probes, [{ backendNodeId: 77, frameId: "child-frame", hostPoint: { x: 60, y: 110 } }]);
+  assert.equal(h.mouseEvents(), 0);
+  h.destroy();
+  const below = await setup({ probe: "unknown", frameId: "child-frame", quadTop: 900 });
+  assert.deepEqual(await below.click(2), { kind: "refused", reason: "not_in_viewport" }, "the top-level viewport check covers frames too");
+  below.destroy();
 });
 
 test("a visible ref is clicked as before", async () => {
@@ -145,6 +165,42 @@ test("probeClickTarget resolves the node into an isolated world, so page-defined
   await helpers.probeClickTarget("tab-1", 77, { frameId: "child-frame" });
   assert.equal(sent.find((c) => c.method === "Page.createIsolatedWorld")?.params["frameId"], "child-frame");
   assert.deepEqual(sent.find((c) => c.method === "Runtime.callFunctionOn")?.params["arguments"], [{ value: null }, { value: null }]);
+});
+
+test("a frame target the frame calls visible is still occluded when a top-document overlay covers the click point", async () => {
+  const { createAutomationDomHelpers } = await import("../preview/automation/AutomationDomHelpers.ts");
+  const calls: Array<{ frame: string | undefined; method: string; params: Record<string, unknown> }> = [];
+  let topHit = "occluded";
+  const helpers = createAutomationDomHelpers(async (_tabId: string, frameId?: string) => ({
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method: string, params: Record<string, unknown> = {}) => {
+      calls.push({ frame: frameId, method, params });
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "top-frame" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: frameId ? 5 : 6 };
+      if (method === "DOM.resolveNode") return { object: { objectId: "iso-node" } };
+      if (method === "Runtime.callFunctionOn") return { result: { value: "visible" } };
+      if (method === "Runtime.evaluate" && params["contextId"] === 6) return { result: { value: topHit } };
+      return {};
+    },
+  }) as never);
+  assert.equal(await helpers.probeClickTarget("tab-1", 77, { frameId: "child-frame", hostPoint: { x: 300, y: 200 } }), "occluded");
+  const top = calls.find((c) => c.method === "Runtime.evaluate");
+  assert.equal(top?.frame, undefined, "the overlay check runs in the top document");
+  assert.match(String(top?.params["expression"]), /\)\(300, 200\)$/);
+  topHit = "visible";
+  assert.equal(await helpers.probeClickTarget("tab-1", 77, { frameId: "child-frame", hostPoint: { x: 300, y: 200 } }), "visible");
+});
+
+test("the frame-host script accepts only a frame element at the point", () => {
+  const run = (hit: { tagName: string } | null, x = 10, y = 10) =>
+    (new Function("window", "document", `return (${FRAME_HOST_SCRIPT});`) as (w: unknown, d: unknown) => (x: number, y: number) => string)(
+      { innerWidth: 800, innerHeight: 600 },
+      { elementFromPoint: () => hit },
+    )(x, y);
+  assert.equal(run({ tagName: "IFRAME" }), "visible");
+  assert.equal(run({ tagName: "BUTTON" }), "occluded", "a dialog button over the frame");
+  assert.equal(run({ tagName: "IFRAME" }, 10, 900), "not_in_viewport");
 });
 
 interface FakeEl {

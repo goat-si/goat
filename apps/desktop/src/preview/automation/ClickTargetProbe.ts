@@ -82,3 +82,42 @@ export async function probeClickTargetInIsolatedWorld(
   }
 }
 
+/**
+ * Runs in the top document's isolated world for a target inside a frame: at the top-level point the click will use,
+ * the hit must be a frame element (or inside one); a dialog or overlay of the top document over the frame is occluded.
+ */
+export const FRAME_HOST_SCRIPT = `function(x, y) {
+  if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) return "not_in_viewport";
+  var hit = document.elementFromPoint(x, y);
+  for (var depth = 0; hit && hit.shadowRoot && depth < 32; depth++) {
+    var inner = hit.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  if (!hit) return "not_in_viewport";
+  var tag = String(hit.tagName || "").toUpperCase();
+  return tag === "IFRAME" || tag === "FRAME" || tag === "OBJECT" || tag === "EMBED" ? "visible" : "occluded";
+}`;
+
+/** Checks the top document at a top-level point for a target inside a frame; "unavailable" when it cannot run. */
+export async function probeFrameHostInIsolatedWorld(
+  send: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  point: { readonly x: number; readonly y: number },
+): Promise<ClickTargetState | "unavailable"> {
+  const tree = (await send("Page.getFrameTree", {})) as { frameTree?: { frame?: { id?: unknown } } } | null;
+  const frameId = tree?.frameTree?.frame?.id;
+  if (typeof frameId !== "string" || frameId.length === 0) return "unavailable";
+  const world = (await send("Page.createIsolatedWorld", { frameId, worldName: CLICK_TARGET_WORLD_NAME })) as {
+    executionContextId?: unknown;
+  } | null;
+  if (typeof world?.executionContextId !== "number") return "unavailable";
+  const response = (await send("Runtime.evaluate", {
+    contextId: world.executionContextId,
+    expression: `(${FRAME_HOST_SCRIPT})(${Number(point.x)}, ${Number(point.y)})`,
+    returnByValue: true,
+    silent: true,
+  })) as { exceptionDetails?: unknown; result?: { value?: unknown } } | null;
+  const state = response?.exceptionDetails ? undefined : response?.result?.value;
+  return state === "visible" || state === "not_in_viewport" || state === "occluded" ? state : "unknown";
+}
+

@@ -150,7 +150,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "Resume computer use explicitly before using browser automation."
         }
         "not_in_viewport" => {
-            "The target is clipped by its scroll container or outside the viewport, so the click was not sent (the page may have scrolled toward it). Scroll it into view with tab.scroll(target, \"down\", 3) or scroll its container, observe again, then click."
+            "The target is clipped by its scroll container or outside the viewport, so the click was not sent. Scroll it into view with tab.scroll(target, \"down\", 3) or scroll its container, observe again, then click."
         }
         "occluded" => {
             "Another element covers the target, so the click was not sent. Close or dismiss the covering layer, observe again, then click."

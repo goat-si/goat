@@ -237,7 +237,7 @@ export const createGuestInput = (deps: {
   const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
   // Bounded per-tab queue of recently dispatched remote live-view CDP inputs so their async
   // guestPreload HUMAN_INPUT_CHANNEL echoes are absorbed without misclassifying them as local desktop takeovers.
-  const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
+  const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
   // Per-tab agent CDP/widget input injection state (BD-208: nested injection depth counter + post-release grace & echo queue).
   const agentInjectionDepthByTab = new Map<string, number>();
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind; readonly startedAt: number }>();
@@ -281,8 +281,10 @@ export const createGuestInput = (deps: {
         expiresAt > at && (createdAt === undefined || createdAt <= at + SEEN_AT_SLACK_MS) && matchesInputEcho(wc, echo, raw),
     );
     if (idx !== -1) entries.splice(idx, 1);
-    const now = port.now();
-    for (let i = entries.length - 1; i >= 0; i -= 1) if ((entries[i]?.expiresAt ?? 0) <= now) entries.splice(i, 1);
+    // A report can be stamped up to REMOTE_ECHO_INFLIGHT_MAX_MS before main handles it, so an entry stays matchable
+    // that long past its expiry for reports still queued behind this one.
+    const watermark = port.now() - REMOTE_ECHO_INFLIGHT_MAX_MS;
+    for (let i = entries.length - 1; i >= 0; i -= 1) if ((entries[i]?.expiresAt ?? 0) <= watermark) entries.splice(i, 1);
     if (entries.length === 0) bucket.delete(tabId);
     return idx !== -1;
   };
@@ -293,8 +295,8 @@ export const createGuestInput = (deps: {
       entries = [];
       remoteEchoesByTab.set(tabId, entries);
     }
-    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
-    const entry = { echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS };
+    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now - REMOTE_ECHO_INFLIGHT_MAX_MS) entries.shift();
+    const entry = { echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS, createdAt: now };
     entries.push(entry);
     if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
     return (succeeded: boolean) => {
@@ -321,7 +323,7 @@ export const createGuestInput = (deps: {
     const grace = agentGraceByTab.get(tabId);
     if (!grace) return false;
     const at = seenAt(raw);
-    if (port.now() >= grace.expiresAt) agentGraceByTab.delete(tabId);
+    if (port.now() >= grace.expiresAt + REMOTE_ECHO_INFLIGHT_MAX_MS) agentGraceByTab.delete(tabId);
     if (at >= grace.expiresAt || at + SEEN_AT_SLACK_MS < grace.startedAt) return false;
     if (grace.kind === "any" || raw === undefined) return true;
     if (typeof raw === "object" && raw !== null) {
@@ -363,7 +365,7 @@ export const createGuestInput = (deps: {
         entries = [];
         agentEchoesByTab.set(tabId, entries);
       }
-      while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
+      while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now - REMOTE_ECHO_INFLIGHT_MAX_MS) entries.shift();
       echoEntry = { echo: options.echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS, createdAt: now };
       entries.push(echoEntry);
       if (entries.length > MAX_AGENT_ECHO_ENTRIES) entries.shift();

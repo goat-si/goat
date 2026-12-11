@@ -31,10 +31,13 @@ failed dispatch, reported as `unknown_outcome` / `mayHaveLanded`.
 Fix: after scroll-into-view and before the first mouse event, `clickTargetBlocked` (`apps/desktop/src/screen/ScreenTabClickTarget.ts`)
 asks the new read-only `probeClickTarget` port call: an isolated-world hit test (`ClickTargetProbe.ts`, same pattern as
 `DragProbe.ts`) that answers `not_in_viewport` (viewport edge or a clipping ancestor excludes the point) or
-`occluded` (something else on top). Either one returns a desktop refusal, so the host reports `effectStarted: false`
-with a scroll or dismiss `nextStep` (`args.rs` `refusal_step`). When the probe is unavailable, a main-frame target whose
-point lies outside `Page.getLayoutMetrics`' layout viewport is still refused. Unknown or failed probes keep today's click.
-The checked-click retry is not probed (its first click already went out).
+`occluded` (something else on top). A frame target is tested inside its frame and also in the top document at the
+click point (frame quads are already top-level, `OopifRouting.ts`), where anything but a frame element is `occluded`.
+When the scroll into view moved nothing, the refusal is nothing sent (`effectStarted: false`). When it moved the
+target, the desktop answers `scrolled_not_in_viewport` / `scrolled_occluded` and the host reports the same code with
+`effectStarted: true` and `detail: { clickSent: false, scrolled: true }` (`relay_send.rs`), never "nothing was sent".
+When the probe is unavailable, a point outside `Page.getLayoutMetrics`' layout viewport is still refused. Unknown or
+failed probes keep today's click. The checked-click retry is not probed (its first click already went out).
 
 ## B2-2: incognito and profile tabs open without the 5 s wait; open and read-only evaluate verdicts
 
@@ -58,7 +61,9 @@ captures), so the message was handled after the window closed, the click counted
 `human` for 750 ms and `observe()` (which rechecks `live()` after `observeSources`) answered `user_in_control`.
 Fix: `guestPreload.cts` stamps pointer and key reports with `sentAt` (wall time); `seenAt` in `Input.ts` converts it to
 main's clock (clamped to 0 to 5 s) and judges echo and grace windows at that moment. Echo entries and grace windows
-carry their start, so a press the guest saw before the agent's input began still counts as human.
+carry their start (remote live-view echoes too), so a press the guest saw before that input began still counts as
+human; expired entries and grace windows stay matchable for 5 s (the largest report age) so a report queued behind
+another late one still finds its echo.
 
 ## Verification
 
@@ -74,4 +79,15 @@ carry their start, so a press the guest saw before the agent's input began still
   `pnpm check:ratchets` (exit 0), `pnpm check:parity` (0 findings): pass.
 - NOT RUN: live Electron runs of the three B2 cases on a real page; the 46 `direct_cdp` tests (no Chromium here); iOS
   Simulator runs for the S3 recipes (text checked against code only).
+
+## Review
+
+- Round 1 (Codex `gpt-6.1-terra` high, on `3f568aeae8`): two P1s, both fixed. (1) A refusal after
+  `DOM.scrollIntoViewIfNeeded` moved the page claimed nothing sent; now the moved case reports the scroll and no click.
+  (2) Frame targets were hit-tested only inside their frame; now the top document is checked at the click point and the
+  viewport fallback covers frames. Two P2s fixed forward: remote echo entries carry `createdAt`, and pruning uses a 5 s
+  watermark. Each fix has a test that failed on `3f568aeae8` and passes now (`ScreenTabClickTarget.test.ts`,
+  `InputLateEcho.test.ts`, `live_retro_tests.rs`).
+- GOAT 1: `packages/v1/contracts/src/agentSurface/entries/preview.ts` specifies evidence-confirmed click results; no
+  v1 browser click implementation was found to compare against.
 

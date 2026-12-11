@@ -52,6 +52,21 @@ pub(super) fn unwrap_tab_outcome(
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .unwrap_or_else(|| "refused".into());
+            // The desktop scrolled the target into view and then found it still clipped or covered: no click went
+            // out, but the scroll did, so the agent hears both (never "nothing was sent").
+            if let Some(blocked) = reason
+                .strip_prefix("scrolled_")
+                .filter(|code| matches!(*code, "not_in_viewport" | "occluded"))
+            {
+                let body = json!({"error": {
+                    "code": blocked,
+                    "message": "The page scrolled toward the target, but the click was not sent: the target is still clipped, outside the viewport or covered.",
+                    "nextStep": refusal_step(blocked),
+                    "effectStarted": true,
+                    "detail": {"clickSent": false, "scrolled": true},
+                }});
+                return Err((body, true));
+            }
             let message =
                 format!("The desktop refused the tab request ({reason}); nothing was sent.");
             let body = if reason == "transient_frame_navigation" {

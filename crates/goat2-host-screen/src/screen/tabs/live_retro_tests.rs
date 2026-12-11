@@ -34,6 +34,39 @@ fn clipped_or_covered_click_refusals_are_nothing_sent_with_a_scroll_or_dismiss_s
     }
 }
 
+#[test]
+fn a_refusal_after_the_scroll_moved_the_page_reports_the_scroll_and_no_click() {
+    for (reason, code) in [
+        ("scrolled_not_in_viewport", "not_in_viewport"),
+        ("scrolled_occluded", "occluded"),
+    ] {
+        let Err((err, landed)) = relay_send::unwrap_tab_outcome(
+            ScreenTabOutcome::Refused {
+                reason: ScreenTabRefusalReason::Unknown(reason.to_owned()),
+                receipt: None,
+            },
+            true,
+        ) else {
+            panic!("{reason}: expected a refusal");
+        };
+        assert!(landed, "{reason}: the scroll went out");
+        assert_eq!(err["error"]["code"], json!(code));
+        assert_eq!(
+            err["error"]["effectStarted"],
+            json!(true),
+            "{reason}: never nothing sent"
+        );
+        assert_eq!(
+            err["error"]["detail"],
+            json!({"clickSent": false, "scrolled": true})
+        );
+        assert!(
+            err["error"].get("safety").is_none(),
+            "{reason}: no click may have landed"
+        );
+    }
+}
+
 fn direct_ctx(hints: &crate::screen::ScreenBindingHints) -> TabCallCtx<'_> {
     TabCallCtx {
         binding_hints: hints,

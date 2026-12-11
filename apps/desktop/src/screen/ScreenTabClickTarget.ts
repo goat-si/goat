@@ -14,20 +14,20 @@ export async function clickTargetBlocked(
   deadline: number,
 ): Promise<"not_in_viewport" | "occluded" | null> {
   if (target.kind === "point" || point.backendNodeId === undefined) return null;
-  // The click point is in the top-level viewport; a frame's own viewport differs, so frames hit-test their box center.
+  // The click point is in the top-level viewport (frame quads are translated there, OopifRouting.ts). A frame target
+  // hit-tests its box center inside the frame, and the top document at the click point for overlays above the frame.
   const inMainFrame = point.frameId === undefined;
   if (typeof port.probeClickTarget === "function") {
     const probed = await port.probeClickTarget(
       tabRef,
       { backendNodeId: point.backendNodeId, ...(inMainFrame ? {} : { frameId: point.frameId as string }) },
-      { ...(inMainFrame ? { point: { x: point.x, y: point.y } } : {}), deadlineAt: deadline },
+      { ...(inMainFrame ? { point: { x: point.x, y: point.y } } : { hostPoint: { x: point.x, y: point.y } }), deadlineAt: deadline },
     );
     if (!isRefusal(probed)) {
       if (probed.state === "not_in_viewport" || probed.state === "occluded") return probed.state;
       if (probed.state === "visible") return null;
     }
   }
-  if (!inMainFrame) return null;
   const metrics = await lease.send("Page.getLayoutMetrics", {});
   if (isRefusal(metrics)) return null;
   const viewport = (metrics.result["cssLayoutViewport"] ?? metrics.result["layoutViewport"]) as

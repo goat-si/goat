@@ -2,7 +2,7 @@
 // select option, text selection, and bounded expression evaluation. Every call runs through Manager.sessionFor,
 // so DevTools refusal and live-guest checks apply identically to observe() and cdp().
 import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
-import { probeClickTargetInIsolatedWorld, type ClickTargetState } from "./ClickTargetProbe.ts";
+import { probeClickTargetInIsolatedWorld, probeFrameHostInIsolatedWorld, type ClickTargetState } from "./ClickTargetProbe.ts";
 import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
 
@@ -711,17 +711,25 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       }
     },
 
-    /** Read-only hit test before a click: where a click at point (or the node's center) would land. */
+    /**
+     * Read-only hit test before a click: where a click at point (or the node's center) would land. A frame target is
+     * hit-tested in its frame and, at hostPoint (top-level coordinates), against the top document's overlays.
+     */
     async probeClickTarget(
       tabId: string,
       backendNodeId: number,
-      opts: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } } = {},
+      opts: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number }; readonly hostPoint?: { readonly x: number; readonly y: number } } = {},
     ): Promise<ClickTargetState | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, opts.frameId);
       if (found === null || typeof found === "string") return found;
       try {
         const target = { backendNodeId, ...(opts.frameId !== undefined ? { frameId: opts.frameId } : {}) };
-        return await probeClickTargetInIsolatedWorld((method, params) => found.send(method, params), target, opts.point ?? null);
+        const inFrame = await probeClickTargetInIsolatedWorld((method, params) => found.send(method, params), target, opts.point ?? null);
+        if (opts.frameId === undefined || opts.hostPoint === undefined || inFrame === "not_in_viewport" || inFrame === "occluded") return inFrame;
+        const top = await sessionFor(tabId);
+        if (top === null || typeof top === "string") return top;
+        const host = await probeFrameHostInIsolatedWorld((method, params) => top.send(method, params), opts.hostPoint);
+        return host === "not_in_viewport" || host === "occluded" ? host : inFrame;
       } catch {
         return mapSessionError(found);
       }
