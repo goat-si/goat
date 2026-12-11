@@ -12,6 +12,7 @@ import { readUsagePagePreferences } from "../components/usage/usagePagePreferenc
 import type { FleetMachineSummary } from "./fleetAccountQuota.ts";
 import { UsageScopeContext, type UsageScopeContextValue } from "./usageScopeContext.tsx";
 import type { ScopedUsageLedgerState } from "./useScopedUsageLedger.ts";
+import { smoothLinePath } from "./UsageDailyChart.tsx";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
 import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 
@@ -235,8 +236,10 @@ describe("Tokens & cost charts", () => {
 
     await clickToggle(host, "[data-usage-chart-view-selector]", "Line");
     expect(host.querySelector('[data-usage-chart-kind="line"]')).not.toBeNull();
-    const line = host.querySelector<SVGPolylineElement>('[data-usage-chart-line="codex"]');
-    expect(line?.getAttribute("points")?.split(" ")).toHaveLength(24);
+    const line = host.querySelector<SVGPathElement>('[data-usage-chart-line="codex"]');
+    // A smoothed curve that stops at the latest hour with use (09:00): the hours ahead are not drawn as zero.
+    expect(line?.getAttribute("d")?.startsWith("M0.5,")).toBe(true);
+    expect(line?.getAttribute("d")?.match(/ C/g)).toHaveLength(9);
     expect(host.querySelector("[data-usage-chart-bar]")).toBeNull();
     expect(readUsagePagePreferences().chartKind).toBe("line");
 
@@ -285,5 +288,29 @@ describe("Tokens & cost charts", () => {
     await clickToggle(host, "[data-usage-chart-view-selector]", "Heatmap");
     expect(host.querySelector("[data-usage-heatmap]")).not.toBeNull();
     expect(readUsagePagePreferences().longRangeView).toBe("heatmap");
+  });
+});
+
+describe("smoothLinePath", () => {
+  it("curves through every reading without overshooting, so a line never dips below zero", () => {
+    const points = [[0.5, 100], [1.5, 100], [2.5, 10], [3.5, 95], [4.5, 100]] as const;
+    const d = smoothLinePath(points);
+    expect(d.startsWith("M0.5,100")).toBe(true);
+    const segments = d.split(" C").slice(1).map((segment) => segment.trim().split(" ").map((pair) => pair.split(",").map(Number)));
+    expect(segments).toHaveLength(4);
+    segments.forEach((segment, index) => {
+      const from = points[index]?.[1] ?? 0;
+      const to = points[index + 1]?.[1] ?? 0;
+      // Each segment ends on its reading, and both control points stay between its two readings.
+      expect(segment[2]).toEqual([points[index + 1]?.[0], to]);
+      for (const control of segment.slice(0, 2)) {
+        expect(control[1] ?? Number.NaN).toBeGreaterThanOrEqual(Math.min(from, to) - 1e-9);
+        expect(control[1] ?? Number.NaN).toBeLessThanOrEqual(Math.max(from, to) + 1e-9);
+      }
+    });
+    // Two equal readings stay a flat line (zero use is drawn on the baseline).
+    expect(segments[0]?.every(([, y]) => y === 100)).toBe(true);
+    expect(smoothLinePath([[0.5, 40]])).toBe("M0.5,40");
+    expect(smoothLinePath([])).toBe("");
   });
 });

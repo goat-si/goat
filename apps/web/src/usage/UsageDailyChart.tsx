@@ -39,6 +39,58 @@ interface StackedDayColumn {
 
 const TICK_COUNT = 4;
 
+/**
+ * A smooth SVG path through `points` (x ascending): monotone cubic interpolation (Fritsch-Carlson), so the curve
+ * bends between readings without overshooting them, never dips below zero and stays flat where two readings are equal.
+ */
+export function smoothLinePath(points: ReadonlyArray<readonly [number, number]>): string {
+  const n = points.length;
+  const first = points[0];
+  if (first === undefined) return "";
+  const round = (value: number) => Math.round(value * 1000) / 1000;
+  if (n === 1) return `M${round(first[0])},${round(first[1])}`;
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const slopes: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    const dx = (xs[i + 1] ?? 0) - (xs[i] ?? 0);
+    slopes.push(dx === 0 ? 0 : ((ys[i + 1] ?? 0) - (ys[i] ?? 0)) / dx);
+  }
+  const tangents: number[] = [slopes[0] ?? 0];
+  for (let i = 1; i < n - 1; i += 1) {
+    const before = slopes[i - 1] ?? 0;
+    const after = slopes[i] ?? 0;
+    tangents.push(before * after <= 0 ? 0 : (before + after) / 2);
+  }
+  tangents.push(slopes[n - 2] ?? 0);
+  for (let i = 0; i < n - 1; i += 1) {
+    const slope = slopes[i] ?? 0;
+    if (slope === 0) {
+      tangents[i] = 0;
+      tangents[i + 1] = 0;
+      continue;
+    }
+    const a = (tangents[i] ?? 0) / slope;
+    const b = (tangents[i + 1] ?? 0) / slope;
+    const length = a * a + b * b;
+    if (length > 9) {
+      const scale = 3 / Math.sqrt(length);
+      tangents[i] = scale * a * slope;
+      tangents[i + 1] = scale * b * slope;
+    }
+  }
+  let path = `M${round(first[0])},${round(first[1])}`;
+  for (let i = 0; i < n - 1; i += 1) {
+    const x0 = xs[i] ?? 0;
+    const x1 = xs[i + 1] ?? 0;
+    const third = (x1 - x0) / 3;
+    const c1 = `${round(x0 + third)},${round((ys[i] ?? 0) + (tangents[i] ?? 0) * third)}`;
+    const c2 = `${round(x1 - third)},${round((ys[i + 1] ?? 0) - (tangents[i + 1] ?? 0) * third)}`;
+    path += ` C${c1} ${c2} ${round(x1)},${round(ys[i + 1] ?? 0)}`;
+  }
+  return path;
+}
+
 function niceScale(peak: number, count: number): { max: number; ticks: readonly number[] } {
   if (!Number.isFinite(peak) || peak <= 0) return { max: 0, ticks: [0] };
   const rawStep = peak / count;
@@ -120,13 +172,18 @@ export function UsageDailyChart({
   const formatColumn = (key: string) => (hourly ? t("usage.chart.hourLabel", { hour: key }) : formatDayShort(key));
   const isLine = kind === "line";
   const heightPct = (value: number) => (scale.max > 0 ? Math.min(100, (value / scale.max) * 100) : 0);
-  const linePoints = (provider: UsageProviderKind) =>
-    rawColumns
-      .map((column, index) => {
+  // Today's lines stop at the latest hour with usage: the hours still ahead are not zero use yet.
+  let lastFilled = rawColumns.length - 1;
+  if (hourly) {
+    while (lastFilled > 0 && (rawColumns[lastFilled]?.total ?? 0) <= 0) lastFilled -= 1;
+  }
+  const linePath = (provider: UsageProviderKind) =>
+    smoothLinePath(
+      rawColumns.slice(0, lastFilled + 1).map((column, index) => {
         const value = column.items.find((item) => item.provider === provider)?.value ?? 0;
-        return `${index + 0.5},${100 - heightPct(value)}`;
-      })
-      .join(" ");
+        return [index + 0.5, 100 - heightPct(value)] as const;
+      }),
+    );
   const safeActiveIndex =
     activeIndex !== null && activeIndex >= 0 && activeIndex < columns.length ? activeIndex : null;
   const activeColumn = safeActiveIndex !== null ? columns[safeActiveIndex] : undefined;
@@ -240,10 +297,10 @@ export function UsageDailyChart({
               preserveAspectRatio="none"
             >
               {activeProviders.map((provider) => (
-                <polyline
+                <path
                   key={provider}
                   data-usage-chart-line={provider}
-                  points={linePoints(provider)}
+                  d={linePath(provider)}
                   fill="none"
                   stroke={PROVIDER_PRESENTATION[provider].color}
                   strokeWidth={1.75}

@@ -162,7 +162,7 @@ fn scoped_ledger_reports_each_machine_and_merges_the_reporting_ones() {
         vec![
             (
                 machine("local", "zeta-here"),
-                MachineLedgerAnswer::Reporting(local),
+                MachineLedgerAnswer::Reporting(Box::new(local)),
             ),
             (
                 machine("n3", "old-laptop"),
@@ -172,7 +172,7 @@ fn scoped_ledger_reports_each_machine_and_merges_the_reporting_ones() {
             ),
             (
                 machine("n2", "Studio"),
-                MachineLedgerAnswer::Reporting(studio),
+                MachineLedgerAnswer::Reporting(Box::new(studio)),
             ),
             (
                 machine("n4", "air"),
@@ -236,7 +236,7 @@ fn scoped_ledger_of_one_reporting_machine_passes_it_through_unchanged() {
         vec![
             (
                 machine("local", "here"),
-                MachineLedgerAnswer::Reporting(only.clone()),
+                MachineLedgerAnswer::Reporting(Box::new(only.clone())),
             ),
             (
                 machine("n2", "gone"),

@@ -483,7 +483,7 @@ fn today_bucket_carries_local_hourly_rows_with_distinct_session_counts() {
     // 2026-11-30 12:00 UTC is 21:00 in UTC+9: the local day started at 2026-11-29T15:00Z.
     let now = parse_utc("2026-11-30T12:00:00Z");
     let tz = FixedOffset::east_opt(9 * 3600).expect("offset");
-    let events = vec![
+    let events = [
         // Yesterday locally (14:59Z = 23:59 local on 11-29): in the week, not in today.
         make_event(
             UsageProvider::Codex,

@@ -21,7 +21,7 @@ pub type ScopedUsageLedger = (UsageLedgerSnapshot, UsageLedgerScopeReport);
 /// own error text is a transport reason, never a path or a token.
 pub fn peer_answer(result: Result<UsageLedgerSnapshot, PeerStatusError>) -> MachineLedgerAnswer {
     match result {
-        Ok(snapshot) => MachineLedgerAnswer::Reporting(snapshot),
+        Ok(snapshot) => MachineLedgerAnswer::Reporting(Box::new(snapshot)),
         Err(PeerStatusError::Unsupported(why)) => MachineLedgerAnswer::Unsupported(why),
         Err(PeerStatusError::VersionMismatch) => MachineLedgerAnswer::Unsupported(
             "the machine runs a GOAT version this host cannot read usage from".to_owned(),
@@ -68,7 +68,7 @@ pub async fn query_usage_scoped(
                     "usage ledger is not available on this host",
                 ));
             };
-            let answer = MachineLedgerAnswer::Reporting(snapshot);
+            let answer = MachineLedgerAnswer::Reporting(Box::new(snapshot));
             return Ok(build_scoped_ledger(now(), vec![(local_machine, answer)], 0));
         }
         let answer = match links {
@@ -91,7 +91,7 @@ pub async fn query_usage_scoped(
 
     let local_answer = async {
         match local.await {
-            Some(snapshot) => MachineLedgerAnswer::Reporting(snapshot),
+            Some(snapshot) => MachineLedgerAnswer::Reporting(Box::new(snapshot)),
             None => MachineLedgerAnswer::Unsupported(
                 "usage ledger is not available on this host".to_owned(),
             ),
@@ -103,7 +103,7 @@ pub async fn query_usage_scoped(
             Some(links) => Some(
                 links
                     .fetch_fleet_usage(&local_machine.node_id, refresh, |members| {
-                        members.sort_by(|a, b| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+                        members.sort_by_cached_key(|m| m.2.to_lowercase())
                     })
                     .await,
             ),

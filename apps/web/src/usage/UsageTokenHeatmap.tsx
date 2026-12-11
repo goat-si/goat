@@ -13,11 +13,13 @@ export interface UsageTokenHeatmapProps {
   readonly metric: "tokens" | "cost";
 }
 
-/** Cell edge and gap in px: the grid, labels and tooltip are placed from these, never measured. */
-const CELL = 11;
-const GAP = 3;
-const STEP = CELL + GAP;
+/** Cell edge and gap in px for a year or more of weeks, and for a month (few weeks get larger cells). The grid and its
+ * labels are placed from these; only the tooltip reads the hovered cell's box, as the grid may scroll. */
+const LONG = { cell: 11, gap: 3 } as const;
+const SHORT = { cell: 22, gap: 4 } as const;
+const SHORT_MAX_WEEKS = 10;
 const LABEL_WIDTH = 28;
+const LEGEND_CELL = 11;
 
 const GRADE_CLASS: Readonly<Record<HeatmapGrade, string>> = {
   0: "bg-foreground/[0.07]",
@@ -53,7 +55,21 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
   const inRange = heatmap.days.filter((day) => day.inRange);
   const lastDate = inRange.at(-1)?.date ?? "";
   const [focusDate, setFocusDate] = useState<string | null>(null);
-  const [tipDate, setTipDate] = useState<string | null>(null);
+  const [tip, setTip] = useState<{ readonly date: string; readonly left: number; readonly top: number; readonly align: "start" | "center" | "end" } | null>(null);
+  const tipDate = tip?.date ?? null;
+  const { cell, gap } = heatmap.weeks <= SHORT_MAX_WEEKS ? SHORT : LONG;
+  const step = cell + gap;
+  // The tooltip sits in the card, outside the scrolling grid, below the cell it describes.
+  const showTip = (date: string, target: HTMLElement) => {
+    const card = target.closest<HTMLElement>("[data-usage-heatmap]");
+    if (!card) return;
+    const cardBox = card.getBoundingClientRect();
+    const box = target.getBoundingClientRect();
+    const center = box.left + box.width / 2 - cardBox.left;
+    const align = center < 140 ? "start" : center > cardBox.width - 140 ? "end" : "center";
+    setTip({ date, left: align === "start" ? box.left - cardBox.left : align === "end" ? box.right - cardBox.left : center, top: box.bottom - cardBox.top + 6, align });
+  };
+  const hideTip = (date: string) => setTip((current) => (current?.date === date ? null : current));
   const rovingDate = focusDate !== null && inRange.some((day) => day.date === focusDate) ? focusDate : lastDate;
   const tipDay = tipDate === null ? undefined : heatmap.days.find((day) => day.date === tipDate && day.inRange);
 
@@ -83,13 +99,11 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
     return inRange[Math.max(0, Math.min(inRange.length - 1, index + delta))]?.date ?? null;
   };
 
-  const gridWidth = heatmap.weeks * STEP - GAP;
-  const gridHeight = 7 * STEP - GAP;
-  const tipLeft = tipDay ? LABEL_WIDTH + tipDay.week * STEP + CELL / 2 : 0;
-  const tipAlign = tipDay && tipDay.week > heatmap.weeks - 8 ? "-translate-x-full" : tipDay && tipDay.week < 8 ? "" : "-translate-x-1/2";
+  const gridWidth = heatmap.weeks * step - gap;
+  const gridHeight = 7 * step - gap;
 
   return (
-    <div data-usage-heatmap="" className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/25 px-4 pt-3.5 pb-3">
+    <div data-usage-heatmap="" className="relative flex flex-col gap-3 rounded-xl border border-border/60 bg-card/25 px-4 pt-3.5 pb-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted-foreground tabular-nums">
         <span data-usage-heatmap-summary="">
           {t(heatmap.activeDays === 1 ? "usage.heatmap.activeDayOne" : "usage.heatmap.activeDayOther", { count: formatCount(heatmap.activeDays) })}
@@ -113,7 +127,7 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
                 key={`${marker.year}-${marker.month}`}
                 data-usage-heatmap-month={marker.month}
                 className="absolute whitespace-nowrap"
-                style={{ left: marker.week * STEP }}
+                style={{ left: marker.week * step }}
               >
                 {monthLabel(marker.month, marker.year)}
               </span>
@@ -127,7 +141,7 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
                   key={row}
                   data-usage-heatmap-weekday={row}
                   className="absolute left-0 whitespace-nowrap"
-                  style={{ top: row * STEP + (CELL - 10) / 2 }}
+                  style={{ top: row * step + (cell - 10) / 2 }}
                 >
                   {weekdayLabel(row)}
                 </span>
@@ -139,7 +153,7 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
               aria-label={t("usage.heatmap.aria")}
               className="relative"
               style={{ width: gridWidth, height: gridHeight }}
-              onMouseLeave={() => setTipDate(null)}
+              onMouseLeave={() => setTip(null)}
             >
               {heatmap.days.map((day) =>
                 day.inRange ? (
@@ -150,15 +164,15 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
                     data-grade={day.grade}
                     tabIndex={day.date === rovingDate ? 0 : -1}
                     aria-label={cellLabel(day)}
-                    onMouseEnter={() => setTipDate(day.date)}
-                    onFocus={() => {
+                    onMouseEnter={(event) => showTip(day.date, event.currentTarget)}
+                    onFocus={(event) => {
                       setFocusDate(day.date);
-                      setTipDate(day.date);
+                      showTip(day.date, event.currentTarget);
                     }}
-                    onBlur={() => setTipDate((current) => (current === day.date ? null : current))}
+                    onBlur={() => hideTip(day.date)}
                     onKeyDown={(event) => {
                       if (event.key === "Escape") {
-                        setTipDate(null);
+                        setTip(null);
                         return;
                       }
                       const next = move(day.date, event.key);
@@ -173,40 +187,41 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
                       GRADE_CLASS[day.grade],
                       tipDate === day.date && "ring-1 ring-foreground/60",
                     )}
-                    style={{ left: day.week * STEP, top: day.weekday * STEP, width: CELL, height: CELL }}
+                    style={{ left: day.week * step, top: day.weekday * step, width: cell, height: cell }}
                   />
                 ) : null,
               )}
             </div>
           </div>
 
-          {tipDay ? (
-            <div
-              role="tooltip"
-              data-usage-heatmap-tooltip={tipDay.date}
-              className={cn(
-                "pointer-events-none absolute z-20 min-w-36 rounded-lg border border-border/80 bg-popover px-3 py-2 text-xs text-popover-foreground",
-                tipAlign,
-              )}
-              style={{ left: tipLeft, top: 16 + tipDay.weekday * STEP + CELL + 6 }}
-            >
-              <div className="mb-1 font-medium text-foreground">{longDate(tipDay.date)}</div>
-              <div className="flex flex-col gap-0.5 tabular-nums">
-                <span className="font-medium text-foreground">{valueText(tipDay)}</span>
-                <span className="text-muted-foreground">
-                  {metric === "cost" ? t("usage.heatmap.tokens", { tokens: formatTokens(tipDay.totalTokens) }) : formatUsd(tipDay.costUsd)}
-                </span>
-                {sessionsText(tipDay) !== null ? <span className="text-muted-foreground">{sessionsText(tipDay)}</span> : null}
-              </div>
-            </div>
-          ) : null}
         </div>
       </div>
+
+      {tipDay && tip ? (
+        <div
+          role="tooltip"
+          data-usage-heatmap-tooltip={tipDay.date}
+          className={cn(
+            "pointer-events-none absolute z-20 min-w-36 rounded-lg border border-border/80 bg-popover px-3 py-2 text-xs text-popover-foreground",
+            tip.align === "center" ? "-translate-x-1/2" : tip.align === "end" ? "-translate-x-full" : "",
+          )}
+          style={{ left: tip.left, top: tip.top }}
+        >
+          <div className="mb-1 font-medium text-foreground">{longDate(tipDay.date)}</div>
+          <div className="flex flex-col gap-0.5 tabular-nums">
+            <span className="font-medium text-foreground">{valueText(tipDay)}</span>
+            <span className="text-muted-foreground">
+              {metric === "cost" ? t("usage.heatmap.tokens", { tokens: formatTokens(tipDay.totalTokens) }) : formatUsd(tipDay.costUsd)}
+            </span>
+            {sessionsText(tipDay) !== null ? <span className="text-muted-foreground">{sessionsText(tipDay)}</span> : null}
+          </div>
+        </div>
+      ) : null}
 
       <div className="flex items-center justify-end gap-1.5 text-[11px] text-muted-foreground" data-usage-heatmap-legend="">
         <span>{t("usage.heatmap.less")}</span>
         {GRADES.map((grade) => (
-          <span key={grade} aria-hidden data-grade={grade} className={cn("rounded-[2px]", GRADE_CLASS[grade])} style={{ width: CELL, height: CELL }} />
+          <span key={grade} aria-hidden data-grade={grade} className={cn("rounded-[2px]", GRADE_CLASS[grade])} style={{ width: LEGEND_CELL, height: LEGEND_CELL }} />
         ))}
         <span>{t("usage.heatmap.more")}</span>
       </div>

@@ -547,7 +547,7 @@ pub fn build_fleet_rollup(
 #[derive(Debug, Clone, PartialEq)]
 pub enum MachineLedgerAnswer {
     /// The machine sent its ledger.
-    Reporting(WireSnapshot),
+    Reporting(Box<WireSnapshot>),
     /// The machine did not answer (not connected, timed out); the text says why.
     Unreachable(String),
     /// The machine runs a build that does not serve its ledger to peers; the text says why.
@@ -594,7 +594,7 @@ pub fn build_scoped_ledger(
     for (machine, answer) in &machines {
         let report = match answer {
             MachineLedgerAnswer::Reporting(snapshot) => {
-                reporting.push(snapshot);
+                reporting.push(snapshot.as_ref());
                 UsageLedgerMachineReport {
                     machine: machine.clone(),
                     status: UsageLedgerMachineStatus::Reporting,
