@@ -618,6 +618,15 @@ macro_rules! client_frame_pull_request_writes {
                 #[ts(optional)]
                 #[schemars(with = "crate::PullRequestDiffRevision")]
                 revision: Option<crate::PullRequestDiffRevision>,
+                /// Also return this page's merge hazard report (`PullRequestDiffResult.mergeProof`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                merge_proof: Option<bool>,
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",

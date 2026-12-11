@@ -54,6 +54,10 @@
       "minLength": 1,
       "type": "string"
     },
+    "mergeProof": {
+      "description": "Also scan this page's patch for merge hazards (conflict markers, secrets, debug\nartifacts, binary or generated files) and return the report as `mergeProof`.",
+      "type": "boolean"
+    },
     "path": {
       "maxLength": 4096,
       "minLength": 1,

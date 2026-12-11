@@ -7477,3 +7477,41 @@ async fn a_tool_call_holds_the_host_busy_while_it_runs() {
         "released after the call"
     );
 }
+
+/// An invalid_params error carries what a retry needs (no goat_describe round trip): the allowed
+/// values of the argument that does not fit, as JSON literals, and the entry's compact input
+/// schema within its byte budget; a misfit never quotes the caller's value back.
+#[tokio::test]
+async fn invalid_params_carries_allowed_values_and_a_compact_schema() {
+    let (url, _host) = serve().await;
+    let result = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "thread.send", "args": {"threadId": "t", "text": "hi", "mode": "queue"}}),
+    )
+    .await;
+    let details = &result["error"]["details"];
+    assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+    assert_eq!(details["argument"], "mode", "{result}");
+    let allowed: Vec<&str> = details["allowedValues"]
+        .as_array()
+        .unwrap_or_else(|| panic!("allowedValues missing: {result}"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for mode in ["steer", "followup", "collect", "interrupt"] {
+        assert!(allowed.contains(&mode), "{mode} not offered: {result}");
+    }
+    let schema = &details["inputSchema"];
+    assert_eq!(
+        schema["properties"]["mode"]["enum"], details["allowedValues"],
+        "{result}"
+    );
+    assert!(
+        schema.to_string().len() <= goat2_host_mcp_catalog::shapes::COMPACT_SCHEMA_BUDGET,
+        "{result}"
+    );
+    assert!(!schema.to_string().contains("description"), "{result}");
+    assert!(!details.to_string().contains("queue"), "{result}");
+}

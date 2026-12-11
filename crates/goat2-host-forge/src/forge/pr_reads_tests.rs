@@ -34,6 +34,7 @@ async fn removed_commit_is_rejected_for_diff_and_file_contents() {
                         omitted_file_stats: None,
                         revision: None,
                         withheld_files_readable: None,
+                        merge_proof: None,
                     }))
                 }
                 PrReadParams::Contents { .. } => Ok(ForgeRead::DiffFileContents(
@@ -101,6 +102,7 @@ async fn aggregate_revision_is_not_cached_when_provider_ignores_it() {
                 omitted_file_stats: None,
                 revision: None,
                 withheld_files_readable: None,
+                merge_proof: None,
             }))
         }
     }
@@ -296,6 +298,7 @@ async fn different_diff_parameters_do_not_share_flights_or_cache() {
                 omitted_file_stats: None,
                 revision: None,
                 withheld_files_readable: None,
+                merge_proof: None,
             }))
         }
     }
@@ -422,6 +425,7 @@ async fn host_forwards_diff_arguments_to_fake_backend() {
                 omitted_file_stats: None,
                 revision: None,
                 withheld_files_readable: None,
+                merge_proof: None,
             }))
         }
     }
@@ -443,4 +447,103 @@ async fn host_forwards_diff_arguments_to_fake_backend() {
             .patch,
         "src/a"
     );
+}
+
+#[tokio::test]
+async fn diff_read_attaches_a_merge_proof_only_when_asked() {
+    use super::super::{ForgeRead, PrReadParams};
+    use async_trait::async_trait;
+    use std::sync::Arc;
+    const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,3 @@\n keep\n+<<<<<<< HEAD\n+>>>>>>> topic\n";
+    struct Backend;
+    #[async_trait]
+    impl ForgeBackend for Backend {
+        async fn read_pull_request(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Err(Box::new(ForgeError::Unavailable))
+        }
+        async fn read_pr(
+            &self,
+            _: &PullRequestRef,
+            params: &PrReadParams,
+        ) -> Result<ForgeRead, ForgeBackendError> {
+            let PrReadParams::Diff { cursor, .. } = params else {
+                return Err(Box::new(ForgeError::BadRequest));
+            };
+            // A backend's own report is never trusted: the host scans the patch itself.
+            let forged = goat2_contracts::PullRequestMergeProof {
+                verdict: goat2_contracts::PullRequestMergeProofVerdict::Clean,
+                findings: Vec::new(),
+                files_scanned: 0,
+                added_lines_scanned: 0,
+                complete: true,
+                findings_truncated: false,
+            };
+            Ok(ForgeRead::Diff(goat2_contracts::PullRequestDiffResult {
+                patch: PATCH.into(),
+                truncated: false,
+                next_cursor: cursor.is_none().then(|| "page-2".to_owned()),
+                omitted_file_stats: None,
+                revision: None,
+                withheld_files_readable: None,
+                merge_proof: Some(forged),
+            }))
+        }
+    }
+    let data = tempfile::tempdir().unwrap();
+    let forge = ForgeHost::open(
+        data.path().into(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(Arc::new(Backend))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let read = |extra: serde_json::Value| {
+        let mut args = serde_json::json!({"reference":{"host":"github.com","repository":"owner/repo","number":1}});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value::<goat2_contracts::PullRequestDiffArgs>(args).unwrap()
+    };
+    let plain = forge
+        .pull_request_diff(data.path().into(), read(serde_json::json!({})))
+        .await
+        .unwrap();
+    assert_eq!(
+        plain.merge_proof, None,
+        "no report unless the read asks for one"
+    );
+
+    let first = forge
+        .pull_request_diff(
+            data.path().into(),
+            read(serde_json::json!({"mergeProof": true})),
+        )
+        .await
+        .unwrap()
+        .merge_proof
+        .expect("a merge proof for this page");
+    assert_eq!(
+        first.verdict,
+        goat2_contracts::PullRequestMergeProofVerdict::Block
+    );
+    assert_eq!(first.findings.len(), 2);
+    assert!(
+        !first.complete,
+        "the page continues, so the proof is partial"
+    );
+
+    let last = forge
+        .pull_request_diff(
+            data.path().into(),
+            read(serde_json::json!({"mergeProof": true, "cursor": "page-2"})),
+        )
+        .await
+        .unwrap()
+        .merge_proof
+        .expect("a merge proof for the last page");
+    assert!(last.complete);
 }
