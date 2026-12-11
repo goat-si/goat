@@ -298,6 +298,21 @@ async fn remote_routes_refuse_bad_targets_and_never_fall_back_to_this_host() {
         .await;
     assert_eq!(resp.status(), 501);
     assert!(resp.text().await.unwrap().contains("remote_outdated"));
+
+    // An owner that refuses this machine (no ManageSettings) is a refusal, not an outdated GOAT.
+    let refusing = machines(Some(
+        Router::new().fallback(|| async { axum::http::StatusCode::FORBIDDEN }),
+    ))
+    .await;
+    let resp = refusing
+        .send(
+            "GET",
+            &format!("{MCP_OAUTH_REMOTE_STATUS_PATH}?machine=m2"),
+            "",
+        )
+        .await;
+    assert_eq!(resp.status(), 403);
+    assert!(resp.text().await.unwrap().contains("remote_forbidden"));
 }
 
 /// The owner starts a relayed sign-in only toward a loopback callback, so a sign-in answer can

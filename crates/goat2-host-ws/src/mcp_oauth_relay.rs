@@ -237,6 +237,18 @@ fn pass_through(s: &McpOAuthHttpState, headers: &HeaderMap, answer: RelayAnswer)
         .then(|| serde_json::from_slice::<serde_json::Value>(&answer.body).ok())
         .flatten();
     let Some(value) = parsed else {
+        // The owner's peer routes refuse this machine (it lacks `ManageSettings` there).
+        if answer.status == StatusCode::FORBIDDEN {
+            return finish(
+                s,
+                headers,
+                json_response(
+                    StatusCode::FORBIDDEN,
+                    json!({"code": "remote_forbidden",
+                           "message": "That machine does not let this one change its settings."}),
+                ),
+            );
+        }
         return finish(
             s,
             headers,
