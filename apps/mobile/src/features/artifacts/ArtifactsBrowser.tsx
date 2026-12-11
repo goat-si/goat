@@ -52,6 +52,9 @@ export interface ArtifactsBrowserProps {
   readonly connected: boolean;
   readonly searchQuery: string;
   readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
+  readonly onOpenArtifact?: (record: ArtifactRecord) => void;
+  readonly initialArtifact?: ArtifactRecord;
+  readonly onBack?: () => void;
 }
 
 type ListState =
@@ -199,8 +202,8 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   useEffect(() => {
     openSeq.current++;
     setViewer(null);
-    void loadList();
-  }, [loadList]);
+    if (props.initialArtifact === undefined) void loadList();
+  }, [loadList, props.initialArtifact]);
 
   const showVersion = useCallback(
     async (artifact: ArtifactRecord, detail: ArtifactDetail | null, wanted: number | null) => {
@@ -310,6 +313,10 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
     [cache, gt, notePinned, props.environmentId],
   );
 
+  useEffect(() => {
+    if (props.initialArtifact !== undefined) void openArtifact(props.initialArtifact);
+  }, [openArtifact, props.initialArtifact]);
+
   const groups = useMemo(
     () => (list.phase === "ready" ? groupArtifacts(list.records, pinnedIds, props.searchQuery, kind) : null),
     [list, pinnedIds, props.searchQuery, kind],
@@ -330,6 +337,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
               openSeq.current++;
               readSeq.current++;
               setViewer(null);
+              props.onBack?.();
             }}
             className="flex-row items-center gap-1.5 py-1 active:opacity-75"
           >
@@ -526,7 +534,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         <View testID="artifacts-pinned" className="gap-2">
           <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Pinned")}</Text>
           {groups.pinned.map((record) => (
-            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => void openArtifact(record)} />
+            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} />
           ))}
         </View>
       ) : null}
@@ -534,7 +542,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         <View testID="artifacts-recent" className="gap-2">
           <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Recent")}</Text>
           {groups.recent.map((record) => (
-            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => void openArtifact(record)} />
+            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} />
           ))}
         </View>
       ) : null}

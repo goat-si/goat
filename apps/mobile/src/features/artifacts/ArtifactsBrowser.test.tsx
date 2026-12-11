@@ -148,6 +148,36 @@ describe("ArtifactsBrowser", () => {
     unmount();
   });
 
+  it("opens a selected artifact through the enclosing navigation", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    const onOpenArtifact = vi.fn();
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} onOpenArtifact={onOpenArtifact} />,
+    ));
+    await click(q(host, "artifact-row-art_a"));
+    expect(onOpenArtifact).toHaveBeenCalledWith(A);
+    expect(q(host, "artifact-viewer")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("loads the selected artifact directly on its viewer route", async () => {
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "route text" }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const onBack = vi.fn();
+    await act(async () => root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} initialArtifact={A} onBack={onBack} />,
+    ));
+    expect(q(host, "artifact-markdown")?.textContent).toBe("route text");
+    expect(mocks.list).not.toHaveBeenCalled();
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    expect(onBack).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
   it("lists live artifacts, opens one, switches versions and caches what it read", async () => {
     mocks.list.mockResolvedValue(AsyncResult.success({ records: [B, A], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1, true)] }));

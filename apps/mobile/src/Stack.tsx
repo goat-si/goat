@@ -20,6 +20,7 @@ import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-na
 import { getCompactBrandHeaderOptions } from "./components/CompactBrandTitle";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/workspace/WorkspaceRootScreen";
+import { ArtifactViewerScreen } from "./features/artifacts/ArtifactViewerScreen";
 import { AndroidWorkspaceTabsProvider } from "./features/workspace/AndroidWorkspaceTabsProvider";
 import {
   RenderErrorBoundary,
@@ -548,6 +549,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
         headerBackVisible: false,
         ...getCompactBrandHeaderOptions(),
       },
+    }),
+    ArtifactViewer: createNativeStackScreen({
+      screen: ArtifactViewerScreen,
+      options: { headerShown: false },
     }),
     Notes: createNativeStackScreen({
       screen: Deferred.NotesRouteScreen,

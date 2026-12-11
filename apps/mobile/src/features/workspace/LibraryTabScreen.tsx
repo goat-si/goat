@@ -483,6 +483,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                 machineLabel={activeEnvironment.environmentLabel}
                 connected={activeConnected}
                 searchQuery={searchQuery}
+                onOpenArtifact={(artifact) => navigation.navigate("ArtifactViewer", {
+                  environmentId: String(activeEnvironment.environmentId),
+                  machineLabel: activeEnvironment.environmentLabel,
+                  artifact,
+                })}
                 onSelectThread={(thread) =>
                   navigation.navigate("Thread", submittedThreadParams(thread.environmentId, thread.id))
                 }
