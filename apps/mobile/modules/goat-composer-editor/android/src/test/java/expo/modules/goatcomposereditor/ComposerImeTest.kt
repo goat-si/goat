@@ -1,8 +1,16 @@
 package expo.modules.goatcomposereditor
 
+import android.content.res.Configuration
 import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.util.DisplayMetrics
+import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import expo.modules.kotlin.AppContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -128,5 +136,171 @@ class ComposerImeTest {
     assertEquals(0, twoLines.first)
     assertNotNull(editor.layout)
     assertTrue(twoLines.second > singleLine.second)
+  }
+
+  private fun editorWithChip(text: String, chipStart: Int, chipEnd: Int): SelectionAwareEditText {
+    val context = RuntimeEnvironment.getApplication()
+    return SelectionAwareEditText(context).apply {
+      layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+      )
+      setText(text)
+      val source = text.substring(chipStart, chipEnd)
+      val token = ComposerToken(
+        type = "context",
+        source = source,
+        label = "file.ts",
+        detail = "",
+        accent = "",
+        iconUri = "",
+        tintsIcon = false,
+        start = chipStart,
+        end = chipEnd,
+      )
+      val chip = GoatContextChip(
+        content = GoatContextChip.Content(label = "file.ts"),
+        fontSize = 16f,
+        color = android.graphics.Color.BLACK,
+        maximumWidth = 400f,
+        density = 1f,
+      )
+      this.text?.setSpan(
+        ComposerChipSpan(chip, token),
+        chipStart,
+        chipEnd,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
+    }
+  }
+
+  @Test
+  fun multiCharDeleteSurroundingTextDeletesWholeOverlappingChipWithoutSlicing() {
+    val editor = editorWithChip("hi @ctx(abc) ok", chipStart = 3, chipEnd = 12)
+    editor.setSelection(15)
+    val connection = requireNotNull(editor.onCreateInputConnection(EditorInfo()))
+
+    // Multi-char backspace from end crosses into "@ctx(abc)" (indices 10..15).
+    assertTrue(connection.deleteSurroundingText(5, 0))
+    assertEquals("hi ", editor.text.toString())
+    assertEquals(3, editor.selectionStart)
+
+    // Multi-char forward delete crosses into "@ctx(abc)".
+    val forwardEditor = editorWithChip("hi @ctx(abc) ok", chipStart = 3, chipEnd = 12)
+    forwardEditor.setSelection(1)
+    val forwardConnection = requireNotNull(forwardEditor.onCreateInputConnection(EditorInfo()))
+    assertTrue(forwardConnection.deleteSurroundingText(0, 4))
+    assertEquals("h ok", forwardEditor.text.toString())
+    assertEquals(1, forwardEditor.selectionStart)
+  }
+
+  @Test
+  fun deleteSurroundingTextInCodePointsRespectsEmojiNextToChip() {
+    val editor = editorWithChip("@ctx(abc)😀", chipStart = 0, chipEnd = 9)
+    editor.setSelection(11)
+    val connection = requireNotNull(editor.onCreateInputConnection(EditorInfo()))
+
+    // Deleting 1 code point deletes only the emoji without touching the chip.
+    assertTrue(connection.deleteSurroundingTextInCodePoints(1, 0))
+    assertEquals("@ctx(abc)", editor.text.toString())
+    assertEquals(1, editor.text?.getSpans(0, editor.length(), ComposerChipSpan::class.java)?.size)
+
+    // Deleting 2 code points across emoji + chip deletes both cleanly without slicing.
+    val bothEditor = editorWithChip("x @ctx(abc)😀", chipStart = 2, chipEnd = 11)
+    bothEditor.setSelection(13)
+    val bothConnection = requireNotNull(bothEditor.onCreateInputConnection(EditorInfo()))
+    assertTrue(bothConnection.deleteSurroundingTextInCodePoints(2, 0))
+    assertEquals("x ", bothEditor.text.toString())
+  }
+
+  @Test
+  fun activeSelectionOverlappingChipDeletesWholeChipWithoutSlicing() {
+    val editor = editorWithChip("hi @ctx(abc) world", chipStart = 3, chipEnd = 12)
+    editor.setSelection(5, 14) // spans inside chip through " w"
+    val connection = requireNotNull(editor.onCreateInputConnection(EditorInfo()))
+
+    assertTrue(connection.deleteSurroundingText(1, 0))
+    assertEquals("hi orld", editor.text.toString())
+    assertEquals(3, editor.selectionStart)
+
+    val delEditor = editorWithChip("hi @ctx(abc) world", chipStart = 3, chipEnd = 12)
+    delEditor.setSelection(5, 12)
+    assertTrue(
+      delEditor.onKeyDown(
+        KeyEvent.KEYCODE_DEL,
+        KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL),
+      ),
+    )
+    assertEquals("hi  world", delEditor.text.toString())
+    assertEquals(3, delEditor.selectionStart)
+
+    // Selection outside chip preserves selection while deleting overlapping chip before it.
+    val outsideEditor = editorWithChip("@ctx(abc) hello", chipStart = 0, chipEnd = 9)
+    outsideEditor.setSelection(10, 15)
+    val outsideConn = requireNotNull(outsideEditor.onCreateInputConnection(EditorInfo()))
+    assertTrue(outsideConn.deleteSurroundingText(2, 0))
+    assertEquals("hello", outsideEditor.text.toString())
+    assertEquals(0, outsideEditor.selectionStart)
+    assertEquals(5, outsideEditor.selectionEnd)
+  }
+
+  private fun unsafeAppContext(): AppContext {
+    val unsafeClass = Class.forName("sun.misc.Unsafe")
+    val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+    return unsafeClass.getMethod("allocateInstance", Class::class.java)
+      .invoke(theUnsafe, AppContext::class.java) as AppContext
+  }
+
+  @Test
+  fun lineHeightUsesSpAndUpdatesWithContentInsetOnConfigurationChanged() {
+    val context = RuntimeEnvironment.getApplication()
+    val appContext = unsafeAppContext()
+    val metrics = DisplayMetrics().apply {
+      setTo(context.resources.displayMetrics)
+      density = 2f
+      scaledDensity = 2f
+    }
+    val config = Configuration(context.resources.configuration).apply {
+      fontScale = 1f
+      densityDpi = 320
+    }
+    @Suppress("DEPRECATION")
+    context.resources.updateConfiguration(config, metrics)
+
+    val view = GoatComposerEditorView(context, appContext)
+    val editText = view.getChildAt(0) as SelectionAwareEditText
+    view.setFontSize(16f)
+    view.setLineHeight(24f)
+    view.setContentInsetVertical(6)
+
+    val desiredField = GoatComposerEditorView::class.java
+      .getDeclaredField("desiredLineHeightPx")
+      .apply { isAccessible = true }
+    assertEquals(
+      TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 24f, context.resources.displayMetrics).toInt(),
+      desiredField.getInt(view),
+    )
+    assertEquals(12, editText.paddingTop)
+    assertEquals(12, editText.paddingBottom)
+
+    val nextMetrics = DisplayMetrics().apply {
+      setTo(context.resources.displayMetrics)
+      density = 3f
+      scaledDensity = 4.5f
+    }
+    val nextConfig = Configuration(context.resources.configuration).apply {
+      fontScale = 1.5f
+      densityDpi = 480
+    }
+    @Suppress("DEPRECATION")
+    context.resources.updateConfiguration(nextConfig, nextMetrics)
+    view.dispatchConfigurationChanged(nextConfig)
+
+    assertEquals(
+      TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 24f, context.resources.displayMetrics).toInt(),
+      desiredField.getInt(view),
+    )
+    assertEquals(18, editText.paddingTop)
+    assertEquals(18, editText.paddingBottom)
   }
 }

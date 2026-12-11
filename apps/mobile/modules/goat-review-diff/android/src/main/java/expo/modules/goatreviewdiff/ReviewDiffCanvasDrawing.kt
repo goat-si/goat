@@ -1,6 +1,7 @@
 package expo.modules.goatreviewdiff
 
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -15,7 +16,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 internal class ReviewDiffCanvasDrawing(context: Context) {
-  private val density = context.resources.displayMetrics.density
+  var density = context.resources.displayMetrics.density
   var theme: DiffTheme = DiffTheme.fallback("light")
 
   val backgroundPaint = Paint()
@@ -41,6 +42,13 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
   init {
     textPaint.typeface = ReviewDiffTypefaces.regular
     uiPaint.typeface = Typeface.DEFAULT_BOLD
+  }
+
+  fun refreshDensity(resources: Resources) {
+    val nextDensity = resources.displayMetrics.density
+    if (nextDensity == density) return
+    density = nextDensity
+    widthStyle = null
   }
 
   fun fileHeaderChevronRect(top: Int, bottom: Int, style: DiffStyle): RectF {

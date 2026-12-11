@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -63,9 +64,13 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   private var deferredSelection: Pair<Int, Int>? = null
   private var deferredSelectionValue: String? = null
   private var pendingContentSizeEmit = false
+  private var fontSizeSp: Float? = null
+  private var lineHeightSp: Float? = null
   private var desiredLineHeightPx = 0
   private var lastContentHeight = 0
   private var lastContentWidth = 0
+  private var lastContentDensity = 0f
+  private var contentInsetVerticalDp = 0
   private var contentInsetVertical = 0
   private var tokensJson = "[]"
   private var tokens: List<ComposerToken> = emptyList()
@@ -398,6 +403,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   }
 
   fun setFontSize(fontSize: Float) {
+    fontSizeSp = fontSize
     editor.textSize = fontSize
     applyLineHeight()
     if (hasComposingText()) {
@@ -409,8 +415,8 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   }
 
   fun setLineHeight(lineHeight: Float) {
-    desiredLineHeightPx = (lineHeight * resources.displayMetrics.density).toInt()
-    applyLineHeight()
+    lineHeightSp = lineHeight
+    updateLineHeightFromSp()
   }
 
   fun setSingleLineCentered(centered: Boolean) {
@@ -422,9 +428,22 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   }
 
   fun setContentInsetVertical(contentInsetVertical: Int) {
-    this.contentInsetVertical =
-      max(0, (contentInsetVertical * resources.displayMetrics.density).toInt())
-    editor.setPadding(0, this.contentInsetVertical, 0, this.contentInsetVertical)
+    contentInsetVerticalDp = max(0, contentInsetVertical)
+    applyContentInsetVertical()
+    emitContentSizeIfNeeded()
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    fontSizeSp?.let { editor.textSize = it }
+    updateLineHeightFromSp()
+    applyContentInsetVertical()
+    if (hasComposingText()) {
+      hasDeferredTokenSpanUpdate = true
+    } else {
+      applyTokenSpans(force = true)
+    }
+    editor.applyPlaceholder()
     emitContentSizeIfNeeded()
   }
 
@@ -522,6 +541,22 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     }
   }
 
+  private fun updateLineHeightFromSp() {
+    val sp = lineHeightSp ?: return
+    desiredLineHeightPx = TypedValue.applyDimension(
+      TypedValue.COMPLEX_UNIT_SP,
+      sp,
+      resources.displayMetrics,
+    ).toInt()
+    applyLineHeight()
+  }
+
+  private fun applyContentInsetVertical() {
+    contentInsetVertical =
+      max(0, (contentInsetVerticalDp * resources.displayMetrics.density).toInt())
+    editor.setPadding(0, contentInsetVertical, 0, contentInsetVertical)
+  }
+
   private fun applyLineHeight() {
     if (desiredLineHeightPx <= 0) return
     val fontHeight = editor.paint.fontMetricsInt.descent - editor.paint.fontMetricsInt.ascent
@@ -581,10 +616,17 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     // Wait for Android's laid-out text instead of falling back to measuredHeight
     // (which includes vertical insets and equals the 36dp minimum, prematurely expanding 1-line drafts).
     val (contentWidth, contentHeight) = resolveLaidOutContentSize(editor.layout) ?: return
-    if (contentHeight == lastContentHeight && contentWidth == lastContentWidth) return
+    val density = resources.displayMetrics.density
+    if (
+      contentHeight == lastContentHeight &&
+      contentWidth == lastContentWidth &&
+      density == lastContentDensity
+    ) {
+      return
+    }
     lastContentHeight = contentHeight
     lastContentWidth = contentWidth
-    val density = resources.displayMetrics.density
+    lastContentDensity = density
     onComposerContentSizeChange(
       mapOf("width" to contentWidth / density, "height" to contentHeight / density),
     )
@@ -769,7 +811,7 @@ private fun Context.resolveThemeColor(attribute: Int, fallback: Int): Int {
   return if (theme.resolveAttribute(attribute, value, true)) value.data else fallback
 }
 
-private data class ComposerToken(
+internal data class ComposerToken(
   val type: String,
   val source: String,
   val label: String,
@@ -781,7 +823,7 @@ private data class ComposerToken(
   val end: Int
 )
 
-private class ComposerChipSpan(
+internal class ComposerChipSpan(
   private val chip: GoatContextChip,
   val token: ComposerToken,
 ) : ReplacementSpan() {
@@ -886,25 +928,87 @@ internal class SelectionAwareEditText(
     super.onMeasure(widthMeasureSpec, heightMeasureSpec)
   }
 
+  private fun overlappingChipSpans(
+    content: Editable,
+    from: Int,
+    to: Int,
+  ): List<ComposerChipSpan> {
+    if (to <= from) return emptyList()
+    return content.getSpans(from, to, ComposerChipSpan::class.java).filter {
+      content.getSpanStart(it) < to && content.getSpanEnd(it) > from
+    }
+  }
+
+  private fun offsetByCodePointsClamped(
+    text: CharSequence,
+    index: Int,
+    codePointOffset: Int,
+  ): Int {
+    var pos = index.coerceIn(0, text.length)
+    if (codePointOffset > 0) {
+      var remaining = codePointOffset
+      while (remaining > 0 && pos < text.length) {
+        pos += Character.charCount(Character.codePointAt(text, pos))
+        remaining -= 1
+      }
+    } else if (codePointOffset < 0) {
+      var remaining = -codePointOffset
+      while (remaining > 0 && pos > 0) {
+        pos -= Character.charCount(Character.codePointBefore(text, pos))
+        remaining -= 1
+      }
+    }
+    return pos
+  }
+
+  private fun snapSurrogateStart(content: CharSequence, index: Int): Int =
+    if (
+      index in 1 until content.length &&
+      Character.isSurrogatePair(content[index - 1], content[index])
+    ) {
+      index - 1
+    } else {
+      index
+    }
+
+  private fun snapSurrogateEnd(content: CharSequence, index: Int): Int =
+    if (
+      index in 1 until content.length &&
+      Character.isSurrogatePair(content[index - 1], content[index])
+    ) {
+      index + 1
+    } else {
+      index
+    }
+
   private fun deleteChip(backwards: Boolean): Boolean {
-    val content = text
+    if (readOnly) return false
+    val content = text ?: return false
     val start = minOf(selectionStart, selectionEnd)
     val end = maxOf(selectionStart, selectionEnd)
-    if (content == null || start < 0 || end < 0) return false
-    val from = if (start == end && backwards) (start - 1).coerceAtLeast(0) else start
-    val to = if (start == end && !backwards) (end + 1).coerceAtMost(content.length) else end
-    val spans = content.getSpans(from, to, ComposerChipSpan::class.java).filter {
-      content.getSpanStart(it) <
-        to &&
-        content.getSpanEnd(it) > from
+    if (start < 0 || end < 0) return false
+    val from = if (start == end && backwards) {
+      offsetByCodePointsClamped(content, start, -1)
+    } else {
+      start
     }
-    if (spans.isNotEmpty()) {
-      val first = minOf(from, spans.minOf { content.getSpanStart(it) })
-      val last = maxOf(to, spans.maxOf { content.getSpanEnd(it) })
+    val to = if (start == end && !backwards) {
+      offsetByCodePointsClamped(content, end, 1)
+    } else {
+      end
+    }
+    val spans = overlappingChipSpans(content, from, to)
+    if (spans.isEmpty()) return false
+    val first = snapSurrogateStart(content, minOf(from, spans.minOf { content.getSpanStart(it) }))
+    val last = snapSurrogateEnd(content, maxOf(to, spans.maxOf { content.getSpanEnd(it) }))
+    beginBatchEdit()
+    try {
       content.delete(first, last)
       setSelection(first)
+    } finally {
+      endBatchEdit()
     }
-    return spans.isNotEmpty()
+    return true
   }
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -916,10 +1020,89 @@ internal class SelectionAwareEditText(
     return handled || super.onKeyDown(keyCode, event)
   }
 
-  private fun deleteAdjacentChip(beforeLength: Int, afterLength: Int): Boolean = when {
-    beforeLength == 1 && afterLength == 0 -> deleteChip(true)
-    beforeLength == 0 && afterLength == 1 -> deleteChip(false)
-    else -> false
+  private fun deleteAdjacentChip(
+    beforeLength: Int,
+    afterLength: Int,
+    inCodePoints: Boolean = false,
+  ): Boolean {
+    if (readOnly) return false
+    val content = text ?: return false
+    val start = minOf(selectionStart, selectionEnd)
+    val end = maxOf(selectionStart, selectionEnd)
+    if (start < 0 || end < 0) return false
+    if (beforeLength <= 0 && afterLength <= 0) return false
+
+    val beforeCount = beforeLength.coerceAtLeast(0)
+    val afterCount = afterLength.coerceAtLeast(0)
+    val beforeStart = if (beforeCount == 0) {
+      start
+    } else if (inCodePoints) {
+      offsetByCodePointsClamped(content, start, -beforeCount)
+    } else {
+      (start - beforeCount).coerceAtLeast(0)
+    }
+    val afterEnd = if (afterCount == 0) {
+      end
+    } else if (inCodePoints) {
+      offsetByCodePointsClamped(content, end, afterCount)
+    } else {
+      (end + afterCount).coerceAtMost(content.length)
+    }
+
+    val selectionSpans = overlappingChipSpans(content, start, end)
+    if (start == end || selectionSpans.isNotEmpty()) {
+      val spans = overlappingChipSpans(content, beforeStart, afterEnd)
+      if (spans.isEmpty()) return false
+      val first = snapSurrogateStart(
+        content,
+        minOf(beforeStart, spans.minOf { content.getSpanStart(it) }),
+      )
+      val last = snapSurrogateEnd(
+        content,
+        maxOf(afterEnd, spans.maxOf { content.getSpanEnd(it) }),
+      )
+      beginBatchEdit()
+      try {
+        content.delete(first, last)
+        setSelection(first)
+      } finally {
+        endBatchEdit()
+      }
+      return true
+    }
+
+    val beforeSpans = overlappingChipSpans(content, beforeStart, start)
+    val afterSpans = overlappingChipSpans(content, end, afterEnd)
+    if (beforeSpans.isEmpty() && afterSpans.isEmpty()) return false
+
+    beginBatchEdit()
+    try {
+      if (afterEnd > end) {
+        val afterLast = snapSurrogateEnd(
+          content,
+          if (afterSpans.isEmpty()) {
+            afterEnd
+          } else {
+            maxOf(afterEnd, afterSpans.maxOf { content.getSpanEnd(it) })
+          },
+        )
+        content.delete(end, afterLast)
+      }
+      if (beforeStart < start) {
+        val beforeFirst = snapSurrogateStart(
+          content,
+          if (beforeSpans.isEmpty()) {
+            beforeStart
+          } else {
+            minOf(beforeStart, beforeSpans.minOf { content.getSpanStart(it) })
+          },
+        )
+        content.delete(beforeFirst, start)
+      }
+    } finally {
+      endBatchEdit()
+    }
+    return true
   }
 
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -928,12 +1111,12 @@ internal class SelectionAwareEditText(
       override fun deleteSurroundingText(
         beforeLength: Int,
         afterLength: Int
-      ): Boolean = deleteAdjacentChip(beforeLength, afterLength) ||
+      ): Boolean = deleteAdjacentChip(beforeLength, afterLength, inCodePoints = false) ||
         super.deleteSurroundingText(beforeLength, afterLength)
       override fun deleteSurroundingTextInCodePoints(
         beforeLength: Int,
         afterLength: Int
-      ): Boolean = deleteAdjacentChip(beforeLength, afterLength) ||
+      ): Boolean = deleteAdjacentChip(beforeLength, afterLength, inCodePoints = true) ||
         super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
       override fun finishComposingText(): Boolean {
         val result = super.finishComposingText()
