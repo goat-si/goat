@@ -1,17 +1,16 @@
 // Cookie redaction & cross-call coverage eligibility for DeliverySession and AutomationWitnessActions.
 // Excludes provably public non-credential values (short non-secret tokens, booleans, ISO locales/currencies,
-// timezones, bare hostnames, and non-HttpOnly UI preference/consent/analytics cookies) from both text masking
-// and coverage tracking, while keeping user-entered filledSecrets, @goat2/secret-redaction credential patterns,
-// JWTs, credential-named cookies (>= 6 chars, even low-entropy), server-owned HttpOnly cookies (>= 8 chars,
-// regardless of cookie name), and high-entropy non-HttpOnly tokens strictly fail-closed.
+// known IANA timezones, bare lowercase hostnames, and non-HttpOnly UI preference/consent/analytics cookies)
+// from both text masking and coverage tracking, while keeping user-entered filledSecrets, @goat2/secret-redaction
+// credential patterns, JWTs, credential-named cookies (>= 3 chars, regardless of format/entropy), server-owned
+// HttpOnly cookies (>= 8 chars, unless known UI preference + exact timezone/locale), and high-entropy
+// non-HttpOnly tokens strictly fail-closed.
 import type { Cookie } from "./pageSecrets.ts";
 
 /** Values (and forms) of 3 characters or more are tracked for Tier 1 sensitive fields and filledSecrets. */
 export const COVERAGE_MIN_VALUE = 3;
 /** Minimum non-HttpOnly non-secret-named ambient cookie value length eligible for masking/coverage. */
 export const COVERAGE_MIN_COOKIE_VALUE = 12;
-/** Minimum length for secret-named cookies (e.g. session=12345678, csrf=..., otp=481516). */
-const MIN_SECRET_NAMED_COOKIE_VALUE = 6;
 /** Minimum length for generic HttpOnly cookies under non-secret names. */
 const MIN_HTTPONLY_COOKIE_VALUE = 8;
 
@@ -24,6 +23,20 @@ const ISO_CURRENCY_CODES: ReadonlySet<string> = new Set([
   "SAR", "TRY", "AED", "INR", "BRL", "MXN", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF",
   "ILS", "ZAR", "THB", "VND", "IDR", "MYR", "PHP", "TWD", "QAR", "KWD", "BHD", "OMR",
 ]);
+const KNOWN_IANA_TIMEZONES: ReadonlySet<string> = (() => {
+  const zones = new Set<string>(["UTC", "GMT", "Etc/UTC", "Etc/GMT"]);
+  try {
+    for (const tz of Intl.supportedValuesOf("timeZone")) zones.add(tz);
+  } catch {
+    // Fallback minimal set if runtime lacks Intl.supportedValuesOf.
+  }
+  return zones;
+})();
+const COMMON_PUBLIC_TLDS: ReadonlySet<string> = new Set([
+  "com", "org", "net", "edu", "gov", "io", "co", "app", "dev", "ai",
+  "info", "biz", "shop", "store", "travel", "cloud", "site", "online",
+  "example", "test", "local", "invalid",
+]);
 
 const UI_PREFERENCE_COOKIE_NAME =
   /^(?:theme|mdn[-_]?theme|color[-_]?(?:scheme|mode)|dark[-_]?mode|lang(?:uage)?|locale|preferred[-_]?locale|region[-_]?locale|i18n[-_]?prefs?|lc-[a-z0-9_-]+|currency(?:[-_]?code)?|alt[-_]?currency|timezone|tz|region|country(?:[-_]?code)?|geo(?:[-_][a-z0-9]+)?|city|metro|skin|layout|view|sort|consent|cookie[-_]?consent|optanon[-_]?(?:consent|alert[-_]?box[-_]?closed)|onetrust[-_a-z0-9]*|gdpr(?:[-_a-z0-9]*)?|ccpa(?:[-_a-z0-9]*)?|euconsent(?:[-_a-z0-9]*)?|sp-cdn|csm-hit|ab[-_]?test|pref|prefs|ui[-_]?prefs?|font[-_]?size|sidebar|banner|dismissed|utm[-_][a-z0-9_-]+|traffic[-_]?src|referrer|market|site[-_]?(?:host|domain)|feature[-_]?flag|item[-_]?count|store[-_]?id|_ga(?:_[a-z0-9]+)?|_gid|_gat(?:_[a-z0-9]+)?|_fbp|_fbc|_gcl_[a-z]+|_uet(?:vid|sid)|_clck|_clsk|_hj[a-z0-9_-]*|_ttp|_pin_unauth|amcv(?:s)?_[a-z0-9@._-]+|s_(?:cc|sq|vi)|mbox|ajs_anonymous_id)$/i;
@@ -32,11 +45,12 @@ export const SECRET_COOKIE_NAME =
   /token|secret|passw|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|jwt|oauth|otp|cvc|cvv|^sid$|(?:^|[._-])sid$|(?:^|[._-])(?:[a-z0-9]*sess(?:ion)?(?:[-_.]?(?:id|key|token|secret|auth|hash|sig|cookie|\d+))?)$/i;
 
 const JWT_TOKEN_PATTERN = /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}$/;
-const IANA_TIMEZONE_PATTERN = /^[A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?$/;
+const STRICT_SINGLE_LOCALE_PATTERN = /^[a-z]{2}(?:[-_](?:[A-Z]{2}|[a-z]{2}|[A-Z][a-z]{3}(?:[-_][A-Z]{2})?))$/;
 const LOCALE_LIST_PATTERN =
   /^[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:[,;]\s*[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:;q=[01](?:\.\d+)?)?)*$/i;
-const BARE_DOMAIN_OR_ORIGIN_PATTERN =
-  /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?::\d{1,5})?\/?$/i;
+const ORIGIN_WITH_SCHEME_PATTERN =
+  /^https?:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?::\d{1,5})?\/?$/;
+const LOWERCASE_HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})$/;
 const PLAIN_LOWERCASE_SLUG_PATTERN = /^[a-z][a-z\s._:/,;=-]*$/;
 const PLAIN_TITLE_PHRASE_PATTERN = /^[A-Z][a-z]+(?:[\s_+-]+[A-Za-z][a-z]*)*$/;
 const ANALYTICS_CLIENT_ID_PATTERN = /^(?:GA\d+\.\d+\.\d+\.\d+|fb\.\d+\.\d+\.\d+|v\d+\.\d+\.\d+)$/i;
@@ -64,23 +78,24 @@ function hasTokenCharacterDiversity(value: string): boolean {
   return classes >= 2;
 }
 
-/**
- * Values that are provably public non-credential metadata by value format alone
- * (booleans, ISO currencies, ISO locales / Accept-Language, IANA timezones, bare hostnames, GA/fb client IDs).
- */
-function isProvablyPublicValue(trimmed: string): boolean {
-  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return true;
-  if (ISO_CURRENCY_CODES.has(trimmed)) return true;
-  if (LOCALE_LIST_PATTERN.test(trimmed)) return true;
-  if (IANA_TIMEZONE_PATTERN.test(trimmed)) return true;
-  if (BARE_DOMAIN_OR_ORIGIN_PATTERN.test(trimmed)) return true;
-  if (ANALYTICS_CLIENT_ID_PATTERN.test(trimmed)) return true;
-  return false;
+function isBareHostnameOrOrigin(trimmed: string): boolean {
+  if (ORIGIN_WITH_SCHEME_PATTERN.test(trimmed)) return true;
+  const match = LOWERCASE_HOSTNAME_PATTERN.exec(trimmed);
+  const tld = match?.[1];
+  if (!tld) return false;
+  if (COMMON_PUBLIC_TLDS.has(tld)) return true;
+  const labels = trimmed.split(".");
+  return tld.length === 2 && (labels[0] === "www" || labels.length >= 3);
 }
 
 function isLowEntropyPreferenceValue(value: string): boolean {
   const trimmed = value.trim();
-  if (isProvablyPublicValue(trimmed)) return true;
+  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return true;
+  if (ISO_CURRENCY_CODES.has(trimmed)) return true;
+  if (LOCALE_LIST_PATTERN.test(trimmed)) return true;
+  if (KNOWN_IANA_TIMEZONES.has(trimmed)) return true;
+  if (isBareHostnameOrOrigin(trimmed)) return true;
+  if (ANALYTICS_CLIENT_ID_PATTERN.test(trimmed)) return true;
   if (new Set(value).size < MIN_COOKIE_UNIQUE_CHARS) return true;
   if (shannonEntropy(value) < MIN_COOKIE_ENTROPY_BITS) return true;
   if (PLAIN_LOWERCASE_SLUG_PATTERN.test(trimmed)) return true;
@@ -112,8 +127,9 @@ export function shouldTrackValueCoverage(value: string): boolean {
  * Decides whether a cookie belongs in DeliverySession masking and witness checks.
  * Conservative fail-closed policy:
  * - Always keeps filledSecrets (`filled: true`), JWTs, and values matched by `@goat2/secret-redaction`.
- * - Secret-named cookies (`SECRET_COOKIE_NAME`) >= 6 chars are kept regardless of entropy unless provably public.
- * - Server-owned `httpOnly: true` cookies >= 8 chars are kept regardless of cookie name unless provably public.
+ * - Secret-named cookies (`SECRET_COOKIE_NAME`) >= 3 chars are kept regardless of format/entropy (except bare booleans).
+ * - Server-owned `httpOnly: true` cookies >= 8 chars are kept regardless of value format unless under a known
+ *   UI preference cookie name with an exact IANA timezone or BCP-47 locale value.
  * - Non-HttpOnly non-secret-named cookies exclude short (<12 chars) and low-entropy/preference/analytics metadata.
  */
 export function shouldRedactCookie(
@@ -126,14 +142,19 @@ export function shouldRedactCookie(
   const trimmed = value.trim();
   if (JWT_TOKEN_PATTERN.test(trimmed)) return true;
   if (redactTextFn && redactTextFn(value) !== value) return true;
-  if (isProvablyPublicValue(trimmed)) return false;
 
-  const secretNamed = SECRET_COOKIE_NAME.test(cookie.name);
-  if (secretNamed) {
-    return value.length >= MIN_SECRET_NAMED_COOKIE_VALUE;
+  if (SECRET_COOKIE_NAME.test(cookie.name)) {
+    return trimmed.length >= COVERAGE_MIN_VALUE && !LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase());
   }
   if (cookie.httpOnly === true) {
-    return value.length >= MIN_HTTPONLY_COOKIE_VALUE;
+    if (trimmed.length < MIN_HTTPONLY_COOKIE_VALUE) return false;
+    if (
+      UI_PREFERENCE_COOKIE_NAME.test(cookie.name) &&
+      (KNOWN_IANA_TIMEZONES.has(trimmed) || STRICT_SINGLE_LOCALE_PATTERN.test(trimmed))
+    ) {
+      return false;
+    }
+    return true;
   }
 
   if (value.length < COVERAGE_MIN_COOKIE_VALUE) return false;

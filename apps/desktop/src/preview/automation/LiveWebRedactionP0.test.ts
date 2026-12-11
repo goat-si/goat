@@ -318,11 +318,11 @@ test("Item 2: common commercial cookie values (locale/currency/boolean/city/doma
       { name: "feature_flag", value: "true", httpOnly: false },
       { name: "geo_city", value: "Chicago", httpOnly: false },
       { name: "metro", value: "San Francisco", httpOnly: false },
-      { name: "site_domain", value: "www.booking.com", httpOnly: false },
+      { name: "site_domain", value: "www.travel-portal.example", httpOnly: false },
       { name: "store_id", value: "544", httpOnly: false },
       { name: "http_only_short", value: "544", httpOnly: true },
       { name: "http_only_locale", value: "en-US", httpOnly: true },
-      { name: "http_only_domain", value: "www.booking.com", httpOnly: true },
+      { name: "timezone", value: "America/Los_Angeles", httpOnly: true },
       { name: "id_token", value: jwt, httpOnly: false },
       { name: "session_id", value: httpOnlySession, httpOnly: true },
       { name: "csrftoken", value: csrfToken, httpOnly: false },
@@ -331,17 +331,17 @@ test("Item 2: common commercial cookie values (locale/currency/boolean/city/doma
   );
 
   const publicLine =
-    "Flight from Chicago to San Francisco: 544.99 SAR (or 544 TRY) at https://www.booking.com/en-us/direct?r=en_AE&ok=true";
+    "Flight from Chicago to San Francisco: 544.99 SAR (or 544 TRY) at https://www.travel-portal.example/en-us/direct?r=en_AE&ok=true&tz=America/Los_Angeles";
   const out = observeWith(
     all,
-    draftPage("public-thread", "tab1", "https://www.booking.com/en-us/direct", [
+    draftPage("public-thread", "tab1", "https://www.travel-portal.example/en-us/direct", [
       publicLine,
       `Secrets: ${jwt} ${httpOnlySession} ${csrfToken}`,
     ]),
   );
   assert.ok("delivery" in out, JSON.stringify(out));
   // Public webpage text, URLs, currencies, cities, and numbers MUST remain 100% uncorrupted!
-  assert.equal(out.url, "https://www.booking.com/en-us/direct");
+  assert.equal(out.url, "https://www.travel-portal.example/en-us/direct");
   assert.equal(out.elements[0]?.text, publicLine);
   // Real auth/session/JWT/CSRF tokens MUST remain 100% redacted!
   const secretLine = out.elements[1]?.text ?? "";
@@ -396,27 +396,115 @@ test("Item 1: onTabClosed prioritizes evicting closed-tab non-HttpOnly cookies w
   assert.ok(!known.includes(closedCookie), "closed tab non-HttpOnly cookie must be evicted");
 });
 
-test("Item 2 + C-Gate R1 P1-3: short/low-entropy secret-named cookies and HttpOnly tokens under generic names stay redacted and witness-guarded", async () => {
+test("Item 2 + C-Gate R1/R2 P1-3: short/low-entropy/slash/dot secret-named cookies and HttpOnly tokens stay redacted and witness-guarded", async () => {
   const all = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   assert.equal(
     all.remember("r1-p1-3", [], [
       { name: "session", value: "12345678", httpOnly: true },
       { name: "csrf", value: "aaaaaaaaaaaa", httpOnly: false },
       { name: "locale", value: "Xk9pQ2mN7vR4wZ8t", httpOnly: true },
+      { name: "session", value: "AbCdEfGh/IjKlMnOp", httpOnly: true },
+      { name: "opaque_tok", value: "QrStUvWx/YzAbCdEf", httpOnly: true },
+      { name: "opaque_dot", value: "abc123def.xyzabcdef", httpOnly: true },
+      { name: "otp", value: "4815", httpOnly: false },
+      { name: "cvc", value: "544", httpOnly: false },
+      { name: "csrf", value: "abcde", httpOnly: false },
     ]),
     true,
   );
   const out = observeWith(
     all,
     draftPage("r1-p1-3", "tab1", "https://app.example/", [
-      "Echo session 12345678 and csrf aaaaaaaaaaaa and locale Xk9pQ2mN7vR4wZ8t",
+      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef 4815 544 abcde",
     ]),
   );
   assert.ok("delivery" in out, JSON.stringify(out));
   const text = out.elements[0]?.text ?? "";
-  assert.ok(!text.includes("12345678"), "8-char HttpOnly session cookie must stay redacted");
-  assert.ok(!text.includes("aaaaaaaaaaaa"), "low-entropy csrf cookie must stay redacted");
-  assert.ok(!text.includes("Xk9pQ2mN7vR4wZ8t"), "HttpOnly token stored under generic 'locale' cookie name must stay redacted");
+  for (const secret of [
+    "12345678",
+    "aaaaaaaaaaaa",
+    "Xk9pQ2mN7vR4wZ8t",
+    "AbCdEfGh/IjKlMnOp",
+    "QrStUvWx/YzAbCdEf",
+    "abc123def.xyzabcdef",
+    "4815",
+    "544",
+    "abcde",
+  ]) {
+    assert.ok(!text.includes(secret), `credential cookie value '${secret}' must stay redacted`);
+  }
+});
+
+test("C-Gate R2 P1-1: rotated non-HttpOnly cookie on an OPEN tab is never evicted under cap pressure (fails closed)", () => {
+  const tight = createDeliverySessions({
+    redactText,
+    replacement: REDACTION_REPLACEMENT,
+    limits: { ...DEFAULT_DELIVERY_LIMITS, maxValues: 2, maxForms: 32 },
+  });
+  const firstVal = "OpenTabCsrf_1111aaaa";
+  const secondVal = "OpenTabCsrf_2222bbbb";
+  const thirdVal = "OpenTabOther_3333cccc";
+  // Tab A observes firstVal, then rotates same cookie name to secondVal while Tab A is STILL OPEN.
+  assert.equal(
+    tight.remember(THREAD, [], [{ name: "csrftoken", value: firstVal, httpOnly: false }], {
+      tabId: "tab-open",
+      origin: "https://site.example",
+    }),
+    true,
+  );
+  assert.equal(
+    tight.remember(THREAD, [], [{ name: "csrftoken", value: secondVal, httpOnly: false }], {
+      tabId: "tab-open",
+      origin: "https://site.example",
+    }),
+    true,
+  );
+  // Attempting to enroll a 3rd cookie while tab-open is still open MUST fail closed (NOT evict firstVal!).
+  assert.equal(
+    tight.remember(THREAD, [], [{ name: "other_tok", value: thirdVal, httpOnly: false }], {
+      tabId: "tab-other",
+      origin: "https://other.example",
+    }),
+    false,
+  );
+  assert.equal(tight.isLost(THREAD), true);
+  assert.equal((tight.masking(THREAD) as { reason?: string }).reason, "redaction_history_lost");
+});
+
+test("C-Gate R2 P1-2: re-enrolling a shared coverage form across closed-tab eviction with incomplete history preserves prior coverage", () => {
+  const sharedVal = "AlphaHalf99BetaHalf88";
+  const tight = createDeliverySessions({
+    redactText,
+    replacement: REDACTION_REPLACEMENT,
+    limits: { ...DEFAULT_DELIVERY_LIMITS, maxValues: 1, maxForms: 16, maxHistoryTokens: 3 },
+  });
+  // 1. Tab A enrolls cookie old_tok=sharedVal.
+  assert.equal(
+    tight.remember(THREAD, [], [{ name: "old_tok", value: sharedVal, httpOnly: false }], {
+      tabId: "tab-A",
+      origin: "https://a.example",
+    }),
+    true,
+  );
+  // 2. First half of sharedVal is delivered to the agent; then history saturates (historyComplete becomes false).
+  const first = observeWith(
+    tight,
+    draftPage(THREAD, "tab-A", "https://a.example/", ["AlphaHalf99 one two three four five six"]),
+  );
+  assert.ok("delivery" in first, JSON.stringify(first));
+  // 3. Tab A closes so old_tok becomes an eviction candidate.
+  tight.onTabClosed(THREAD, "tab-A");
+  // 4. Tab B enrolls a DIFFERENT cookie name with the SAME value -> evicts old_tok, MUST preserve prior coverage bitmap!
+  assert.equal(
+    tight.remember(THREAD, [], [{ name: "new_tok", value: sharedVal, httpOnly: false }], {
+      tabId: "tab-B",
+      origin: "https://b.example",
+    }),
+    true,
+  );
+  // 5. Delivering the second half MUST STILL BE REFUSED because prior coverage for AlphaHalf99 was preserved!
+  const second = observeWith(tight, draftPage(THREAD, "tab-B", "https://b.example/", ["BetaHalf88"]));
+  assert.equal((second as { reason?: string }).reason, "redaction_refused");
 });
 
 test("Item 2: waitInPage does not false-refuse public text matching ambient locale/currency/city/short cookies while refusing real session tokens", async () => {
@@ -472,6 +560,8 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
         { name: "session", value: "12345678", httpOnly: true },
         { name: "csrf", value: "aaaaaaaaaaaa", httpOnly: false },
         { name: "locale", value: "Xk9pQ2mN7vR4wZ8t", httpOnly: true },
+        { name: "opaque_tz", value: "AbCdEfGh/IjKlMnOp", httpOnly: true },
+        { name: "otp", value: "4815", httpOnly: false },
       ],
       runInPage: async () => ({ value: { met: true, elapsedMs: 10 } }),
     },
@@ -486,7 +576,7 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
   const okPrice = await port.waitInPage?.(opened, { text: "544 SAR", timeoutMs: 500 });
   assert.equal(okPrice && !("kind" in okPrice) ? okPrice.met : false, true);
 
-  // Wait overlapping real HttpOnly session token, short HttpOnly session, low-entropy csrf, or HttpOnly generic-named token MUST be refused!
+  // Wait overlapping real HttpOnly session token, short HttpOnly session, low-entropy csrf, HttpOnly slash token, or short otp MUST be refused!
   const refusedSess = await port.waitInPage?.(opened, { text: realSess.slice(0, 12), timeoutMs: 500 });
   assert.equal((refusedSess as { reason?: string } | null)?.reason, "redaction_refused");
   const refusedShortSess = await port.waitInPage?.(opened, { text: "12345678", timeoutMs: 500 });
@@ -495,5 +585,9 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
   assert.equal((refusedCsrf as { reason?: string } | null)?.reason, "redaction_refused");
   const refusedLocaleTok = await port.waitInPage?.(opened, { text: "Xk9pQ2mN7vR4", timeoutMs: 500 });
   assert.equal((refusedLocaleTok as { reason?: string } | null)?.reason, "redaction_refused");
+  const refusedSlashTok = await port.waitInPage?.(opened, { text: "AbCdEfGh/IjKlMnOp", timeoutMs: 500 });
+  assert.equal((refusedSlashTok as { reason?: string } | null)?.reason, "redaction_refused");
+  const refusedOtp = await port.waitInPage?.(opened, { text: "4815", timeoutMs: 500 });
+  assert.equal((refusedOtp as { reason?: string } | null)?.reason, "redaction_refused");
   ports.destroy();
 });
