@@ -8,7 +8,7 @@
 //! - Silent-when-unchanged (`NothingToDo` = 0 tokens, 0 bubbles, 0 push notifications)
 //! - 0-Hz idle / sleep-guarded armed scheduler + 15-second `cards_tx` event coalescer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -184,6 +184,9 @@ pub async fn run_proactive_cycle_at(
     let day_key = local_day_key(now, settings.timezone.as_deref());
     let used = store.daily_tokens_used(&day_key)?;
     if used >= settings.daily_token_budget {
+        if trigger == ProactiveTriggerKind::Schedule {
+            store.record_completed_firing(&firing_id, ProactiveAuditOutcome::BudgetPaused, now)?;
+        }
         let _ = store.record_audit(
             MAIN_BOT_ID,
             kind,
@@ -202,9 +205,9 @@ pub async fn run_proactive_cycle_at(
     }
 
     // Wake any snoozed items whose snooze deadline has passed (resurfaces once).
-    let _ = store.wake_expired_snoozes(now);
+    store.wake_expired_snoozes(now)?;
 
-    // Harvest incremental deltas from enabled sources.
+    // Harvest incremental deltas from enabled sources (watermarks deferred in `batch.pending_watermarks`).
     let batch = harvest_all_sources(host, store, settings, now).await;
 
     // Sync owner-trusted structured metadata into `projects/<slug>.md` via `MemoryService` CAS.
@@ -223,23 +226,25 @@ pub async fn run_proactive_cycle_at(
         DedupStatus::Active
     };
 
-    // Index newly harvested drafts by id so we only attach drafts whose item actually surfaces.
-    let mut drafts_by_id: HashMap<String, ProactiveDraft> = batch
-        .drafts
-        .into_iter()
-        .map(|d| (d.id.clone(), d))
-        .collect();
-
-    for item in &batch.items {
-        let entity_id = item
-            .thread_id
-            .as_deref()
-            .or(item.repo.as_deref())
-            .unwrap_or(&item.mute_source_id);
-        let _ = store.record_candidate(item, entity_id, &item.cause_key, initial_status, now);
-    }
+    // Atomically commit harvested candidates, their associated private channel drafts (so
+    // quiet-hours-deferred or capped items never lose their drafts), and source watermarks in
+    // one SQLite transaction. Any write failure rolls back all watermarks cleanly.
+    store.commit_harvest_batch_atomic(
+        &batch.items,
+        &batch.drafts,
+        &batch.pending_watermarks,
+        initial_status,
+        now,
+    )?;
 
     if quiet_now && kind == ProactiveBriefingKind::ContextualNudge {
+        if trigger == ProactiveTriggerKind::Schedule {
+            store.record_completed_firing(
+                &firing_id,
+                ProactiveAuditOutcome::DeferredQuietHours,
+                now,
+            )?;
+        }
         let _ = store.record_audit(
             MAIN_BOT_ID,
             kind,
@@ -284,6 +289,9 @@ pub async fn run_proactive_cycle_at(
 
     // Silent-when-unchanged invariant: 0 tokens, 0 bubbles, 0 push notifications!
     if candidates.is_empty() {
+        if trigger == ProactiveTriggerKind::Schedule {
+            store.record_completed_firing(&firing_id, ProactiveAuditOutcome::NothingToDo, now)?;
+        }
         let _ = store.record_audit(
             MAIN_BOT_ID,
             kind,
@@ -325,6 +333,13 @@ pub async fn run_proactive_cycle_at(
     {
         ClaimDecision::Claimed(fresh) => fresh,
         ClaimDecision::AlreadyClaimed => {
+            if trigger == ProactiveTriggerKind::Schedule {
+                store.record_completed_firing(
+                    &firing_id,
+                    ProactiveAuditOutcome::NothingToDo,
+                    now,
+                )?;
+            }
             let _ = store.record_audit(
                 MAIN_BOT_ID,
                 kind,
@@ -363,6 +378,9 @@ pub async fn run_proactive_cycle_at(
     let claimed_set: HashSet<&str> = claimed_causes.iter().map(String::as_str).collect();
     candidates.retain(|item| claimed_set.contains(item.cause_key.as_str()));
     if candidates.is_empty() {
+        if trigger == ProactiveTriggerKind::Schedule {
+            store.record_completed_firing(&firing_id, ProactiveAuditOutcome::NothingToDo, now)?;
+        }
         return Ok((
             ProactiveAuditOutcome::NothingToDo,
             None,
@@ -371,15 +389,10 @@ pub async fn run_proactive_cycle_at(
     }
 
     let briefing_id = format!("brf_{}", uuid::Uuid::new_v4().simple());
-    let mut attached_drafts = Vec::new();
-    for item in &candidates {
-        if let Some(ref did) = item.draft_id
-            && let Some(mut draft) = drafts_by_id.remove(did)
-        {
-            draft.briefing_id = briefing_id.clone();
-            attached_drafts.push(draft);
-        }
-    }
+    // Drafts for harvested candidates were already durably committed in `proactive_drafts` inside
+    // `commit_harvest_batch_atomic`; `insert_briefing_atomic` attaches `briefing_id` to every
+    // surfaced item's pre-persisted `draft_id` atomically.
+    let attached_drafts: Vec<ProactiveDraft> = Vec::new();
 
     let (_, tz_label) = resolve_timezone(settings.timezone.as_deref());
     let title = match kind {
@@ -816,8 +829,13 @@ pub async fn run_background_loop(host: Host) {
             missed_today_beyond_grace_firing_id(&settings, MAIN_BOT_ID, now, |fid| {
                 store.has_firing_id(fid).unwrap_or(false)
             })
-            && missed_logged.insert(missed_fid)
+            && missed_logged.insert(missed_fid.clone())
         {
+            let _ = store.record_completed_firing(
+                &missed_fid,
+                ProactiveAuditOutcome::MissedBeyondGrace,
+                now,
+            );
             let _ = store.record_audit(
                 MAIN_BOT_ID,
                 ProactiveBriefingKind::MorningBriefing,

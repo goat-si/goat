@@ -43,6 +43,7 @@ const MAX_SLACK_BACKLOG_PAGES: usize = 5;
 pub struct HarvestBatch {
     pub items: Vec<ProactiveBriefingItem>,
     pub drafts: Vec<ProactiveDraft>,
+    pub pending_watermarks: Vec<SourceWatermark>,
     pub project_memory_updates: BTreeMap<String, Vec<StructuredProjectActivity>>,
     pub sources_scanned: Vec<String>,
     pub incomplete_sources: Vec<String>,
@@ -169,8 +170,10 @@ fn harvest_threads(
         }
         let proj_count = per_project_counts.entry(project_id.to_owned()).or_insert(0);
         if *proj_count >= MAX_THREADS_PER_PROJECT {
+            // Stop at the first unprocessed card so the global `card_seq` watermark never
+            // advances past an unharvested card (resumes here on the next sweep).
             truncated = true;
-            continue;
+            break;
         }
 
         if let Some((item, mem_state)) = classify_thread_card(card, project_id, &project_names) {
@@ -212,7 +215,7 @@ fn harvest_threads(
         backoff_until_ms: None,
         updated_at_ms: now_ms,
     };
-    let _ = store.upsert_watermark(&updated_wm);
+    batch.pending_watermarks.push(updated_wm);
 }
 
 fn classify_thread_card(
@@ -427,7 +430,7 @@ async fn harvest_github(
                     updated_at_ms: now_ms,
                     ..wm
                 };
-                let _ = store.upsert_watermark(&failed_wm);
+                batch.pending_watermarks.push(failed_wm);
                 continue;
             }
         };
@@ -717,7 +720,7 @@ async fn harvest_github(
             backoff_until_ms: None,
             updated_at_ms: now_ms,
         };
-        let _ = store.upsert_watermark(&updated_wm);
+        batch.pending_watermarks.push(updated_wm);
     }
 }
 
@@ -759,11 +762,16 @@ async fn harvest_slack_passive(
                 ..Default::default()
             });
 
-        // Walk Slack's newest-first pages via `nextCursor` (up to MAX_SLACK_BACKLOG_PAGES) so
-        // >30 message backlogs are sorted oldest-first and watermark never skips older messages.
+        // Walk Slack's newest-first pages via `nextCursor` (up to MAX_SLACK_BACKLOG_PAGES).
+        // When a backlog exceeds MAX_SLACK_BACKLOG_PAGES * 30 messages, persist the oldest
+        // seen `ts` in `wm.state_fingerprint` as the `latest` upper bound for the next sweep so
+        // successive sweeps strictly narrow toward `oldest` and drain the full backlog oldest-first
+        // without ever skipping messages or re-fetching the same newest pages forever.
+        let active_drain_latest = wm.state_fingerprint.clone();
         let mut collected: Vec<serde_json::Value> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut reached_watermark_boundary = true;
+        let mut fetch_error = false;
 
         for page_idx in 0..MAX_SLACK_BACKLOG_PAGES {
             let mut params = serde_json::Map::new();
@@ -780,6 +788,9 @@ async fn harvest_slack_passive(
             if let Some(ref oldest) = wm.cursor {
                 params.insert("oldest".into(), serde_json::Value::String(oldest.clone()));
             }
+            if let Some(ref latest) = active_drain_latest {
+                params.insert("latest".into(), serde_json::Value::String(latest.clone()));
+            }
             if let Some(ref cur) = cursor {
                 params.insert("cursor".into(), serde_json::Value::String(cur.clone()));
             }
@@ -793,6 +804,7 @@ async fn harvest_slack_passive(
                 .await
             else {
                 reached_watermark_boundary = false;
+                fetch_error = true;
                 break;
             };
             if let Some(msgs) = resp.get("messages").and_then(|v| v.as_array()) {
@@ -817,6 +829,18 @@ async fn harvest_slack_passive(
             cursor = next_cursor;
         }
 
+        if fetch_error {
+            let failures = wm.consecutive_failures.saturating_add(1);
+            let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
+            batch.pending_watermarks.push(SourceWatermark {
+                consecutive_failures: failures,
+                backoff_until_ms: Some(now_ms + backoff_ms),
+                updated_at_ms: now_ms,
+                ..wm
+            });
+            continue;
+        }
+
         // Deduplicate by `ts` and sort strictly ascending by Slack ts.
         let mut by_ts: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         for msg in collected {
@@ -825,7 +849,32 @@ async fn harvest_slack_passive(
             }
         }
 
+        if !reached_watermark_boundary {
+            // Backlog deeper than MAX_SLACK_BACKLOG_PAGES: persist the oldest ts observed in this
+            // sweep as `latest` (`state_fingerprint`) without advancing `wm.cursor` so the next
+            // sweep walks strictly older messages until reaching `wm.cursor`.
+            let next_drain_latest = next_slack_drain_latest(
+                by_ts.keys().next().map(String::as_str),
+                active_drain_latest.as_deref(),
+            );
+            batch.pending_watermarks.push(SourceWatermark {
+                source_kind: "slack_channel".into(),
+                source_id: channel_id.clone(),
+                epoch: None,
+                cursor: wm.cursor.clone(),
+                cursor_tie_ids: wm.cursor_tie_ids.clone(),
+                etag: None,
+                state_fingerprint: next_drain_latest,
+                open_pr_fps_json: None,
+                consecutive_failures: 0,
+                backoff_until_ms: None,
+                updated_at_ms: now_ms,
+            });
+            continue;
+        }
+
         let mut processed = 0usize;
+        let mut hit_message_cap = false;
         let mut last_ts = wm.cursor.clone();
         let mut tie_ids = wm.cursor_tie_ids.clone();
 
@@ -836,6 +885,7 @@ async fn harvest_slack_passive(
                 continue;
             }
             if processed >= MAX_MESSAGES_PER_CHANNEL {
+                hit_message_cap = true;
                 batch.incomplete_sources.push(mute_key.clone());
                 break;
             }
@@ -843,17 +893,13 @@ async fn harvest_slack_passive(
             if msg.get("botId").is_some()
                 || msg.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false)
             {
-                if reached_watermark_boundary {
-                    advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
-                }
+                advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
                 continue;
             }
             let raw_text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let safe_text = neutralize_channel_text(raw_text);
             if safe_text.trim().is_empty() {
-                if reached_watermark_boundary {
-                    advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
-                }
+                advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
                 continue;
             }
             processed += 1;
@@ -915,28 +961,31 @@ async fn harvest_slack_passive(
                 });
             }
 
-            if reached_watermark_boundary {
-                advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
-            }
+            advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
         }
 
-        // Only advance watermark if we walked all the way to the prior watermark without skipping an older gap.
-        if reached_watermark_boundary {
-            let updated_wm = SourceWatermark {
-                source_kind: "slack_channel".into(),
-                source_id: channel_id.clone(),
-                epoch: None,
-                cursor: last_ts,
-                cursor_tie_ids: tie_ids,
-                etag: None,
-                state_fingerprint: None,
-                open_pr_fps_json: None,
-                consecutive_failures: 0,
-                backoff_until_ms: None,
-                updated_at_ms: now_ms,
-            };
-            let _ = store.upsert_watermark(&updated_wm);
-        }
+        // If we drained the entire bounded window, clear `drain_latest` so the next sweep moves
+        // forward to the live channel head. If we hit MAX_MESSAGES_PER_CHANNEL inside the window,
+        // retain `drain_latest` so the next sweep finishes the remaining chunk of this window.
+        let next_drain_latest = if hit_message_cap {
+            active_drain_latest
+        } else {
+            None
+        };
+        let updated_wm = SourceWatermark {
+            source_kind: "slack_channel".into(),
+            source_id: channel_id.clone(),
+            epoch: None,
+            cursor: last_ts,
+            cursor_tie_ids: tie_ids,
+            etag: None,
+            state_fingerprint: next_drain_latest,
+            open_pr_fps_json: None,
+            consecutive_failures: 0,
+            backoff_until_ms: None,
+            updated_at_ms: now_ms,
+        };
+        batch.pending_watermarks.push(updated_wm);
     }
 }
 
@@ -990,7 +1039,7 @@ async fn harvest_discord_passive(
             Err(_) => {
                 let failures = wm.consecutive_failures.saturating_add(1);
                 let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
-                let _ = store.upsert_watermark(&SourceWatermark {
+                batch.pending_watermarks.push(SourceWatermark {
                     consecutive_failures: failures,
                     backoff_until_ms: Some(now_ms + backoff_ms),
                     updated_at_ms: now_ms,
@@ -1073,7 +1122,7 @@ async fn harvest_discord_passive(
             batch.incomplete_sources.push(mute_key);
         }
 
-        let _ = store.upsert_watermark(&SourceWatermark {
+        batch.pending_watermarks.push(SourceWatermark {
             source_kind: "discord_channel".into(),
             source_id: channel_id.clone(),
             epoch: None,
@@ -1259,9 +1308,69 @@ fn parse_github_remote_host_and_repo(raw: &str) -> Option<(String, String)> {
     None
 }
 
+fn next_slack_drain_latest(
+    oldest_seen_in_window: Option<&str>,
+    current_drain_latest: Option<&str>,
+) -> Option<String> {
+    match (oldest_seen_in_window, current_drain_latest) {
+        (Some(seen), Some(cur)) if seen < cur => Some(seen.to_owned()),
+        (Some(seen), None) => Some(seen.to_owned()),
+        (_, cur) => cur.map(ToOwned::to_owned),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slack_bounded_window_drain_converges_over_200_message_backlog_without_drops() {
+        // Simulate 200 Slack messages (ts "1700000001.000000" .. "1700000200.000000") fetched
+        // newest-first with page size 30 and MAX_SLACK_BACKLOG_PAGES = 5 (150 per sweep).
+        let all_ts: Vec<String> = (1..=200)
+            .map(|i| format!("{:010}.000000", 1_700_000_000 + i))
+            .collect();
+        let mut cursor: Option<String> = None;
+        let mut drain_latest: Option<String> = None;
+        let mut processed_all: Vec<String> = Vec::new();
+
+        for _sweep in 0..20 {
+            // Filter strictly (oldest < ts) and (latest > ts) matching Slack conversations.history.
+            let mut window: Vec<String> = all_ts
+                .iter()
+                .filter(|ts| cursor.as_deref().is_none_or(|o| ts.as_str() > o))
+                .filter(|ts| drain_latest.as_deref().is_none_or(|l| ts.as_str() < l))
+                .cloned()
+                .collect();
+            if window.is_empty() {
+                break;
+            }
+            // Newest-first pagination capped at MAX_SLACK_BACKLOG_PAGES * 30 = 150.
+            window.reverse();
+            let page_cap = MAX_SLACK_BACKLOG_PAGES * 30;
+            let reached_boundary = window.len() <= page_cap;
+            let collected: Vec<String> = window.into_iter().take(page_cap).collect();
+            let oldest_seen = collected.last().cloned();
+            if !reached_boundary {
+                drain_latest =
+                    next_slack_drain_latest(oldest_seen.as_deref(), drain_latest.as_deref());
+                continue;
+            }
+            let mut asc = collected;
+            asc.reverse();
+            let hit_cap = asc.len() > MAX_MESSAGES_PER_CHANNEL;
+            for ts in asc.into_iter().take(MAX_MESSAGES_PER_CHANNEL) {
+                processed_all.push(ts.clone());
+                cursor = Some(ts);
+            }
+            if !hit_cap {
+                drain_latest = None;
+            }
+        }
+
+        assert_eq!(processed_all, all_ts);
+        assert_eq!(drain_latest, None);
+    }
 
     #[test]
     fn passive_channel_classifier_detects_blockers_and_drops_noise() {

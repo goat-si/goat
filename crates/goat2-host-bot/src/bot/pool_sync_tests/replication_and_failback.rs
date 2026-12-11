@@ -20,6 +20,7 @@ fn admission_takes_only_what_is_newer_than_every_fence_seen_here() {
         memory_omitted: false,
         memory_rev: None,
         memory_base: None,
+        proactive_claims: None,
     };
     let empty = ReplicaFile::default();
     assert_eq!(admit(&empty, None, &replica(3, 1)), Ok(Admit::Apply));

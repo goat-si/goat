@@ -250,6 +250,15 @@ pub(crate) async fn receive_with(
         return Ok(ack(false, mark_of(&replica)));
     }
     let mark = mark_of(&replica);
+    // Persist replicated proactive claims before storing the replica so failover takeover sees
+    // every pre-emit claim durably even across a crash.
+    super::proactive::checkpoint::absorb_replicated_claims(
+        &data_dir,
+        &replica.bot_id,
+        replica.proactive_claims.as_deref(),
+        now_ms() as i64,
+    )
+    .map_err(ReplicaRefusal::Io)?;
     file.floor = file.floor.max(replica.fence);
     file.replica = Some(replica);
     // The confirmation is good only until its permit ends: a pause since then may have outlived
@@ -446,6 +455,13 @@ pub(crate) fn build_replica(
         Ok((memory, rev)) => (memory, false, Some(rev)),
         Err(()) => (None, true, None),
     };
+    let proactive_claims = super::proactive::checkpoint::serialize_claims_for_replica(
+        &host.options().data_dir,
+        main_bot_id,
+        base.and_then(|b| b.proactive_claims.as_deref()),
+        now_ms() as i64,
+    )
+    .unwrap_or(None);
     PoolReplica {
         v: POOL_REPLICA_VERSION,
         bot_id: main_bot_id.to_owned(),
@@ -459,6 +475,7 @@ pub(crate) fn build_replica(
         memory_omitted,
         memory_rev,
         memory_base,
+        proactive_claims,
     }
 }
 
@@ -745,12 +762,19 @@ fn snapshot(
     ))
     .map(|b| notes::revision_of(&String::from_utf8_lossy(&b)))
     .unwrap_or_default();
+    let claims_rev = std::fs::read(super::proactive::checkpoint::claim_file_path(
+        &host.options().data_dir,
+        &main.bot_id,
+    ))
+    .map(|b| notes::revision_of(&String::from_utf8_lossy(&b)))
+    .unwrap_or_default();
     let key = format!(
-        "{}|{}|{:?}|{}|{}|{:?}|{:?}|{}",
+        "{}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}",
         source.bot_id,
         source.session_thread_id,
         host.store().last_seq(&source.session_thread_id),
         memory_rev,
+        claims_rev,
         serde_json::to_string(&profile_of(host, source)).unwrap_or_default(),
         base.map(mark_of),
         memory_base,
@@ -876,6 +900,49 @@ pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncRepor
         }
     }
     report
+}
+
+/// Synchronously replicates the updated proactive claim ledger under the live brain fence and
+/// requires a quorum of Pool desktops (`> N/2`, counting self) to acknowledge before returning
+/// `Ok(())`. Fails closed if Pool is enabled and quorum cannot be confirmed.
+pub(crate) async fn replicate_proactive_claims_quorum(
+    host: &Host,
+    link: &impl ReplicaLink,
+) -> Result<(), String> {
+    if !host.bot_services().pool_on.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let data_dir = host.options().data_dir.clone();
+    let journal = read_journal(&data_dir).map_err(|e| format!("pool_journal_unreadable: {e}"))?;
+    let Some(me) = journal.machine.as_deref() else {
+        return Err("pool_not_joined: missing local machine id".into());
+    };
+    let targets = link.targets(me).await;
+    let total_desktops = 1 + targets.len();
+    let needed_acks = (total_desktops / 2) + 1;
+
+    let report = sync_once(host, link).await;
+    let Some(mark) = report.published else {
+        return Err("pool_claim_quorum_failed: replica was not published under live fence".into());
+    };
+    let settled_count = {
+        let memo = host
+            .bot_services()
+            .pool_publish
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        targets
+            .iter()
+            .filter(|t| memo.settled.get(*t).copied() == Some(mark))
+            .count()
+    };
+    let confirmed = 1 + report.delivered.len().max(settled_count);
+    if confirmed < needed_acks {
+        return Err(format!(
+            "pool_claim_quorum_failed: confirmed {confirmed}/{total_desktops} (need {needed_acks})"
+        ));
+    }
+    Ok(())
 }
 
 /// Hook (the brain keeper, after each tick): runs [`sync_once`] in its own task unless one still

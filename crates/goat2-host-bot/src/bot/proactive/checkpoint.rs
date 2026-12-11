@@ -2,25 +2,31 @@
 //!
 //! Guarantees at-most-once proactive emission across Pool primary/stand-in failover:
 //! 1. Verifies `pool_brain::output_allowed` before claiming.
-//! 2. Reads `<dataDir>/memory/bots/<botId>/proactive-claims.json` (30-day retention horizon).
+//! 2. Reads `<dataDir>/memory/bots/<botId>/proactive-claims.json` and any replicated claims in
+//!    `<dataDir>/pool/replica.json` **fail-closed** (corrupt or unreadable state refuses emission
+//!    instead of defaulting to empty).
 //! 3. Filters out any already-claimed `firing_id` or `cause_key` within the 30-day horizon.
-//! 4. Atomically commits the new claim BEFORE any user-visible briefing/push side effect.
-//! 5. Re-verifies `pool_brain::output_still_valid` immediately after the claim lands.
+//! 4. Atomically commits (`fsync` + rename) the new claim BEFORE any user-visible side effect.
+//! 5. When `GOAT2_POOL=1`, replicates the updated claim ledger under the live brain fence via
+//!    `pool_sync` to a quorum of Pool desktops before emitting (fail-closed if quorum is not met).
+//! 6. Re-verifies `pool_brain::output_still_valid` immediately after replication lands.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use goat2_contracts::ThreadId;
+use goat2_contracts::pool_replica::POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES;
 use goat2_host_core::core::Host;
 use serde::{Deserialize, Serialize};
 
-use crate::bot::{HostBots, pool_brain};
+use crate::bot::{HostBots, pool_brain, pool_sync};
 
 /// 30-day claim retention horizon (milliseconds).
 pub const CLAIM_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProactiveClaimLog {
     pub version: u32,
@@ -36,6 +42,10 @@ impl ProactiveClaimLog {
         self.claimed_causes.retain(|_, ts| *ts >= cutoff);
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.claimed_firings.is_empty() && self.claimed_causes.is_empty()
+    }
+
     pub fn is_firing_claimed(&self, firing_id: &str, now_ms: i64) -> bool {
         let cutoff = now_ms.saturating_sub(CLAIM_RETENTION_MS);
         self.claimed_firings
@@ -49,6 +59,24 @@ impl ProactiveClaimLog {
             .get(cause_key)
             .is_some_and(|ts| *ts >= cutoff)
     }
+
+    pub fn merge_from(&mut self, other: &Self, now_ms: i64) {
+        for (fid, &ts) in &other.claimed_firings {
+            self.claimed_firings
+                .entry(fid.clone())
+                .and_modify(|cur| *cur = (*cur).max(ts))
+                .or_insert(ts);
+        }
+        for (ck, &ts) in &other.claimed_causes {
+            self.claimed_causes
+                .entry(ck.clone())
+                .and_modify(|cur| *cur = (*cur).max(ts))
+                .or_insert(ts);
+        }
+        self.updated_at_ms = self.updated_at_ms.max(other.updated_at_ms);
+        self.version = 1;
+        self.prune(now_ms);
+    }
 }
 
 /// Result of attempting a pre-emit Pool claim.
@@ -58,7 +86,7 @@ pub enum ClaimDecision {
     Claimed(Vec<String>),
     /// This `firing_id` or all `cause_keys` were already claimed (fail-closed at-most-once).
     AlreadyClaimed,
-    /// Pool brain fence refused emission on this machine.
+    /// Pool brain fence or quorum replication refused emission on this machine.
     PoolNotPrimary(String),
 }
 
@@ -70,14 +98,45 @@ pub fn claim_file_path(data_dir: &Path, bot_id: &str) -> PathBuf {
         .join("proactive-claims.json")
 }
 
-pub fn read_claim_log(path: &Path) -> ProactiveClaimLog {
+/// Reads the claim log fail-closed: only `ErrorKind::NotFound` yields an empty log; any other
+/// I/O error or malformed JSON returns `Err` so a corrupt claim log never silently allows
+/// duplicate emissions.
+pub fn read_claim_log(path: &Path) -> Result<ProactiveClaimLog, String> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-        Err(_) => ProactiveClaimLog {
+        Ok(raw) => {
+            let log: ProactiveClaimLog = serde_json::from_str(&raw).map_err(|e| {
+                format!("corrupt_claim_log: failed to parse {}: {e}", path.display())
+            })?;
+            if log.version != 1 {
+                return Err(format!(
+                    "corrupt_claim_log: unsupported version {} in {}",
+                    log.version,
+                    path.display()
+                ));
+            }
+            Ok(log)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ProactiveClaimLog {
             version: 1,
             ..Default::default()
-        },
+        }),
+        Err(e) => Err(format!(
+            "unreadable_claim_log: failed to read {}: {e}",
+            path.display()
+        )),
     }
+}
+
+pub fn parse_replicated_claim_log(raw: &str) -> Result<ProactiveClaimLog, String> {
+    let log: ProactiveClaimLog =
+        serde_json::from_str(raw).map_err(|e| format!("corrupt_replicated_claim_log: {e}"))?;
+    if log.version != 1 {
+        return Err(format!(
+            "corrupt_replicated_claim_log: unsupported version {}",
+            log.version
+        ));
+    }
+    Ok(log)
 }
 
 pub fn write_claim_log_atomic(path: &Path, log: &ProactiveClaimLog) -> Result<(), String> {
@@ -88,8 +147,71 @@ pub fn write_claim_log_atomic(path: &Path, log: &ProactiveClaimLog) -> Result<()
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
     let bytes =
         serde_json::to_vec_pretty(log).map_err(|e| format!("serialize claim log failed: {e}"))?;
-    std::fs::write(&tmp, bytes).map_err(|e| format!("write tmp claim log failed: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename claim log failed: {e}"))?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write tmp claim log failed: {e}"));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename claim log failed: {e}")
+    })?;
+    Ok(())
+}
+
+/// Serializes the local claim ledger merged with an optional base replica's claims for inclusion
+/// in a fence-bound [`goat2_contracts::pool_replica::PoolReplica`].
+pub fn serialize_claims_for_replica(
+    data_dir: &Path,
+    bot_id: &str,
+    base_claims_json: Option<&str>,
+    now_ms: i64,
+) -> Result<Option<String>, String> {
+    let path = claim_file_path(data_dir, bot_id);
+    let mut log = read_claim_log(&path)?;
+    if let Some(raw) = base_claims_json {
+        let base = parse_replicated_claim_log(raw)?;
+        log.merge_from(&base, now_ms);
+    }
+    log.prune(now_ms);
+    if log.is_empty() {
+        return Ok(None);
+    }
+    let json = serde_json::to_string(&log)
+        .map_err(|e| format!("serialize proactive claims for replica failed: {e}"))?;
+    if json.len() > POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES {
+        return Err(format!(
+            "proactive claim ledger ({} bytes) exceeds PoolReplica limit ({} bytes)",
+            json.len(),
+            POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES
+        ));
+    }
+    Ok(Some(json))
+}
+
+/// Durably merges incoming fence-verified replicated claims into the receiver's local claim file.
+pub fn absorb_replicated_claims(
+    data_dir: &Path,
+    bot_id: &str,
+    claims_json: Option<&str>,
+    now_ms: i64,
+) -> Result<(), String> {
+    let Some(raw) = claims_json else {
+        return Ok(());
+    };
+    let incoming = parse_replicated_claim_log(raw)?;
+    let path = claim_file_path(data_dir, bot_id);
+    let mut local = read_claim_log(&path)?;
+    let before = local.clone();
+    local.merge_from(&incoming, now_ms);
+    if local != before || !path.exists() {
+        write_claim_log_atomic(&path, &local)?;
+    }
     Ok(())
 }
 
@@ -108,8 +230,20 @@ pub async fn claim_before_emit(
         return Ok(ClaimDecision::PoolNotPrimary(format!("{refused:?}")));
     }
 
-    let path = claim_file_path(&host.options().data_dir, bot_id);
-    let mut log = read_claim_log(&path);
+    let data_dir = host.options().data_dir.clone();
+    let path = claim_file_path(&data_dir, bot_id);
+    let mut log = read_claim_log(&path)?;
+    // Merge any replicated claims held in `<dataDir>/pool/replica.json` fail-closed.
+    let replica_file = pool_sync::read_file(&data_dir)
+        .map_err(|e| format!("unreadable_pool_replica_for_claims: {e}"))?;
+    if let Some(raw) = replica_file
+        .replica
+        .as_ref()
+        .and_then(|r| r.proactive_claims.as_deref())
+    {
+        let replicated = parse_replicated_claim_log(raw)?;
+        log.merge_from(&replicated, now_ms);
+    }
     log.version = 1;
     log.prune(now_ms);
 
@@ -140,12 +274,20 @@ pub async fn claim_before_emit(
     log.updated_at_ms = now_ms;
     write_claim_log_atomic(&path, &log)?;
 
-    // Re-verify brain permit immediately after durable write when Pool is enabled.
-    if host.bot_services().pool_on.load(Ordering::Relaxed)
-        && let Some(tid) = main_bot_thread
-        && let Err(refused) = pool_brain::output_still_valid(host, tid)
-    {
-        return Ok(ClaimDecision::PoolNotPrimary(format!("{refused:?}")));
+    // When Pool is active, replicate the claim under our live brain fence to a quorum of Pool
+    // desktops BEFORE emitting any user-visible output (fail-closed on partition/replication error).
+    if host.bot_services().pool_on.load(Ordering::Relaxed) {
+        if let Err(why) =
+            pool_sync::replicate_proactive_claims_quorum(host, &pool_sync::MeshLink(host.clone()))
+                .await
+        {
+            return Ok(ClaimDecision::PoolNotPrimary(why));
+        }
+        if let Some(tid) = main_bot_thread
+            && let Err(refused) = pool_brain::output_still_valid(host, tid)
+        {
+            return Ok(ClaimDecision::PoolNotPrimary(format!("{refused:?}")));
+        }
     }
 
     Ok(ClaimDecision::Claimed(fresh_causes))
@@ -159,7 +301,7 @@ pub fn unclaim_cause(data_dir: &Path, bot_id: &str, cause_key: &str) -> Result<(
     if !path.exists() {
         return Ok(());
     }
-    let mut log = read_claim_log(&path);
+    let mut log = read_claim_log(&path)?;
     if log.claimed_causes.remove(cause_key).is_some() {
         write_claim_log_atomic(&path, &log)?;
     }
@@ -203,18 +345,57 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = claim_file_path(dir.path(), "goat");
         let now = 1_800_000_000_000i64;
-        let mut log = ProactiveClaimLog {
-            version: 1,
-            ..Default::default()
-        };
+        let mut log = read_claim_log(&path).expect("empty log on missing file");
+        log.version = 1;
         log.claimed_firings
             .insert("morning:goat:2026-12-12:08:30".into(), now);
-        log.claimed_causes.insert("pr:1:sha".into(), now);
+        log.claimed_causes
+            .insert("thread_needs:thr_1:hash1".into(), now);
         write_claim_log_atomic(&path, &log).expect("write");
 
-        // Simulated stand-in reading replicated claim file sees firing & cause already claimed.
-        let reloaded = read_claim_log(&path);
-        assert!(reloaded.is_firing_claimed("morning:goat:2026-12-12:08:30", now + 5000));
-        assert!(reloaded.is_cause_claimed("pr:1:sha", now + 5000));
+        let reloaded = read_claim_log(&path).expect("reload");
+        assert!(reloaded.is_firing_claimed("morning:goat:2026-12-12:08:30", now + 1000));
+        assert!(reloaded.is_cause_claimed("thread_needs:thr_1:hash1", now + 1000));
+    }
+
+    #[test]
+    fn corrupt_claim_log_fails_closed_instead_of_returning_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = claim_file_path(dir.path(), "goat");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, "{not valid json").expect("write corrupt");
+
+        let err = read_claim_log(&path).expect_err("corrupt claim log must fail closed");
+        assert!(err.contains("corrupt_claim_log"), "got: {err}");
+    }
+
+    #[test]
+    fn two_host_pool_replica_failover_prevents_duplicate_claim() {
+        let host_a = tempfile::tempdir().expect("host_a");
+        let host_b = tempfile::tempdir().expect("host_b");
+        let now = 1_800_000_000_000i64;
+
+        // Host A (primary) records a pre-emit claim.
+        let path_a = claim_file_path(host_a.path(), "goat");
+        let mut log_a = read_claim_log(&path_a).expect("init A");
+        log_a
+            .claimed_firings
+            .insert("morning:goat:2026-12-12:08:30".into(), now);
+        log_a
+            .claimed_causes
+            .insert("gh_pr:org/repo#42:abc".into(), now);
+        write_claim_log_atomic(&path_a, &log_a).expect("write A");
+
+        // Primary serializes claims into PoolReplica; stand-in Host B absorbs on replica receive.
+        let serialized = serialize_claims_for_replica(host_a.path(), "goat", None, now)
+            .expect("serialize")
+            .expect("some claims");
+        absorb_replicated_claims(host_b.path(), "goat", Some(&serialized), now + 500)
+            .expect("absorb on B");
+
+        // Host A crashes; Host B takes over and reads its claim log -> already claimed!
+        let log_b = read_claim_log(&claim_file_path(host_b.path(), "goat")).expect("read B");
+        assert!(log_b.is_firing_claimed("morning:goat:2026-12-12:08:30", now + 1000));
+        assert!(log_b.is_cause_claimed("gh_pr:org/repo#42:abc", now + 1000));
     }
 }

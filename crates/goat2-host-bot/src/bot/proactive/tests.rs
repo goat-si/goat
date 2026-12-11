@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use goat2_contracts::{
     ClientFrame, LogEvent, ModelSelection, ProactiveAction, ProactiveAuditOutcome,
-    ProactiveBriefing, ProactiveBriefingItem, ProactiveBriefingKind, ProactiveBriefingStatus,
-    ProactiveDraft, ProactiveDraftPlatform, ProactiveDraftStatus, ProactiveProvenance,
-    ProactiveSourceKind, ProactiveTriggerKind, ProactiveUrgencyTier, ProjectId, ProviderInstanceId,
-    RequestOpened, RuntimeMode, ThreadId, ThreadKind,
+    ProactiveBotSettings, ProactiveBriefing, ProactiveBriefingItem, ProactiveBriefingKind,
+    ProactiveBriefingStatus, ProactiveDraft, ProactiveDraftPlatform, ProactiveDraftStatus,
+    ProactiveProvenance, ProactiveSourceKind, ProactiveSourcesSettings, ProactiveTriggerKind,
+    ProactiveUrgencyTier, ProjectId, ProviderInstanceId, RequestOpened, RuntimeMode, ThreadId,
+    ThreadKind,
 };
 use goat2_host_ports::untrusted::neutralize_channel_text;
 use goat2_memory::SearchRequest;
@@ -889,6 +890,262 @@ async fn adversarial_prompt_injection_never_enters_project_memory_or_fts5_search
     .await
     .expect("disabled memory sync");
     assert_eq!(skipped, MemorySyncOutcome::SkippedPolicy);
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn empty_scheduled_morning_briefing_persists_completed_firing_and_advances_to_next_day() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = open_test_host(dir.path()).await;
+    let store = ProactiveStore::open(&host.options().data_dir).expect("store");
+
+    let settings = ProactiveBotSettings {
+        enabled: true,
+        morning_briefing_enabled: true,
+        morning_briefing_time: "08:30".into(),
+        morning_briefing_weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+        timezone: Some("UTC".into()),
+        ..Default::default()
+    };
+    host.settings_store()
+        .update(|s| s.proactive_bot = settings.clone())
+        .expect("update settings");
+
+    // 2026-12-12 08:35 UTC (5 minutes after 08:30 slot -> within 2h catch-up grace).
+    let now_utc = jiff::Timestamp::from_second(1_797_064_500)
+        .expect("ts")
+        .as_millisecond();
+    let slot_before =
+        super::scheduler::next_morning_briefing_slot(&settings, "goat", now_utc, |f| {
+            store.has_firing_id(f).unwrap_or(false)
+        })
+        .expect("due slot");
+    assert!(slot_before.due_at_ms <= now_utc);
+    assert!(slot_before.firing_id.contains("2026-12-12:08:30"));
+
+    // Run scheduled cycle with zero activity -> NothingToDo.
+    let (outcome, briefing, _) = run_proactive_cycle_at(
+        &host,
+        &store,
+        ProactiveBriefingKind::MorningBriefing,
+        ProactiveTriggerKind::Schedule,
+        slot_before.firing_id.clone(),
+        slot_before.late_catch_up,
+        false,
+        now_utc,
+    )
+    .await
+    .expect("empty scheduled cycle");
+    assert_eq!(outcome, ProactiveAuditOutcome::NothingToDo);
+    assert!(briefing.is_none());
+
+    // Completed firing MUST be persisted so `has_firing_id` returns true and the next slot
+    // advances to 2026-12-13 instead of spinning for 2 hours!
+    assert!(
+        store
+            .has_firing_id(&slot_before.firing_id)
+            .expect("has_firing_id"),
+        "empty scheduled firing must be persisted as completed"
+    );
+    let slot_after =
+        super::scheduler::next_morning_briefing_slot(&settings, "goat", now_utc, |f| {
+            store.has_firing_id(f).unwrap_or(false)
+        })
+        .expect("next day slot");
+    assert!(
+        slot_after.due_at_ms > now_utc,
+        "scheduler must advance strictly past now after NothingToDo"
+    );
+    assert!(
+        slot_after.firing_id.contains("2026-12-13:08:30"),
+        "expected next day slot, got {}",
+        slot_after.firing_id
+    );
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn deferred_channel_item_preserves_its_draft_until_morning_briefing_surfaces() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = open_test_host(dir.path()).await;
+    let store = ProactiveStore::open(&host.options().data_dir).expect("store");
+
+    let settings = ProactiveBotSettings {
+        enabled: true,
+        sources: ProactiveSourcesSettings {
+            threads_enabled: false,
+            github_enabled: false,
+            slack_enabled: true,
+            slack_channel_ids: vec!["C777".into()],
+            discord_enabled: false,
+            discord_channel_ids: vec![],
+        },
+        ..Default::default()
+    };
+    host.settings_store()
+        .update(|s| s.proactive_bot = settings)
+        .expect("update settings");
+
+    let now = now_ms();
+    let draft_id = "drf_deferred_slack_1".to_owned();
+    let item = ProactiveBriefingItem {
+        cause_key: "slack_msg:C777:1700.42:deadbeef".into(),
+        source_kind: ProactiveSourceKind::Slack,
+        urgency: ProactiveUrgencyTier::Nudge,
+        title: "Slack #C777: message from alice".into(),
+        summary: "Blocked on deploy — can you approve?".into(),
+        source_label: "Slack #C777".into(),
+        mute_source_id: "slack:C777".into(),
+        updated_at_ms: now,
+        thread_id: None,
+        external_url: None,
+        repo: None,
+        project_id: None,
+        draft_id: Some(draft_id.clone()),
+        why_surfaced: "High-signal blocker".into(),
+    };
+    let draft = ProactiveDraft {
+        id: draft_id.clone(),
+        briefing_id: String::new(),
+        platform: ProactiveDraftPlatform::Slack,
+        connection_id: "default".into(),
+        channel_id: "C777".into(),
+        channel_name: "#C777".into(),
+        thread_ts: Some("1700.42".into()),
+        reply_to_message_id: Some("1700.42".into()),
+        author_label: "alice".into(),
+        source_excerpt: "Blocked on deploy".into(),
+        draft_text: "Looking at it now.".into(),
+        status: ProactiveDraftStatus::Pending,
+        external_message_id: None,
+        error_message: None,
+        created_at_ms: now,
+        spent_at_ms: None,
+    };
+    let wm = super::store::SourceWatermark {
+        source_kind: "slack_channel".into(),
+        source_id: "C777".into(),
+        cursor: Some("1700.42".into()),
+        updated_at_ms: now,
+        ..Default::default()
+    };
+
+    // Simulate quiet-hours deferral: candidate, draft, and watermark commit atomically.
+    store
+        .commit_harvest_batch_atomic(
+            &[item],
+            &[draft],
+            &[wm],
+            super::store::DedupStatus::Deferred,
+            now,
+        )
+        .expect("atomic deferred commit");
+
+    // While deferred (un-surfaced), draft is NOT exposed in list_drafts yet.
+    assert!(store.list_drafts(10).expect("list_drafts").is_empty());
+
+    // Morning briefing runs in a later cycle (empty fresh harvest batch) and surfaces the deferred item!
+    let (outcome, briefing_opt, _) = run_proactive_cycle_at(
+        &host,
+        &store,
+        ProactiveBriefingKind::MorningBriefing,
+        ProactiveTriggerKind::Schedule,
+        "morning:goat:deferred-test".into(),
+        false,
+        false,
+        now + 60_000,
+    )
+    .await
+    .expect("morning briefing surfaces deferred item");
+    assert_eq!(outcome, ProactiveAuditOutcome::Surfaced);
+    let briefing = briefing_opt.expect("briefing");
+    assert_eq!(briefing.items.len(), 1);
+    assert_eq!(
+        briefing.items[0].draft_id.as_deref(),
+        Some(draft_id.as_str())
+    );
+
+    // Pre-persisted draft is now attached to the surfaced briefing and available for prepare_draft_send!
+    let drafts = store.list_drafts(10).expect("list_drafts after surface");
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, draft_id);
+    assert_eq!(drafts[0].briefing_id, briefing.id);
+
+    let challenge = store
+        .prepare_draft_send(&draft_id, now + 61_000)
+        .expect("prepare_draft_send succeeds on deferred item's draft");
+    assert_eq!(challenge.channel_id, "C777");
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_per_project_cap_stops_without_advancing_watermark_past_unprocessed_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = open_test_host(dir.path()).await;
+    let store = ProactiveStore::open(&host.options().data_dir).expect("store");
+    let proj_a = ProjectId::from("proj_cap_a");
+    let proj_b = ProjectId::from("proj_cap_b");
+
+    // Create 22 actionable threads in Project A (exceeds MAX_THREADS_PER_PROJECT = 20), followed by
+    // 1 actionable thread in Project B.
+    let mut a_ids = Vec::new();
+    for i in 0..22 {
+        let tid = seed_needs_you_thread(
+            &host,
+            Some(proj_a.clone()),
+            &format!("Task A {i}"),
+            "Approve?",
+        );
+        a_ids.push(tid.as_str().to_owned());
+    }
+    let tid_b = seed_needs_you_thread(&host, Some(proj_b), "Task B 0", "Approve B?");
+
+    let settings = ProactiveBotSettings {
+        enabled: true,
+        sources: ProactiveSourcesSettings {
+            threads_enabled: true,
+            github_enabled: false,
+            slack_enabled: false,
+            slack_channel_ids: vec![],
+            discord_enabled: false,
+            discord_channel_ids: vec![],
+        },
+        ..Default::default()
+    };
+
+    // Sweep 1: harvests first 20 of Project A and STOPS at card #21 (does not skip #21/#22 or jump to B).
+    let now = now_ms();
+    let batch1 = super::harvester::harvest_all_sources(&host, &store, &settings, now).await;
+    assert_eq!(batch1.items.len(), 20);
+    assert!(batch1.incomplete_sources.contains(&"threads".to_owned()));
+    store
+        .commit_harvest_batch_atomic(
+            &batch1.items,
+            &batch1.drafts,
+            &batch1.pending_watermarks,
+            super::store::DedupStatus::Active,
+            now,
+        )
+        .expect("commit sweep 1");
+
+    // Sweep 2: resumes strictly at card #21 -> harvests the remaining 2 of Project A AND Project B!
+    let batch2 = super::harvester::harvest_all_sources(&host, &store, &settings, now + 1000).await;
+    assert_eq!(
+        batch2.items.len(),
+        3,
+        "must recover the 2 capped A cards + 1 B card"
+    );
+    let ids: Vec<&str> = batch2
+        .items
+        .iter()
+        .filter_map(|i| i.thread_id.as_deref())
+        .collect();
+    assert!(ids.contains(&a_ids[20].as_str()));
+    assert!(ids.contains(&a_ids[21].as_str()));
+    assert!(ids.contains(&tid_b.as_str()));
 
     host.shutdown().await;
 }

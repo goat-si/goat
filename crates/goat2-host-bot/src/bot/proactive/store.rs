@@ -214,6 +214,11 @@ impl ProactiveStore {
             CREATE TABLE IF NOT EXISTS proactive_source_cooldowns (
                 source_key TEXT PRIMARY KEY,
                 last_nudged_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS proactive_completed_firings (
+                firing_id TEXT PRIMARY KEY,
+                outcome TEXT NOT NULL,
+                completed_at_ms INTEGER NOT NULL
             );",
         )
         .map_err(|e| format!("init proactive schema failed: {e}"))?;
@@ -472,11 +477,148 @@ impl ProactiveStore {
         Ok(updated > 0)
     }
 
+    /// Atomically commits harvested candidates, their associated private channel drafts, and
+    /// advanced source watermarks in a single SQLite transaction. If any write fails, the entire
+    /// batch rolls back so watermarks never advance past unpersisted candidates or drafts.
+    pub fn commit_harvest_batch_atomic(
+        &self,
+        items: &[ProactiveBriefingItem],
+        drafts: &[ProactiveDraft],
+        watermarks: &[SourceWatermark],
+        initial_status: DedupStatus,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin commit_harvest_batch tx failed: {e}"))?;
+
+        for item in items {
+            let entity_id = item
+                .thread_id
+                .as_deref()
+                .or(item.repo.as_deref())
+                .unwrap_or(&item.mute_source_id);
+            let payload_json = serde_json::to_string(item)
+                .map_err(|e| format!("serialize candidate item failed: {e}"))?;
+            let urgency = serde_json::to_string(&item.urgency)
+                .unwrap_or_else(|_| "\"digest\"".to_owned())
+                .trim_matches('"')
+                .to_owned();
+            let source_kind = serde_json::to_string(&item.source_kind)
+                .unwrap_or_else(|_| "\"threads\"".to_owned())
+                .trim_matches('"')
+                .to_owned();
+            tx.execute(
+                "INSERT OR IGNORE INTO proactive_dedup_ledger (
+                    cause_key, source_kind, entity_id, state_hash, urgency_tier,
+                    first_seen_at_ms, last_surfaced_at_ms, status, snoozed_until_ms, payload_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, NULL, ?8)",
+                params![
+                    item.cause_key,
+                    source_kind,
+                    entity_id,
+                    item.cause_key,
+                    urgency,
+                    now_ms,
+                    initial_status.as_str(),
+                    payload_json,
+                ],
+            )
+            .map_err(|e| format!("commit candidate failed: {e}"))?;
+        }
+
+        for draft in drafts {
+            tx.execute(
+                "INSERT OR IGNORE INTO proactive_drafts (
+                    id, briefing_id, platform, connection_id, channel_id, channel_name,
+                    thread_ts, reply_to_message_id, author_label, source_excerpt, draft_text,
+                    status, created_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending', ?12)",
+                params![
+                    draft.id,
+                    draft.briefing_id,
+                    platform_str(draft.platform),
+                    draft.connection_id,
+                    draft.channel_id,
+                    draft.channel_name,
+                    draft.thread_ts,
+                    draft.reply_to_message_id,
+                    draft.author_label,
+                    draft.source_excerpt,
+                    draft.draft_text,
+                    draft.created_at_ms,
+                ],
+            )
+            .map_err(|e| format!("commit draft failed: {e}"))?;
+        }
+
+        for wm in watermarks {
+            let tie_json = serde_json::to_string(&wm.cursor_tie_ids)
+                .map_err(|e| format!("serialize cursor_tie_ids failed: {e}"))?;
+            tx.execute(
+                "INSERT INTO proactive_watermarks (
+                    source_kind, source_id, epoch, cursor, cursor_tie_ids_json,
+                    etag, state_fingerprint, open_pr_fps_json,
+                    consecutive_failures, backoff_until_ms, updated_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ON CONFLICT(source_kind, source_id) DO UPDATE SET
+                    epoch = excluded.epoch,
+                    cursor = excluded.cursor,
+                    cursor_tie_ids_json = excluded.cursor_tie_ids_json,
+                    etag = excluded.etag,
+                    state_fingerprint = excluded.state_fingerprint,
+                    open_pr_fps_json = excluded.open_pr_fps_json,
+                    consecutive_failures = excluded.consecutive_failures,
+                    backoff_until_ms = excluded.backoff_until_ms,
+                    updated_at_ms = excluded.updated_at_ms",
+                params![
+                    wm.source_kind,
+                    wm.source_id,
+                    wm.epoch,
+                    wm.cursor,
+                    tie_json,
+                    wm.etag,
+                    wm.state_fingerprint,
+                    wm.open_pr_fps_json,
+                    wm.consecutive_failures as i64,
+                    wm.backoff_until_ms,
+                    wm.updated_at_ms,
+                ],
+            )
+            .map_err(|e| format!("commit watermark failed: {e}"))?;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("commit_harvest_batch tx commit failed: {e}"))?;
+        Ok(())
+    }
+
+    pub fn record_completed_firing(
+        &self,
+        firing_id: &str,
+        outcome: ProactiveAuditOutcome,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO proactive_completed_firings (
+                firing_id, outcome, completed_at_ms
+            ) VALUES (?1, ?2, ?3)",
+            params![firing_id, audit_outcome_str(outcome), now_ms],
+        )
+        .map_err(|e| format!("record_completed_firing failed: {e}"))?;
+        Ok(())
+    }
+
     pub fn has_firing_id(&self, firing_id: &str) -> Result<bool, String> {
         let conn = self.connect()?;
         let found: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM proactive_briefings WHERE firing_id = ?1 LIMIT 1",
+                "SELECT 1 FROM proactive_briefings WHERE firing_id = ?1
+                 UNION ALL
+                 SELECT 1 FROM proactive_completed_firings WHERE firing_id = ?1
+                 LIMIT 1",
                 params![firing_id],
                 |row| row.get(0),
             )
@@ -535,7 +677,23 @@ impl ProactiveStore {
                 params![now_ms, item.cause_key],
             )
             .map_err(|e| format!("mark surfaced failed: {e}"))?;
+            if let Some(ref draft_id) = item.draft_id {
+                tx.execute(
+                    "UPDATE proactive_drafts
+                     SET briefing_id = ?1
+                     WHERE id = ?2 AND status = 'pending'",
+                    params![briefing.id, draft_id],
+                )
+                .map_err(|e| format!("attach pre-persisted draft failed: {e}"))?;
+            }
         }
+        tx.execute(
+            "INSERT OR IGNORE INTO proactive_completed_firings (
+                firing_id, outcome, completed_at_ms
+            ) VALUES (?1, 'surfaced', ?2)",
+            params![briefing.firing_id, now_ms],
+        )
+        .map_err(|e| format!("record completed firing in briefing tx failed: {e}"))?;
         for draft in drafts {
             tx.execute(
                 "INSERT OR IGNORE INTO proactive_drafts (
@@ -642,7 +800,7 @@ impl ProactiveStore {
                         thread_ts, reply_to_message_id, author_label, source_excerpt, draft_text,
                         status, external_message_id, error_message, created_at_ms, spent_at_ms
                  FROM proactive_drafts
-                 WHERE status != 'discarded'
+                 WHERE status != 'discarded' AND briefing_id != ''
                  ORDER BY created_at_ms DESC
                  LIMIT ?1",
             )
@@ -1042,7 +1200,7 @@ impl ProactiveStore {
             .map_err(|e| format!("count unread briefings failed: {e}"))?;
         let pending_drafts: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM proactive_drafts WHERE status = 'pending'",
+                "SELECT COUNT(*) FROM proactive_drafts WHERE status = 'pending' AND briefing_id != ''",
                 [],
                 |r| r.get(0),
             )
