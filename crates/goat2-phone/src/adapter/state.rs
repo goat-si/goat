@@ -482,6 +482,51 @@ impl Goat2PhoneAdapter {
         self.observe_with_image(target, false).await
     }
 
+    /// One `background: true` sidecar observation for a wait that reports no elements (`waitStable`):
+    /// the same redaction and policy check as [Self::observe], but nothing reaches the snapshot cache,
+    /// so a later bare `@eN` action still targets the snapshot the caller saw, never a frame sampled
+    /// while waiting.
+    pub(super) async fn observe_background_for_wait(
+        &self,
+        target: &CommandTarget,
+    ) -> CommandReceipt {
+        let mut receipt = match self.sidecar.observe_background_with_identity(target).await {
+            Ok((r, _peer)) => r,
+            Err(err) => return sidecar_error_receipt("phone.observe", &err, false),
+        };
+        crate::protocol::redact_secure_element_values(&mut receipt.detail);
+        if receipt.verdict == CommandVerdict::Confirmed {
+            let fg_bundle = parse_cached_observation(&receipt).foreground_bundle;
+            let platform = self.resolve_device_platform(&target.device_id).await;
+            if let PolicyDecision::Deny { code, reason } =
+                self.policy_guard.evaluate(&PolicyContext {
+                    device_id: target.device_id.clone(),
+                    platform,
+                    foreground_bundle: fg_bundle,
+                    allow_control: false,
+                    method: "phone.observe".to_owned(),
+                    is_mutating: false,
+                    secret_handle: None,
+                })
+            {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some(code),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.observe",
+                        "reason": reason,
+                        "privacyCurtainActive": true,
+                        "elements": [],
+                    }),
+                };
+            }
+        }
+        receipt
+    }
+
     /// Captures a fresh observation, optionally asking the sidecar for an inline PNG screenshot
     /// (`includeImage: true`) subject to caller-side fail-closed privacy checks.
     pub async fn observe_with_image(
@@ -639,15 +684,17 @@ impl Goat2PhoneAdapter {
     }
 
     /// Merges live security fields from an internal `background: true` foreground probe into
-    /// `last_observed`. When `preserve_interactive_snapshot` is true (negotiated `backgroundObserve`
-    /// or unchanged snapshot ID), the caller's active `snapshot_id` and `cover_elements` stay
-    /// intact; otherwise they are cleared fail-closed so host and daemon never desynchronize.
+    /// `last_observed`. The caller's active `snapshot_id` and `cover_elements` stay intact: a ref
+    /// action keeps targeting the snapshot the caller saw, and the daemon checks every snapshot ID
+    /// it receives (`stale_snapshot` once it no longer holds it). The host cannot tell whether a
+    /// sidecar that does not advertise `backgroundObserve` honored `background: true`, and the
+    /// pinned agent-iphone (v0.1.0-alpha.13) honors it without advertising it, so clearing the
+    /// snapshot there refused every ref tap and fill.
     fn merge_background_probe_into_cache(
         &self,
         device_id: &str,
         mut probe: CachedObservationGuard,
         allow_fg_update: bool,
-        preserve_interactive_snapshot: bool,
     ) {
         let mut cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = cache.get_mut(device_id) {
@@ -669,10 +716,6 @@ impl Goat2PhoneAdapter {
             }
             if probe.os_version.is_some() {
                 existing.os_version = probe.os_version;
-            }
-            if !preserve_interactive_snapshot {
-                existing.snapshot_id = None;
-                existing.cover_elements = None;
             }
         } else {
             probe.snapshot_id = None;
@@ -809,7 +852,6 @@ impl Goat2PhoneAdapter {
         // verifies fresh lock state, secure-screen status, secure boxes, foreground bundle, and
         // captures the answering daemon's peer identity so dispatch stays bound to that exact instance.
         let prev_fg = self.last_foreground_bundle(device_id);
-        let prev_snap = self.cached_snapshot_id(device_id);
         let (fresh_obs, probe_peer) =
             match self.sidecar.observe_background_with_identity(target).await {
                 Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => (r, peer),
@@ -849,14 +891,7 @@ impl Goat2PhoneAdapter {
             (prev_fg.as_deref(), fresh_fg.as_deref()),
             (Some(prev), Some(curr)) if !prev.eq_ignore_ascii_case(curr)
         );
-        let preserve_interactive_snapshot = caps.background_observe
-            || (prev_snap.is_some() && fresh_guard.snapshot_id == prev_snap);
-        self.merge_background_probe_into_cache(
-            device_id,
-            fresh_guard,
-            !fg_changed,
-            preserve_interactive_snapshot,
-        );
+        self.merge_background_probe_into_cache(device_id, fresh_guard, !fg_changed);
 
         if fresh_locked == Some(true) {
             return Err(refused(

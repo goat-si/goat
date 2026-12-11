@@ -84,7 +84,11 @@ impl Goat2PhoneAdapter {
             )
             .await;
         }
-        if matches!(command, PhoneCommand::WaitStable { .. }) {
+        if let PhoneCommand::WaitStable {
+            stable_ms,
+            timeout_ms,
+        } = command
+        {
             let method = command.method_name();
             let before = self.privacy_curtain.snapshot(&device_id);
             if before.active {
@@ -101,14 +105,25 @@ impl Goat2PhoneAdapter {
                 };
             }
             let receipt = if self.use_sidecar_for(&device_id).await {
-                match self
-                    .sidecar
-                    .act_with_foreground(&target, &command, None)
-                    .await
-                {
-                    Ok(r) => r,
-                    Err(err) => sidecar_error_receipt(method, &err, false),
+                // Sampled here from background observations: every frame must carry explicit clear
+                // flags. The daemon's own waitStable reply carries none (the pinned agent-iphone
+                // answers {method, stableMs, timeoutMs}), so it cannot prove the screen it waited on
+                // was unlocked and uncurtained. Background frames never replace the caller's
+                // snapshot, and the reply names none of them: waitStable shows no elements.
+                let curtain = Arc::clone(&self.privacy_curtain);
+                let mut settled = crate::wait::wait_until_stable(
+                    method,
+                    stable_ms,
+                    timeout_ms,
+                    || self.observe_background_for_wait(&target),
+                    || curtain.snapshot(&device_id),
+                )
+                .await;
+                settled.snapshot_id = None;
+                if let Some(detail) = settled.detail.as_object_mut() {
+                    detail.remove("snapshotId");
                 }
+                settled
             } else {
                 self.engine
                     .execute_one_with_secret_provider(target, command, None)
@@ -394,9 +409,9 @@ impl Goat2PhoneAdapter {
             } else {
                 None
             };
-            // If an unnegotiated legacy foreground probe invalidated the cached snapshot after
-            // we bound an implicit/cached ref snapshot above, fail closed instead of sending a
-            // stale snapshot ID to the daemon.
+            // If the cached snapshot was dropped (an observation without a snapshot ID landed)
+            // after we bound an implicit/cached ref snapshot above, fail closed instead of sending
+            // a snapshot ID the host no longer holds.
             if let PhoneCommand::Tap {
                 snapshot_id: Some(bound),
                 ..
@@ -416,7 +431,7 @@ impl Goat2PhoneAdapter {
                     nothing_sent: true,
                     detail: json!({
                         "method": method,
-                        "reason": "legacy foreground probe invalidated cached snapshot; re-observe before targeting an @eN ref",
+                        "reason": "cached snapshot was invalidated before dispatch; re-observe before targeting an @eN ref",
                     }),
                 };
             }
