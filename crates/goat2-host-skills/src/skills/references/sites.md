@@ -93,7 +93,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 ## Read-only `tab.evaluate` and `tab.logs`
 
 - Use `await tab.evaluate(expression)` strictly under the browser evaluation guard for read-only inspection against a known exact selector. Never read cookies, auth tokens, local/session storage secrets, or invoke site-internal mutation APIs — expressions accessing `document.cookie` or `cookieStore` are refused pre-execution with `redaction_refused` (`nothingSent: true`).
-- `tab.evaluate()` resolves to the expression's raw value (no `{ value }` wrapper). A JavaScript exception thrown inside the page returns `evaluation_failed` (NOT `unknown_outcome`); for a read-only expression nothing changed, so correct the expression (or catch inside it) and evaluate again.
+- `tab.evaluate()` resolves to the expression's raw value (no `{ value }` wrapper), or to `{ truncated: true, value, ... }` when the size caps cut it (then `value` is partial). A JavaScript exception thrown inside the page returns `evaluation_failed` (NOT `unknown_outcome`); for a read-only expression nothing changed, so correct the expression (or catch inside it) and evaluate again.
 - Use `await tab.logs({ since })` (inclusive ISO 8601 timestamp) to read browser console and page diagnostics when debugging UI errors or failed requests.
 
 ## Site checks: `tab.emulate`, `tab.network`, `tab.wsFrames`, `tab.analyze`

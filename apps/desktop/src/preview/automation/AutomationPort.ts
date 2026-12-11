@@ -44,6 +44,18 @@ import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
 import type { Delivery } from "./DeliverySession.ts";
 import type { Logs, Observation, ObservationLimits } from "./Observation.ts";
 
+/** What a bounded evaluate result left out: string characters past the caps and values past the node or depth caps. */
+export interface EvaluateTruncation {
+  /** Characters of every string value before the caps (object keys not counted). */
+  readonly totalChars: number;
+  /** Characters of those strings that came back (cut markers not counted). */
+  readonly returnedChars: number;
+  /** Strings that came back cut or emptied. */
+  readonly cutStrings: number;
+  /** Array items, object entries and nested values dropped or replaced by null at the node or depth caps. */
+  readonly omittedValues: number;
+}
+
 export const AUTOMATION_PORT_VERSION = 1 as const;
 
 /** Content-free navigation state (review P1-1 on bf6678a): the URL and title come only through observe(). */
@@ -376,7 +388,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     options?: { readonly frameId?: string; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
   /** Evaluates a bounded JS expression (<= 16 KiB, <= 5000 ms) with every string leaf masked & admitted; readOnly: V8's side-effect check proved it changed nothing. */
-  evaluate(requestId: string, ref: AgentTabRef, expression: string, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown; readonly readOnly?: true }>;
+  evaluate(requestId: string, ref: AgentTabRef, expression: string, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown; readonly readOnly?: true; readonly truncation?: EvaluateTruncation }>;
   /** Safe same-origin in-page GET fetch with HTML rendering and DeliverySession masking. */
   fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly extractPdf?: boolean; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
   /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */

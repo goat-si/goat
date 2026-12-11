@@ -63,11 +63,16 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     let Some(after) = snapshot(handle).await else {
         return lost_channel();
     };
-    super::redact::redact_unknown_value(&mut result);
+    let cut = super::redact::redact_unknown_value(&mut result);
     if let Some(redactor) = DynamicSecretRedactor::new(&merge(&before, &after)) {
         redactor.redact_value(&mut result);
     }
-    let value = json!({"result": result});
+    // Values past the depth cap came back as a marker: say so, so the cut result is never read as the whole.
+    let value = if cut > 0 {
+        json!({"result": result, "truncated": true, "omittedValues": cut})
+    } else {
+        json!({"result": result})
+    };
     if !fits_value_budget(&value) {
         return lost_channel();
     }

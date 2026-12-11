@@ -18,10 +18,11 @@ import {
   type AutomationReceipt,
   type AutomationRefusal,
   type CapturePngResult,
+  type EvaluateTruncation,
   type TabFetchResult,
 } from "./AutomationPort.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
-import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, type Slot } from "./Observation.ts";
+import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, TRUNCATION_MARKER, type Slot } from "./Observation.ts";
 import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import type { AutomationTabSource } from "./AutomationPorts.ts";
 import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
@@ -136,31 +137,49 @@ type BoundedNode =
   | { readonly kind: "arr"; items: BoundedNode[] }
   | { readonly kind: "obj"; entries: ObjectEntrySlot[] };
 
-function toBoundedNode(value: unknown, depth: number, counter: { count: number }): BoundedNode {
+function toBoundedNode(value: unknown, depth: number, counter: { count: number; omitted: number }): BoundedNode {
   if (value === null || value === undefined) return { kind: "prim", value: null };
   if (typeof value === "boolean") return { kind: "prim", value };
   if (typeof value === "number") return { kind: "prim", value: Number.isFinite(value) ? value : null };
   if (typeof value === "string") return { kind: "str", value };
-  if (depth >= MAX_EVALUATE_DEPTH || counter.count >= MAX_EVALUATE_NODES) return { kind: "prim", value: null };
+  if (depth >= MAX_EVALUATE_DEPTH || counter.count >= MAX_EVALUATE_NODES) {
+    if (typeof value === "object") counter.omitted += 1;
+    return { kind: "prim", value: null };
+  }
   if (Array.isArray(value)) {
     const items: BoundedNode[] = [];
-    for (const item of value) {
-      if (counter.count >= MAX_EVALUATE_NODES) break;
+    for (let index = 0; index < value.length; index += 1) {
+      if (counter.count >= MAX_EVALUATE_NODES) {
+        counter.omitted += value.length - index;
+        break;
+      }
       counter.count += 1;
-      items.push(toBoundedNode(item, depth + 1, counter));
+      items.push(toBoundedNode(value[index], depth + 1, counter));
     }
     return { kind: "arr", items };
   }
   if (typeof value === "object") {
     const entries: ObjectEntrySlot[] = [];
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (counter.count >= MAX_EVALUATE_NODES) break;
+    const all = Object.entries(value as Record<string, unknown>);
+    for (let index = 0; index < all.length; index += 1) {
+      if (counter.count >= MAX_EVALUATE_NODES) {
+        counter.omitted += all.length - index;
+        break;
+      }
+      const [key, entry] = all[index] as [string, unknown];
       counter.count += 1;
       entries.push({ key, value: toBoundedNode(entry, depth + 1, counter) });
     }
     return { kind: "obj", entries };
   }
   return { kind: "prim", value: null };
+}
+
+/** Every string value node (keys excluded) with its text before masking and caps. */
+function collectStrings(node: BoundedNode, out: Array<{ readonly node: { value: string }; readonly before: string }>): void {
+  if (node.kind === "str") out.push({ node, before: node.value });
+  else if (node.kind === "arr") for (const item of node.items) collectStrings(item, out);
+  else if (node.kind === "obj") for (const entry of node.entries) collectStrings(entry.value, out);
 }
 
 function collectNodeSlots(node: BoundedNode, slots: Slot[]): void {
@@ -211,14 +230,18 @@ export function maskAndAdmitJsonValue(
   sessions: ReturnType<typeof createDeliverySessions>,
   threadKey: string,
   value: unknown,
-): { readonly value: unknown } | AutomationRefusal {
+): { readonly value: unknown; readonly truncation?: EvaluateTruncation } | AutomationRefusal {
   const masking = sessions.masking(threadKey);
   if ("kind" in masking) return masking;
-  const root = toBoundedNode(value, 0, { count: 0 });
+  const counter = { count: 0, omitted: 0 };
+  const root = toBoundedNode(value, 0, counter);
   const slots: Slot[] = [];
   collectNodeSlots(root, slots);
+  const strings: Array<{ readonly node: { value: string }; readonly before: string }> = [];
+  collectStrings(root, strings);
+  let cutSlots = false;
   if (slots.length > 0) {
-    maskAndCapSlots(slots, masking, MAX_EVALUATE_RESULT_CHARS);
+    cutSlots = maskAndCapSlots(slots, masking, MAX_EVALUATE_RESULT_CHARS).cut;
     const admitted = sessions.admit(threadKey, slots);
     if ("kind" in admitted) return admitted;
   }
@@ -226,7 +249,18 @@ export function maskAndAdmitJsonValue(
   if (Buffer.byteLength(JSON.stringify(materialized), "utf8") > MAX_EVALUATE_RESULT_CHARS) {
     return refusal("unavailable", "The evaluation result exceeded the size limit.");
   }
-  return { value: materialized };
+  if (!cutSlots && counter.omitted === 0) return { value: materialized };
+  // What came back is partial: say how much, so a cut JSON or HTML string is never read as the whole.
+  let totalChars = 0;
+  let returnedChars = 0;
+  let cutStrings = 0;
+  for (const { node, before } of strings) {
+    totalChars += before.length;
+    const cut = (node.value === "" && before !== "") || (node.value.endsWith(TRUNCATION_MARKER) && !before.endsWith(TRUNCATION_MARKER));
+    if (cut) cutStrings += 1;
+    returnedChars += cut && node.value !== "" ? node.value.length - TRUNCATION_MARKER.length : node.value.length;
+  }
+  return { value: materialized, truncation: { totalChars, returnedChars, cutStrings, omittedValues: counter.omitted } };
 }
 
 function mapDomStatus(
@@ -831,7 +865,12 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           const masked = maskAndAdmitJsonValue(ctx.sessions, ctx.threadKey, evaluated.value);
           if ("kind" in masked) return masked.reason === "redaction_refused" || masked.reason === "redaction_history_lost" ? { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: masked.reason }) } : unknownAfterDispatch();
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-          return { receipt, result: masked.value, ...(evaluated.readOnly === true ? { readOnly: true as const } : {}) };
+          return {
+            receipt,
+            result: masked.value,
+            ...(evaluated.readOnly === true ? { readOnly: true as const } : {}),
+            ...(masked.truncation !== undefined ? { truncation: masked.truncation } : {}),
+          };
         } catch {
           return unknownAfterDispatch();
         }

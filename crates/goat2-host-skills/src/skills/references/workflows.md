@@ -49,7 +49,7 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 - `await tab.select(target, value | string[] | { value?, label?, values? })`: **control first**. A bare string selects one option `value`, `{ label }` picks by visible text, and `string[]` / `{ values }` performs multi-select.
 - `await tab.upload(target, ["/abs/path"])` and `await tab.setValue(target, value)`: **target first**.
 - `await tab.drag(from, to)`: accepts two elements, two `[x, y]` points from the latest screenshot, or two positional `{ x, y }` viewport coordinate objects (`await tab.drag({ x: 100, y: 200 }, { x: 300, y: 200 })`), as well as `await tab.drag({ from: { x, y }, to: { x, y }, steps? })` or `{ path: [{ x, y }, ...], steps? }`.
-- `await tab.evaluate(expression)` resolves to the expression's raw value, with no `{ value }` wrapper.
+- `await tab.evaluate(expression)` resolves to the expression's raw value, with no `{ value }` wrapper. When the result was cut by the size caps (long strings, many items, deep nesting) it resolves instead to `{ truncated: true, value, totalChars, returnedChars, cutStrings?, omittedValues?, nextStep }`: `value` is partial, so read the rest in slices (for example `JSON.stringify(x).slice(4000, 8000)`) or return fewer fields.
 - `await tab.click({ x, y })` (and `tab.hover`, `tab.drag`) takes a plain `{ x, y }` object as CSS viewport pixels and needs no screenshot; `[x, y]` stays screenshot pixels from the latest screenshot, which a `tab.observe()` read no longer retires.
 - `await tab.observe({ query: "Sign in" })` or `{ query: { role, name, text } }` returns only the elements matching every given field (case-insensitive substring), filtered inside the page; a query read is always fresh (never a diff).
 
