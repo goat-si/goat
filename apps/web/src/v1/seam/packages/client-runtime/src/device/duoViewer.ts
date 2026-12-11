@@ -29,7 +29,7 @@ import { createDeviceMotion } from "./deviceMotion.ts";
 import { duoViewSnaps, nearestDuoView, type DuoRestFace } from "./duoSnap.ts";
 import { createRenderScheduler } from "./renderScheduler.ts";
 import type { DeviceScreenSize } from "./stream.ts";
-import { duoScreenSettled, type DuoPose } from "./duoControl.ts";
+import { duoScreenSettled, type DuoPose } from "../../../../../../../../../packages/client-runtime/src/device/duoControl.ts";
 
 export interface DuoViewer {
   readonly setScreen: (screen: DeviceScreenSize | null) => void;

@@ -90,25 +90,25 @@
         "./../../packages/client-runtime/src/device/duoControl.ts"
       ],
       "@goat2/client-runtime/device/duo-viewer": [
-        "./../../packages/client-runtime/src/device/duoViewer.ts"
+        "./src/v1/seam/packages/client-runtime/src/device/duoViewer.ts"
       ],
       "@goat2/client-runtime/device/frame": [
         "./src/v1/seam/packages/client-runtime/src/device/frame.ts"
       ],
       "@goat2/client-runtime/device/model": [
-        "./../../packages/client-runtime/src/device/model.ts"
+        "./src/v1/seam/packages/client-runtime/src/device/model.ts"
       ],
       "@goat2/client-runtime/device/phone-interaction": [
-        "./../../packages/client-runtime/src/device/phoneInteraction.ts"
+        "./src/v1/seam/packages/client-runtime/src/device/phoneInteraction.ts"
       ],
       "@goat2/client-runtime/device/phone-viewer": [
         "./src/v1/seam/packages/client-runtime/src/device/phoneViewer.ts"
       ],
       "@goat2/client-runtime/device/screenshot": [
-        "./../../packages/client-runtime/src/device/screenshot.ts"
+        "./src/v1/seam/packages/client-runtime/src/device/screenshot.ts"
       ],
       "@goat2/client-runtime/device/shape-profile": [
-        "./../../packages/client-runtime/src/device/shapeProfile.ts"
+        "./src/v1/seam/packages/client-runtime/src/device/shapeProfile.ts"
       ],
       "@goat2/client-runtime/device/stream": [
         "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
@@ -252,7 +252,7 @@
         "./../../packages/client-runtime/src/state/projectGrouping.ts"
       ],
       "@goat2/client-runtime/state/projects": [
-        "./src/v1/seam/packages/client-runtime/src/state/projects.ts"
+        "./../../packages/client-runtime/src/state/projectPaths.ts"
       ],
       "@goat2/client-runtime/state/provider-instance-display": [
         "./../../packages/client-runtime/src/state/providerInstanceDisplay.ts"
@@ -474,7 +474,7 @@
         "./../../packages/shared/src/goatMark.ts"
       ],
       "@goat2/shared/goatMcpToolPresentation": [
-        "./src/v1/seam/packages/shared/src/goatMcpToolPresentation.ts"
+        "./../../packages/shared/src/goatMcpToolPresentation.ts"
       ],
       "@goat2/shared/hostClassification": [
         "./../../packages/shared/src/hostClassification.ts"

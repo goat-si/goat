@@ -671,26 +671,6 @@
       "types": "./src/device/frame.ts",
       "default": "./src/device/frame.ts"
     },
-    "./device/phone-interaction": {
-      "types": "./src/device/phoneInteraction.ts",
-      "default": "./src/device/phoneInteraction.ts"
-    },
-    "./device/shape-profile": {
-      "types": "./src/device/shapeProfile.ts",
-      "default": "./src/device/shapeProfile.ts"
-    },
-    "./device/screenshot": {
-      "types": "./src/device/screenshot.ts",
-      "default": "./src/device/screenshot.ts"
-    },
-    "./device/model": {
-      "types": "./src/device/model.ts",
-      "default": "./src/device/model.ts"
-    },
-    "./device/duo-viewer": {
-      "types": "./src/device/duoViewer.ts",
-      "default": "./src/device/duoViewer.ts"
-    },
     "./device/duo-control": {
       "types": "./src/device/duoControl.ts",
       "default": "./src/device/duoControl.ts"
@@ -795,7 +775,6 @@
     "jszip": "3.10.1",
     "remark-gfm": "catalog:",
     "remark-parse": "catalog:",
-    "three": "0.180.0",
     "unbash": "^5.0.0",
     "unified": "catalog:"
   },
@@ -803,7 +782,6 @@
     "@effect/vitest": "catalog:",
     "@goat2/pen-protocol": "workspace:*",
     "@types/mdast": "catalog:",
-    "@types/three": "0.180.0",
     "vite-plus": "1.4.0",
     "typescript": "npm:@tsc-rs/typescript@0.8.0",
     "@effect/platform-node": "catalog:"

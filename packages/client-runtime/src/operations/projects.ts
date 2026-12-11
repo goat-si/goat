@@ -1,4 +1,4 @@
-import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import type {
   CommandId,
@@ -31,7 +31,7 @@ import {
   isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
-} from "../state/projects.ts";
+} from "../state/projectPaths.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import type { SourceControlDefinition } from "../sourceControlClients.ts";

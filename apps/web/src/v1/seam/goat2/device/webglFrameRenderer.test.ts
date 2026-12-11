@@ -195,7 +195,7 @@ describe("3D viewer GPU context & material disposal", () => {
     const importedRoot = new three.Group();
     const importedOrientation = new three.Group();
     importedRoot.add(importedOrientation);
-    vi.doMock("../../../../../../../packages/client-runtime/src/device/modelScene.ts", () => ({
+    vi.doMock("../../packages/client-runtime/src/device/modelScene.ts", () => ({
       preloadDeviceModel: vi.fn(),
       loadDeviceModel: vi.fn(async () => ({ asset: new three.Group(), dispose: modelAssetDispose })),
       createImportedPhoneScene: vi.fn(() => ({
@@ -237,7 +237,7 @@ describe("3D viewer GPU context & material disposal", () => {
       expect(canvas.height).toBe(0);
     } finally {
       vi.doUnmock("three");
-      vi.doUnmock("../../../../../../../packages/client-runtime/src/device/modelScene.ts");
+      vi.doUnmock("../../packages/client-runtime/src/device/modelScene.ts");
       vi.unstubAllGlobals();
       vi.resetModules();
     }
@@ -287,10 +287,10 @@ describe("3D viewer GPU context & material disposal", () => {
         dispose = vi.fn();
       },
     }));
-    vi.doMock("../../../../../../../packages/client-runtime/src/device/modelScene.ts", () => ({
+    vi.doMock("../../packages/client-runtime/src/device/modelScene.ts", () => ({
       loadDeviceModel: vi.fn(async () => ({ asset: new three.Group(), dispose: assetDispose })),
     }));
-    vi.doMock("../../../../../../../packages/client-runtime/src/device/duoScene.ts", () => ({
+    vi.doMock("../../packages/client-runtime/src/device/duoScene.ts", () => ({
       duoDisplayKey: () => "",
       duoFrameMatches: () => true,
       createDuoScene: vi.fn(() => ({
@@ -305,7 +305,7 @@ describe("3D viewer GPU context & material disposal", () => {
       })),
     }));
     try {
-      const { createDuoViewer } = await import("../../../../../../../packages/client-runtime/src/device/duoViewer.ts");
+      const { createDuoViewer } = await import("../../packages/client-runtime/src/device/duoViewer.ts");
       const canvas = {
         width: 500, height: 700,
         addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -330,8 +330,8 @@ describe("3D viewer GPU context & material disposal", () => {
       expect(surfaceCanvases.every((c) => c.width === 0 && c.height === 0)).toBe(true);
     } finally {
       vi.doUnmock("three");
-      vi.doUnmock("../../../../../../../packages/client-runtime/src/device/modelScene.ts");
-      vi.doUnmock("../../../../../../../packages/client-runtime/src/device/duoScene.ts");
+      vi.doUnmock("../../packages/client-runtime/src/device/modelScene.ts");
+      vi.doUnmock("../../packages/client-runtime/src/device/duoScene.ts");
       vi.unstubAllGlobals();
       vi.resetModules();
     }

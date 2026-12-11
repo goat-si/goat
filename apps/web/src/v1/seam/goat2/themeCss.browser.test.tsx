@@ -160,7 +160,7 @@ describe("theme CSS from the host", () => {
 
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ocean");
     // A wrongly requested stylesheet would land once the lazy sanitizer import resolves: await it, then drain microtasks.
-    await import("../../../../../../packages/shared/src/themeCssSanitizer.ts");
+    await import("../packages/shared/src/themeCssSanitizer.ts");
     for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
     expect(getComputedStyle(target).color).not.toBe("rgb(1, 2, 3)");
   });

@@ -27,18 +27,20 @@ function baseFiles() {
     "apps/web/package.json": JSON.stringify({ dependencies: { "@base-ui/react": "1.9.0", react: "19", "@types/mdast": "4" } }),
     [V1 + "/aliases.json"]: aliases,
     [V1 + "/seam/npm-aliases.json"]: npmAliases,
-    [V1 + "/workspace-bridges.json"]: { "//": "note", "packages/shared/src/b.ts": V1 + "/seam/packages/shared/src/b.ts" },
     "apps/web/tsconfig.v1.paths.json": expectedPathsJson(aliases, npmAliases),
-    "packages/shared/src/a.ts": 'import { b } from "./b";\nimport "react";\nexport const a = b;\n',
+    // A package file the web loads: resolved from its own package too (Stage 3 PR-5 retired the package bridges).
+    "packages/shared/src/a.ts": 'import { b } from "./b";\nimport "zod";\nexport const a = b;\n',
     "packages/shared/src/b.ts": "export const b = 1;\n",
     "packages/shared/package.json": JSON.stringify({ name: "@goat2/shared", exports: { "./a": "./src/a.ts" }, dependencies: { zod: "3" } }),
     // A package file the web never loads: resolved from its own package (dependency, self-reference, relative).
     "packages/shared/src/unreached.ts": 'import { z } from "zod";\nimport { a } from "@goat2/shared/a";\nimport { b } from "./b";\nexport const u = [z, a, b];\n',
     // Its tests run under the package's own runner.
     "packages/shared/src/unreached.test.ts": 'import pad from "left-pad";\n',
+    // Package test support: web tests may import it, shipped code may not (Rule 7 skips it for that reason).
+    "packages/shared/src/testing/helper.ts": "export const h = 1;\n",
+    [V1 + "/components/View.test.ts"]: 'import { h } from "../../../../../packages/shared/src/testing/helper";\nexport const t = h;\n',
     "apps/web/vite-plugin-v1.ts": 'const V1_NARROW_ENTRIES = new Map<string, string>([\n  ["@v1/solar", "solarEntry.ts"],\n]);\n',
     [V1 + "/seam/goat2/surfaces.ts"]: "export {};\n",
-    [V1 + "/seam/packages/shared/src/b.ts"]: "export const b = 2;\n",
     [V1 + "/seam/base-ui/dialog.ts"]: 'export * from "../../../../node_modules/@base-ui/react/dialog/index.mjs";\n',
     [V1 + "/seam/goat2/solarEntry.ts"]: 'import { a } from "@goat2/shared/a";\nexport const solar = a;\n',
     [V1 + "/components/View.tsx"]: [
@@ -139,12 +141,10 @@ const MUTATIONS = [
   // Rule 1: tsconfig.v1.paths.json equals the alias maps.
   ["a hand edit of tsconfig.v1.paths.json", (f) => { f["apps/web/tsconfig.v1.paths.json"] = f["apps/web/tsconfig.v1.paths.json"].replace("shared/src/a.ts", "shared/src/b.ts"); }, /tsconfig\.v1\.paths\.json does not match/u],
   ["an alias added without its TypeScript path", (f) => { f[V1 + "/aliases.json"] = { ...f[V1 + "/aliases.json"], "@goat2/shared/b": "packages/shared/src/b.ts" }; }, /tsconfig\.v1\.paths\.json does not match/u],
-  // Rule 2: alias and bridge targets exist.
+  // Rule 2: alias targets exist; the package bridges stay retired.
   ["an alias to a missing file", (f) => withAliases(f, (a) => { a["@goat2/shared/gone"] = "packages/shared/src/gone.ts"; }), /alias target missing: @goat2\/shared\/gone/u],
   ["an npm alias to a missing file", (f) => { f[V1 + "/seam/npm-aliases.json"] = { ...f[V1 + "/seam/npm-aliases.json"], "@v1/gone": V1 + "/seam/goat2/gone.ts" }; f["apps/web/tsconfig.v1.paths.json"] = expectedPathsJson(f[V1 + "/aliases.json"], f[V1 + "/seam/npm-aliases.json"]); }, /alias target missing: @v1\/gone/u],
-  ["a workspace bridge whose seam module is gone", (f) => { f[V1 + "/seam/packages/shared/src/b.ts"] = undefined; }, /workspace bridge seam module missing/u],
-  ["a workspace bridge naming a missing package file", (f) => { f["packages/shared/src/b.ts"] = undefined; }, /workspace bridge names a missing package file/u],
-  ["a workspace bridge outside the in-place packages", (f) => { f[V1 + "/workspace-bridges.json"] = { ...f[V1 + "/workspace-bridges.json"], [V1 + "/components/base.css"]: V1 + "/seam/components/Thing.ts" }; }, /outside the in-place packages/u],
+  ["a workspace-bridges.json brought back", (f) => { f[V1 + "/workspace-bridges.json"] = { "//": "note", "packages/shared/src/b.ts": V1 + "/seam/components/Thing.ts" }; }, /workspace-bridges\.json is retired/u],
   // Rule 3: every import of the v1 graph resolves.
   ["a missing relative import", appendToView('import { gone } from "./Gone";'), /unresolved \.\/Gone in apps\/web\/src\/v1\/components\/View\.tsx/u],
   ["a missing side-effect import", appendToView('import "./side-effect";'), /unresolved \.\/side-effect in/u],
@@ -155,6 +155,7 @@ const MUTATIONS = [
   ["a missing CSS @import", (f) => { f[V1 + "/components/base.css"] = undefined; }, /unresolved \.\/base\.css in apps\/web\/src\/v1\/components\/view\.css/u],
   ["a missing CSS url() asset", (f) => { f[V1 + "/components/bg.png"] = undefined; }, /unresolved \.\/bg\.png in/u],
   ["a broken import in a package file the graph reaches", (f) => { f["packages/shared/src/a.ts"] += 'import "./nope";\n'; }, /unresolved \.\/nope in packages\/shared\/src\/a\.ts/u],
+  ["an undeclared dependency in a package file the graph reaches", (f) => { f["packages/shared/src/a.ts"] += 'import "react";\n'; }, /react is not a dependency of packages\/shared/u],
   ["a broken relative import in a package file the web never loads", (f) => { f["packages/shared/src/unreached.ts"] += 'import "./missing";\n'; }, /unresolved \.\/missing in packages\/shared\/src\/unreached\.ts/u],
   ["an undeclared dependency in a package file the web never loads", (f) => { f["packages/shared/src/unreached.ts"] += 'import pad from "left-pad";\n'; }, /left-pad is not a dependency of packages\/shared/u],
   ["a self-reference to a subpath its package does not export", (f) => { f["packages/shared/src/unreached.ts"] += 'import { x } from "@goat2/shared/nope";\n'; }, /@goat2\/shared does not export \.\/nope/u],
@@ -183,6 +184,24 @@ const MUTATIONS = [
   ["an orphan bridge re-export", (f) => { f[V1 + "/components/View.tsx"] = f[V1 + "/components/View.tsx"].replace('import { Thing } from "./Thing";\n', "").replace("Thing, ", ""); }, /orphan bridge re-export.*components\/Thing\.ts/u],
   ["a hand-edited bridge re-export", (f) => { f[V1 + "/components/Thing.ts"] += "export const extra = 1;\n"; }, /not the one-line re-export of seam\/components\/Thing\.ts/u],
   ["a bridge re-export whose seam module is gone", (f) => { f[V1 + "/seam/components/Thing.ts"] = undefined; }, /bridge re-export has no seam module/u],
+  // Rule 7: a package file's aliased import lands where Node lands it (tsc applies the map to package files, Vite does not).
+  [
+    "a package file importing a module the alias map answers from the seam",
+    (f) => {
+      f["packages/shared/package.json"] = JSON.stringify({ name: "@goat2/shared", exports: { "./a": "./src/a.ts", "./c": "./src/c.ts" }, dependencies: { zod: "3" } });
+      f["packages/shared/src/c.ts"] = "export const c = 1;\n";
+      f[V1 + "/seam/packages/shared/src/c.ts"] = "export const c = 2;\n";
+      f[V1 + "/seam/npm-aliases.json"] = { ...f[V1 + "/seam/npm-aliases.json"], "@goat2/shared/c": V1 + "/seam/packages/shared/src/c.ts" };
+      f["apps/web/tsconfig.v1.paths.json"] = expectedPathsJson(f[V1 + "/aliases.json"], f[V1 + "/seam/npm-aliases.json"]);
+      f["packages/shared/src/a.ts"] += 'import { c } from "@goat2/shared/c";\n';
+    },
+    /hidden bridge: packages\/shared\/src\/a\.ts imports @goat2\/shared\/c, which the v1 alias map answers with apps\/web\/src\/v1\/seam\/packages\/shared\/src\/c\.ts while Vite loads packages\/shared\/src\/c\.ts/u,
+  ],
+  ["a package file importing an npm module the alias map answers from the seam", (f) => { f[V1 + "/seam/npm-aliases.json"] = { ...f[V1 + "/seam/npm-aliases.json"], zod: V1 + "/seam/goat2/solarEntry.ts" }; f["apps/web/tsconfig.v1.paths.json"] = expectedPathsJson(f[V1 + "/aliases.json"], f[V1 + "/seam/npm-aliases.json"]); }, /hidden bridge: packages\/shared\/src\/a\.ts imports zod/u],
+  // Rule 7's test-support exemption holds only while test support stays out of shipped code.
+  ["a package source importing its test support", (f) => { f["packages/shared/src/a.ts"] += 'import { h } from "./testing/helper";\n'; }, /package source packages\/shared\/src\/a\.ts imports test support \.\/testing\/helper/u],
+  ["a package source importing test support through the package's exports", (f) => { f["packages/shared/package.json"] = JSON.stringify({ name: "@goat2/shared", exports: { "./a": "./src/a.ts", "./testing/helper": "./src/testing/helper.ts" }, dependencies: { zod: "3" } }); f["packages/shared/src/a.ts"] += 'import { h } from "@goat2/shared/testing/helper";\n'; }, /package source packages\/shared\/src\/a\.ts imports test support @goat2\/shared\/testing\/helper/u],
+  ["a web source importing package test support", appendToView('import { h } from "../../../../../packages/shared/src/testing/helper";'), /web file apps\/web\/src\/v1\/components\/View\.tsx imports package test support packages\/shared\/src\/testing\/helper\.ts/u],
 ];
 
 for (const [name, mutate, expected] of MUTATIONS) {
