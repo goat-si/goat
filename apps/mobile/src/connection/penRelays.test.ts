@@ -3,6 +3,7 @@ import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pa
 import {
   allowedPenRelays,
   decodeMobilePenPairQr,
+  dialPenRelays,
   isPenPairingQrPayload,
   loadPenRelays,
 } from "./penRelays";
@@ -42,6 +43,19 @@ describe("mobile Pen relay allowlist", () => {
     expect(allowedPenRelays(compiled, ["wss://evil.example"], ["100.101.1.2:47021"])).toEqual([]);
     expect(allowedPenRelays(compiled, [], ["100.101.1.2:47021"])).toEqual([]);
     expect(() => allowedPenRelays(compiled, [], [])).toThrow("no allowed Pen relays");
+  });
+
+  it("hands Go each allowed relay spelled as the compiled list spells it, so Go's relay cache dedupes it", () => {
+    // Go's list (pen/internal/relays) is https; a pairing QR and the saved target keep the wss origin.
+    const compiled = ["https://primary.example", "https://fallback.example"];
+    expect(dialPenRelays(compiled, ["wss://fallback.example", "wss://primary.example", "https://primary.example/"])).toEqual([
+      "https://fallback.example",
+      "https://primary.example",
+    ]);
+    expect(dialPenRelays(compiled, ["wss://other.example"], ["192.168.1.20:47021"])).toEqual([]);
+    expect(() => dialPenRelays(compiled, ["wss://other.example"])).toThrow("no allowed Pen relays");
+    // The saved form stays the wss origin.
+    expect(allowedPenRelays(compiled, ["https://primary.example"])).toEqual(["wss://primary.example"]);
   });
 });
 

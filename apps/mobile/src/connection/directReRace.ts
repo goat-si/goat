@@ -42,7 +42,16 @@ export interface MobileDirectReRaceDeps {
   readonly now: () => number;
 }
 
-export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose(): void } {
+export interface MobileDirectReRace {
+  /**
+   * The connection type changed, or the phone came back from offline: run now, without the debounce, folding the
+   * debounced run the same change armed. The run still forgets the relay winners before it sends the wakeup.
+   */
+  urgent(): void;
+  dispose(): void;
+}
+
+export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDirectReRace {
   let disposed = false;
   let nativeSummary: string | null = null;
   let nativeSatisfied: boolean | null = null;
@@ -50,6 +59,8 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
   let lastTailnet: boolean | null = null;
   let lastSummary: string | null = null;
   let seq = 0;
+  /** An urgent change waits for the latest path read: whichever read answers last carries it (only the latest counts). */
+  let urgentPending = false;
   const race = createDirectReRace({
     timers: deps.timers,
     now: deps.now,
@@ -82,7 +93,9 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
       const connected = networkFresh || nativeSatisfied === null ? network?.isConnected : nativeSatisfied;
       const offline = connected === false || nativeSatisfied === false;
       const signature = [network?.type ?? "unknown", String(connected ?? "unknown"), summary ?? "", `tailnet:${String(tailnet)}`].join("|");
-      race.observe(signature, { offline });
+      const urgent = urgentPending;
+      urgentPending = false;
+      race.observe(signature, { offline, urgent });
     })();
   };
   const subscriptions: Subscription[] = [];
@@ -101,6 +114,11 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
   subscriptions.push(deps.onForeground(() => refresh()));
   refresh();
   return {
+    urgent() {
+      if (disposed) return;
+      urgentPending = true;
+      refresh();
+    },
     dispose() {
       disposed = true;
       race.dispose();

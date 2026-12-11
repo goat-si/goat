@@ -2,6 +2,7 @@ import {
   decodePairQr,
   filterRelays,
   LEGACY_PAIR_LINK_SCHEMES,
+  normalizeRelayOrigin,
   PAIR_LINK_SCHEMES,
 } from "../../../../packages/v1/pen-protocol/src/client/pairing";
 
@@ -33,6 +34,21 @@ export function allowedPenRelays(compiled: readonly string[], offered: readonly 
   const relays = [...filterRelays(compiled, offered, [])];
   if (!relays.length && !direct.length) throw new Error("no allowed Pen relays");
   return relays;
+}
+
+/**
+ * The relays a dial hands Go: allowedPenRelays, each spelled as the compiled list spells it (Go's pen/internal/relays:
+ * https), as Go's relays.Allowed does. Go merges them with the relays the machine itself told this phone (https too) and
+ * dedupes the two lists as plain text, so a wss spelling of the same origin was dialed a second time and the saved
+ * order fell behind the machine's. Saved targets keep their wss origins; only the dial changes spelling.
+ */
+export function dialPenRelays(compiled: readonly string[], offered: readonly string[], direct: readonly string[] = []): string[] {
+  const spelled = new Map<string, string>();
+  for (const url of compiled) {
+    const origin = normalizeRelayOrigin(url);
+    if (origin !== null && !spelled.has(origin)) spelled.set(origin, url.replace(/\/+$/, ""));
+  }
+  return allowedPenRelays(compiled, offered, direct).map((origin) => spelled.get(origin) ?? origin);
 }
 
 export function decodeMobilePenPairQr(
