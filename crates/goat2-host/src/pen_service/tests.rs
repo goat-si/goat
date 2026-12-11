@@ -372,78 +372,22 @@ async fn a_member_list_that_stays_stale_ends_the_run() {
     let ended = tokio::time::timeout(SNAPSHOT_STALE_LIMIT + Duration::from_secs(10), async {
         while let Some(e) = events.recv().await {
             if e == "register_closed" {
-                return;
+                return true;
             }
         }
+        false
     })
     .await;
     run.abort();
-    ended.expect("the run ended once its member list stayed stale");
+    assert_eq!(
+        ended,
+        Ok(true),
+        "the run ended once its member list stayed stale"
+    );
     assert!(
         started.elapsed() >= SNAPSHOT_STALE_LIMIT,
         "not before the limit: a reopen keeps the run"
     );
-}
-
-/// A snapshot whose node (this one alone) has these relays, (url, uplink) each.
-fn relays_snapshot(relays: &[(&str, &str)]) -> goat2_mesh::pen::Snapshot {
-    let me = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let relays: Vec<serde_json::Value> = relays
-        .iter()
-        .map(|(url, uplink)| serde_json::json!({"url": url, "uplink": uplink}))
-        .collect();
-    let line = serde_json::json!({"t": "snapshot", "gen": 1, "mesh": "mmmmmmmmmmmmmmmmmmmmmmmmmm", "self": me,
-        "members": [{"nodeId": me, "noisePub": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY", "name": "Me", "online": true}],
-        "revoked": [], "relays": relays});
-    goat2_mesh::pen::parse_snapshot(&line.to_string()).unwrap()
-}
-
-/// The phone invite's node info names the relays with an uplink first, in the node's order within each group, so a
-/// pairing invite (which names two) never offers a relay this node is not connected to before one it is.
-#[test]
-fn the_invite_node_info_names_relays_with_an_uplink_first() {
-    let data = tempfile::tempdir().unwrap();
-    let info = node_info(
-        &pen_node(data.path()),
-        &relays_snapshot(&[
-            ("https://a.example", "connecting"),
-            ("https://b.example", "up"),
-            ("https://c.example", "replaced"),
-            ("https://d.example", "up"),
-        ]),
-    )
-    .unwrap();
-    assert_eq!(
-        info.relays,
-        vec![
-            "https://b.example",
-            "https://d.example",
-            "https://a.example",
-            "https://c.example"
-        ]
-    );
-}
-
-/// A relay is lost when it had an uplink and no longer has one (connecting, replaced or gone from the list).
-#[test]
-fn a_relay_that_loses_its_uplink_is_lost_once() {
-    let before = relays_snapshot(&[
-        ("https://a.example", "up"),
-        ("https://b.example", "up"),
-        ("https://c.example", "connecting"),
-    ]);
-    let after = relays_snapshot(&[
-        ("https://a.example", "connecting"),
-        ("https://b.example", "up"),
-        ("https://c.example", "up"),
-    ]);
-    assert_eq!(lost_relays(&before, &after), vec!["https://a.example"]);
-    assert!(
-        lost_relays(&after, &after).is_empty(),
-        "still down is not lost again"
-    );
-    let gone = relays_snapshot(&[("https://b.example", "up")]);
-    assert_eq!(lost_relays(&after, &gone), vec!["https://c.example"]);
 }
 
 /// Perform the real 3-line Pen delivery proof over loopback TCP for the given canonical identity JSON `j`.

@@ -616,12 +616,18 @@ async fn session(
         tokio::select! {
             delivery = listener.deliveries.recv() => {
                 let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
+                if refused_while_stale(stale_until.is_some(), &delivery.identity.from) {
+                    tracing::debug!(target: "goat2_host::pen_service", "member stream refused: the member list is being refreshed");
+                    continue;
+                }
                 dispatch_delivery(delivery, &access, &mesh.phones, &pairings, &phone_streams, &peers);
             }
             delivery = recv_delivery(&mut raft_listener) => {
                 match delivery {
                     Some(delivery) => {
-                        if let Some(cp) = &active_cp {
+                        if refused_while_stale(stale_until.is_some(), &delivery.identity.from) {
+                            tracing::debug!(target: "goat2_host::pen_service", "raft stream refused: the member list is being refreshed");
+                        } else if let Some(cp) = &active_cp {
                             dispatch_raft_delivery(delivery, &access, cp);
                         }
                     }

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use goat2_host_mesh::pen_snapshot::{lost_relays, node_info, refused_while_stale};
 pub(super) struct AbortTaskOnDrop<T>(pub(super) Option<tokio::task::JoinHandle<T>>);
 
 impl<T> AbortTaskOnDrop<T> {
@@ -63,25 +64,6 @@ pub(super) async fn recv_snapshot(
         Some(watch) => watch.snapshots.recv().await,
         None => std::future::pending().await,
     }
-}
-
-/// The relays that had an uplink in before and lost it in after (connecting, replaced, or gone from the list).
-pub(super) fn lost_relays(
-    before: &goat2_mesh::pen::Snapshot,
-    after: &goat2_mesh::pen::Snapshot,
-) -> Vec<String> {
-    before
-        .relays
-        .iter()
-        .filter(|was| was.uplink == "up")
-        .filter(|was| {
-            !after
-                .relays
-                .iter()
-                .any(|now| now.url == was.url && now.uplink == "up")
-        })
-        .map(|was| was.url.clone())
-        .collect()
 }
 
 pub(super) async fn recv_delivery(
@@ -185,28 +167,6 @@ pub fn dispatch_delivery(
             }
         }
     }
-}
-
-/// What the phone invites need from a snapshot: this node's id and Noise key and its relays, the ones with an uplink
-/// first (in the node's order within each group), so an invite names relays a phone can meet this node on.
-pub(super) fn node_info(
-    node: &PenNode,
-    snapshot: &goat2_mesh::pen::Snapshot,
-) -> Option<crate::phones::NodeInfo> {
-    let me = snapshot
-        .members
-        .iter()
-        .find(|m| m.node_id == snapshot.self_id)?;
-    Some(crate::phones::NodeInfo {
-        channel: node.channel,
-        node_id: snapshot.self_id.clone(),
-        noise_pub: goat2_mesh::pen::decode_key32(&me.noise_pub)?,
-        relays: {
-            let mut relays: Vec<&goat2_mesh::pen::SnapshotRelay> = snapshot.relays.iter().collect();
-            relays.sort_by_key(|r| r.uplink != "up");
-            relays.into_iter().map(|r| r.url.clone()).collect()
-        },
-    })
 }
 
 pub(super) fn member_ids(snapshot: &goat2_mesh::pen::Snapshot) -> BTreeSet<String> {

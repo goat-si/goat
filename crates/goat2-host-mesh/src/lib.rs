@@ -40,6 +40,7 @@ pub mod pen_dial;
 pub mod pen_lan;
 pub mod pen_links;
 pub mod pen_node;
+pub mod pen_snapshot;
 pub mod phones;
 pub mod remote_links;
 pub mod send_trace;
