@@ -41,6 +41,8 @@ export interface ObserveSources {
   /** Explicit completeness evidence required for automatic owner metadata. */
   readonly cookiesComplete?: boolean;
   readonly metadataSourcesComplete?: boolean;
+  /** CSS layout viewport dimensions for offscreen state detection. */
+  readonly viewport?: { readonly width: number; readonly height: number };
   /** Optional OOPIF stitcher wired to collectSafeOopifObservations (BD-201). */
   readonly stitchOopifs?: (baseDraft: ObservationDraft) => Promise<{
     readonly draft: ObservationDraft;

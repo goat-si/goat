@@ -196,9 +196,27 @@ test("iframes: same-origin and safe same-process cross-origin content are walked
   assert.ok(!JSON.stringify(draft).includes("payment secret text"));
 });
 
-test("shadow DOM in Chromium's flat-tree shape: open content walked, closed content one omission per host (review P1-1 on 1058fc1)", () => {
-  const snap = snapshot([
+test("shadow DOM in Chromium's flat-tree shape: non-sensitive origin pierces closed shadow with field masking; sensitive origin keeps closed_shadow omission", () => {
+  const safeSnap = snapshot([
     { url: "https://a.example/", frameId: "F0", nodes: [
+      { type: 9, parent: -1 },
+      { type: 1, name: "DIV", parent: 0 },
+      { type: 3, parent: 1, text: "open shadow text", shadow: "open" },
+      { type: 1, name: "DIV", parent: 0 },
+      { type: 1, name: "BUTTON", parent: 3, shadow: "closed" },
+      { type: 3, parent: 4, text: "closed shadow action", shadow: "closed" },
+      { type: 1, name: "INPUT", parent: 3, attrs: { type: "password" }, value: "ClosedPass99", shadow: "closed" },
+    ] },
+  ]);
+  const safeBuilt = build(safeSnap, [{ backendDOMNodeId: 5, role: { value: "button" }, name: { value: "closed shadow action" } }], { frame: { id: "F0", url: "https://a.example/" } });
+  assert.ok(safeBuilt.draft.elements.some((each) => each.text === "open shadow text"));
+  assert.ok(safeBuilt.draft.elements.some((each) => each.role === "button" && each.name === "closed shadow action"));
+  assert.ok(safeBuilt.draft.elements.some((each) => each.sensitive === true && each.field?.kind === "password"));
+  assert.ok(safeBuilt.sensitiveValues.includes("ClosedPass99"));
+  assert.ok(!JSON.stringify(safeBuilt.draft).includes("ClosedPass99"));
+
+  const sensitiveSnap = snapshot([
+    { url: "https://pay.example/", frameId: "F0", nodes: [
       { type: 9, parent: -1 },
       { type: 1, name: "DIV", parent: 0 },
       { type: 3, parent: 1, text: "open shadow text", shadow: "open" },
@@ -208,14 +226,14 @@ test("shadow DOM in Chromium's flat-tree shape: open content walked, closed cont
       { type: 3, parent: 3, text: "second closed sibling", shadow: "closed" },
     ] },
   ]);
-  const { draft } = build(snap, [], { frame: { id: "F0", url: "https://a.example/" } });
+  const { draft } = build(sensitiveSnap, [], { frame: { id: "F0", url: "https://pay.example/" } });
   assert.deepEqual(draft.elements.map((each) => each.text ?? each.omitted), ["open shadow text", "closed_shadow"]);
   assert.ok(!JSON.stringify(draft).includes("closed shadow"));
 });
 
-test("names never carry typed text or closed-shadow text (review P1-2 on 1058fc1)", () => {
+test("names never carry typed text or fenced closed-shadow text (review P1-2 on 1058fc1)", () => {
   const snap = snapshot([
-    { url: "https://a.example/", frameId: "F0", nodes: [
+    { url: "https://pay.example/", frameId: "F0", nodes: [
       { type: 9, parent: -1 },
       { type: 1, name: "H1", parent: 0, attrs: { contenteditable: "true" } },
       { type: 3, parent: 1, text: "my typed draft" },
@@ -239,7 +257,7 @@ test("names never carry typed text or closed-shadow text (review P1-2 on 1058fc1
     { backendDOMNodeId: 9, role: { value: "link" }, name: { value: "closed host text" } },
     { backendDOMNodeId: 12, role: { value: "button" }, name: { value: "Pay" } },
   ];
-  const { draft } = build(snap, ax, { frame: { id: "F0", url: "https://a.example/" } });
+  const { draft } = build(snap, ax, { frame: { id: "F0", url: "https://pay.example/" } });
   const json = JSON.stringify(draft);
   for (const leak of ["my typed draft", "typed in a link", "cell value typed", "closed host text"]) assert.ok(!json.includes(leak), leak);
   assert.equal(draft.elements.find((each) => each.href === "/y")?.name, "Account");
@@ -354,15 +372,15 @@ test("aria-labelledby onto multi-paragraph typed text is caught with whitespace 
   for (const leak of ["first para", "second para", "line two here"]) assert.ok(!json.includes(leak), leak);
 });
 
-test("the closed-shadow omission has its own id; the host keeps its id (review P3 on 3980533)", () => {
+test("the closed-shadow omission on a fenced origin has its own id; the host keeps its id (review P3 on 3980533)", () => {
   const snap = snapshot([
-    { url: "https://a.example/", frameId: "F0", nodes: [
+    { url: "https://pay.example/", frameId: "F0", nodes: [
       { type: 9, parent: -1 },
       { type: 1, name: "A", parent: 0, attrs: { href: "/x", title: "Go" } },
       { type: 1, name: "SPAN", parent: 1, shadow: "closed" },
     ] },
   ]);
-  const { draft } = build(snap, [{ backendDOMNodeId: 2, role: { value: "link" }, name: { value: "x" } }], { frame: { id: "F0", url: "https://a.example/" } });
+  const { draft } = build(snap, [{ backendDOMNodeId: 2, role: { value: "link" }, name: { value: "x" } }], { frame: { id: "F0", url: "https://pay.example/" } });
   const ids = draft.elements.map((each) => each.backendNodeId);
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(draft.elements.find((each) => each.omitted === "closed_shadow")?.parentBackendNodeId, 2);

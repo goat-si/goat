@@ -78,7 +78,7 @@ pub(crate) async fn observe_value(
     let (tab_ref, surface, dialog) = handle
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
-    let raw = if let Some(dialog) = &dialog {
+    let mut raw = if let Some(dialog) = &dialog {
         // A pending dialog blocks the page's scripts: report the dialog only (observation.ts). The
         // field values the URL might carry cannot be read while it is open, so the URL is withheld.
         let url = crate::secrets::redact::replacement();
@@ -101,10 +101,27 @@ pub(crate) async fn observe_value(
     // cookie list or a partial field sweep withholds the observation. While a dialog is open only
     // the dialog and URL are reported, and the cookies cover them.
     let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
+    handle.with_tab(|t| t.pierced_closed_nodes.clear());
     if dialog.is_none() {
         match field_secrets(handle).await {
             Some((values, true)) => secrets.extend(values),
             _ => return Err(OpError::Failed),
+        }
+        let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
+        let closed = super::pierce::closed_shadow_observe_elements(handle, &raw_url, query).await?;
+        if !closed.secrets.is_empty() {
+            handle.with_tab(|t| remember_secrets(t, &closed.secrets));
+            secrets.extend(closed.secrets);
+        }
+        if !closed.admitted_backend_ids.is_empty() {
+            handle.with_tab(|t| {
+                t.pierced_closed_nodes = closed.admitted_backend_ids.into_iter().collect();
+            });
+        }
+        if !closed.elements.is_empty()
+            && let Some(arr) = raw["elements"].as_array_mut()
+        {
+            arr.extend(closed.elements);
         }
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);

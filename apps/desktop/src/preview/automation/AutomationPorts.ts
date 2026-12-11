@@ -799,7 +799,7 @@ export function createAutomationPorts(deps: {
         const recheck = live(ref);
         if ("kind" in recheck) return recheck;
         const { draft: initialDraft, sensitiveValues: baseSensitiveValues } = buildObservationDraft({
-          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField,
+          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField, ...(sources.viewport ? { viewport: sources.viewport } : {}),
         });
         const stitched = typeof sources.stitchOopifs === "function" ? await sources.stitchOopifs(initialDraft) : null;
         let draft = stitched ? stitched.draft : initialDraft;

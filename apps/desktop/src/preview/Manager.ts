@@ -86,7 +86,8 @@ export * from "./ManagerErrors.ts";
 export type PreviewManager = ReturnType<typeof createPreviewManager>;
 
 /** How long full accessibility mode stays on after an observe, so the next observe reuses the tree. */
-const ACCESSIBILITY_WARM_MS = 2_000;
+/** How long a tab's AX tree stays warm between observe calls before disabling Accessibility (reduces SPA thrash). */
+const ACCESSIBILITY_WARM_MS = 30_000;
 
 export const createPreviewManager = (
   port: PreviewPort,
@@ -585,12 +586,29 @@ export const createPreviewManager = (
           const nodeCount = metrics.metrics?.find((metric) => metric.name === "Nodes")?.value ?? 0;
           if (nodeCount > MAX_OBSERVE_NODES) return "unavailable";
           const topUrl = wc.getURL();
-          const [snapshot, ax, frames, topCookies] = await Promise.all([
-            send("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
+          const [snapshot, ax, frames, topCookies, layoutMetrics] = await Promise.all([
+            send("DOMSnapshot.captureSnapshot", {
+              computedStyles: [...SNAPSHOT_STYLES],
+              includePaintOrder: true,
+              includeDOMRects: true,
+            }),
             send("Accessibility.getFullAXTree"),
             send("Page.getFrameTree"),
             readObservationCookies(send, topUrl),
+            send("Page.getLayoutMetrics").catch(() => null),
           ]);
+          const cssVp = (layoutMetrics as {
+            cssLayoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
+            layoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
+          } | null);
+          const vpObj = cssVp?.cssLayoutViewport ?? cssVp?.layoutViewport;
+          const viewport =
+            typeof vpObj?.clientWidth === "number" &&
+            typeof vpObj?.clientHeight === "number" &&
+            vpObj.clientWidth > 0 &&
+            vpObj.clientHeight > 0
+              ? { width: vpObj.clientWidth, height: vpObj.clientHeight }
+              : undefined;
           const frameTree = (frames as { frameTree?: FrameTreeNode } | null)?.frameTree;
           const rootFrameId = frameTree?.frame?.id;
           const mainAxNodes: AxNode[] = (((ax as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((node) =>
@@ -615,6 +633,7 @@ export const createPreviewManager = (
             cookies: mergedCookies,
             cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
+            ...(viewport !== undefined ? { viewport } : {}),
             ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree) } : {}),
           } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;
         } catch {
