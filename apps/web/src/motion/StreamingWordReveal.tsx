@@ -2,6 +2,7 @@ import "./motion.css";
 import {
   MOTION_TOKENS,
   createStreamingTextReveal,
+  splitRevealSegments,
   type StreamingTextRevealSnapshot,
   type TextRevealRange,
 } from "@goat2/client/motion";
@@ -36,21 +37,51 @@ function readSelectionRangeWithin(root: HTMLElement | null): TextRevealRange | n
  */
 export function StreamingWordReveal({
   text,
-  active = false,
+  active: requestedActive = false,
   className,
   onSelectionHoldChange,
 }: StreamingWordRevealProps) {
   const containerRef = useRef<HTMLSpanElement | null>(null);
+  // Word fades run only where they can be seen: off-screen text and a hidden window render plain text.
+  const [onScreen, setOnScreen] = useState(true);
+  const active = requestedActive && onScreen;
   const [controller] = useState(() => createStreamingTextReveal());
   const heldRef = useRef(false);
   const [held, setHeld] = useState(false);
   const seededRef = useRef(false);
   const [selectionEpoch, setSelectionEpoch] = useState(0);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- pauses word fades while the streaming text is off-screen or the window is hidden (nothing animates where it cannot be seen)
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!requestedActive || element === null || typeof document === "undefined") return;
+    let intersecting = true;
+    const update = () => setOnScreen(intersecting && document.visibilityState === "visible");
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver((entries) => {
+            const last = entries.at(-1);
+            if (last === undefined) return;
+            intersecting = last.isIntersecting;
+            update();
+          });
+    observer?.observe(element);
+    document.addEventListener("visibilitychange", update);
+    update();
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [requestedActive]);
   const [view, setView] = useState<{
     readonly text: string;
     readonly snapshot: StreamingTextRevealSnapshot;
+    /** True when an active reveal step produced this view (false for plain or reset text). */
+    readonly live: boolean;
   }>(() => ({
     text,
+    live: false,
     snapshot: {
       fadeFrom: text.length,
       drawsWhole: true,
@@ -67,6 +98,7 @@ export function StreamingWordReveal({
       seededRef.current = false;
       setView({
         text,
+        live: false,
         snapshot: {
           fadeFrom: text.length,
           drawsWhole: true,
@@ -87,7 +119,7 @@ export function StreamingWordReveal({
     const next = controller.snapshot(text, nowMs, false);
     const endMs = typeof performance === "undefined" ? nowMs : performance.now();
     controller.recordStepDuration(endMs - startMs);
-    setView({ text, snapshot: next });
+    setView({ text, snapshot: next, live: true });
 
     if (next.drawsWhole) return;
     const settleTimer = window.setTimeout(() => {
@@ -99,6 +131,7 @@ export function StreamingWordReveal({
       setView({
         text,
         snapshot: controller.snapshot(text, settleNow, isDocumentReducedMotion()),
+        live: true,
       });
     }, MOTION_TOKENS.governance.wordFadeWindowMs + 16);
 
@@ -128,11 +161,30 @@ export function StreamingWordReveal({
     };
   }, [controller, onSelectionHoldChange]);
 
+  // Text appended since the last reveal step: until the effect takes it in, split it from the last fade
+  // start. Word spans that are fading keep their keys and elements (a replaced span restarts its fade at
+  // opacity 0, so text streaming every frame never became visible) and the new tail fades in from its
+  // first paint instead of flashing in as plain text.
+  const appended =
+    active &&
+    !held &&
+    view.live &&
+    view.text !== text &&
+    text.startsWith(view.text) &&
+    !controller.isDegraded() &&
+    !isDocumentReducedMotion();
+  const segments = appended
+    ? splitRevealSegments(
+        text,
+        view.snapshot.drawsWhole ? view.text.length : view.snapshot.fadeFrom,
+        null,
+      )
+    : view.snapshot.segments;
   if (
     (!active && !held) ||
-    (view.text !== text && !held) ||
-    view.snapshot.drawsWhole ||
-    view.snapshot.segments.length <= 1
+    (view.text !== text && !held && !appended) ||
+    (view.snapshot.drawsWhole && !appended) ||
+    segments.length <= 1
   ) {
     return (
       <span ref={containerRef} className={className}>
@@ -141,7 +193,6 @@ export function StreamingWordReveal({
     );
   }
 
-  const segments = view.snapshot.segments;
   const wordStart = Math.max(0, segments.length - 64);
   const prefix = segments.slice(0, wordStart).map((segment) => segment.text).join("");
   return (

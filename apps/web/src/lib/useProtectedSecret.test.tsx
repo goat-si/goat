@@ -15,6 +15,21 @@ function Surface() {
   return <button onClick={secret.toggleReveal}>{secret.revealed ? "shown" : "hidden"}</button>;
 }
 
+it("arms even when the timer fires before the wall-clock deadline", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<ProtectedSecretValue value="example-secret" />));
+  vi.setSystemTime(900);
+  await act(async () => vi.advanceTimersByTime(500));
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="secret.action.showSecretAria"]')!.disabled).toBe(true);
+  await act(async () => vi.advanceTimersByTime(100));
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="secret.action.showSecretAria"]')!.disabled).toBe(false);
+  await act(async () => root.unmount());
+});
+
 it("acquires on reveal and releases on hide and unmount", async () => {
   vi.useFakeTimers();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);

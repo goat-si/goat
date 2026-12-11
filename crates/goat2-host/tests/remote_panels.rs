@@ -1117,9 +1117,15 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
 
     send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"remote-pr-worktree", "clientRequestId":"remote-pr-worktree", "cwd":remote_cwd, "threadId":remote_tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"worktree", "machine":remote_machine()})).await;
     let denied = read_until(&mut ws, |v| v["reqId"] == "remote-pr-worktree").await;
-    // B serves no forge here: the owner now accepts worktree mode (L6) and refuses for that reason, before Git.
+    // B serves the native forge by default (Forge Track B Step 6A): the owner accepts worktree mode (L6) and
+    // refuses because B's repository has no remote to check the pull request out from, before any checkout.
     assert_eq!(denied["ok"], false, "{denied}");
-    assert_eq!(denied["error"]["reason"], "forge_disabled", "{denied}");
+    assert_eq!(denied["error"]["reason"], "failed_precondition", "{denied}");
+    assert_eq!(
+        denied["error"]["message"],
+        "No git remote is configured for this repository.",
+        "{denied}"
+    );
     assert_eq!(
         git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
         base_head

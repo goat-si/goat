@@ -1,7 +1,10 @@
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::atomic::Ordering;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use zeroize::Zeroizing;
 
 use super::super::testkit;
