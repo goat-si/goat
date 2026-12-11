@@ -182,7 +182,8 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       void mobileCloudSession
         .restore()
         .then(() => mobileCloudSession.setError(approvalExpiredMessage))
-        .catch(() => undefined);
+        // Polling has stopped either way; a failed restore must still tell the user the request expired.
+        .catch(() => mobileCloudSession.setError(approvalExpiredMessage));
     };
     const scheduleNext = () => {
       if (stopped) return;

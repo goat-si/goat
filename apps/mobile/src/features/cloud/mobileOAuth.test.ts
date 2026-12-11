@@ -83,6 +83,14 @@ describe("mobileOAuth security invariants", () => {
         expectedState,
       ),
     ).toEqual({ ok: true, code: "g2h_handoff_code_123", state: expectedState });
+    // When both are present the service's handoff code wins over a generic code parameter.
+    expect(
+      parseMobileOAuthCallback(
+        "goat2://oauth/callback?code=other_code_1&state=" + expectedState + "&handoff=g2h_handoff_code_123",
+        expectedRedirect,
+        expectedState,
+      ),
+    ).toEqual({ ok: true, code: "g2h_handoff_code_123", state: expectedState });
     // The state check still guards the handoff parameter.
     expect(
       parseMobileOAuthCallback(
