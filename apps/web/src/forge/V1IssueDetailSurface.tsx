@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { IssueComment, IssueDetail, IssueRef, MachineRef } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import ChatMarkdown from "../components/ChatMarkdown";
 import { Button } from "../components/ui/button";
+import { cn } from "../lib/utils";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type { ForgePort } from "./forgePort.ts";
@@ -61,9 +62,11 @@ function TruncatedNotice({ url }: { url: string }) {
   return <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issueTextTruncated")} {safe ? <a className="underline" href={safe} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenOnGithub")}</a> : null}</p>;
 }
 
-export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBack, backLabel }: {
+export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBack, backLabel, paneControls, headerInset = "panel" }: {
   port: ForgePort; cwd: string; issue: IssueRef; threadId: string | null;
   machine?: MachineRef | undefined; onBack: () => void; backLabel?: string | undefined;
+  /** Same as V1PullRequestDetailSurface: the hosting pane's controls and the header's top inset. */
+  paneControls?: ReactNode; headerInset?: "panel" | "page" | undefined;
 }) {
   const t = useWebT();
   const [detail, setDetail] = useState<IssueDetail | null>(null);
@@ -83,7 +86,7 @@ export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBa
     return () => { cancelled = true; };
   }, [port, cwd, issue.host, issue.repository, issue.number, threadId, machine, retry]);
   return <div data-issue-detail="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
-    <div className="border-b border-border/60 px-3 py-2"><Button size="xs" variant="ghost" onClick={onBack}>{backLabel ?? t("pullRequestPanel.issueBack")}</Button></div>
+    <div data-issue-detail-header-row="" className={cn("flex items-center justify-between gap-2 border-b border-border/60 px-3 pb-2", headerInset === "page" ? "min-h-7 pt-5 box-content" : "pt-2")}><Button size="xs" variant="ghost" onClick={onBack}>{backLabel ?? t("pullRequestPanel.issueBack")}</Button>{paneControls ? <div className="flex shrink-0 items-center gap-1">{paneControls}</div> : null}</div>
     {error ? <div role="alert" className="p-3 text-xs text-destructive">{t("pullRequestPanel.issueUnavailable")} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>{t("status.action.retry")}</Button></div>
       : !detail ? <p role="status" className="p-3 text-xs text-muted-foreground">{t("pullRequestPanel.working")}</p>
       : <div className="min-h-0 space-y-4 overflow-auto p-3">

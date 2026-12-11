@@ -10,7 +10,7 @@ import { WorkspacePageContainer } from "../components/WorkspacePageContainer";
 import { ForgeListViewSwitch } from "./ForgeListViewSwitch.tsx";
 import { PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
-import { NewIssueButton, type IssueRepository } from "./IssueWriteControls.tsx";
+import { IssueCreatedNotice, NewIssueButton, type CreatedIssue, type IssueRepository } from "./IssueWriteControls.tsx";
 import { issueExecutor } from "./issueWritePort.ts";
 import { captureUnknownIssueCreate, clearRefreshedIssueCreate } from "./issueCreateGuard.ts";
 import { recheckIssueCreate } from "./issueCreateRecheck.ts";
@@ -35,6 +35,7 @@ export function V1IssuesScreen({ port, projects, repositories, version, onBack }
   const [retry, setRetry] = useState(0);
   const [recheckedIssue, setRecheckedIssue] = useState<IssueListItem | null>(null);
   const [recheckFailed, setRecheckFailed] = useState(false);
+  const [createdIssue, setCreatedIssue] = useState<CreatedIssue | null>(null);
   const refreshIntent = useRef<{ projectId: string; repository: IssueRepository; attempt: ReturnType<typeof captureUnknownIssueCreate> } | null>(null);
   // ratchet-allow react-effect-hooks -- reads the chosen repository and drops obsolete search responses
   useEffect(() => {
@@ -76,19 +77,20 @@ export function V1IssuesScreen({ port, projects, repositories, version, onBack }
       <div data-issues-toolbar-top="" className="flex min-h-7 flex-wrap items-center gap-2">
         <ForgeListViewSwitch view="issues" onChange={onBack} />
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-          {port.supportsIssueWrite?.() && port.issueWrite && project ? <NewIssueButton key={project.id} repositories={repositories.filter((item) => item.cwd === project.workspaceRoot)} execute={issueExecutor(port)} onCreated={() => { setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); setRetry((value) => value + 1); }} /> : null}
+          {port.supportsIssueWrite?.() && port.issueWrite && project ? <NewIssueButton key={project.id} repositories={repositories.filter((item) => item.cwd === project.workspaceRoot)} execute={issueExecutor(port)} inlineNotice={false} onCreated={(created) => { setCreatedIssue(created); setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); setRetry((value) => value + 1); }} /> : null}
           <Tooltip>
-            <TooltipTrigger render={<Button size="icon-sm" variant="outline" aria-label={t("pullRequestPanel.issueRefreshList")} disabled={searchUnavailable || loading} onClick={() => { if (!project) return; const candidates = repositories.filter((item) => item.cwd === project.workspaceRoot); const repository = candidates.length === 1 ? candidates[0] : undefined; refreshIntent.current = repository ? { projectId: project.id, repository, attempt: captureUnknownIssueCreate(repository) } : null; setRecheckedIssue(null); setRecheckFailed(false); setQuery(""); setLabels(""); setAssigned(false); setState("open"); setInput({ state: "open", query: "", labels: [], assignedToMe: false, page: 1 }); setRetry((value) => value + 1); }} />}>
+            <TooltipTrigger render={<Button size="icon-sm" variant="outline" aria-label={t("pullRequestPanel.issueRefreshList")} disabled={searchUnavailable || loading} onClick={() => { if (!project) return; const candidates = repositories.filter((item) => item.cwd === project.workspaceRoot); const repository = candidates.length === 1 ? candidates[0] : undefined; refreshIntent.current = repository ? { projectId: project.id, repository, attempt: captureUnknownIssueCreate(repository) } : null; setRecheckedIssue(null); setRecheckFailed(false); setCreatedIssue(null); setQuery(""); setLabels(""); setAssigned(false); setState("open"); setInput({ state: "open", query: "", labels: [], assignedToMe: false, page: 1 }); setRetry((value) => value + 1); }} />}>
               <RefreshIcon size="sm" refreshing={loading} />
             </TooltipTrigger>
             <TooltipPopup side="bottom">{t("pullRequestPanel.issueRefreshList")}</TooltipPopup>
           </Tooltip>
         </div>
       </div>
+      {createdIssue ? <IssueCreatedNotice issue={createdIssue} /> : null}
       {recheckedIssue ? <p role="status" className="text-xs">{t("pullRequestPanel.issueCreated", { number: recheckedIssue.number })} <a className="underline" href={recheckedIssue.url} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenCreated")}</a></p> : null}
       {recheckFailed ? <p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueRecheckFailed")}</p> : null}
       <form data-issues-filters="" className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); setInput({ state, query: query.trim(), labels: labels.split(",").map((item) => item.trim()).filter(Boolean), assignedToMe: assigned, page: 1 }); }}>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesRepository")}<select aria-label={t("pullRequestPanel.issuesRepository")} className={fieldClass} value={project?.id ?? ""} onChange={(event) => { setProjectId(event.target.value); setRecheckedIssue(null); setRecheckFailed(false); setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); }}>{projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesRepository")}<select aria-label={t("pullRequestPanel.issuesRepository")} className={fieldClass} value={project?.id ?? ""} onChange={(event) => { setProjectId(event.target.value); setRecheckedIssue(null); setRecheckFailed(false); setCreatedIssue(null); setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); }}>{projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
         <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesSearch")}<Input aria-label={t("pullRequestPanel.issuesSearch")} size="sm" value={query} maxLength={256} onChange={(event) => setQuery(event.target.value)} /></label>
         <label className="flex min-w-32 flex-col gap-1 text-xs text-muted-foreground">{t("pullRequestPanel.labels")}<Input aria-label={t("pullRequestPanel.labels")} size="sm" value={labels} onChange={(event) => setLabels(event.target.value)} /></label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">{t("pulls.sidebar.statusHeading")}<select aria-label={t("pulls.sidebar.statusHeading")} className={fieldClass} value={state} onChange={(event) => setState(event.target.value === "closed" ? "closed" : "open")}><option value="open">{t("pullRequestPanel.issuesOpen")}</option><option value="closed">{t("pullRequestPanel.issuesClosed")}</option></select></label>

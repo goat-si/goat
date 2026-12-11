@@ -31,7 +31,7 @@ import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { COMPACT_LABEL_CLASS, V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
 import { ForgeListViewSwitch } from "./ForgeListViewSwitch.tsx";
-import { NewIssueButton } from "./IssueWriteControls.tsx";
+import { IssueCreatedNotice, NewIssueButton, type CreatedIssue } from "./IssueWriteControls.tsx";
 import { issueExecutor, issueRepositoriesForPages } from "./issueWritePort.ts";
 import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
 import {
@@ -153,6 +153,7 @@ export function V1PullRequestsScreen({
 
   const [selectedEntry, setSelectedEntry] = useState<ListedPullRequest | null>(null);
   const [showIssues, setShowIssues] = useState(false);
+  const [createdIssue, setCreatedIssue] = useState<CreatedIssue | null>(null);
   const [detailTab, setDetailTab] = useState<PullRequestDetailTab>("summary");
   const [detailMaximized, setDetailMaximized] = useState(false);
   const [enrichmentByKey, setEnrichmentByKey] = useState<Record<string, PullRequestRowEnrichment>>({});
@@ -731,8 +732,9 @@ export function V1PullRequestsScreen({
               scope={search.scope}
               onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
               leading={<ForgeListViewSwitch view="pulls" onChange={() => setShowIssues(true)} />}
-              trailing={enabled && supportsIssueWrite && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} labelClassName={COMPACT_LABEL_CLASS} /> : null}
+              trailing={enabled && supportsIssueWrite && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} labelClassName={COMPACT_LABEL_CLASS} inlineNotice={false} onCreated={setCreatedIssue} /> : null}
             />
+            {createdIssue ? <IssueCreatedNotice issue={createdIssue} /> : null}
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">

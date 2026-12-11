@@ -346,7 +346,7 @@ export function V1PullRequestDetailSurface({
   const safeSummaryUrl = summary ? safeHttpUrl(summary.url) : null;
 
   if (selectedIssue?.scope === actionScopeKey && cwd && visible && enabled) {
-    return <V1IssueDetailSurface key={JSON.stringify(selectedIssue.issue)} port={port} cwd={cwd} issue={selectedIssue.issue} threadId={threadId} machine={machine} onBack={() => setSelectedIssue(null)} />;
+    return <V1IssueDetailSurface key={JSON.stringify(selectedIssue.issue)} port={port} cwd={cwd} issue={selectedIssue.issue} threadId={threadId} machine={machine} onBack={() => setSelectedIssue(null)} paneControls={paneControls} headerInset={headerInset} />;
   }
 
   return (
