@@ -3,6 +3,7 @@ import type { MarkdownStyleSets } from "../threadMarkdownStyles";
 import type { MarkdownLinkHandlers } from "../AssistantMarkdownBlocks";
 import type { WorktreeSetupCardProps } from "../worktree-setup-card";
 import type { LegendListRef } from "@legendapp/list/react-native";
+import type { PullRefreshBinding } from "../../../state/use-environment-pull-refresh";
 import type { HandoffEndpoints } from "@goat2/client-runtime/handoff";
 import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
@@ -73,6 +74,8 @@ export interface ThreadFeedProps {
   readonly contentBottomInset?: number;
   readonly placeholderKeyboardLift?: SharedValue<number>;
   readonly historyControls?: ThreadFeedHistoryControls;
+  /** A pull on the timeline's top edge; offered only once the conversation's start is loaded. */
+  readonly pullRefresh?: PullRefreshBinding | null;
   readonly onRetryLoad?: () => void;
   readonly contentMaxWidth?: number;
   readonly contentSideInsets?: { readonly left: number; readonly right: number };

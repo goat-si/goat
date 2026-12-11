@@ -78,6 +78,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadPullRefresh } from "../../state/use-environment-pull-refresh";
 import { uuidv4 } from "../../lib/uuid";
 import {
   clearMobileSession,
@@ -162,6 +163,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   useEffect(() => {
     chatTabRun.current = onChatTab;
   }, [onChatTab]);
+  // A pull on the chat checks its machine, then catches this conversation up.
+  const pullRefresh = useThreadPullRefresh(session.historyEnvironmentId, session.threadId);
   const title = goatBotName(member ?? props.main ?? null);
   const gt = useSafeGT();
   const editing = useMobileBotEditing(member, mainName);
@@ -875,6 +878,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
         >
           <LegendList
             renderScrollComponent={NativeScrollView}
+            {...(pullRefresh
+              ? { refreshing: pullRefresh.refreshing, onRefresh: pullRefresh.onRefresh }
+              : {})}
             // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
             recycleItems={false}
             style={{ flex: 1 }}

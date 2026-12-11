@@ -52,7 +52,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { ThreadFeedLoadEarlierControl } from "./ThreadFeedLoadEarlierControl";
+import {
+  conversationStartLoaded,
+  ThreadFeedLoadEarlierControl,
+} from "./ThreadFeedLoadEarlierControl";
 import { ThreadFeedPlaceholder } from "./ThreadFeedPlaceholder";
 import { VideoPreviewModal } from "../../components/VideoPreviewModal";
 import { getReviewSectionIdForCheckpoint } from "../review/reviewModel";
@@ -702,6 +705,10 @@ export const ThreadFeed = memo(function ThreadFeed({
       feedEntryProps,
     });
 
+  // While earlier history remains, the top edge keeps loading it; a pull refreshes only once the
+  // conversation's start is loaded.
+  const pullRefresh = conversationStartLoaded(props.historyControls) ? props.pullRefresh : null;
+
   if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
     const canRetry =
       canRetryThreadContentPresentation(props.contentPresentation) &&
@@ -755,6 +762,9 @@ export const ThreadFeed = memo(function ThreadFeed({
             // RN 0.81+ drops inset-area touches (facebook/react-native#54123), making blank post-send space unscrollable.
             applyWorkaroundForContentInsetHitTestBug
             {...(Platform.OS === "ios" ? { ScrollViewComponent: ThreadFeedScrollView } : {})}
+            {...(pullRefresh
+              ? { refreshing: pullRefresh.refreshing, onRefresh: pullRefresh.onRefresh }
+              : {})}
             // Horizontal Duo reservations are already included in the row padding.
             contentInsetAdjustmentBehavior={
               usesNativeAutomaticInsets
