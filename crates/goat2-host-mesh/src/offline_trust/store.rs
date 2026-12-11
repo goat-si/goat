@@ -118,6 +118,15 @@ pub struct AcceptedUplink {
     pub digest: [u8; 32],
 }
 
+/// What one downlink envelope carries besides its payload.
+struct Down<'a> {
+    kind: EnvelopeKind,
+    request_id: &'a str,
+    key_epoch: u32,
+    ttl_ms: u64,
+    now_ms: u64,
+}
+
 pub struct OfflineTrustStore {
     conn: Mutex<Connection>,
     pub(super) dek: Zeroizing<[u8; 32]>,
@@ -320,17 +329,15 @@ impl OfflineTrustStore {
         let mut grant = Zeroizing::new(Vec::with_capacity(4 + UPLINK_KEY_LEN));
         grant.extend_from_slice(&epoch.to_be_bytes());
         grant.extend_from_slice(&key[..]);
-        let queued = self.enqueue_down_in(
-            &tx,
-            device_id,
-            recipient_p256,
-            EnvelopeKind::UplinkKeyGrant,
-            &format!("uplink-key-{epoch}"),
-            epoch,
-            &grant,
+        let request_id = format!("uplink-key-{epoch}");
+        let down = Down {
+            kind: EnvelopeKind::UplinkKeyGrant,
+            request_id: &request_id,
+            key_epoch: epoch,
             ttl_ms,
             now_ms,
-        )?;
+        };
+        let queued = self.enqueue_down_in(&tx, device_id, recipient_p256, down, &grant)?;
         tx.commit()?;
         Ok(queued)
     }
@@ -349,34 +356,33 @@ impl OfflineTrustStore {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tombstone::guard(&tx, device_id)?;
-        let queued = self.enqueue_down_in(
-            &tx,
-            device_id,
-            recipient_p256,
-            EnvelopeKind::Message,
+        let down = Down {
+            kind: EnvelopeKind::Message,
             request_id,
-            0,
-            plaintext,
+            key_epoch: 0,
             ttl_ms,
             now_ms,
-        )?;
+        };
+        let queued = self.enqueue_down_in(&tx, device_id, recipient_p256, down, plaintext)?;
         tx.commit()?;
         Ok(queued)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn enqueue_down_in(
         &self,
         conn: &Connection,
         device_id: &str,
         recipient_p256: &[u8],
-        kind: EnvelopeKind,
-        request_id: &str,
-        key_epoch: u32,
+        down: Down<'_>,
         plaintext: &[u8],
-        ttl_ms: u64,
-        now_ms: u64,
     ) -> Result<QueuedEnvelope> {
+        let Down {
+            kind,
+            request_id,
+            key_epoch,
+            ttl_ms,
+            now_ms,
+        } = down;
         valid_id(request_id)?;
         // a key grant is 36 bytes of our own making: only caller payloads meet the configured cap
         let max = match kind {

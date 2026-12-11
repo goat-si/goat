@@ -55,7 +55,8 @@ fn an_approval_sealed_by_the_phone_opens_here() {
     assert_eq!(opened.plaintext.as_slice(), b"approve:interop");
 
     let mut flipped = env.clone();
-    flipped[40] ^= 0x01;
+    let in_ciphertext = env.len() - 70;
+    flipped[in_ciphertext] ^= 0x01;
     assert!(matches!(
         open_uplink(&phone.public_key(), &[0x42; 32], &flipped),
         Err(OfflineTrustError::Untrusted)
