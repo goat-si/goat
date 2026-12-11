@@ -16,7 +16,7 @@ use super::error::SlackError;
 use super::sidecar::{DEFAULT_ACK_TIMEOUT, ReconnectPolicy, Sidecar, SidecarHooks};
 use super::streams::StreamRegistry;
 use super::web_api::{SLACK_API_BASE_URL, SlackHttp};
-use crate::slack_helper::{SlackBridgeEvent, SlackTransport, SlackTransportError};
+use crate::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 
 /// How the runtime is built (tests point it at a mock Slack).
 #[derive(Debug, Clone)]

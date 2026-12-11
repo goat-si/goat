@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use super::redact::redact_slack_tokens;
-use crate::slack_helper::SlackTransportError;
+use crate::slack_transport::SlackTransportError;
 
 /// One failed Slack operation. Every message is redacted when the error is built.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -235,7 +235,7 @@ impl IpcError {
 
     /// What the host's transport makes of this frame (the same mapping as for the helper).
     pub fn into_transport(self) -> SlackTransportError {
-        crate::slack_helper::transport_error(&self.to_frame())
+        crate::slack_transport::transport_error(&self.to_frame())
     }
 }
 

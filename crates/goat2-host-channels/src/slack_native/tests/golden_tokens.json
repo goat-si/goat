@@ -1,0 +1,296 @@
+[
+  [
+    {
+      "answer": {
+        "ok": {
+          "botId": "B0BOT",
+          "botUserId": "U0BOT",
+          "teamId": "T0123",
+          "teamName": "Acme"
+        }
+      },
+      "call": "slack/auth_test"
+    },
+    {
+      "answer": {
+        "err": "Refused(\"auth.test failed: invalid_auth\")"
+      },
+      "call": "slack/auth_test"
+    },
+    {
+      "answer": {
+        "err": "Refused(\"apps.connections.open rejected: not_allowed_token_type\")"
+      },
+      "call": "slack/auth_test"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"appToken must be a non-empty string\" }"
+      },
+      "call": "slack/auth_test"
+    },
+    {
+      "answer": {
+        "ok": {
+          "deepLink": "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22_metadata%22%3A%7B%22major_version%22%3A1%2C%22minor_version%22%3A1%7D%2C%22display_information%22%3A%7B%22name%22%3A%22GOAT%22%7D%2C%22features%22%3A%7B%22app_home%22%3A%7B%22home_tab_enabled%22%3Afalse%2C%22messages_tab_enabled%22%3Atrue%2C%22messages_tab_read_only_enabled%22%3Afalse%7D%2C%22bot_user%22%3A%7B%22display_name%22%3A%22GOAT%22%2C%22always_online%22%3Atrue%7D%2C%22agent_view%22%3A%7B%22agent_description%22%3A%22Runs%20your%20GOAT%20coding%20agents%20from%20Slack%3A%20ask%20in%20a%20DM%20or%20mention%20it%20in%20a%20thread.%22%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22app_mentions%3Aread%22%2C%22assistant%3Awrite%22%2C%22channels%3Ahistory%22%2C%22channels%3Aread%22%2C%22chat%3Awrite%22%2C%22chat%3Awrite.customize%22%2C%22files%3Aread%22%2C%22groups%3Ahistory%22%2C%22groups%3Aread%22%2C%22im%3Ahistory%22%2C%22im%3Aread%22%2C%22im%3Awrite%22%2C%22mpim%3Ahistory%22%2C%22reactions%3Awrite%22%2C%22users%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22agent_session_stopped%22%2C%22app_home_opened%22%2C%22app_mention%22%2C%22app_uninstalled%22%2C%22assistant_thread_started%22%2C%22message.channels%22%2C%22message.groups%22%2C%22message.im%22%2C%22message.mpim%22%2C%22tokens_revoked%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Atrue%2C%22token_rotation_enabled%22%3Afalse%7D%7D",
+          "manifest": {
+            "_metadata": {
+              "major_version": 1,
+              "minor_version": 1
+            },
+            "display_information": {
+              "name": "GOAT"
+            },
+            "features": {
+              "agent_view": {
+                "agent_description": "Runs your GOAT coding agents from Slack: ask in a DM or mention it in a thread."
+              },
+              "app_home": {
+                "home_tab_enabled": false,
+                "messages_tab_enabled": true,
+                "messages_tab_read_only_enabled": false
+              },
+              "bot_user": {
+                "always_online": true,
+                "display_name": "GOAT"
+              }
+            },
+            "oauth_config": {
+              "scopes": {
+                "bot": [
+                  "app_mentions:read",
+                  "assistant:write",
+                  "channels:history",
+                  "channels:read",
+                  "chat:write",
+                  "chat:write.customize",
+                  "files:read",
+                  "groups:history",
+                  "groups:read",
+                  "im:history",
+                  "im:read",
+                  "im:write",
+                  "mpim:history",
+                  "reactions:write",
+                  "users:read"
+                ]
+              }
+            },
+            "settings": {
+              "event_subscriptions": {
+                "bot_events": [
+                  "agent_session_stopped",
+                  "app_home_opened",
+                  "app_mention",
+                  "app_uninstalled",
+                  "assistant_thread_started",
+                  "message.channels",
+                  "message.groups",
+                  "message.im",
+                  "message.mpim",
+                  "tokens_revoked"
+                ]
+              },
+              "interactivity": {
+                "is_enabled": true
+              },
+              "org_deploy_enabled": false,
+              "socket_mode_enabled": true,
+              "token_rotation_enabled": false
+            }
+          },
+          "yaml": "_metadata:\n  major_version: 1\n  minor_version: 1\ndisplay_information:\n  name: \"GOAT\"\nfeatures:\n  app_home:\n    home_tab_enabled: false\n    messages_tab_enabled: true\n    messages_tab_read_only_enabled: false\n  bot_user:\n    display_name: \"GOAT\"\n    always_online: true\n  agent_view:\n    agent_description: \"Runs your GOAT coding agents from Slack: ask in a DM or mention it in a thread.\"\noauth_config:\n  scopes:\n    bot:\n      - \"app_mentions:read\"\n      - \"assistant:write\"\n      - \"channels:history\"\n      - \"channels:read\"\n      - \"chat:write\"\n      - \"chat:write.customize\"\n      - \"files:read\"\n      - \"groups:history\"\n      - \"groups:read\"\n      - \"im:history\"\n      - \"im:read\"\n      - \"im:write\"\n      - \"mpim:history\"\n      - \"reactions:write\"\n      - \"users:read\"\nsettings:\n  event_subscriptions:\n    bot_events:\n      - \"agent_session_stopped\"\n      - \"app_home_opened\"\n      - \"app_mention\"\n      - \"app_uninstalled\"\n      - \"assistant_thread_started\"\n      - \"message.channels\"\n      - \"message.groups\"\n      - \"message.im\"\n      - \"message.mpim\"\n      - \"tokens_revoked\"\n  interactivity:\n    is_enabled: true\n  org_deploy_enabled: false\n  socket_mode_enabled: true\n  token_rotation_enabled: false\n"
+        }
+      },
+      "call": "slack/manifest"
+    },
+    {
+      "answer": {
+        "ok": {
+          "deepLink": "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22_metadata%22%3A%7B%22major_version%22%3A1%2C%22minor_version%22%3A1%7D%2C%22display_information%22%3A%7B%22name%22%3A%22GOAT%22%2C%22description%22%3A%22Agents%22%7D%2C%22features%22%3A%7B%22app_home%22%3A%7B%22home_tab_enabled%22%3Afalse%2C%22messages_tab_enabled%22%3Atrue%2C%22messages_tab_read_only_enabled%22%3Afalse%7D%2C%22bot_user%22%3A%7B%22display_name%22%3A%22GOAT%22%2C%22always_online%22%3Atrue%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22app_mentions%3Aread%22%2C%22channels%3Ahistory%22%2C%22chat%3Awrite%22%2C%22groups%3Ahistory%22%2C%22im%3Ahistory%22%2C%22im%3Aread%22%2C%22im%3Awrite%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22app_mention%22%2C%22app_uninstalled%22%2C%22message.im%22%2C%22tokens_revoked%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Atrue%2C%22token_rotation_enabled%22%3Afalse%7D%7D",
+          "manifest": {
+            "_metadata": {
+              "major_version": 1,
+              "minor_version": 1
+            },
+            "display_information": {
+              "description": "Agents",
+              "name": "GOAT"
+            },
+            "features": {
+              "app_home": {
+                "home_tab_enabled": false,
+                "messages_tab_enabled": true,
+                "messages_tab_read_only_enabled": false
+              },
+              "bot_user": {
+                "always_online": true,
+                "display_name": "GOAT"
+              }
+            },
+            "oauth_config": {
+              "scopes": {
+                "bot": [
+                  "app_mentions:read",
+                  "channels:history",
+                  "chat:write",
+                  "groups:history",
+                  "im:history",
+                  "im:read",
+                  "im:write"
+                ]
+              }
+            },
+            "settings": {
+              "event_subscriptions": {
+                "bot_events": [
+                  "app_mention",
+                  "app_uninstalled",
+                  "message.im",
+                  "tokens_revoked"
+                ]
+              },
+              "interactivity": {
+                "is_enabled": true
+              },
+              "org_deploy_enabled": false,
+              "socket_mode_enabled": true,
+              "token_rotation_enabled": false
+            }
+          },
+          "yaml": "_metadata:\n  major_version: 1\n  minor_version: 1\ndisplay_information:\n  name: \"GOAT\"\n  description: \"Agents\"\nfeatures:\n  app_home:\n    home_tab_enabled: false\n    messages_tab_enabled: true\n    messages_tab_read_only_enabled: false\n  bot_user:\n    display_name: \"GOAT\"\n    always_online: true\noauth_config:\n  scopes:\n    bot:\n      - \"app_mentions:read\"\n      - \"channels:history\"\n      - \"chat:write\"\n      - \"groups:history\"\n      - \"im:history\"\n      - \"im:read\"\n      - \"im:write\"\nsettings:\n  event_subscriptions:\n    bot_events:\n      - \"app_mention\"\n      - \"app_uninstalled\"\n      - \"message.im\"\n      - \"tokens_revoked\"\n  interactivity:\n    is_enabled: true\n  org_deploy_enabled: false\n  socket_mode_enabled: true\n  token_rotation_enabled: false\n"
+        }
+      },
+      "call": "slack/manifest"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"appName must be a non-empty string\" }"
+      },
+      "call": "slack/manifest"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"unknown Slack method slack/nope\" }"
+      },
+      "call": "slack/nope"
+    },
+    {
+      "answer": {
+        "err": "Unavailable(\"Slack connection slack-main is not running\")"
+      },
+      "call": "slack/status"
+    },
+    {
+      "answer": {
+        "ok": {
+          "stopped": false
+        }
+      },
+      "call": "slack/stop"
+    },
+    {
+      "answer": {
+        "err": "Unavailable(\"Slack connection slack-main is not running\")"
+      },
+      "call": "slack/post"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"mode must be agent or assistant\" }"
+      },
+      "call": "slack/set_status"
+    },
+    {
+      "answer": {
+        "ok": {
+          "settled": false
+        }
+      },
+      "call": "slack/inbound_result"
+    },
+    {
+      "answer": {
+        "ok": {
+          "channels": [
+            {
+              "id": "C0A",
+              "isMember": true,
+              "isPrivate": false,
+              "name": "general"
+            },
+            {
+              "id": "C0B",
+              "isMember": false,
+              "isPrivate": true,
+              "name": "C0B"
+            }
+          ],
+          "truncated": true
+        }
+      },
+      "call": "slack/list_channels"
+    },
+    {
+      "answer": {
+        "err": "Slack { slack_error: \"missing_scope\", message: \"conversations.list failed: missing_scope\" }"
+      },
+      "call": "slack/list_channels"
+    }
+  ],
+  [
+    {
+      "auth": "bot",
+      "body": {},
+      "method": "auth.test"
+    },
+    {
+      "auth": "app",
+      "body": {},
+      "method": "apps.connections.open"
+    },
+    {
+      "auth": "bot",
+      "body": {},
+      "method": "auth.test"
+    },
+    {
+      "auth": "bot",
+      "body": {},
+      "method": "auth.test"
+    },
+    {
+      "auth": "app",
+      "body": {},
+      "method": "apps.connections.open"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "exclude_archived": "true",
+        "limit": "200",
+        "types": "public_channel,private_channel"
+      },
+      "method": "conversations.list"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "cursor": "p2",
+        "exclude_archived": "true",
+        "limit": "200",
+        "types": "public_channel,private_channel"
+      },
+      "method": "conversations.list"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "exclude_archived": "true",
+        "limit": "200",
+        "types": "public_channel,private_channel"
+      },
+      "method": "conversations.list"
+    }
+  ]
+]

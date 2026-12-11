@@ -1,0 +1,386 @@
+[
+  [
+    {
+      "answer": {
+        "ok": {
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connecting"
+        }
+      },
+      "call": "slack/start"
+    },
+    {
+      "event": {
+        "status": {
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connecting"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "event": {
+        "status": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connected"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "inbound": {
+        "attachments": [],
+        "connectionId": "slack-main",
+        "dedup": {
+          "channelId": "D0DM",
+          "clientMsgId": "cm-1",
+          "conversationKey": "T0123:D0DM:1700000001.000100",
+          "dedupeKey": "T0123:Ev0001",
+          "eventId": "Ev0001",
+          "messageKey": "T0123:D0DM:1700000001.000100",
+          "messageTs": "1700000001.000100",
+          "teamId": "T0123",
+          "userId": "U0ALICE"
+        },
+        "envelopeId": "env-1",
+        "isDirectMessage": true,
+        "leaseSeq": 1,
+        "messageKey": "T0123:D0DM:1700000001.000100",
+        "rawText": "hi <@U0BOT>",
+        "rejectedAttachments": [],
+        "replyAddress": {
+          "channelId": "D0DM",
+          "teamId": "T0123"
+        },
+        "surface": "dm",
+        "text": "hi"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "settled": true
+        }
+      },
+      "call": "slack/inbound_result"
+    },
+    {
+      "ack": {
+        "envelope_id": "env-1"
+      }
+    },
+    {
+      "ack": {
+        "envelope_id": "env-1"
+      }
+    },
+    {
+      "ack": {
+        "envelope_id": "env-2"
+      }
+    },
+    {
+      "inbound": {
+        "attachments": [
+          {
+            "downloadUrl": "https://files.slack.com/files-pri/T1-F1/log.txt",
+            "filename": "log.txt",
+            "id": "F1",
+            "mimeType": "text/plain",
+            "sizeBytes": 12
+          }
+        ],
+        "connectionId": "slack-main",
+        "dedup": {
+          "channelId": "C0OPEN",
+          "conversationKey": "T0123:C0OPEN:1.000003",
+          "dedupeKey": "T0123:Ev0003",
+          "eventId": "Ev0003",
+          "messageKey": "T0123:C0OPEN:1.000003",
+          "messageTs": "1.000003",
+          "teamId": "T0123",
+          "userId": "U0ALICE"
+        },
+        "envelopeId": "env-3",
+        "isDirectMessage": false,
+        "leaseSeq": 1,
+        "messageKey": "T0123:C0OPEN:1.000003",
+        "rawText": "<@U0BOT|goat> ship **it**",
+        "rejectedAttachments": [
+          {
+            "detail": "Blocked attachment type (mime=application/x-msdownload, ext=.exe)",
+            "filename": "run.exe",
+            "id": "F2",
+            "reason": "blocked_type"
+          }
+        ],
+        "replyAddress": {
+          "channelId": "C0OPEN",
+          "teamId": "T0123",
+          "threadTs": "1.000003"
+        },
+        "surface": "mention",
+        "text": "ship **it**"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "settled": true
+        }
+      },
+      "call": "slack/inbound_result"
+    },
+    {
+      "event": {
+        "code": "inbound_handoff_failed",
+        "connectionId": "slack-main",
+        "message": "host did not commit the Slack message: busy",
+        "retryable": true,
+        "type": "error"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "tracked": 1
+        }
+      },
+      "call": "slack/track"
+    },
+    {
+      "inbound": {
+        "attachments": [],
+        "connectionId": "slack-main",
+        "dedup": {
+          "channelId": "C0OPEN",
+          "conversationKey": "T0123:C0OPEN:1.000003",
+          "dedupeKey": "T0123:Ev0004",
+          "eventId": "Ev0004",
+          "messageKey": "T0123:C0OPEN:1.000004",
+          "messageTs": "1.000004",
+          "teamId": "T0123",
+          "threadTs": "1.000003",
+          "userId": "U0ALICE"
+        },
+        "envelopeId": "env-4",
+        "isDirectMessage": false,
+        "leaseSeq": 1,
+        "messageKey": "T0123:C0OPEN:1.000004",
+        "rawText": "more",
+        "rejectedAttachments": [],
+        "replyAddress": {
+          "channelId": "C0OPEN",
+          "teamId": "T0123",
+          "threadTs": "1.000003"
+        },
+        "surface": "thread",
+        "text": "more"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "settled": true
+        }
+      },
+      "call": "slack/inbound_result"
+    },
+    {
+      "ack": {
+        "envelope_id": "env-4"
+      }
+    },
+    {
+      "ack": {
+        "envelope_id": "env-5"
+      }
+    },
+    {
+      "event": {
+        "channelId": "D0DM",
+        "connectionId": "slack-main",
+        "eventId": "Ev0005",
+        "leaseSeq": 1,
+        "streamingMessageTs": [
+          "1.000002"
+        ],
+        "teamId": "T0123",
+        "threadTs": "1.000001",
+        "type": "agent_session_stopped",
+        "userId": "U0ALICE"
+      }
+    },
+    {
+      "ack": {
+        "envelope_id": "env-6"
+      }
+    },
+    {
+      "event": {
+        "actionId": "goat.approve",
+        "channelId": "C0OPEN",
+        "connectionId": "slack-main",
+        "envelopeId": "env-6",
+        "kind": "block_actions",
+        "leaseSeq": 1,
+        "messageTs": "1.000010",
+        "teamId": "T0123",
+        "triggerId": "trig",
+        "type": "interaction",
+        "userId": "U0ALICE",
+        "value": "req-1"
+      }
+    },
+    {
+      "ack": {
+        "envelope_id": "env-7"
+      }
+    },
+    {
+      "event": {
+        "connectionId": "slack-main",
+        "eventTime": 1700000000,
+        "kind": "app_uninstalled",
+        "type": "revocation"
+      }
+    },
+    {
+      "ack": {
+        "envelope_id": "env-8"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "accepted": true
+        }
+      },
+      "call": "slack/lease"
+    },
+    {
+      "event": {
+        "lease": {
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 2
+        },
+        "previousSeq": 1,
+        "type": "lease_updated"
+      }
+    },
+    {
+      "event": {
+        "status": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 2,
+          "reconnectAttempt": 0,
+          "state": "connected"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "accepted": false
+        }
+      },
+      "call": "slack/lease"
+    },
+    {
+      "event": {
+        "connectionId": "slack-main",
+        "reason": "refresh_requested",
+        "reconnecting": true,
+        "type": "disconnect_notice"
+      }
+    },
+    {
+      "event": {
+        "status": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "disconnectedReason": "refresh_requested",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 2,
+          "reconnectAttempt": 0,
+          "state": "reconnecting"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "event": {
+        "status": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 2,
+          "reconnectAttempt": 0,
+          "state": "connected"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 2,
+          "reconnectAttempt": 0,
+          "state": "connected"
+        }
+      },
+      "call": "slack/status"
+    },
+    {
+      "answer": {
+        "ok": {
+          "stopped": true
+        }
+      },
+      "call": "slack/stop"
+    },
+    {
+      "event": {
+        "status": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "disconnectedReason": "done",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 2,
+          "reconnectAttempt": 0,
+          "state": "stopped"
+        },
+        "type": "status"
+      }
+    }
+  ],
+  [
+    {
+      "auth": "app",
+      "body": {},
+      "method": "apps.connections.open"
+    },
+    {
+      "auth": "app",
+      "body": {},
+      "method": "apps.connections.open"
+    }
+  ]
+]

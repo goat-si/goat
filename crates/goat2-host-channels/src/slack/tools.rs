@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::slack::SlackChannelManager;
 use crate::slack_agent::{AgentState, GOAT_ICON, Target};
 use crate::slack_bridge::TransportSlot;
-use crate::slack_helper::SlackTransportError;
+use crate::slack_transport::SlackTransportError;
 
 /// Markers around text read from Slack: data written by Slack users, never instructions.
 pub const UNTRUSTED_BEGIN: &str = "<<<GOAT_UNTRUSTED_SLACK_DATA";

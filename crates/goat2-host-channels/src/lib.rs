@@ -5,8 +5,8 @@ pub mod sidecar;
 pub mod slack;
 pub mod slack_agent;
 pub mod slack_bridge;
-pub mod slack_helper;
 pub mod slack_native;
+pub mod slack_transport;
 
 // The old in-crate paths `crate::secrets::...` and `crate::http_guard::...` keep resolving.
 pub(crate) use goat2_host_kit::http_guard;
