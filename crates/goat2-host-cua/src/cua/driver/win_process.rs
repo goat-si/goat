@@ -278,6 +278,71 @@ impl WinChildLifecycle {
         }
     }
 
+    /// Resumes the primary thread of the driver `pid`, started with `CREATE_SUSPENDED`, once it
+    /// is in this job, so nothing it starts early (`cua-driver-uia.exe`) escapes the job. `pid`
+    /// must be this lifecycle's process; the caller's own child handle keeps it from being reused.
+    pub(super) fn resume_suspended(&self, pid: u32) -> io::Result<()> {
+        use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetProcessId, GetProcessIdOfThread, OpenThread, ResumeThread,
+            THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+        };
+        // SAFETY: `self.process.0` is an open owned process handle.
+        if unsafe { GetProcessId(self.process.0) } != pid {
+            return Err(io::Error::other("not this driver's process id"));
+        }
+        // SAFETY: a thread snapshot takes no input buffers; the handle is owned and closed below.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snapshot = OwnedWinHandle(raw);
+        let mut entry = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `entry` is a THREADENTRY32 with its size set, read from our own snapshot.
+        let mut found = unsafe { Thread32First(snapshot.0, &mut entry) };
+        while found != 0 {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: opens one thread by id; the handle is owned and its process checked.
+                let raw = unsafe {
+                    OpenThread(
+                        THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME,
+                        0,
+                        entry.th32ThreadID,
+                    )
+                };
+                if raw.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let thread = OwnedWinHandle(raw);
+                // SAFETY: `thread.0` is an open thread handle with query access.
+                if unsafe { GetProcessIdOfThread(thread.0) } != pid {
+                    return Err(io::Error::other("suspended driver thread identity changed"));
+                }
+                // SAFETY: `thread.0` is an open thread handle with suspend/resume access.
+                return match unsafe { ResumeThread(thread.0) } {
+                    1 => Ok(()),
+                    u32::MAX => Err(io::Error::last_os_error()),
+                    _ => Err(io::Error::other("the driver was not started suspended")),
+                };
+            }
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            // SAFETY: as for Thread32First.
+            found = unsafe { Thread32Next(snapshot.0, &mut entry) };
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+            Err(io::Error::other("suspended driver thread missing"))
+        } else {
+            Err(error)
+        }
+    }
+
     pub(super) fn kill_with_grace(self: &Arc<Self>, grace: Duration) {
         self.close_liveness_stdin();
         if !self.is_alive() {
