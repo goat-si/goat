@@ -24,7 +24,7 @@ use crate::protocol::{
 };
 use crate::sidecar::{
     PhysicalIosSidecarHandle, SidecarCapabilities, SidecarConfig, SidecarDaemonProvider,
-    SidecarInstanceKey, SidecarTransport,
+    SidecarInstanceKey, SidecarTransport, UdsPeerIdentity,
 };
 use crate::swipe::{
     CachedObservationGuard, apply_cached_observation_to_describe, build_paced_swipe_events,
@@ -47,6 +47,14 @@ pub(crate) struct PendingContactRelease {
     pub use_sidecar: bool,
 }
 
+/// Verified foreground bundle and bound peer socket identity returned by
+/// `verify_sidecar_mutation_foreground` so dispatch verifies the connected daemon before writing.
+#[derive(Debug, Clone)]
+pub(super) struct VerifiedSidecarForeground {
+    pub bundle: Option<String>,
+    pub expected_peer: Option<UdsPeerIdentity>,
+}
+
 /// Fail-closed taint record stamped at the exact moment a session becomes tainted.
 #[derive(Debug, Clone)]
 pub(super) struct AdapterTaint {
@@ -58,8 +66,9 @@ pub(super) struct AdapterTaint {
     pub tainted_at_gen: u64,
     /// Snapshot ID active at taint time (when any).
     pub snapshot_id: Option<SnapshotId>,
-    /// Unconfirmed / in-flight contact release that must complete before recovery admits new input.
-    pub pending_release: Option<PendingContactRelease>,
+    /// All outstanding unconfirmed / in-flight contact releases that must complete before recovery
+    /// admits new input (never dropped when a newer taint is recorded).
+    pub pending_releases: Vec<PendingContactRelease>,
 }
 
 /// Configuration for [`Goat2PhoneAdapter`].
@@ -121,6 +130,8 @@ pub struct Goat2PhoneAdapter {
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
     /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
     sidecar_caps: StdMutex<Option<(SidecarInstanceKey, SidecarCapabilities)>>,
+    /// Per-device serialization lock for mutating input admission and taint/release recovery.
+    device_recovery_locks: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
     /// `capabilities.foregroundBinding: true` (Wave 3 `AI-4` strict enforcement mode).
     require_device_foreground_binding: bool,
@@ -176,6 +187,7 @@ impl Goat2PhoneAdapter {
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
+            device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
         }
     }
@@ -238,6 +250,7 @@ impl Goat2PhoneAdapter {
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
+            device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
         }
     }

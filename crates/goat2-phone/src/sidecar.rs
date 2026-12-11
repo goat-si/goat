@@ -36,12 +36,13 @@ mod uds;
 pub(crate) use secret_fill::scrub_receipt_secret;
 pub use secret_fill::{PrepareFillSecretResult, SidecarCapabilities};
 
+pub(crate) use uds::UdsPeerIdentity;
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
 use uds::{
-    UdsPeerIdentity, map_fill_uds_error, map_uds_error, phone_err_to_lock_denied,
-    uds_err_to_lock_denied, uds_roundtrip, wait_for_sidecar_ready,
+    map_fill_uds_error, map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied,
+    uds_roundtrip, wait_for_sidecar_ready,
 };
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
@@ -202,6 +203,16 @@ pub(crate) struct SidecarInstanceKey {
 }
 
 impl SidecarInstanceKey {
+    pub(crate) fn peer_identity(&self) -> UdsPeerIdentity {
+        UdsPeerIdentity {
+            #[cfg(unix)]
+            socket_dev: self.socket_dev,
+            #[cfg(unix)]
+            socket_ino: self.socket_ino,
+            peer_pid: self.peer_pid,
+        }
+    }
+
     /// Returns `true` when `probe_peer` and `post` describe the exact same live daemon
     /// socket inode and peer PID as `self` (no replacement before, during, or after probe).
     pub(crate) fn matches_probe_and_post(&self, probe_peer: UdsPeerIdentity, post: &Self) -> bool {
@@ -477,16 +488,24 @@ impl SidecarTransport {
         Ok(socket_path)
     }
 
-    /// Sends one NDJSON RPC request over the sidecar UDS socket and returns both the parsed
-    /// envelope and the observed socket peer identity.
-    pub(super) async fn call_raw_with_identity(
+    /// Sends one NDJSON RPC request over the sidecar UDS socket, optionally verifying
+    /// `expected_peer` on the connected socket BEFORE writing a single byte.
+    pub(super) async fn call_raw_bound(
         &self,
         method: &str,
         params: Value,
+        expected_peer: Option<UdsPeerIdentity>,
     ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
         let socket_path = self.ensure_socket().await?;
         let req = UdsRequest::new(self.alloc_id(), method, params);
-        match uds_roundtrip(&socket_path, &req, self.config.request_timeout).await {
+        match uds_roundtrip(
+            &socket_path,
+            &req,
+            self.config.request_timeout,
+            expected_peer,
+        )
+        .await
+        {
             Ok((resp, peer_id)) => {
                 let mut slot = self
                     .last_peer_identity
@@ -501,7 +520,9 @@ impl SidecarTransport {
                 Ok((resp, peer_id))
             }
             Err(err) => {
-                if matches!(err, PhoneError::Transport(_)) {
+                if matches!(err, PhoneError::Transport(_))
+                    || (expected_peer.is_some() && matches!(err, PhoneError::ControlLocked(_)))
+                {
                     self.bump_daemon_generation();
                 }
                 Err(err)
@@ -509,20 +530,46 @@ impl SidecarTransport {
         }
     }
 
+    /// Sends one NDJSON RPC request over the sidecar UDS socket and returns both the parsed
+    /// envelope and the observed socket peer identity.
+    pub(super) async fn call_raw_with_identity(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
+        self.call_raw_bound(method, params, None).await
+    }
+
     /// Sends one NDJSON RPC request over the sidecar UDS socket and returns the parsed envelope.
     pub async fn call_raw(&self, method: &str, params: Value) -> Result<UdsResponse, PhoneError> {
-        self.call_raw_with_identity(method, params)
+        self.call_raw_bound(method, params, None)
             .await
             .map(|(resp, _)| resp)
     }
 
     async fn call_result(&self, method: &str, params: Value) -> Result<Value, PhoneError> {
-        self.call_result_mapped(method, params, map_uds_error).await
+        self.call_result_mapped(method, params, None, map_uds_error)
+            .await
+    }
+
+    pub(super) async fn call_result_bound(
+        &self,
+        method: &str,
+        params: Value,
+        expected_peer: Option<UdsPeerIdentity>,
+    ) -> Result<Value, PhoneError> {
+        self.call_result_mapped(method, params, expected_peer, map_uds_error)
+            .await
     }
 
     /// [Self::call_result] for a secret-fill RPC: the fill's own refusals keep their codes.
-    async fn call_fill_result(&self, method: &str, params: Value) -> Result<Value, PhoneError> {
-        self.call_result_mapped(method, params, map_fill_uds_error)
+    pub(super) async fn call_fill_result_bound(
+        &self,
+        method: &str,
+        params: Value,
+        expected_peer: Option<UdsPeerIdentity>,
+    ) -> Result<Value, PhoneError> {
+        self.call_result_mapped(method, params, expected_peer, map_fill_uds_error)
             .await
     }
 
@@ -530,9 +577,10 @@ impl SidecarTransport {
         &self,
         method: &str,
         params: Value,
+        expected_peer: Option<UdsPeerIdentity>,
         map_error: fn(Option<UdsError>) -> PhoneError,
     ) -> Result<Value, PhoneError> {
-        let resp = self.call_raw(method, params).await?;
+        let (resp, _) = self.call_raw_bound(method, params, expected_peer).await?;
         if resp.ok {
             Ok(resp.result.unwrap_or(Value::Null))
         } else {

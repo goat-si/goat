@@ -117,6 +117,7 @@ pub(super) async fn uds_roundtrip(
     socket_path: &Path,
     request: &UdsRequest,
     timeout: Duration,
+    expected_peer: Option<UdsPeerIdentity>,
 ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -141,6 +142,13 @@ pub(super) async fn uds_roundtrip(
     }
     let socket_dev = smeta.dev();
     let socket_ino = smeta.ino();
+    if let Some(expected) = expected_peer
+        && (socket_dev != expected.socket_dev || socket_ino != expected.socket_ino)
+    {
+        return Err(PhoneError::ControlLocked(
+            "UDS sidecar socket identity changed before connect; refusing fail-closed".to_owned(),
+        ));
+    }
 
     let mut payload = serde_json::to_vec(request)
         .map_err(|e| PhoneError::InvalidArgument(format!("serialize UDS request: {e}")))?;
@@ -166,6 +174,28 @@ pub(super) async fn uds_roundtrip(
             ));
         }
         let peer_pid = cred.pid();
+        let actual_peer = UdsPeerIdentity {
+            socket_dev,
+            socket_ino,
+            peer_pid,
+        };
+        if let Some(expected) = expected_peer {
+            // Re-stat socket path after connect and compare both inode and connected peer PID
+            // strictly BEFORE writing a single byte to the socket.
+            let post_meta = std::fs::symlink_metadata(socket_path)
+                .map_err(|e| PhoneError::Transport(format!("re-stat UDS socket: {e}")))?;
+            if post_meta.file_type().is_symlink()
+                || !post_meta.file_type().is_socket()
+                || post_meta.dev() != expected.socket_dev
+                || post_meta.ino() != expected.socket_ino
+                || actual_peer != expected
+            {
+                return Err(PhoneError::ControlLocked(
+                    "UDS sidecar peer identity changed before dispatch; refusing fail-closed"
+                        .to_owned(),
+                ));
+            }
+        }
 
         let (read_half, mut write_half) = stream.into_split();
         write_half
@@ -195,14 +225,7 @@ pub(super) async fn uds_roundtrip(
         }
         let resp = serde_json::from_slice::<UdsResponse>(&line)
             .map_err(|e| PhoneError::Transport(format!("malformed UDS JSON response: {e}")))?;
-        Ok((
-            resp,
-            UdsPeerIdentity {
-                socket_dev,
-                socket_ino,
-                peer_pid,
-            },
-        ))
+        Ok((resp, actual_peer))
     })
     .await
     .map_err(|_| PhoneError::Transport("UDS sidecar request timed out".to_owned()))?
@@ -213,6 +236,7 @@ pub(super) async fn uds_roundtrip(
     _socket_path: &Path,
     _request: &UdsRequest,
     _timeout: Duration,
+    _expected_peer: Option<UdsPeerIdentity>,
 ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
     Err(PhoneError::Unimplemented(
         "UDS sidecar transport requires a Unix host".to_owned(),

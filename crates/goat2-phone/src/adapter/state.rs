@@ -63,6 +63,18 @@ impl Goat2PhoneAdapter {
             .contains_key(device_id)
     }
 
+    pub(super) fn device_recovery_lock(&self, device_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .device_recovery_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            locks
+                .entry(device_id.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
     pub(super) fn mark_adapter_tainted(&self, device_id: &str) {
         let _ = self.mark_adapter_tainted_with_release(device_id, None);
     }
@@ -73,25 +85,33 @@ impl Goat2PhoneAdapter {
         pending_release: Option<PendingContactRelease>,
     ) -> u64 {
         let taint_id = self.taint_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let tainted_at_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let new_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let snap = self
             .last_observed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .and_then(|o| o.snapshot_id.clone());
-        self.adapter_tainted
+        let mut tainted = self
+            .adapter_tainted
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                device_id.to_owned(),
-                AdapterTaint {
-                    taint_id,
-                    tainted_at_gen,
-                    snapshot_id: snap,
-                    pending_release,
-                },
-            );
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut pending_releases, tainted_at_gen) = match tainted.remove(device_id) {
+            Some(prev) => (prev.pending_releases, prev.tainted_at_gen.max(new_gen)),
+            None => (Vec::new(), new_gen),
+        };
+        if let Some(release) = pending_release {
+            pending_releases.push(release);
+        }
+        tainted.insert(
+            device_id.to_owned(),
+            AdapterTaint {
+                taint_id,
+                tainted_at_gen,
+                snapshot_id: snap,
+                pending_releases,
+            },
+        );
         taint_id
     }
 
@@ -152,13 +172,17 @@ impl Goat2PhoneAdapter {
         crate::cover::recheck_ref_tap_cover(&elements, ref_id)
     }
 
-    /// Clears session taint only after any pending contact release is confirmed and a fresh
-    /// post-taint, post-release [`SnapshotId`] is presented.
+    /// Clears session taint only after every pending contact release is confirmed and a fresh
+    /// post-taint, post-release [`SnapshotId`] is presented. Serialized per device with mutating
+    /// input admission so concurrent recoveries can never send late cancels into new gestures.
     pub async fn clear_taint(
         &self,
         device_id: &str,
         observed_snapshot_id: &SnapshotId,
     ) -> Result<(), PhoneError> {
+        let dev_lock = self.device_recovery_lock(device_id);
+        let _recovery_guard = dev_lock.lock().await;
+
         let existing_taint = self
             .adapter_tainted
             .lock()
@@ -167,66 +191,79 @@ impl Goat2PhoneAdapter {
             .cloned();
         let mut clearing_taint_id: Option<u64> = None;
         if let Some(mut taint) = existing_taint {
-            if let Some(mut pending) = taint.pending_release.take() {
-                let outcome = loop {
-                    if let Some(res) = *pending.status.borrow() {
-                        break res;
+            if !taint.pending_releases.is_empty() {
+                let releases = std::mem::take(&mut taint.pending_releases);
+                let mut remaining: Vec<PendingContactRelease> = Vec::new();
+                for mut pending in releases {
+                    let outcome = loop {
+                        if let Some(res) = *pending.status.borrow() {
+                            break res;
+                        }
+                        if pending.status.changed().await.is_err() {
+                            break Err(());
+                        }
+                    };
+                    match outcome {
+                        Ok(released_gen) => {
+                            taint.tainted_at_gen = taint.tainted_at_gen.max(released_gen);
+                        }
+                        Err(()) => {
+                            // Spawned cancel failed or could not run (e.g. dropped outside runtime):
+                            // retry TouchCancel synchronously while holding `_recovery_guard`.
+                            let cancel = LiveInputEvent::TouchCancel {
+                                contact_id: pending.contact_id,
+                            };
+                            let retry_res = if pending.use_sidecar {
+                                self.sidecar
+                                    .live_input_with_foreground(
+                                        device_id,
+                                        pending.control_epoch,
+                                        &cancel,
+                                        pending.expected_fg.as_deref(),
+                                    )
+                                    .await
+                            } else {
+                                self.engine
+                                    .dispatch_live_input(device_id, pending.control_epoch, cancel)
+                                    .await
+                            };
+                            if retry_res == Ok(ActionEffect::Done) {
+                                let released_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                taint.tainted_at_gen = taint.tainted_at_gen.max(released_gen);
+                            } else {
+                                remaining.push(pending);
+                            }
+                        }
                     }
-                    if pending.status.changed().await.is_err() {
-                        break Err(());
-                    }
-                };
-                let released_at_gen = match outcome {
-                    Ok(released_gen) => released_gen,
-                    Err(()) => {
-                        // Spawned cancel failed or could not run (e.g. dropped outside runtime):
-                        // retry TouchCancel synchronously before admitting any new input.
-                        let cancel = LiveInputEvent::TouchCancel {
-                            contact_id: pending.contact_id,
-                        };
-                        let retry_res = if pending.use_sidecar {
-                            self.sidecar
-                                .live_input_with_foreground(
-                                    device_id,
-                                    pending.control_epoch,
-                                    &cancel,
-                                    pending.expected_fg.as_deref(),
-                                )
-                                .await
-                        } else {
-                            self.engine
-                                .dispatch_live_input(device_id, pending.control_epoch, cancel)
-                                .await
-                        };
-                        if retry_res == Ok(ActionEffect::Done) {
-                            self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1
-                        } else {
+                }
+                let all_confirmed = remaining.is_empty();
+                {
+                    let mut tainted_map = self
+                        .adapter_tainted
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    match tainted_map.get_mut(device_id) {
+                        Some(stored) if stored.taint_id == taint.taint_id => {
+                            stored.tainted_at_gen = stored.tainted_at_gen.max(taint.tainted_at_gen);
+                            stored.pending_releases = remaining;
+                        }
+                        Some(_) => {
                             return Err(PhoneError::TaintedSession {
                                 call_id: 0,
-                                reason: "touch contact release could not be confirmed; session remains tainted"
+                                reason: "a newer taint occurred while confirming contact release; retry recovery"
                                     .to_owned(),
                             });
                         }
+                        None => {}
                     }
-                };
-                taint.tainted_at_gen = taint.tainted_at_gen.max(released_at_gen);
-                let mut tainted_map = self
-                    .adapter_tainted
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                match tainted_map.get_mut(device_id) {
-                    Some(stored) if stored.taint_id == taint.taint_id => {
-                        stored.tainted_at_gen = stored.tainted_at_gen.max(taint.tainted_at_gen);
-                        stored.pending_release = None;
-                    }
-                    Some(_) => {
-                        return Err(PhoneError::TaintedSession {
-                            call_id: 0,
-                            reason: "a newer taint occurred while confirming contact release; retry recovery"
+                }
+                if !all_confirmed {
+                    return Err(PhoneError::TaintedSession {
+                        call_id: 0,
+                        reason:
+                            "touch contact release could not be confirmed; session remains tainted"
                                 .to_owned(),
-                        });
-                    }
-                    None => {}
+                    });
                 }
             }
             if taint.snapshot_id.as_ref() == Some(observed_snapshot_id) {
@@ -271,7 +308,7 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner());
         match (tainted.get(device_id), clearing_taint_id) {
             (Some(current), Some(expected_id))
-                if current.taint_id == expected_id && current.pending_release.is_none() =>
+                if current.taint_id == expected_id && current.pending_releases.is_empty() =>
             {
                 tainted.remove(device_id);
             }
@@ -521,10 +558,12 @@ impl Goat2PhoneAdapter {
             .and_then(|o| o.foreground_bundle.clone())
     }
 
-    pub(super) async fn sidecar_capabilities(&self) -> SidecarCapabilities {
+    pub(crate) async fn sidecar_capabilities_with_peer(
+        &self,
+    ) -> (SidecarCapabilities, Option<UdsPeerIdentity>) {
         let Ok(pre_key) = self.sidecar.instance_key().await else {
             *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return SidecarCapabilities::default();
+            return (SidecarCapabilities::default(), None);
         };
         if let Some((cached_key, cached_caps)) = self
             .sidecar_caps
@@ -533,20 +572,21 @@ impl Goat2PhoneAdapter {
             .as_ref()
             && *cached_key == pre_key
         {
-            return *cached_caps;
+            return (*cached_caps, Some(cached_key.peer_identity()));
         }
         match self.sidecar.probe_capabilities_with_identity().await {
             Ok((probed, probe_peer)) => match self.sidecar.instance_key().await {
                 Ok(post_key) if pre_key.matches_probe_and_post(probe_peer, &post_key) => {
+                    let peer = post_key.peer_identity();
                     *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some((post_key, probed));
-                    probed
+                    (probed, Some(peer))
                 }
                 _ => {
                     // Daemon identity changed or disappeared mid-probe: never attach old capabilities
                     // to a replacement daemon; fail closed until a clean probe completes.
                     *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    SidecarCapabilities::default()
+                    (SidecarCapabilities::default(), None)
                 }
             },
             Err(PhoneError::Unimplemented(_)) => {
@@ -561,21 +601,26 @@ impl Goat2PhoneAdapter {
                     #[cfg(not(unix))]
                     let stable = pre_key.socket_path == post_key.socket_path;
                     if stable {
+                        let peer = post_key.peer_identity();
                         *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some((post_key, caps));
-                    } else {
-                        *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        return (caps, Some(peer));
                     }
+                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 } else {
                     *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
-                caps
+                (caps, None)
             }
             Err(_) => {
                 *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                SidecarCapabilities::default()
+                (SidecarCapabilities::default(), None)
             }
         }
+    }
+
+    pub(super) async fn sidecar_capabilities(&self) -> SidecarCapabilities {
+        self.sidecar_capabilities_with_peer().await.0
     }
 
     /// Merges live security fields from an internal `background: true` foreground probe into
@@ -620,12 +665,17 @@ impl Goat2PhoneAdapter {
 
     /// Refreshes live foreground bundle state from the sidecar and evaluates Tier-A `policy_guard`
     /// fail-closed before dispatching any mutating sidecar command (`P1-3`).
+    ///
+    /// When `require_fresh_secure_boxes` is true (e.g., swipe trajectory screening), the fast path
+    /// requires the sidecar to also advertise `capabilities.atomicSwipeSecureScreening`; otherwise
+    /// a fresh background probe runs so newly appeared secure elements cannot be crossed.
     pub(super) async fn verify_sidecar_mutation_foreground(
         &self,
         target: &CommandTarget,
         method: &str,
         open_app_bundle: Option<&str>,
-    ) -> Result<Option<String>, CommandReceipt> {
+        require_fresh_secure_boxes: bool,
+    ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
         let device_id = &target.device_id;
         let refused = |code: &str, reason: &str| CommandReceipt {
             verdict: CommandVerdict::Refused,
@@ -649,10 +699,13 @@ impl Goat2PhoneAdapter {
             {
                 return Err(refused(&code, &reason));
             }
-            return Ok(Some(bundle.to_owned()));
+            return Ok(VerifiedSidecarForeground {
+                bundle: Some(bundle.to_owned()),
+                expected_peer: None,
+            });
         }
 
-        let caps = self.sidecar_capabilities().await;
+        let (caps, expected_peer) = self.sidecar_capabilities_with_peer().await;
         if self.require_device_foreground_binding && !caps.foreground_binding {
             return Err(refused(
                 "foreground_binding_unsupported",
@@ -660,11 +713,14 @@ impl Goat2PhoneAdapter {
             ));
         }
 
-        // Fast path ONLY when the sidecar explicitly advertises BOTH atomic `foregroundBinding`
-        // AND `dispatchSecurityGuard` (verifying foreground, lock state, secure screen, and
-        // privacy curtain atomically on-device right at dispatch time). Host `policy_guard`
-        // still evaluates every call so custom/dynamic host policies remain enforced.
-        if caps.foreground_binding && caps.dispatch_security_guard {
+        // Fast path ONLY when the sidecar explicitly advertises atomic `foregroundBinding` +
+        // `dispatchSecurityGuard` (and `atomicSwipeSecureScreening` when trajectory screening is
+        // required). Host `policy_guard` still evaluates every call, and `expected_peer` binds the
+        // actual dispatch socket to this exact verified daemon instance BEFORE writing.
+        if caps.foreground_binding
+            && caps.dispatch_security_guard
+            && (!require_fresh_secure_boxes || caps.atomic_swipe_secure_screening)
+        {
             let cached = self
                 .last_observed
                 .lock()
@@ -700,13 +756,16 @@ impl Goat2PhoneAdapter {
                     {
                         return Err(refused(&code, &reason));
                     }
-                    return Ok(Some(fg));
+                    return Ok(VerifiedSidecarForeground {
+                        bundle: Some(fg),
+                        expected_peer,
+                    });
                 }
             }
         }
 
         // Live security verification via `observe_background` (`background: true`): verifies fresh
-        // lock state, secure-screen status, foreground bundle, and host policy before dispatch.
+        // lock state, secure-screen status, secure boxes, foreground bundle, and host policy.
         let prev_fg = self.last_foreground_bundle(device_id);
         let prev_snap = self.cached_snapshot_id(device_id);
         let fresh_obs = match self.sidecar.observe_background(target).await {
@@ -771,6 +830,9 @@ impl Goat2PhoneAdapter {
                 "foreground app changed since last observation; re-observe before acting",
             ));
         }
-        Ok(fresh_fg)
+        Ok(VerifiedSidecarForeground {
+            bundle: fresh_fg,
+            expected_peer,
+        })
     }
 }

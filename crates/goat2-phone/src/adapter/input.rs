@@ -2,6 +2,13 @@
 
 use super::*;
 
+struct LiveInputOpts<'a> {
+    preverified_fg: Option<&'a str>,
+    preverified_peer: Option<UdsPeerIdentity>,
+    skip_probe_if_preverified: bool,
+    move_segment: Option<(f64, f64, f64, f64)>,
+}
+
 /// RAII guard ensuring an in-flight multi-step `live_input` gesture never leaves a virtual
 /// contact held down if the future returns early or is cancelled mid-swipe.
 ///
@@ -79,24 +86,33 @@ impl Drop for TouchCancelGuard {
         } else {
             let _ = tx.send(Some(Err(())));
         }
-        self.adapter_tainted
+        let mut tainted = self
+            .adapter_tainted
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                self.device_id.clone(),
-                AdapterTaint {
-                    taint_id,
-                    tainted_at_gen,
-                    snapshot_id,
-                    pending_release: Some(PendingContactRelease {
-                        status: rx,
-                        control_epoch: self.control_epoch,
-                        contact_id: self.contact_id,
-                        expected_fg: self.expected_fg.clone(),
-                        use_sidecar: self.use_sidecar,
-                    }),
-                },
-            );
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut pending_releases, merged_gen) = match tainted.remove(&self.device_id) {
+            Some(prev) => (
+                prev.pending_releases,
+                prev.tainted_at_gen.max(tainted_at_gen),
+            ),
+            None => (Vec::new(), tainted_at_gen),
+        };
+        pending_releases.push(PendingContactRelease {
+            status: rx,
+            control_epoch: self.control_epoch,
+            contact_id: self.contact_id,
+            expected_fg: self.expected_fg.clone(),
+            use_sidecar: self.use_sidecar,
+        });
+        tainted.insert(
+            self.device_id.clone(),
+            AdapterTaint {
+                taint_id,
+                tainted_at_gen: merged_gen,
+                snapshot_id,
+                pending_releases,
+            },
+        );
     }
 }
 
@@ -204,7 +220,12 @@ impl Goat2PhoneAdapter {
                 && stored.taint_id == taint_id
             {
                 stored.tainted_at_gen = stored.tainted_at_gen.max(released_gen);
-                stored.pending_release = None;
+                if stored.pending_releases.len() == 1 {
+                    stored.pending_releases.clear();
+                } else {
+                    // Retain any earlier unconfirmed releases; remove only the release we just pushed.
+                    let _ = stored.pending_releases.pop();
+                }
             }
         } else {
             let _ = tx.send(Some(Err(())));
@@ -240,6 +261,9 @@ impl Goat2PhoneAdapter {
                 }),
             };
         }
+
+        let dev_lock = self.device_recovery_lock(&target.device_id);
+        let _recovery_guard = dev_lock.lock().await;
 
         if self.is_adapter_tainted(&target.device_id) {
             return CommandReceipt {
@@ -284,7 +308,7 @@ impl Goat2PhoneAdapter {
                     return refusal;
                 }
                 return self
-                    .act(
+                    .act_with_locked(
                         target,
                         PhoneCommand::Swipe {
                             start_x: request.start_x.round() as i32,
@@ -295,6 +319,7 @@ impl Goat2PhoneAdapter {
                             motion: request.motion,
                             edge: request.edge,
                         },
+                        None,
                     )
                     .await;
             }
@@ -360,17 +385,19 @@ impl Goat2PhoneAdapter {
                 }
             };
 
-            let verified_fg = if use_sidecar {
+            let verified = if use_sidecar {
                 match self
-                    .verify_sidecar_mutation_foreground(&target, "phone.swipe", None)
+                    .verify_sidecar_mutation_foreground(&target, "phone.swipe", None, true)
                     .await
                 {
-                    Ok(fg) => fg,
+                    Ok(fg) => Some(fg),
                     Err(refusal) => return refusal,
                 }
             } else {
                 None
             };
+            let verified_fg = verified.as_ref().and_then(|v| v.bundle.clone());
+            let verified_peer = verified.as_ref().and_then(|v| v.expected_peer);
 
             if let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request) {
                 return refusal;
@@ -402,8 +429,12 @@ impl Goat2PhoneAdapter {
                         y: request.start_y,
                         edge: request.edge,
                     },
-                    verified_fg.as_deref(),
-                    true,
+                    LiveInputOpts {
+                        preverified_fg: verified_fg.as_deref(),
+                        preverified_peer: verified_peer,
+                        skip_probe_if_preverified: true,
+                        move_segment: None,
+                    },
                 )
                 .await
             {
@@ -454,7 +485,7 @@ impl Goat2PhoneAdapter {
                         };
                     }
                     return self
-                        .act(
+                        .act_with_locked(
                             target,
                             PhoneCommand::Swipe {
                                 start_x: request.start_x.round() as i32,
@@ -465,6 +496,7 @@ impl Goat2PhoneAdapter {
                                 motion: request.motion,
                                 edge: request.edge,
                             },
+                            None,
                         )
                         .await;
                 }
@@ -507,20 +539,35 @@ impl Goat2PhoneAdapter {
             }
 
             let move_events = build_paced_swipe_events(&request, duration_ms);
+            let mut prev_pos = (request.start_x, request.start_y);
 
             for (due, event) in move_events {
                 tokio::time::sleep_until(start_instant + due).await;
+                let move_segment = match &event {
+                    LiveInputEvent::TouchMove { x, y, .. } => {
+                        Some((prev_pos.0, prev_pos.1, *x, *y))
+                    }
+                    _ => None,
+                };
                 match self
                     .send_live_input_bound(
                         &target.device_id,
                         active_epoch,
                         event,
-                        verified_fg.as_deref(),
-                        false,
+                        LiveInputOpts {
+                            preverified_fg: verified_fg.as_deref(),
+                            preverified_peer: verified_peer,
+                            skip_probe_if_preverified: false,
+                            move_segment,
+                        },
                     )
                     .await
                 {
-                    Ok(ActionEffect::Done) => {}
+                    Ok(ActionEffect::Done) => {
+                        if let Some((_, _, nx, ny)) = move_segment {
+                            prev_pos = (nx, ny);
+                        }
+                    }
                     other => {
                         self.confirm_touch_cancel_and_taint(
                             &target.device_id,
@@ -577,7 +624,7 @@ impl Goat2PhoneAdapter {
             return refusal;
         }
 
-        self.act(
+        self.act_with_locked(
             target,
             PhoneCommand::Swipe {
                 start_x: request.start_x.round() as i32,
@@ -588,6 +635,7 @@ impl Goat2PhoneAdapter {
                 motion: SwipeMotion::Flick,
                 edge: DigitizerEdge::None,
             },
+            None,
         )
         .await
     }
@@ -600,8 +648,20 @@ impl Goat2PhoneAdapter {
         control_epoch: u64,
         event: LiveInputEvent,
     ) -> Result<ActionEffect, PhoneError> {
-        self.send_live_input_bound(device_id, control_epoch, event, None, false)
-            .await
+        let dev_lock = self.device_recovery_lock(device_id);
+        let _recovery_guard = dev_lock.lock().await;
+        self.send_live_input_bound(
+            device_id,
+            control_epoch,
+            event,
+            LiveInputOpts {
+                preverified_fg: None,
+                preverified_peer: None,
+                skip_probe_if_preverified: false,
+                move_segment: None,
+            },
+        )
+        .await
     }
 
     async fn send_live_input_bound(
@@ -609,9 +669,14 @@ impl Goat2PhoneAdapter {
         device_id: &str,
         control_epoch: u64,
         event: LiveInputEvent,
-        preverified_fg: Option<&str>,
-        skip_probe_if_preverified: bool,
+        opts: LiveInputOpts<'_>,
     ) -> Result<ActionEffect, PhoneError> {
+        let LiveInputOpts {
+            preverified_fg,
+            preverified_peer,
+            skip_probe_if_preverified,
+            move_segment,
+        } = opts;
         if self.is_adapter_tainted(device_id) {
             return Err(PhoneError::TaintedSession {
                 call_id: 0,
@@ -633,22 +698,32 @@ impl Goat2PhoneAdapter {
                     "privacy curtain active; live input blocked".to_owned(),
                 ));
             }
-            let expected_fg = if lifts_touch {
-                preverified_fg
-                    .map(str::to_owned)
-                    .or_else(|| self.last_foreground_bundle(device_id))
+            let touch_move_fast_peer =
+                if matches!(event, LiveInputEvent::TouchMove { .. }) && preverified_fg.is_some() {
+                    let (caps, peer) = self.sidecar_capabilities_with_peer().await;
+                    if caps.foreground_binding
+                        && caps.dispatch_security_guard
+                        && (move_segment.is_none() || caps.atomic_swipe_secure_screening)
+                    {
+                        peer
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+            let (expected_fg, expected_peer) = if lifts_touch {
+                (
+                    preverified_fg
+                        .map(str::to_owned)
+                        .or_else(|| self.last_foreground_bundle(device_id)),
+                    preverified_peer,
+                )
             } else if skip_probe_if_preverified && let Some(fg) = preverified_fg {
-                Some(fg.to_owned())
-            } else if matches!(event, LiveInputEvent::TouchMove { .. })
-                && let Some(fg) = preverified_fg
-                && {
-                    let caps = self.sidecar_capabilities().await;
-                    caps.foreground_binding && caps.dispatch_security_guard
-                }
-            {
-                // Sidecar enforces foreground, lock state, secure screen, and curtain atomically
-                // per TouchMove; host policy_guard still evaluates every move so dynamic/custom
-                // host policies remain enforced mid-gesture.
+                (Some(fg.to_owned()), preverified_peer)
+            } else if let (Some(fg), Some(peer)) = (preverified_fg, touch_move_fast_peer) {
+                // Sidecar enforces foreground, lock state, secure screen, curtain, and trajectory
+                // screening atomically per TouchMove; host policy_guard still evaluates every move.
                 if let PolicyDecision::Deny { code, reason } =
                     self.policy_guard.evaluate(&PolicyContext {
                         device_id: device_id.to_owned(),
@@ -662,11 +737,16 @@ impl Goat2PhoneAdapter {
                 {
                     return Err(PhoneError::PolicyDenied { code, reason });
                 }
-                Some(fg.to_owned())
+                (Some(fg.to_owned()), Some(peer))
             } else {
                 let target = CommandTarget::with_epoch(device_id, control_epoch);
                 let fresh = self
-                    .verify_sidecar_mutation_foreground(&target, "phone.live_input", None)
+                    .verify_sidecar_mutation_foreground(
+                        &target,
+                        "phone.live_input",
+                        None,
+                        move_segment.is_some(),
+                    )
                     .await
                     .map_err(|refusal| {
                         let code = refusal.error_code.as_deref().unwrap_or("policy_denied");
@@ -680,7 +760,7 @@ impl Goat2PhoneAdapter {
                             reason: reason.to_owned(),
                         }
                     })?;
-                if let (Some(expected), Some(actual)) = (preverified_fg, fresh.as_deref())
+                if let (Some(expected), Some(actual)) = (preverified_fg, fresh.bundle.as_deref())
                     && !expected.eq_ignore_ascii_case(actual)
                 {
                     return Err(PhoneError::PolicyDenied {
@@ -688,15 +768,27 @@ impl Goat2PhoneAdapter {
                         reason: "foreground app changed during gesture".to_owned(),
                     });
                 }
-                fresh
+                if let Some((sx, sy, ex, ey)) = move_segment
+                    && let Some(refusal) =
+                        self.check_cached_swipe_security_coords(device_id, sx, sy, ex, ey)
+                {
+                    return Err(PhoneError::PolicyDenied {
+                        code: refusal
+                            .error_code
+                            .unwrap_or_else(|| "policy_denied".to_owned()),
+                        reason: "touch move intersects a newly detected secure element".to_owned(),
+                    });
+                }
+                (fresh.bundle, fresh.expected_peer)
             };
             return self
                 .sidecar
-                .live_input_with_foreground(
+                .live_input_with_foreground_bound(
                     device_id,
                     control_epoch,
                     &event,
                     expected_fg.as_deref(),
+                    expected_peer,
                 )
                 .await;
         }

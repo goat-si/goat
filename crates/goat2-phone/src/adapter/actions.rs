@@ -9,6 +9,21 @@ impl Goat2PhoneAdapter {
         command: PhoneCommand,
         secret_override: Option<Arc<dyn SecretProvider>>,
     ) -> CommandReceipt {
+        let needs_lock = command.is_mutating() || matches!(command, PhoneCommand::ReleaseHid);
+        if needs_lock {
+            let dev_lock = self.device_recovery_lock(&target.device_id);
+            let _recovery_guard = dev_lock.lock().await;
+            return self.act_with_locked(target, command, secret_override).await;
+        }
+        self.act_with_locked(target, command, secret_override).await
+    }
+
+    pub(super) async fn act_with_locked(
+        &self,
+        target: CommandTarget,
+        command: PhoneCommand,
+        secret_override: Option<Arc<dyn SecretProvider>>,
+    ) -> CommandReceipt {
         if command.is_mutating() && self.is_adapter_tainted(&target.device_id) {
             return CommandReceipt {
                 verdict: CommandVerdict::Refused,
@@ -122,7 +137,7 @@ impl Goat2PhoneAdapter {
                     };
                 };
                 let verified_fg = match self
-                    .verify_sidecar_mutation_foreground(&target, method, None)
+                    .verify_sidecar_mutation_foreground(&target, method, None, false)
                     .await
                 {
                     Ok(fg) => fg,
@@ -130,12 +145,13 @@ impl Goat2PhoneAdapter {
                 };
                 let prepared = match self
                     .sidecar
-                    .prepare_fill_secret(
+                    .prepare_fill_secret_bound(
                         &target,
                         obs_snap.as_str(),
                         ref_id.as_deref(),
-                        verified_fg.as_deref(),
+                        verified_fg.bundle.as_deref(),
                         mode,
+                        verified_fg.expected_peer,
                     )
                     .await
                 {
@@ -174,7 +190,7 @@ impl Goat2PhoneAdapter {
                 let scope = SecretAccessScope {
                     device_id: device_id.clone(),
                     platform: Platform::PhysicalIos,
-                    foreground_bundle: verified_fg.clone(),
+                    foreground_bundle: verified_fg.bundle.clone(),
                     operation: "fill_secret".to_owned(),
                     target_field: ref_id.clone(),
                 };
@@ -193,11 +209,12 @@ impl Goat2PhoneAdapter {
                 };
                 let commit_res = self
                     .sidecar
-                    .commit_fill_secret(
+                    .commit_fill_secret_bound(
                         &target,
                         &prepared.prepare_token,
                         secret.expose_for_driver(),
                         mode,
+                        verified_fg.expected_peer,
                     )
                     .await;
                 let receipt = match commit_res {
@@ -274,16 +291,22 @@ impl Goat2PhoneAdapter {
             // Tier-A fresh foreground verification on mutating sidecar calls (`P1-3`):
             // probes live foreground (or validates OpenApp target bundle) before dispatching,
             // failing closed on denied apps, unknown foreground, or foreground switch.
-            let expected_fg = if is_mutating {
+            let verified_fg = if is_mutating {
                 let open_bundle = match &command {
                     PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.as_str()),
                     _ => None,
                 };
+                let require_fresh_boxes = matches!(command, PhoneCommand::Swipe { .. });
                 match self
-                    .verify_sidecar_mutation_foreground(&target, method, open_bundle)
+                    .verify_sidecar_mutation_foreground(
+                        &target,
+                        method,
+                        open_bundle,
+                        require_fresh_boxes,
+                    )
                     .await
                 {
-                    Ok(fg) => fg,
+                    Ok(fg) => Some(fg),
                     Err(refusal) => return refusal,
                 }
             } else {
@@ -337,11 +360,12 @@ impl Goat2PhoneAdapter {
             let act_fg = if matches!(command, PhoneCommand::OpenApp { .. }) {
                 None
             } else {
-                expected_fg.as_deref()
+                verified_fg.as_ref().and_then(|v| v.bundle.as_deref())
             };
+            let expected_peer = verified_fg.as_ref().and_then(|v| v.expected_peer);
             match self
                 .sidecar
-                .act_with_foreground(&target, &command, act_fg)
+                .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
                 .await
             {
                 Ok(r) => {
@@ -471,7 +495,31 @@ impl Goat2PhoneAdapter {
                 redact_batch_receipts(&mut batch);
                 return batch;
             }
-            let batch_expected_fg = if has_mutating {
+            let dev_lock = has_effect.then(|| self.device_recovery_lock(&target.device_id));
+            let _recovery_guard = match &dev_lock {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            if has_mutating && self.is_adapter_tainted(&target.device_id) {
+                return BatchActionReceipt {
+                    completed_steps: 0,
+                    total_steps: request.steps.len(),
+                    halted: true,
+                    final_verdict: CommandVerdict::Refused,
+                    receipts: vec![CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("tainted_session".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({
+                            "method": "phone.batch",
+                            "reason": "session is tainted; observe and clear_taint before batch",
+                        }),
+                    }],
+                };
+            }
+            let batch_verified = if has_mutating {
                 for step in &request.steps {
                     if let PhoneCommand::OpenApp { bundle_id } = step
                         && let Err(refusal) = self
@@ -479,6 +527,7 @@ impl Goat2PhoneAdapter {
                                 &target,
                                 "phone.open_app",
                                 Some(bundle_id.as_str()),
+                                false,
                             )
                             .await
                     {
@@ -495,12 +544,16 @@ impl Goat2PhoneAdapter {
                     .steps
                     .iter()
                     .any(|s| s.is_mutating() && !matches!(s, PhoneCommand::OpenApp { .. }));
+                let has_swipe = request
+                    .steps
+                    .iter()
+                    .any(|s| matches!(s, PhoneCommand::Swipe { .. }));
                 if has_non_open_mutation {
                     match self
-                        .verify_sidecar_mutation_foreground(&target, "phone.batch", None)
+                        .verify_sidecar_mutation_foreground(&target, "phone.batch", None, has_swipe)
                         .await
                     {
-                        Ok(fg) => fg,
+                        Ok(fg) => Some(fg),
                         Err(refusal) => {
                             return BatchActionReceipt {
                                 completed_steps: 0,
@@ -517,9 +570,16 @@ impl Goat2PhoneAdapter {
             } else {
                 None
             };
+            let batch_expected_fg = batch_verified.as_ref().and_then(|v| v.bundle.as_deref());
+            let batch_expected_peer = batch_verified.as_ref().and_then(|v| v.expected_peer);
             let mut batch = match self
                 .sidecar
-                .batch_with_foreground(&target, &request, batch_expected_fg.as_deref())
+                .batch_with_foreground_bound(
+                    &target,
+                    &request,
+                    batch_expected_fg,
+                    batch_expected_peer,
+                )
                 .await
             {
                 Ok(r) => {
