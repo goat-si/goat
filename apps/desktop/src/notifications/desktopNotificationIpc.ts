@@ -4,9 +4,12 @@
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import {
   createDesktopNotificationService,
+  electronNotificationOptions,
   type DesktopNotificationLike,
   type DesktopNotificationRequest,
 } from "./desktopNotificationService.ts";
+
+export { electronNotificationOptions };
 import {
   launchDetached,
   openDesktopNotificationSettings,
