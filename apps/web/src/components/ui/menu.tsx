@@ -4,6 +4,7 @@ import { CheckIcon, ChevronRightIcon, SearchIcon } from "~/components/solar";
 import type * as React from "react";
 
 import { cn } from "~/lib/utils";
+import { isImeComposingEvent } from "~/ui-state/ime";
 import { buttonVariants } from "./button";
 import { Input, type InputProps } from "./input";
 import { Spinner } from "./spinner";
@@ -103,8 +104,12 @@ function MenuSearchInput({
           size="sm"
           unstyled
           onKeyDown={(event) => {
-            // Menu typeahead would otherwise take the letters; arrows still reach the items.
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Escape") {
+            // Keep CJK IME composition keys (including Escape/Arrows) inside the search input;
+            // outside IME, menu typeahead would otherwise take letters while arrows/Escape still reach the menu.
+            if (isImeComposingEvent(event)) {
+              event.stopPropagation();
+              event.nativeEvent?.stopPropagation?.();
+            } else if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Escape") {
               event.stopPropagation();
             }
             onKeyDown?.(event);
