@@ -988,7 +988,14 @@ async fn device_service_runs_the_injected_cleaner_and_never_real_tools_by_defaul
 // ---- Strict adb listing for the cleaner (review P1) ----
 
 /// Every adb listing here fails to prove which emulators run; Android must be skipped whole.
-const UNPROVEN_ADB_LISTINGS: [(&str, &str); 9] = [
+const UNPROVEN_ADB_LISTINGS: [(&str, &str); 12] = [
+    // adb ends a complete listing with a blank line; output cut before it proves nothing.
+    ("header without a newline", "List of devices attached"),
+    ("header line only", "List of devices attached\n"),
+    (
+        "cut after a full device line",
+        "List of devices attached\nemulator-5554\tdevice\n",
+    ),
     (
         "truncated line",
         "List of devices attached\nemulator-5554\n",
@@ -1078,8 +1085,8 @@ async fn valid_adb_listings_still_resolve_running_emulators() {
         "List of devices attached\nemulator-5554\tdevice\n\n",
         "* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\nemulator-5554\tdevice\n\n",
         "List of devices attached\r\nemulator-5554\tdevice\r\nR5CT0000000\tunauthorized\r\n\r\n",
-        "List of devices attached\nemulator-5554          device product:sdk model:sdk device:emu64a transport_id:1\n",
-        "List of devices attached\nemulator-5554\tdevice\nR5CT0000000\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n",
+        "List of devices attached\nemulator-5554          device product:sdk model:sdk device:emu64a transport_id:1\n\n",
+        "List of devices attached\nemulator-5554\tdevice\nR5CT0000000\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n\n",
     ] {
         let runner = Arc::new(
             android_runner(&["running_avd", "old_avd"], listing)
