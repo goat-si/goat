@@ -234,16 +234,17 @@ export type SubscribeThreadFrame = Extract<ClientFrame, { type: "subscribe_threa
 /**
  * How a thread view subscribes: a finished thread without a question, or a fork whose inherited history is not loaded,
  * starts over without its cursor; a remote thread whose card has no machine yet waits (subscriptionError). resumed is
- * the subId when the subscribe carries a cursor (its thread_caught_up checks the replay rule).
+ * the subId when the subscribe carries a cursor (its thread_caught_up checks the replay rule). keep: the view resumes from
+ * its cursor as it stands (a remote view retried after its machine was unreachable keeps its lines on screen).
  */
-export function planThreadSubscribe(view: ThreadView, cards: Cards): { readonly view: ThreadView; readonly resumed: string | null; readonly frame: SubscribeThreadFrame | null } {
+export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { readonly keep?: boolean }): { readonly view: ThreadView; readonly resumed: string | null; readonly frame: SubscribeThreadFrame | null } {
   if (!view.subId) return { view, resumed: null, frame: null };
   const card = cards[view.threadId];
   const finished = card !== undefined && !card.activeRunId && card.latestRunOutcome != null;
   const questionless = view.lines.length > 0 && !view.lines.some((line) => line.type === "input.accepted");
-  const fresh = view.cursor !== null && ((finished && questionless) || (card?.forkedFrom != null && view.inherited === undefined));
+  const fresh = options?.keep !== true && view.cursor !== null && ((finished && questionless) || (card?.forkedFrom != null && view.inherited === undefined));
   const base = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
-  const next: ThreadView = card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
+  const next: ThreadView = options?.keep !== true && card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
   const resumed = next.cursor ? view.subId : null;
   const parts = threadKeyParts(next.threadId);
   const machine = parts ? cards[next.threadId]?.machine : undefined;

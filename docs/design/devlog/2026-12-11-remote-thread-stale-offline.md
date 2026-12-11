@@ -53,3 +53,15 @@ with a 250 ms .. 30 s backoff; it gains the host fix without app changes.
   is inside the lane wrapper and Retry resumes from `{epoch: "e1", seq: 1}`.
 
 NOT RUN: a live two-Mac Pen drop (travel mac -> mbp-hub); a Hermes/simulator run (no `apps/mobile` code changed).
+
+## Review
+
+Independent review (Codex `gpt-6.1-terra`, high) of `c105a6e08a`: approve, 0 P0 / 0 P1. Two P2s fixed in this PR,
+each with a test that failed before its fix (`remoteThreadRecovery.test.ts`):
+
+- A retry went through `planThreadSubscribe`'s fresh branch for a finished thread whose kept window held no question
+  (or a fork without inherited history) and emptied the view on every attempt; a recovery resume now keeps the view
+  (`planThreadSubscribe(..., { keep: true })`).
+- Each refused cursor attempt left its subId in `resumedSubs`; a refusal or close now ends it.
+
+Fix forward: `apps/web/src/bot-home/WorkerPanel.tsx` still replaces its kept activity with the error while offline.

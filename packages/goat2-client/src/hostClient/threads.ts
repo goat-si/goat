@@ -36,6 +36,7 @@ export abstract class HostClientThreads extends HostClientCommands {
       this.clearBrowserOwners(threadId);
       this.clearThreadAgentCursorsInternal(threadId);
       const t = this.snapshot.state.threads[threadId];
+      if (t?.subId) this.resumedSubs.delete(t.subId);
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
       if (!t) return;
       // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
@@ -74,8 +75,9 @@ export abstract class HostClientThreads extends HostClientCommands {
       return;
     }
     this.clearBrowserOwners(threadId);
+    this.resumedSubs.delete(view.subId);
     this.send({ type: "unsubscribe", subId: view.subId });
-    const next = this.subscribeThreadView({ ...view, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null });
+    const next = this.subscribeThreadView({ ...view, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null }, { keep: true });
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
   }
 

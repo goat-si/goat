@@ -134,6 +134,8 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (frame.type === "error" && frame.subId !== undefined) {
       for (const [threadId, view] of Object.entries(this.snapshot.state.threads)) {
         if (view.subId !== frame.subId) continue;
+        // A refused subscription never catches up: its replay-rule check (resumedSubs) ends with it.
+        if (frame.code !== "payload_too_large") this.resumedSubs.delete(frame.subId);
         const nodeId = this.snapshot.state.cards[threadId]?.machine?.nodeId ?? threadKeyParts(threadId)?.nodeId;
         if (nodeId !== undefined && this.watched.has(threadId)) this.remoteThreadRecovery.failed(threadId, nodeId, frame.code);
         return;

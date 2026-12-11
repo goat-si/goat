@@ -16,7 +16,7 @@ type Subscribe = Extract<ClientFrame, { type: "subscribe_thread" }>;
 const MACHINE = { nodeId: "mbp-hub", name: "mbp-hub" };
 const OFFLINE = "mbp-hub is offline or unreachable";
 
-function setup() {
+function setup(cardPatch: Record<string, unknown> = {}) {
   const sent: ClientFrame[] = [];
   let deliver: (frame: HostFrame) => void = () => {};
   const transport: HostClientTransport = {
@@ -60,7 +60,7 @@ function setup() {
   const flushCards = () => { for (const t of timers) if (!t.cleared && !t.fired && t.ms === CARD_PUBLISH_MS) fire(t); };
 
   // A caught-up view of a thread on mbp-hub with two lines.
-  const card = { id: "t1", kind: "thread", title: "Remote", status: "idle", cardSeq: 1, updatedAt: "2026-12-11T00:00:00Z", machine: MACHINE } as unknown as ThreadCard;
+  const card = { id: "t1", kind: "thread", title: "Remote", status: "idle", cardSeq: 1, updatedAt: "2026-12-11T00:00:00Z", machine: MACHINE, ...cardPatch } as unknown as ThreadCard;
   emit({ type: "card_changed", subId: "cards-1", card });
   emit({ type: "cards_caught_up", subId: "cards-1", cursor: null });
   flushCards();
@@ -149,5 +149,33 @@ describe("remote thread view recovery", () => {
     expect(pending!.cleared).toBe(true);
     expect(subscribes().at(-1)).toMatchObject({ threadId: "t1", machine: MACHINE, after: { epoch: "e", seq: 2 } });
     expect(view().lines.map((l) => l.seq)).toEqual([1, 2]);
+  });
+
+  it("keeps a finished thread's lines when its kept window holds no question (no fresh replay while unreachable)", () => {
+    // A long-open thread's live window is trimmed, so its question can fall out of it; a fresh replay would empty the
+    // view on every attempt while the machine stays away.
+    const { emit, subscribes, retries, fire, view, first } = setup({ latestRunOutcome: "completed", activeRunId: null });
+    emit({ type: "error", subId: first.subId, code: "remote_unreachable", message: OFFLINE });
+    fire(retries()[0]!);
+    expect(subscribes().at(-1)).toMatchObject({ threadId: "t1", after: { epoch: "e", seq: 2 } });
+    expect(view()).toMatchObject({ subscriptionError: OFFLINE });
+    expect(view().lines.map((l) => l.seq)).toEqual([1, 2]);
+  });
+
+  it("ends each refused attempt's replay-rule check, and the open view's on close", () => {
+    const { client, emit, subscribes, retries, fire, first, stop } = setup();
+    const resumed = () => (client as unknown as { resumedSubs: Set<string> }).resumedSubs;
+    emit({ type: "error", subId: first.subId, code: "remote_unreachable", message: OFFLINE });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      fire(retries()[0]!);
+      const sub = subscribes().at(-1)!;
+      expect([...resumed()]).toEqual([sub.subId]);
+      emit({ type: "error", subId: sub.subId, code: "remote_unreachable", message: OFFLINE });
+      expect(resumed().size).toBe(0);
+    }
+    fire(retries()[0]!);
+    expect(resumed().size).toBe(1);
+    stop();
+    expect(resumed().size).toBe(0);
   });
 });
