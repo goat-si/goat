@@ -76,6 +76,11 @@ On `e194a32b67`, then `5d1a6f39b0` for the review fixes, from `apps/mobile` unle
 - Review round 1 (Codex `gpt-6.1-terra`, high): no P0/P1; three P2s, handled in Decisions. RED first:
   the new jump-after-font-change test failed at its post-remount assertion (`expected [] to deeply
   equal [ 29 ]`); on `5d1a6f39b0` `SourceFileSurface.test.tsx` passes 5/5.
+- Rerun on `69fc61085a` (code identical to `5d1a6f39b0`): files and `freezeGuard` unit tests pass;
+  react project files and conversation-find 8 files, 36 tests passed; compiler coverage 8 passed;
+  `pnpm -r typecheck` exit 0; parity 0 findings; i18n 0 problems; v1-lift 0 problems; discipline 0
+  findings. `hermesRuntimeSafety.test.ts` failed once while `pnpm -r typecheck` ran beside it on the
+  same machine (failure text not captured) and passed 4/4 in 17 s when rerun alone on the same head.
 - `pnpm exec vp test run --project unit src/hermesRuntimeSafety.test.ts src/freezeGuard.test.ts
   src/features/files/` -> 13 files, 49 tests passed.
 - `pnpm exec vp test run --project react src/features/files/ src/features/conversation-find/` -> 8
