@@ -32,6 +32,8 @@ function getAttr(attributes: ReadonlyArray<string> | undefined, name: string): s
 }
 
 const MAX_FETCH_BODY_BYTES = 256 * 1024;
+/** A PDF is read whole up to the tab.pdf() size cap: its text is extracted on the desktop, never sent as bytes. */
+const MAX_FETCH_PDF_BYTES = 4 * 1024 * 1024;
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -438,7 +440,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       const timeoutMs = Math.max(100, Math.min(opts.timeoutMs, 15_000));
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const expr = `(async (targetUrl, maxBytes, ms) => {
+        const expr = `(async (targetUrl, maxBytes, maxPdfBytes, ms) => {
           const controller = typeof AbortController === "function" ? new AbortController() : null;
           const timerId = setTimeout(() => { if (controller) controller.abort(); }, ms);
           let crossOrigin = false;
@@ -454,44 +456,56 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             });
             const contentType = res.headers ? (res.headers.get("content-type") || "") : "";
             const rawContentLength = res.headers ? Number(res.headers.get("content-length") || "") : NaN;
-            const isPdf = /^application\\/pdf(?:\\s*;|$)/i.test(contentType.trim());
-            const decodeBytes = (bytes) => {
-              if (!isPdf) return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+            // A PDF (by its type, or by "%PDF-" in its first KiB when a server labels it as a download) is read up to
+            // its own larger cap and handed over as base64: its bytes are extracted to text on the desktop.
+            let isPdf = /^application\\/(?:x-)?pdf(?:\\s*;|$)/i.test(contentType.trim());
+            const sniffPdf = (bytes) => {
+              const head = bytes.subarray(0, Math.min(bytes.byteLength, 1024));
+              let text = "";
+              for (let i = 0; i < head.byteLength; i += 1) text += String.fromCharCode(head[i]);
+              return text.includes("%PDF-");
+            };
+            const latin1 = (bytes) => {
               let out = "";
               for (let i = 0; i < bytes.byteLength; i += 8192) out += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.byteLength, i + 8192)));
               return out;
             };
-            let truncated = false; let rawText = ""; let byteLength = 0;
+            let truncated = false; let merged; let byteLength = 0;
             if (res.body && typeof res.body.getReader === "function") {
-              const reader = res.body.getReader(); const chunks = []; let total = 0;
+              const reader = res.body.getReader(); const chunks = []; let total = 0; let sniffed = isPdf;
               while (true) {
                 const step = await reader.read();
                 if (step.done) break;
                 const chunk = step.value;
-                if (total + chunk.byteLength > maxBytes) {
-                  chunks.push(chunk.subarray(0, Math.max(0, maxBytes - total))); truncated = true;
+                if (!sniffed) { sniffed = true; if (sniffPdf(chunk)) isPdf = true; }
+                const cap = isPdf ? maxPdfBytes : maxBytes;
+                if (total + chunk.byteLength > cap) {
+                  chunks.push(chunk.subarray(0, Math.max(0, cap - total))); truncated = true;
                   try { await reader.cancel(); } catch {}
                   break;
                 }
                 chunks.push(chunk); total += chunk.byteLength;
               }
-              const merged = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
+              merged = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
               let off = 0; for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
               byteLength = Number.isFinite(rawContentLength) && rawContentLength > 0 ? rawContentLength : merged.byteLength;
-              rawText = decodeBytes(merged);
             } else {
               const buf = new Uint8Array(await res.arrayBuffer());
+              if (!isPdf && sniffPdf(buf)) isPdf = true;
+              const cap = isPdf ? maxPdfBytes : maxBytes;
               byteLength = Number.isFinite(rawContentLength) && rawContentLength > 0 ? rawContentLength : buf.byteLength;
-              truncated = buf.byteLength > maxBytes;
-              rawText = decodeBytes(truncated ? buf.subarray(0, maxBytes) : buf);
+              truncated = buf.byteLength > cap;
+              merged = truncated ? buf.subarray(0, cap) : buf;
             }
+            if (isPdf) return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType, bodyBase64: btoa(latin1(merged)), byteLength, truncated };
+            const rawText = new TextDecoder("utf-8", { fatal: false }).decode(merged);
             return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType, body: rawText, byteLength, truncated };
           } catch (err) {
             return { kind: "err", message: String(err && err.message ? err.message : err), crossOrigin };
           } finally {
             clearTimeout(timerId);
           }
-        })(${JSON.stringify(parsedUrl.toString())}, ${MAX_FETCH_BODY_BYTES}, ${timeoutMs})`;
+        })(${JSON.stringify(parsedUrl.toString())}, ${MAX_FETCH_BODY_BYTES}, ${MAX_FETCH_PDF_BYTES}, ${timeoutMs})`;
         const evalPromise = found.send("Runtime.evaluate", {
           expression: expr,
           returnByValue: true,
@@ -513,7 +527,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         }
         if (val["kind"] !== "ok") return "unavailable";
         const contentType = typeof val["contentType"] === "string" ? val["contentType"] : "";
-        const rawBody = typeof val["body"] === "string" ? val["body"] : "";
+        // PDF bytes arrive as base64 and go on as latin1 text (one character per byte) for extraction.
+        const rawBody =
+          typeof val["bodyBase64"] === "string" ? Buffer.from(val["bodyBase64"], "base64").toString("latin1") : typeof val["body"] === "string" ? val["body"] : "";
         const isHtml = /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType);
         const text = isHtml ? renderFetchedHtml(rawBody, format) : rawBody;
         const byteLength = typeof val["byteLength"] === "number" && Number.isFinite(val["byteLength"]) ? val["byteLength"] : undefined;

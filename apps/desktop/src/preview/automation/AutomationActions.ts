@@ -923,13 +923,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           return { url: masked[0] ?? "", status: 0, ok: false, contentType: "", format, text: "", truncated: false, detail: fetched.detail };
         }
         const cap = options?.maxChars ?? DEFAULT_OBSERVATION_LIMITS.maxTextChars;
-        const prepared = fetched.ok ? preparePdfFetchText(fetched.contentType, fetched.text, options?.extractPdf, fetched.byteLength) : { text: fetched.text, ...(fetched.byteLength !== undefined ? { byteLength: fetched.byteLength } : {}) };
+        // A PDF answers its extracted text (never the raw file), extracted before masking so its text is masked too.
+        const prepared = preparePdfFetchText(fetched.contentType, fetched.text, fetched.byteLength, fetched.truncated);
         const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [fetched.url, fetched.contentType, prepared.text], Math.max(DEFAULT_OBSERVATION_LIMITS.maxUrlChars, cap), Math.max(DEFAULT_OBSERVATION_LIMITS.maxTextChars, cap + DEFAULT_OBSERVATION_LIMITS.maxUrlChars));
         if ("kind" in masked) return masked;
         let text = masked[2] ?? "";
-        let truncated = fetched.truncated;
+        let truncated = fetched.truncated || prepared.truncated === true;
         if (options?.maxChars !== undefined && text.length > options.maxChars) { text = text.slice(0, options.maxChars); truncated = true; }
-        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated, ...(prepared.byteLength !== undefined ? { byteLength: prepared.byteLength } : {}), ...(prepared.pdfExtracted !== undefined ? { pdfExtracted: prepared.pdfExtracted } : {}) };
+        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated, ...(prepared.byteLength !== undefined ? { byteLength: prepared.byteLength } : {}), ...(prepared.pdf !== undefined ? { pdf: prepared.pdf } : {}) };
       });
     },
 

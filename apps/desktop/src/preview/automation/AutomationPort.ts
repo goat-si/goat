@@ -214,7 +214,8 @@ export interface TabFetchResult {
   readonly url: string; readonly status: number; readonly ok: boolean; readonly contentType: string;
   readonly format: "markdown" | "text"; readonly text: string; readonly truncated: boolean;
   readonly byteLength?: number;
-  readonly pdfExtracted?: boolean;
+  /** A PDF response: its extraction status and page count, and a note when no (or only part of the) text came out. */
+  readonly pdf?: { readonly status: "text" | "encrypted" | "no_text" | "unreadable"; readonly pages: number; readonly note?: string };
   readonly detail?: "cors" | "csp" | "dns" | "network";
 }
 export interface FillDeliveryResult {
@@ -390,7 +391,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   /** Evaluates a bounded JS expression (<= 16 KiB, <= 5000 ms) with every string leaf masked & admitted; readOnly: V8's side-effect check proved it changed nothing. */
   evaluate(requestId: string, ref: AgentTabRef, expression: string, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown; readonly readOnly?: true; readonly truncation?: EvaluateTruncation }>;
   /** Safe same-origin in-page GET fetch with HTML rendering and DeliverySession masking. */
-  fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly extractPdf?: boolean; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
+  fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
   /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */
   matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
   /** Compare-and-write before a field write: a refusal when a person changed the field (AutomationCollabGuards). */

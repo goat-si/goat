@@ -4,6 +4,10 @@ import { createHash } from "node:crypto";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { Observation } from "../preview/automation/Observation.ts";
 import { formatInlinePdfFallback, isLikelyPdfUrl, isPdfContentType } from "./InlinePdfRead.ts";
+import { PDF_TEXT_LIMITS } from "./PdfText.ts";
+
+/** tab.read() of a PDF tab asks for the whole extracted text, then pages it like any page text. */
+const PDF_READ_MAX_CHARS = PDF_TEXT_LIMITS.maxTextChars;
 import {
   attachVerification,
   captureActionSnapshot,
@@ -173,24 +177,27 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
   let detectedContentType: string | undefined;
   let pdfTruncated = false;
 
-  // BT-K09: When Chromium renders an inline PDF viewer (<embed type="application/pdf">), DOM/AX text is empty.
-  // Detect cleanly and either extract readable PDF text or return structured PDF metadata + byte size + tab.fetch() guidance.
+  // BT-K09: Chromium renders an inline PDF in a viewer whose DOM/AX text is empty or only stub chrome (rules, page
+  // counters). A PDF tab is read from the document itself: its extracted text, else structured PDF metadata with the
+  // reason no text came out. A .pdf URL whose page shows no words is checked the same way.
   const obsIsPdf = isPdfContentType(obs.contentType);
-  if (fullText.trim().length === 0 && (obsIsPdf || isLikelyPdfUrl(obs.url))) {
+  if (obsIsPdf || (isLikelyPdfUrl(obs.url) && !/[\p{L}\p{N}]/u.test(fullText))) {
     let confirmedPdf = obsIsPdf;
     let pdfByteSize: number | undefined;
     let extractedPdfText: string | null = null;
+    let pdfNote: string | undefined;
     if (typeof port.fetchInTab === "function" && /^https?:\/\//i.test(obs.url)) {
-      const fetched = await port.fetchInTab(tabRef, obs.url, { format: "text", extractPdf: true, deadlineAt: effectiveDeadline }).catch(() => null);
+      const fetched = await port.fetchInTab(tabRef, obs.url, { format: "text", maxChars: PDF_READ_MAX_CHARS, deadlineAt: effectiveDeadline }).catch(() => null);
       if (fetched && isRefusal(fetched)) {
         if (fetched.reason === "redaction_refused") return refused("redaction_refused");
-      } else if (fetched && fetched.ok) {
-        if (isPdfContentType(fetched.contentType) || fetched.pdfExtracted !== undefined) {
+      } else if (fetched) {
+        if (fetched.pdf !== undefined) {
           confirmedPdf = true;
           pdfByteSize = fetched.byteLength;
           pdfTruncated = fetched.truncated;
-          extractedPdfText = fetched.pdfExtracted && fetched.text.trim().length > 0 ? fetched.text : null;
-        } else if (!obsIsPdf && fetched.contentType.trim().length > 0) {
+          extractedPdfText = fetched.pdf.status === "text" && fetched.text.trim().length > 0 ? fetched.text : null;
+          pdfNote = fetched.pdf.note;
+        } else if (!obsIsPdf && fetched.ok && fetched.contentType.trim().length > 0) {
           confirmedPdf = false;
         }
       }
@@ -205,6 +212,7 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
           format,
           ...(pdfByteSize !== undefined ? { byteSize: pdfByteSize } : {}),
           ...(pdfTruncated ? { truncated: true } : {}),
+          ...(pdfNote !== undefined ? { note: pdfNote } : {}),
         });
     }
   }
