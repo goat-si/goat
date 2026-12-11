@@ -108,6 +108,7 @@
   "pullRequestPanel.forgeAccountVerifyFailed": "Forge 계정이 변경되었거나 확인할 수 없어요. 권한을 새로 고친 후 다시 시도하세요.",
   "pullRequestPanel.genericError": "오류가 발생했습니다.",
   "pullRequestPanel.hazardBlock": "차단",
+  "pullRequestPanel.hazardChecking": "위험을 확인하는 중…",
   "pullRequestPanel.hazardClear": "위험이 발견되지 않았습니다",
   "pullRequestPanel.hazardHide": "위험 숨기기",
   "pullRequestPanel.hazardIncomplete": "위험 보고서가 불완전합니다",

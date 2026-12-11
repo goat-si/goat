@@ -108,6 +108,7 @@
   "pullRequestPanel.forgeAccountVerifyFailed": "The forge account changed or could not be verified. Refresh permissions and try again.",
   "pullRequestPanel.genericError": "An error occurred.",
   "pullRequestPanel.hazardBlock": "Block",
+  "pullRequestPanel.hazardChecking": "Checking for merge hazards…",
   "pullRequestPanel.hazardClear": "No hazards found",
   "pullRequestPanel.hazardHide": "Hide hazards",
   "pullRequestPanel.hazardIncomplete": "Hazard report incomplete",

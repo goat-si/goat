@@ -108,6 +108,7 @@
   "pullRequestPanel.forgeAccountVerifyFailed": "Аккаунт forge изменился или не прошёл проверку. Обновите разрешения и попробуйте снова.",
   "pullRequestPanel.genericError": "Произошла ошибка.",
   "pullRequestPanel.hazardBlock": "Блокировка",
+  "pullRequestPanel.hazardChecking": "Проверка рисков…",
   "pullRequestPanel.hazardClear": "Риски не найдены",
   "pullRequestPanel.hazardHide": "Скрыть риски",
   "pullRequestPanel.hazardIncomplete": "Отчёт о рисках неполный",

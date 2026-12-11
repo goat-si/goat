@@ -108,6 +108,7 @@
   "pullRequestPanel.forgeAccountVerifyFailed": "A conta de forge mudou ou não pôde ser verificada. Atualize as permissões e tente novamente.",
   "pullRequestPanel.genericError": "Ocorreu um erro.",
   "pullRequestPanel.hazardBlock": "Bloqueio",
+  "pullRequestPanel.hazardChecking": "Verificando riscos…",
   "pullRequestPanel.hazardClear": "Nenhum risco encontrado",
   "pullRequestPanel.hazardHide": "Ocultar riscos",
   "pullRequestPanel.hazardIncomplete": "Relatório de riscos incompleto",

@@ -108,6 +108,7 @@
   "pullRequestPanel.forgeAccountVerifyFailed": "Forge アカウントが変更されたか確認できませんでした。権限を更新してやり直してください。",
   "pullRequestPanel.genericError": "エラーが発生しました。",
   "pullRequestPanel.hazardBlock": "ブロック",
+  "pullRequestPanel.hazardChecking": "危険を確認しています…",
   "pullRequestPanel.hazardClear": "危険は見つかりませんでした",
   "pullRequestPanel.hazardHide": "危険を隠す",
   "pullRequestPanel.hazardIncomplete": "危険レポートは不完全です",

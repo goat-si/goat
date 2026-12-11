@@ -45,3 +45,18 @@ unit suite; the focused commands are `pnpm --filter @goat2/web exec vitest run -
 and `pnpm --filter @goat2/web exec vitest run --project browser src/forge/PrMergeProofBanner.browser.test.tsx
 src/forge/Code.browser.test.tsx`. `src/composer/V1ThreadComposer.test.tsx` "places voice immediately before send"
 (2 tests) also fails on origin/goat2 without this branch.
+
+## Review round 1 (2026-12-12)
+
+Independent review (Codex gpt-6.1-terra, high) of `c9c6e102269`: BLOCK on one P1, fixed before the pull request.
+
+- P1: after a refresh or a new version the Code tab keeps the previous pages until the new read lands, so the banner
+  kept saying "No hazards found" while the pull request might already have moved to a hazardous head. The Code tab now
+  records which read produced its pages (version, refresh, retry, commit, generation); while a newer first-page read is
+  in flight the banner says it is checking instead of repeating the old verdict. Loading further pages of the same read
+  does not count. Proof: `PrMergeProofBanner.browser.test.tsx` "does not keep the previous verdict while a refreshed read
+  is pending" fails before the fix and passes after.
+- P2 fixed: the expanded findings list is bounded (`max-h-40`, scrolls) so it cannot push the diff out of the pane.
+- P2 follow-up: `merge_proof.rs` sets `complete: false` whenever a page has a next cursor, so a fully loaded clean
+  multi-page diff still reads as incomplete. Telling pagination apart from a truncated scan needs more host metadata;
+  until then the banner stays conservative ("Hazard report incomplete").

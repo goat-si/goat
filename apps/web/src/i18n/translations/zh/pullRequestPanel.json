@@ -108,6 +108,7 @@
   "pullRequestPanel.forgeAccountVerifyFailed": "托管平台账号已变更或无法验证。请刷新权限后重试。",
   "pullRequestPanel.genericError": "发生错误。",
   "pullRequestPanel.hazardBlock": "阻止",
+  "pullRequestPanel.hazardChecking": "正在检查风险…",
   "pullRequestPanel.hazardClear": "未发现风险",
   "pullRequestPanel.hazardHide": "隐藏风险",
   "pullRequestPanel.hazardIncomplete": "风险报告不完整",
