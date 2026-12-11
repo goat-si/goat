@@ -213,12 +213,14 @@ function newSession(environmentId: EnvironmentId): Session {
   >();
   const retainedUploadKeys = new Map<string, Set<string>>();
   let cleanupModule: Promise<typeof import("../../state/use-composer-drafts")> | undefined;
-  let activeUpload: {
-    readonly controller: AbortController;
-    readonly clientKey: string;
-    transfer: Promise<void> | null;
-    fileKey: string | null;
-  } | null = null;
+  const activeUploads = new Map<
+    string,
+    {
+      readonly controller: AbortController;
+      transfer: Promise<void> | null;
+      fileKey: string | null;
+    }
+  >();
   let disposed = false;
   const retainUploads = (key: string, attachments: ReadonlyArray<DraftComposerAttachment>) => {
     const releases = [...(retained.get(key) ?? [])];
@@ -261,7 +263,7 @@ function newSession(environmentId: EnvironmentId): Session {
   const forget = (key: string, attachments: ReadonlyArray<DraftComposerAttachment>) => {
     const files = uploads.get(key) ?? attachments;
     uploads.delete(key);
-    const upload = disposed && activeUpload?.clientKey === key ? activeUpload : null;
+    const upload = disposed ? activeUploads.get(key) : undefined;
     const heldKey = upload?.transfer ? upload.fileKey : null;
     const held = (retained.get(key) ?? []).filter(
       (item) => heldKey !== null && item.fileKey === heldKey,
@@ -328,13 +330,12 @@ function newSession(environmentId: EnvironmentId): Session {
         files = [];
       } else {
         const controller = new AbortController();
-        const upload: NonNullable<typeof activeUpload> = {
+        const upload = {
           controller,
-          clientKey,
-          transfer: null,
-          fileKey: null,
+          transfer: null as Promise<void> | null,
+          fileKey: null as string | null,
         };
-        activeUpload = upload;
+        activeUploads.set(clientKey, upload);
         const settled = import("./goatBotAttachments").then(({ uploadGoatBotAttachments }) =>
           uploadGoatBotAttachments({
             environmentId,
@@ -367,7 +368,7 @@ function newSession(environmentId: EnvironmentId): Session {
         try {
           files = await settled;
         } finally {
-          activeUpload = null;
+          activeUploads.delete(clientKey);
         }
       }
       if (disposed) throw new Error("GOAT Bot environment was removed");
@@ -423,7 +424,7 @@ function newSession(environmentId: EnvironmentId): Session {
     },
     dispose: () => {
       disposed = true;
-      activeUpload?.controller.abort();
+      for (const upload of activeUploads.values()) upload.controller.abort();
       queue.dispose();
     },
   };
