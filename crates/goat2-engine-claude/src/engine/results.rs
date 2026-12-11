@@ -122,12 +122,16 @@ pub fn signed_out_message(cwd: &str, config_dir: Option<&str>) -> String {
 /// "the host's token is for a different account than this machine's", and a resume refusal of a
 /// transcript created by a different account.
 pub(super) fn is_account_switch_refusal(text: &str) -> bool {
+    // The CLI's own phrases only: a tool error that mentions another service's account must not
+    // open a Claude sign-in request.
+    const PHRASES: &[&str] = &[
+        "allow-account-switch",
+        "may be a different account",
+        "token is for a different account than this machine",
+        "created by a different account",
+    ];
     let lower = text.to_ascii_lowercase();
-    lower.contains("allow-account-switch")
-        || (lower.contains("different account")
-            && ["resume", "session", "login", "token"]
-                .iter()
-                .any(|word| lower.contains(word)))
+    PHRASES.iter().any(|phrase| lower.contains(phrase))
 }
 
 /// The sign-in request and turn failure for [is_account_switch_refusal].

@@ -10,8 +10,9 @@ column by column, so a call kind added only to `types.rs`/`aggregate.rs` would b
 
 - `crates/goat2-engine-api/src/lib/call_guard.rs`: `IdenticalCallTracker` counts consecutive tool calls of one
   turn with the same name and the same JSON input (`serde_json::Value` equality, so object key order does not
-  matter). It reports a streak once when the streak reaches `IDENTICAL_CALL_NOTICE_AT` (8). A repeated frame of
-  the same call id is not another call, and a different call starts a new streak. It only reports: a repeated status
+  matter). It reports a streak once when the streak reaches `IDENTICAL_CALL_NOTICE_AT` (8). A call id the turn has
+  already seen (a re-sent frame, even one with several calls) is not another call, and a different call starts a new
+  streak. It only reports: a repeated status
   check while waiting on a build is legitimate, so nothing stops the turn (owner decision B: count, `tracing::warn!`
   and a visible notice, never interrupt).
 - `crates/goat2-engine-claude`: each Claude `Turn` owns a tracker, fed from every `tool_use` /
@@ -26,7 +27,9 @@ The earlier detection (`CLAUDE-02`, 2026-12-11) keyed on "allow-account-switch" 
 resume" text, which the installed Claude CLI 2.1.319 binary does not contain. The binary does contain "OAuth 401: the
 login this session is using was refused. The login saved on this machine was not used because it may be a different
 account. ..." and "the host's token is for a different account than this machine's". `results::is_account_switch_refusal`
-now matches "different account" together with resume, session, login or token, and keeps the older text. On an error
+now matches only the CLI's own phrases ("may be a different account", "token is for a different account than this
+machine", "created by a different account", "allow-account-switch"), so a tool error about another service's
+account does not open a Claude sign-in request. On an error
 result that matches, `finish` emits `EngineEvent::AuthRequired` and fails the turn with the same text (owner
 decision C). The host then opens a sign-in request, re-probes the provider and keeps the request after the failed run
 (`goat2-host-core` `actor/engine_events.rs` `on_auth_required`, `actor/finish.rs`), so signing back in to
@@ -44,3 +47,6 @@ the session's account recovers the thread. The usage-limit and generic signed-ou
   (`plugins_are_scoped_and_declared_paths_cannot_escape_install`,
   `linked_worktrees_share_project_plugins_only_with_valid_backlinks`) on the base with this PR's source changes
   stashed, on this machine.
+- Review round 1 (Codex gpt-6.1-terra, high) on `7524ebff45d`: 0 P0/P1. Both P2s are fixed in the PR head:
+  phrase-only matching, with three tool-error texts that must not match, and call ids deduplicated across the turn,
+  with a replayed two-call frame test.

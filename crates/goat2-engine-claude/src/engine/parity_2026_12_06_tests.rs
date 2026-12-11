@@ -793,18 +793,26 @@ fn different_account_login_refusal_asks_for_sign_in_with_account_guidance() {
     }
 }
 
-/// An ordinary failure that names an account in passing is not an account switch.
+/// An ordinary failure that names an account in passing is not an account switch, even one about
+/// another service's token, login or session.
 #[test]
 fn an_unrelated_error_is_not_an_account_switch() {
-    let (inner, mut events) = tool_redaction_tests::test_inner_with_events("goat-tok-acct", &[]);
-    finish_with_result(&inner, "Tool failed: the account settings file is missing");
-    let (auth, reason) = auth_and_failure(&mut events);
-    assert!(auth.is_none());
-    assert!(
-        !reason
-            .to_ascii_lowercase()
-            .contains("another claude account")
-    );
+    for result in [
+        "Tool failed: the account settings file is missing",
+        "gh: the token belongs to a different account; log in again for this session",
+        "Deploy failed: the session token is for a different account in the cloud console",
+    ] {
+        let (inner, mut events) =
+            tool_redaction_tests::test_inner_with_events("goat-tok-acct", &[]);
+        finish_with_result(&inner, result);
+        let (auth, reason) = auth_and_failure(&mut events);
+        assert!(auth.is_none(), "{result}");
+        assert!(
+            !reason
+                .to_ascii_lowercase()
+                .contains("another claude account")
+        );
+    }
 }
 
 fn tool_use_message(message_id: &str, tool_id: &str, command: &str) -> Value {

@@ -5,6 +5,8 @@
 //! it reaches the notice threshold. The guard only reports: a call repeated on purpose (polling a
 //! status, waiting for a build) is legitimate, so nothing here stops a turn.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 /// Identical calls in a row before an engine shows the repeat notice.
@@ -33,7 +35,7 @@ impl IdenticalCallStreak {
 #[derive(Debug, Clone)]
 pub struct IdenticalCallTracker {
     threshold: u32,
-    last_call_id: Option<String>,
+    seen_call_ids: HashSet<String>,
     last: Option<(String, Value)>,
     streak: u32,
 }
@@ -49,25 +51,25 @@ impl IdenticalCallTracker {
     pub fn new(threshold: u32) -> Self {
         Self {
             threshold: threshold.max(2),
-            last_call_id: None,
+            seen_call_ids: HashSet::new(),
             last: None,
             streak: 0,
         }
     }
 
-    /// Records one tool call. `call_id` is the provider's id for it: the same id seen again (a
-    /// re-sent frame of the same call) is not another call. Returns the streak when this call made
-    /// it reach the threshold, once per streak; a different call starts a new streak.
+    /// Records one tool call. `call_id` is the provider's id for it: an id this tracker has seen
+    /// before (a re-sent frame of the same call, in any order) is not another call. Returns the
+    /// streak when this call made it reach the threshold, once per streak; a different call starts a
+    /// new streak.
     pub fn observe(
         &mut self,
         call_id: &str,
         tool: &str,
         input: &Value,
     ) -> Option<IdenticalCallStreak> {
-        if self.last_call_id.as_deref() == Some(call_id) {
+        if !self.seen_call_ids.insert(call_id.to_owned()) {
             return None;
         }
-        self.last_call_id = Some(call_id.to_owned());
         match &self.last {
             Some((name, last_input)) if name == tool && last_input == input => {
                 self.streak = self.streak.saturating_add(1);
@@ -138,6 +140,21 @@ mod tests {
         assert_eq!(tracker.observe("a", "Read", &input), None);
         assert_eq!(tracker.streak(), 1);
         assert!(tracker.observe("b", "Read", &input).is_some());
+    }
+
+    #[test]
+    fn a_replayed_multi_call_frame_does_not_count_again() {
+        let mut tracker = IdenticalCallTracker::new(3);
+        let a = json!({"path": "a.txt"});
+        let b = json!({"path": "b.txt"});
+        // One frame with calls A then B, then the same frame again: still one A and one B.
+        for _ in 0..2 {
+            assert_eq!(tracker.observe("call-a", "Read", &a), None);
+            assert_eq!(tracker.observe("call-b", "Read", &b), None);
+        }
+        assert_eq!(tracker.streak(), 1);
+        assert_eq!(tracker.observe("call-c", "Read", &b), None);
+        assert!(tracker.observe("call-d", "Read", &b).is_some());
     }
 
     #[test]
