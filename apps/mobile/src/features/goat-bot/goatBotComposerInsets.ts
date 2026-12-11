@@ -11,9 +11,16 @@ export const GOAT_BOT_COMPOSER_GAP = 8;
 export function goatBotComposerBottomPadding(input: {
   readonly bottomSafeArea: number;
   readonly floatingTabs: boolean;
+  readonly duoBottomBarInset?: number;
+  readonly hasSidebarTabBar?: boolean;
 }) {
   const closed = input.floatingTabs
     ? COMPACT_WORKSPACE_DOCK_HEIGHT + input.bottomSafeArea + GOAT_BOT_COMPOSER_GAP
-    : Math.max(GOAT_BOT_COMPOSER_GAP, input.bottomSafeArea);
+    : input.duoBottomBarInset !== undefined
+      ? Math.max(
+          GOAT_BOT_COMPOSER_GAP,
+          input.duoBottomBarInset - (input.hasSidebarTabBar ? 3 : 0),
+        )
+      : Math.max(GOAT_BOT_COMPOSER_GAP, input.bottomSafeArea);
   return { closed, open: GOAT_BOT_COMPOSER_GAP };
 }

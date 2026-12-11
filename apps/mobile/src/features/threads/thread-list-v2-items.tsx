@@ -228,6 +228,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt("Retry upload")}
+          className="min-h-[44px] android:min-h-[48px] min-w-[44px] android:min-w-[48px] items-center justify-center self-start px-2.5"
           onPress={(event) => {
             event.stopPropagation();
             retryQueuedMessage(pendingTask.message.messageId);

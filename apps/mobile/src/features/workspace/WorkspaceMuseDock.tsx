@@ -130,7 +130,7 @@ export function WorkspaceMuseDock(props: {
                   accessibilityRole="button"
                   accessibilityLabel={composerPlaceholder}
                   onPress={handleComposerPress}
-                  className="min-h-[44px] flex-1 flex-row items-center gap-2 rounded-full border border-border bg-screen px-3 active:opacity-80"
+                  className="min-h-[44px] android:min-h-[48px] flex-1 flex-row items-center gap-2 rounded-full border border-border bg-screen px-3 active:opacity-80"
                 >
                   <View className="size-6 items-center justify-center rounded-full">
                     <SymbolView name="plus" size={17} tintColorClassName="accent-icon" />
