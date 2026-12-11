@@ -18,6 +18,7 @@ import { resolveScaledTextRole } from "../lib/appearancePreferences";
 export function ScrollComposeButton(props: {
   readonly expanded: boolean;
   readonly onPress: () => void;
+  readonly widthResetKey?: string;
   readonly className?: string;
   readonly style?: StyleProp<ViewStyle>;
 }) {
@@ -27,10 +28,22 @@ export function ScrollComposeButton(props: {
   const nativeSize = Math.max(56, fabSize);
   const scale = fabSize / nativeSize;
   const nativeIconSize = Math.round(iconSize / scale);
-  const [buttonWidth, setButtonWidth] = useState(nativeSize);
-  const rememberWidth = useCallback(({ width }: { width: number }) => {
-    setButtonWidth((previous) => Math.max(previous, width));
-  }, []);
+  const resetKey = props.widthResetKey ?? `${appearance.baseFontSize}:${nativeSize}`;
+  const [widthState, setWidthState] = useState({ key: resetKey, width: nativeSize });
+  if (widthState.key !== resetKey) {
+    setWidthState({ key: resetKey, width: nativeSize });
+  }
+  const buttonWidth = widthState.width;
+  const rememberWidth = useCallback(
+    ({ width }: { width: number }) => {
+      setWidthState((previous) =>
+        previous.key === resetKey && width <= previous.width
+          ? previous
+          : { key: resetKey, width: Math.max(nativeSize, width) },
+      );
+    },
+    [nativeSize, resetKey],
+  );
   return (
     <View
       pointerEvents="box-none"

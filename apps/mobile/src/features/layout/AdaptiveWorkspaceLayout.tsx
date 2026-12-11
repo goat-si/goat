@@ -12,17 +12,15 @@ import { useAtomValue } from "@effect/atom-react";
 import { CommonActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { use, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Platform, useWindowDimensions, View } from "react-native";
-import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
-import Animated, {
-  runOnJS,
-  useAnimatedStyle,
-  useDerivedValue,
-  useSharedValue,
-  withTiming,
-} from "react-native-reanimated";
+import { KeyboardController } from "react-native-keyboard-controller";
+import Animated from "react-native-reanimated";
 import { AsyncResult } from "effect/reactivity";
 
 import {
+  ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH,
+  ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
+  ANDROID_LARGE_TABLET_MIN_WIDTH,
+  SPLIT_SIDEBAR_MIN_WIDTH,
   constrainAuxiliaryPaneWidth,
   deriveFileInspectorPaneLayout,
   alignListPaneToHinge,
@@ -71,7 +69,6 @@ import { newTaskDestination, newTaskFilteredProject } from "../threads/new-task-
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
-import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
 import { WorkspaceInspectorPane } from "./workspace-inspector-pane";
 import {
   WorkspaceContentWidthContext,
@@ -97,6 +94,10 @@ import { workspaceTabNavigationState } from "../workspace/workspace-tab-navigati
 import { workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { useAndroidContentStyles } from "./android-content-styles";
+import {
+  AndroidSplitKeyboardObserver,
+  useWorkspacePaneAnimations,
+} from "./android-split-helpers";
 
 export { useAdaptiveWorkspaceLayout };
 
@@ -180,9 +181,22 @@ function AdaptiveWorkspaceLayoutContent(
   // objects here change the workspace context on every render, so every workspace screen
   // re-renders on any layout state change, and the inspector registration then loops: each
   // re-register re-renders its screen, which hands over a new inspector renderer.
+  const compactAndroidRail =
+    Platform.OS === "android" && viewportWidth < ANDROID_LARGE_TABLET_MIN_WIDTH;
+  const androidRailWidth = compactAndroidRail
+    ? ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH
+    : ANDROID_WORKSPACE_RAIL_WIDTH;
   const baseLayout = useMemo(
-    () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace }),
-    [height, viewportWidth, nativeMetrics, nativeWorkspace],
+    () =>
+      deriveLayout({
+        width: viewportWidth,
+        height,
+        platform: Platform.OS,
+        leadingWidth: Platform.OS === "android" ? androidRailWidth : 0,
+        nativeMetrics,
+        nativeWorkspace,
+      }),
+    [androidRailWidth, height, viewportWidth, nativeMetrics, nativeWorkspace],
   );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
@@ -215,21 +229,27 @@ function AdaptiveWorkspaceLayoutContent(
     usesSplitView: baseLayout.usesSplitView,
   });
   const [composerEditing, setComposerEditing] = useState(false);
-  const softKeyboardVisible = useKeyboardState((state) => state.isVisible);
+  const shouldObserveSplitKeyboard =
+    Platform.OS === "android" && baseLayout.usesSplitView && composerEditing;
+  const [softKeyboardVisible, setSoftKeyboardVisible] = useState(false);
+  if (!shouldObserveSplitKeyboard && softKeyboardVisible) {
+    setSoftKeyboardVisible(false);
+  }
   // Keyed on the soft keyboard, not focus: a hardware keyboard leaves room for the sidebar, and
   // Back closes the keyboard while the editor keeps focus. Deferred so the composer commits its
   // keyboard render first; relaying out in the same commit held it behind the keyboard.
   const composerKeyboardActive = useDeferredValue(
-    Platform.OS === "android" && baseLayout.usesSplitView && composerEditing && softKeyboardVisible,
+    shouldObserveSplitKeyboard && softKeyboardVisible,
   );
   const showPrimarySidebar =
     !workspacePage &&
     (primarySidebarPinned || (preferredSidebarVisible && !composerKeyboardActive));
   const shouldRenderNavigationRail = Platform.OS === "android" && baseLayout.usesSplitView;
   const navigationRailWidth =
-    shouldRenderNavigationRail && (showPrimarySidebar || workspacePage)
-      ? ANDROID_WORKSPACE_RAIL_WIDTH
-      : 0;
+    shouldRenderNavigationRail && (showPrimarySidebar || workspacePage) ? androidRailWidth : 0;
+  if (railOverlay && !(shouldRenderNavigationRail && navigationRailWidth > 0)) {
+    setRailOverlay(false);
+  }
   const [hinge, setHinge] = useState<VerticalHinge | null>(null);
   const [windowHinge, setWindowHinge] = useState<VerticalHinge | null>(null);
   const handleHingeChange = (next: VerticalHinge | null, nextWindow: VerticalHinge | null) => {
@@ -243,8 +263,11 @@ function AdaptiveWorkspaceLayoutContent(
         hinge,
         viewportWidth,
         leadingWidth: navigationRailWidth,
+        minSidebarWidth: compactAndroidRail
+          ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
+          : SPLIT_SIDEBAR_MIN_WIDTH,
       }),
-    [baseLayout, hinge, navigationRailWidth, viewportWidth],
+    [baseLayout, compactAndroidRail, hinge, navigationRailWidth, viewportWidth],
   );
   const width = viewportWidth - navigationRailWidth;
   const horizontalSafeArea =
@@ -677,70 +700,27 @@ function AdaptiveWorkspaceLayoutContent(
     });
   }
 
-  const renderedSidebarWidth = useSharedValue(
-    panes.primarySidebarVisible ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0) : 0,
-  );
-  const renderedRailWidth = useSharedValue(navigationRailWidth);
-  const leavingWorkspacePage = useRef(false);
-  useEffect(() => {
-    if (nativeWorkspace) return;
-    renderedRailWidth.set(withTiming(navigationRailWidth, WORKSPACE_PANE_TIMING));
-    // A workspace page hides the sidebar through React instead, in the same commit that mounts
-    // the page. Animating it here would hide it a few frames before the page appears.
-    if (workspacePage) {
-      leavingWorkspacePage.current = true;
-      return;
-    }
-    const snap = leavingWorkspacePage.current;
-    leavingWorkspacePage.current = false;
-    const targetWidth = panes.primarySidebarVisible
-      ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
-      : 0;
-    // The content beside it already took its final width when the page closed.
-    renderedSidebarWidth.set(
-      withTiming(targetWidth, snap ? { duration: 0 } : WORKSPACE_PANE_TIMING, (finished) => {
-        if (finished && Platform.OS === "android") runOnJS(settleListPane)(listPaneRevision);
-      }),
-    );
-  }, [
+  const {
+    railAnimatedStyle,
+    listPaneAnimatedStyle,
+    sidebarAnimatedStyle,
+    renderedInspectorWidth,
+    renderedContentWidth,
+  } = useWorkspacePaneAnimations({
     nativeWorkspace,
+    usesSplitView: layout.usesSplitView,
     navigationRailWidth,
-    layout.listPaneWidth,
-    layout.listPaneGap,
-    panes.primarySidebarVisible,
-    renderedSidebarWidth,
-    renderedRailWidth,
-    settleListPane,
+    primarySidebarVisible: panes.primarySidebarVisible,
+    listPaneWidth: layout.listPaneWidth,
+    listPaneGap: layout.listPaneGap,
+    listPaneFloor,
+    listPaneCeiling,
     listPaneRevision,
+    settleListPane,
+    viewportWidth,
     workspacePage,
-  ]);
-  const railAnimatedStyle = useAnimatedStyle(() => ({ width: renderedRailWidth.value }));
-  // Showing or hiding the sidebar clips a fixed-width list. A hinge resize instead tracks the
-  // animated edge, so the header actions slide with it rather than jumping or being covered.
-  const listPaneGap = layout.listPaneGap ?? 0;
-  const listPaneAnimatedStyle = useAnimatedStyle(() => ({
-    width: Math.min(
-      listPaneCeiling,
-      Math.max(listPaneFloor, renderedSidebarWidth.value - listPaneGap),
-    ),
-  }));
-  const sidebarAnimatedStyle = useAnimatedStyle(() => ({
-    // Fading a UIKit glass ancestor can leave remounted header effects missing.
-    opacity: Platform.OS === "ios" ? 1 : Math.min(1, renderedSidebarWidth.value / 80),
-    width: renderedSidebarWidth.value,
-  }));
-
-  // Clip the navigator at its settled width so native headers and markdown reflow only once per pane toggle.
-  const renderedInspectorWidth = useSharedValue(inspectorColumnTargetWidth);
-  const renderedContentWidth = useDerivedValue(() =>
-    Math.max(
-      0,
-      viewportWidth -
-        renderedRailWidth.value -
-        (workspacePage ? 0 : renderedSidebarWidth.value) -
-        renderedInspectorWidth.value,
-    ),
-  );
+    inspectorColumnTargetWidth,
+  });
   const { androidContentSlotStyle, androidNavigatorLimit } = useAndroidContentStyles(
     layout.usesSplitView,
     renderedContentWidth,
@@ -959,6 +939,9 @@ function AdaptiveWorkspaceLayoutContent(
         setAuxiliaryPaneWidth={setAuxiliaryPaneWidth}
         onClosed={handleWorkspaceInspectorClosed}
       />
+      {shouldObserveSplitKeyboard ? (
+        <AndroidSplitKeyboardObserver onChange={setSoftKeyboardVisible} />
+      ) : null}
       {shouldRenderNavigationRail && navigationRailWidth > 0 ? (
         // Its trailing inset clips the old rail as soon as Android fits the workspace to a cover display.
         <View
@@ -972,6 +955,7 @@ function AdaptiveWorkspaceLayoutContent(
           <AndroidWorkspaceNavigation
             onNewThread={handleStartNewTask}
             rail
+            compactRail={compactAndroidRail}
             onSelect={revealPrimarySidebar}
             onOverlayChange={setRailOverlay}
           />

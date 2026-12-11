@@ -3,9 +3,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+const windowState = vi.hoisted(() => ({ width: 400, height: 800, fontScale: 1 }));
+
 vi.mock("react-native", () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: "android" },
+  useWindowDimensions: () => windowState,
 }));
 vi.mock("react-native-reanimated", () => ({
   ReduceMotion: { System: "system" },
@@ -29,6 +32,7 @@ let unmount: (() => Promise<void>) | null = null;
 afterEach(async () => {
   await unmount?.();
   unmount = null;
+  windowState.fontScale = 1;
 });
 
 async function mountHook(initial: { value: string; forceExpanded?: boolean }) {
@@ -74,3 +78,26 @@ it("stays compact when empty or short, and expands when forceExpanded is true fo
   expect(hook.current.isExpanded).toBe(true);
   expect(hook.current.isWide).toBe(true);
 });
+
+it.each([1, 1.3, 1.5, 2])(
+  "scales Android composer height & expansion thresholds with One UI fontScale=%s",
+  async (fontScale) => {
+    windowState.fontScale = fontScale;
+    const hook = await mountHook({ value: "A", forceExpanded: false });
+    const singleLineHeight = Math.ceil(BODY.lineHeight * fontScale);
+    await act(async () => {
+      hook.current.editorProps.onContentSizeChange({ width: 40, height: singleLineHeight });
+    });
+    // Typing 1 character at large One UI Font Size must not prematurely expand or clip.
+    expect(hook.current.isExpanded).toBe(false);
+    expect((hook.current.editorStyle as unknown as { height: number }).height).toBeGreaterThanOrEqual(
+      singleLineHeight + 2 * hook.current.editorProps.contentInsetVertical,
+    );
+
+    // Two scaled lines expand cleanly.
+    await act(async () => {
+      hook.current.editorProps.onContentSizeChange({ width: 120, height: singleLineHeight * 2 });
+    });
+    expect(hook.current.isExpanded).toBe(true);
+  },
+);

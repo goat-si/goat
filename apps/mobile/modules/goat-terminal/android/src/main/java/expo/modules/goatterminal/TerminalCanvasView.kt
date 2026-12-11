@@ -3,6 +3,7 @@ package expo.modules.goatterminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -50,15 +51,15 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     private const val HANDLE_COLOR = 0xFF7AA2F7.toInt()
   }
 
-  private val density = resources.displayMetrics.density
-  private val scaledDensity = density * resources.configuration.fontScale
+  private var density = resources.displayMetrics.density
+  private var scaledDensity = density * resources.configuration.fontScale
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
 
   // The bundled fonts load off the UI thread; until they arrive the terminal draws with system monospace.
   private val typefacesLoaded: (TerminalTypefaces) -> Unit = { loaded -> applyTypefaces(loaded) }
   private var typefaces: TerminalTypefaces = TerminalFontLoader.request(context, typefacesLoaded)
   private val gestureDetector = GestureDetector(context, TerminalGestureListener())
-  private val contentPadding = 8f * density
+  private var contentPadding = 8f * density
   private var frame: TerminalFrame? = null
   private var scrollRemainder = 0f
   private val scroller = OverScroller(context)
@@ -292,6 +293,19 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     removeCallbacks(flingRunnable)
     actionMode?.finish()
     super.onDetachedFromWindow()
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    val nextDensity = resources.displayMetrics.density
+    val fontScale = newConfig.fontScale.takeIf { it > 0f } ?: resources.configuration.fontScale
+    val nextScaledDensity = nextDensity * fontScale
+    if (nextDensity == density && nextScaledDensity == scaledDensity) return
+    density = nextDensity
+    scaledDensity = nextScaledDensity
+    contentPadding = 8f * density
+    updateCellMetrics()
+    invalidate()
   }
 
   // New faces change the cell size, so the grid is measured again and the terminal resized.

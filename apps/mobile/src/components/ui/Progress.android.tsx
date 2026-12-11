@@ -25,7 +25,11 @@ export function Progress(props: ProgressProps) {
         <View className="h-1 rounded-full bg-primary/30" />
       ) : (
         <View importantForAccessibility="no-hide-descendants">
-          <NativeThemeHost matchContents={{ vertical: true }} style={{ width: "100%" }}>
+          <NativeThemeHost
+            ignoreSafeAreaKeyboardInsets
+            matchContents={{ vertical: true }}
+            style={{ width: "100%" }}
+          >
             <LinearProgressIndicator
               progress={progress?.fraction}
               color={colors["--color-primary"]}
