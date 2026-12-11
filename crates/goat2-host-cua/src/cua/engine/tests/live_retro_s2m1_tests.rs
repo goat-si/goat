@@ -77,11 +77,16 @@ async fn retro_rig() -> RetroRig {
                 send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"status":"refused","effect":"refused","refusal":{{"code":"save_panel_restricted","reason":"dotfile_or_traversal","message":"Driver words."}}}})}})
             else:
                 if typed.rstrip("\n") == "Work":
+                    # The token field turned the tag into a token; the driver saw the edit end.
                     set_flag("token")
-                if typed == "Work\r":
-                    # The tree shows the token, but the driver says no key went out.
+                    send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"partial","committed":"committed"}})}})
+                elif typed == "Work\r":
+                    # A commit verdict next to the driver's word that no key went out.
+                    send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"partial","keys_sent":False,"committed":"committed"}})}})
+                elif typed == "Suggested":
+                    # A suggestion row with the value appears, but the edit is unproven.
                     set_flag("token")
-                    send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"partial","keys_sent":False}})}})
+                    send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"effect":"unverifiable","committed":"unproven"}},"unverified")}})
                 else:
                     send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"partial"}})}})
             handled = True
@@ -220,7 +225,7 @@ async fn a_close_whose_window_stays_keeps_the_ambiguous_answer() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_typed_tag_the_token_field_reshapes_is_confirmed_by_the_tree() {
+async fn a_typed_tag_is_confirmed_on_the_drivers_commit_verdict() {
     let rig = retro_rig().await;
     let tag = rig
         .engine
@@ -232,6 +237,7 @@ async fn a_typed_tag_the_token_field_reshapes_is_confirmed_by_the_tree() {
         .await
         .expect("tag entry");
     assert_eq!(tag.value["category"], "confirmed", "{:?}", tag.value);
+    assert!(has_evidence(&tag, "driver:committed=committed"), "{:?}", tag.value);
     assert!(
         has_evidence(&tag, "observed:expected_reconfiguration"),
         "{:?}",
@@ -241,7 +247,7 @@ async fn a_typed_tag_the_token_field_reshapes_is_confirmed_by_the_tree() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_typed_value_the_tree_does_not_show_stays_partial() {
+async fn a_typed_value_without_a_commit_verdict_stays_ambiguous() {
     let rig = retro_rig().await;
     let typed = rig
         .engine
@@ -255,7 +261,19 @@ async fn a_typed_value_the_tree_does_not_show_stays_partial() {
     assert_eq!(typed.value["category"], "partial", "{:?}", typed.value);
     assert!(!has_evidence(&typed, "observed:expected_reconfiguration"));
 
-    // A tree that shows the value proves nothing when the driver says no key went out.
+    // A row with the value shows up (a suggestion), but the driver calls the edit unproven.
+    let suggested = rig
+        .engine
+        .call(
+            retro_cell(),
+            AppMethod::TypeText,
+            json!({"text": "Suggested", "elementRef": rig.refs[&2]}),
+        )
+        .await
+        .expect_err("an unproven edit stays unknown");
+    assert_eq!(suggested.code(), "unknown_outcome");
+
+    // A commit verdict proves nothing when the driver says no key went out.
     let unsent = rig
         .engine
         .call(

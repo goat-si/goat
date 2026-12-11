@@ -854,19 +854,7 @@ impl CuaAppEngine {
             && let Some(change) = expected
         {
             let proof = self
-                .prove_expected_change(
-                    inner,
-                    ctx,
-                    change,
-                    bound_pid,
-                    bound_window_id,
-                    full_rows_baseline.as_ref(),
-                    prepared
-                        .acted_row
-                        .as_ref()
-                        .map(|row| row.driver_token.as_str()),
-                    written_value.as_deref(),
-                )
+                .prove_expected_change(inner, ctx, change, &reply, bound_pid, bound_window_id)
                 .await?;
             if let Some(proof) = proof {
                 result = crate::cua::desktop::expected_change::confirmed_by_expected_change(

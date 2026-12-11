@@ -5,11 +5,12 @@
 //! element it acted on, so it answers `partial` or an `unverifiable` error; before this, the host
 //! reported that as `unknown_outcome` and every later input of the cell came back `not_run`.
 //!
-//! The host confirms such an input only with its own proof of the intended change, read after the
-//! input: the bound window is gone from a complete listing of its process (a dismissal), or the
-//! typed value, absent from the earlier read, now sits in a new row that takes no typed text, such
-//! as a token or the renamed item (a reconfiguration; tree_effect.rs written_value_appeared). Text
-//! still sitting in the field is typed, not committed, and proves nothing. Anything
+//! Such an input is confirmed only on proof of the intended change: for a dismissal, the host's
+//! own complete listing of the bound process read after the input no longer holds the bound
+//! window; for a reconfiguration, the driver's own end-of-edit verdict on that write says
+//! `committed: "committed"` (the edit session ended with the written value in place). The host
+//! infers no commit from other rows of the window: a suggestion, a search result or another
+//! control's change could look the same. Anything
 //! else, including every transport loss, timeout or GOAT-side refusal, keeps its ambiguous answer.
 
 use serde_json::{Map, Value};
@@ -36,6 +37,19 @@ pub enum ExpectedChange {
 pub const DISMISSAL_EVIDENCE: &str = "observed:expected_dismissal";
 pub const RECONFIGURATION_EVIDENCE: &str = "observed:expected_reconfiguration";
 pub const WINDOW_CLOSED_EVIDENCE: &str = "observed:window_closed";
+pub const COMMITTED_EVIDENCE: &str = "driver:committed=committed";
+
+/// The driver's own end-of-edit verdict on a write: `committed: "committed"`
+/// (cua-driver-contract ActionCommit::Committed). `unproven`, `not_committed`, any other value or
+/// none at all is no proof.
+pub fn driver_committed_the_edit(reply: &Value) -> bool {
+    reply
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
+        .and_then(|s| s.get("committed"))
+        .and_then(Value::as_str)
+        == Some("committed")
+}
 
 /// Button names whose press is meant to close the window that holds them.
 const DISMISS_LABELS: [&str; 10] = [
@@ -257,6 +271,19 @@ mod tests {
 
     #[test]
     fn a_proven_change_confirms_with_its_proof() {
+        let committed = |value: Value| json!({"result":{"isError":false,"structuredContent":{"effect":"partial","committed":value}}});
+        assert!(driver_committed_the_edit(&committed(json!("committed"))));
+        for no in [
+            json!("unproven"),
+            json!("not_committed"),
+            json!(true),
+            Value::Null,
+        ] {
+            assert!(!driver_committed_the_edit(&committed(no.clone())), "{no}");
+        }
+        assert!(!driver_committed_the_edit(
+            &json!({"result":{"structuredContent":{"effect":"partial"}}})
+        ));
         let reply = json!({"result":{"structuredContent":{"effect":"partial"}}});
         let result = driver_result("click", &reply);
         assert_eq!(result.category, DispatchCategory::Partial);

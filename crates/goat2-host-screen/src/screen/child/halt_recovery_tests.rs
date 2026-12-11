@@ -1,55 +1,73 @@
 //! A cell halted by an input whose effect may have landed lifts the halt only after a fresh read
-//! of the window (clean-room blueprint T3-1): a page or query read does not, a full read does.
+//! of that same window, delivered whole (clean-room blueprint T3-1): a page or query read, a read
+//! of another window, or a read refused for its size does not.
 
 use super::*;
 
 #[tokio::test]
-async fn a_fresh_window_read_lifts_the_cells_halt_and_a_page_or_query_does_not() {
+async fn only_a_whole_fresh_read_of_the_same_window_lifts_the_cells_halt() {
     use super::super::app_port::{
         AppBinding, AppError, AppMethod, AppReply, Effect, fake::FakeApp,
     };
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
-    let target_ref = json!({
-        "kind": "app", "environmentId": "thread", "runId": "run", "turnId": "turn",
-        "id": "target-halt-1", "generation": 1
-    });
+    let target = |id: &str| {
+        json!({
+            "kind": "app", "environmentId": "thread", "runId": "run", "turnId": "turn",
+            "id": id, "generation": 1
+        })
+    };
+    let (a, b) = (target("target-a"), target("target-b"));
     let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
     {
-        let mut b = bindings.lock().unwrap();
-        b.turn = "turn".into();
-        b.mint(
-            "target-halt-1".into(),
-            target_ref.clone(),
+        let mut held = bindings.lock().unwrap();
+        held.turn = "turn".into();
+        held.mint(
+            "target-a".into(),
+            a.clone(),
             AppBinding {
                 pid: 42,
                 window_id: 7,
             },
         );
+        held.mint(
+            "target-b".into(),
+            b.clone(),
+            AppBinding {
+                pid: 42,
+                window_id: 8,
+            },
+        );
     }
-    let call = |id: u64, method: &str, args: Value| {
+    let call = |id: u64, on: &Value, method: &str, args: Value| {
         let mut args = args;
-        args["targetRef"] = target_ref.clone();
+        args["targetRef"] = on.clone();
         serde_json::to_string(&json!({
             "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": id,
-            "method": method, "targetRef": target_ref, "args": [args]
+            "method": method, "targetRef": on, "args": [args]
         }))
         .unwrap()
     };
+    let read = |id: u64, on: &Value, args: Value| call(id, on, "get_accessibility_tree", args);
+    let press = |id: u64, on: &Value| call(id, on, "press_key", json!({"key": "Return"}));
     let frames = [
-        call(1, "click", json!({"x": 10, "y": 10})),
-        call(2, "press_key", json!({"key": "Return"})),
-        call(
+        call(1, &a, "click", json!({"x": 10, "y": 10})),
+        press(2, &a),
+        read(
             3,
-            "get_accessibility_tree",
+            &a,
             json!({"mode": "query", "query": {"role": "AXButton"}}),
         ),
-        call(4, "press_key", json!({"key": "Return"})),
-        call(5, "get_accessibility_tree", json!({"after": 3})),
-        call(6, "press_key", json!({"key": "Return"})),
-        call(7, "get_accessibility_tree", json!({})),
-        call(8, "press_key", json!({"key": "Return"})),
+        press(4, &a),
+        read(5, &a, json!({"after": 3})),
+        press(6, &a),
+        read(7, &b, json!({})),
+        press(8, &a),
+        read(9, &a, json!({})),
+        press(10, &a),
+        read(11, &a, json!({})),
+        press(12, &a),
     ];
     let mut script = String::from(
         "#!/bin/sh\necho '{\"t\":\"hello\",\"version\":1}'\nread boot\necho '{\"t\":\"ready\",\"version\":1}'\nread cell\n",
@@ -57,7 +75,11 @@ async fn a_fresh_window_read_lifts_the_cells_halt_and_a_page_or_query_does_not()
     for (i, frame) in frames.iter().enumerate() {
         script.push_str(&format!("printf '%s\\n' '{frame}'\nread r{}\n", i + 1));
     }
-    script.push_str("printf '{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":[%s,%s,%s,%s,%s,%s,%s,%s],\"console\":[]}\\n' \"$r1\" \"$r2\" \"$r3\" \"$r4\" \"$r5\" \"$r6\" \"$r7\" \"$r8\"\n");
+    let slots = vec!["%s"; frames.len()].join(",");
+    let vars: String = (1..=frames.len()).map(|i| format!(" \"$r{i}\"")).collect();
+    script.push_str(&format!(
+        "printf '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":[{slots}],\"console\":[]}}\\n'{vars}\n"
+    ));
     let path = dir.path().join("halt-recovery.sh");
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -71,16 +93,22 @@ async fn a_fresh_window_read_lifts_the_cells_halt_and_a_page_or_query_does_not()
             Effect::Unknown,
         )),
     );
-    let read = || {
+    let observation = |extra: &str| {
         Ok(AppReply {
-            value: json!({"observationId": "obs", "elements": []}),
+            value: json!({"observationId": "obs", "elements": [], "indexedText": extra}),
             effect: Effect::NotSent,
             image: None,
         })
     };
+    // query, page, window B, an oversized read of A, then a whole read of A.
     for _ in 0..3 {
-        app.push(AppMethod::GetAccessibilityTree, read());
+        app.push(AppMethod::GetAccessibilityTree, observation(""));
     }
+    app.push(
+        AppMethod::GetAccessibilityTree,
+        observation(&"x".repeat(4 * 1024 * 1024)),
+    );
+    app.push(AppMethod::GetAccessibilityTree, observation(""));
     app.push(
         AppMethod::PressKey,
         Ok(AppReply {
@@ -124,22 +152,36 @@ async fn a_fresh_window_read_lifts_the_cells_halt_and_a_page_or_query_does_not()
     assert_eq!(value[0]["error"]["code"], "unknown_outcome", "{value}");
     assert_eq!(
         value[1]["error"]["code"], "not_run",
-        "halted after the unknown click: {value}"
+        "halted after the unknown click"
     );
-    assert!(value[2].get("result").is_some(), "{value}");
+    assert!(value[2].get("result").is_some(), "{}", value[2]);
     assert_eq!(
         value[3]["error"]["code"], "not_run",
-        "a query read keeps the halt: {value}"
+        "a query read keeps the halt"
     );
-    assert!(value[4].get("result").is_some(), "{value}");
+    assert!(value[4].get("result").is_some(), "{}", value[4]);
     assert_eq!(
         value[5]["error"]["code"], "not_run",
-        "a page read keeps the halt: {value}"
+        "a page read keeps the halt"
     );
-    assert!(value[6].get("result").is_some(), "{value}");
+    assert!(value[6].get("result").is_some(), "{}", value[6]);
     assert_eq!(
-        value[7]["result"]["c"], "confirmed",
-        "a full read lifts the halt: {value}"
+        value[7]["error"]["code"], "not_run",
+        "another window's read keeps the halt"
+    );
+    assert_eq!(
+        value[8]["error"]["code"], "reply_too_large",
+        "{}",
+        value[8]["error"]
+    );
+    assert_eq!(
+        value[9]["error"]["code"], "not_run",
+        "an undelivered read keeps the halt"
+    );
+    assert!(value[10].get("result").is_some(), "{}", value[10]);
+    assert_eq!(
+        value[11]["result"]["c"], "confirmed",
+        "a whole read of the window lifts it"
     );
     let pressed = app
         .calls()
@@ -148,7 +190,7 @@ async fn a_fresh_window_read_lifts_the_cells_halt_and_a_page_or_query_does_not()
         .count();
     assert_eq!(
         pressed, 1,
-        "only the key after the fresh read reached the app"
+        "only the key after the whole fresh read reached the app"
     );
 }
 

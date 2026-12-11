@@ -637,6 +637,7 @@ impl ScreenChild {
 
             let mut state = CellState {
                 cell_halted_by: None,
+                halt_lift: None,
                 pending_batch_size: 0,
                 pending_batch: Vec::new(),
                 windows_opened: OpenedWindowsTracker::default(),
