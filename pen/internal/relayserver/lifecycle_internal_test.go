@@ -124,6 +124,8 @@ type liveNode struct {
 	frames chan wire.Frame
 	// pongs receives each pong the relay sends the node (dropped when full).
 	pongs chan struct{}
+	// texts receives every other text message the relay sends the node (dropped when full).
+	texts chan string
 	// end receives the error that ended this uplink's reads.
 	end chan error
 }
@@ -143,7 +145,8 @@ func (lv *live) uplink(id *ident.Identity, good bool) *liveNode {
 		answer = relay.AnswerChallenge(id, lv.origin, ch)
 	}
 	ws.Write(ctx, websocket.MessageBinary, answer)
-	n := &liveNode{id: id, ws: ws, opened: make(chan uint32, 64), frames: make(chan wire.Frame, 1024), pongs: make(chan struct{}, 8), end: make(chan error, 1)}
+	n := &liveNode{id: id, ws: ws, opened: make(chan uint32, 64), frames: make(chan wire.Frame, 1024), pongs: make(chan struct{}, 8),
+		texts: make(chan string, 16), end: make(chan error, 1)}
 	go func() {
 		total, last := uint64(len(ch)), uint64(0)
 		for {
@@ -156,6 +159,11 @@ func (lv *live) uplink(id *ident.Identity, good bool) *liveNode {
 				if string(p) == "pong" {
 					select {
 					case n.pongs <- struct{}{}:
+					default:
+					}
+				} else {
+					select {
+					case n.texts <- string(p):
 					default:
 					}
 				}

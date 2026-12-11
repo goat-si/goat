@@ -3754,6 +3754,10 @@ impl PeerTransport for DirectPeerTransport {
         Box::pin(async { Err(LinkError::Unreachable) })
     }
 
+    fn open_primary_relay(&self, target: ServiceTarget, _: String) -> DirectTransportFuture {
+        self.open_direct(target)
+    }
+
     fn open_direct(&self, _: ServiceTarget) -> DirectTransportFuture {
         self.opens.fetch_add(1, Ordering::SeqCst);
         let (client_io, server_io) = tokio::io::duplex(16 * 1024);
@@ -4058,4 +4062,32 @@ async fn a_silent_mux_stream_closes_after_the_silence_timeout_and_a_pinged_one_s
         settle().await;
     }
     assert!(!pinged.is_closed(), "a pinged stream was closed");
+}
+
+#[tokio::test]
+async fn primary_candidate_commit_fences_old_relay_telemetry() {
+    let url = "https://primary.example.invalid";
+    let f = direct_fixture("device-a", PenPath::Relay(Some(url.into())));
+    let mut candidate = f
+        .source
+        .open_primary_relay(
+            (goat2_contracts::Epoch::new("e"), 5),
+            "https://pen-relay.example.invalid".into(),
+        )
+        .await
+        .unwrap();
+    assert!(f.source.commit_upgrade(&mut candidate));
+    f.pen.on_link_disconnected(A, f.link_gen, f.relayed_gen);
+    f.pen.on_link_path(
+        A,
+        f.link_gen,
+        f.relayed_gen,
+        &PenPath::Relay(Some("https://fallback.example.invalid".into())),
+    );
+    assert!(f.pen.is_member_connected(A));
+    assert_eq!(
+        f.pen.relay_counters_for_node(A).active_relay_url.as_deref(),
+        Some(url)
+    );
+    f.pen.stop();
 }

@@ -483,3 +483,18 @@ func TestAnAbandonedSharedTunnelUpgradeDoesNotStayOpen(t *testing.T) {
 		})
 	}
 }
+
+// What a probe learned about a relay's tunnel holds for every spelling of that relay.
+func TestTunnelSupportIsKeptPerRelayOrigin(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr := newTunnelRelay(t, "on")
+	id := newID(t)
+	u, _, _ := startUplink(t, ctx, tr.rs, id)
+	tunnels := relay.NewTunnels()
+	session(t, relay.WithTunnels(ctx, tunnels), tr.rs.URL, id.NodeID(), u)
+	eventually(t, "the probe to find the tunnel", func() bool { return tunnels.Supported(tr.rs.URL) })
+	if other := "ws://" + strings.TrimPrefix(tr.rs.URL, "http://") + "/"; !tunnels.Supported(other) {
+		t.Fatalf("the tunnel found at %s is unknown at %s", tr.rs.URL, other)
+	}
+}

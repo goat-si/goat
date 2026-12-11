@@ -31,6 +31,9 @@ func (d *Daemon) wakeLoop(ctx context.Context) {
 		if slept := wall - (awake - lastAwake); slept > wakeJump {
 			d.opt.Logf("woke after about %v asleep; redialing the relays", slept.Round(time.Second))
 			d.redialUplinks()
+			// The refresh loop's timer stopped while the machine slept too: a token that ran out meanwhile is renewed
+			// now, before its relays end the redialed uplinks 4403.
+			d.pokeEntitlementRefresh()
 			d.forgetRelayWinners()
 			d.direct.op.Lock()
 			if d.direct.runCtx != nil && !d.direct.stopping {

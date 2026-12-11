@@ -1,8 +1,8 @@
 # Pen 2 relays a GOAT 2 (Dev) client may dial (pen/internal/relays/relays.go). One URL per line: https, port 443, no path,
 # at most 64 bytes. A phone refuses a pairing QR naming a relay outside this list; add a relay here before any node
-# of this channel uses it.
+# of this channel uses it. The first is the default primary (see release.txt).
+# Oracle Seoul dedicated Pen 2 relay (see release.txt)
+https://158-180-76-7.sslip.io
 https://goat2-pen-relay.pos090001.workers.dev
 # the relay the owner's GOAT 2 mesh runs on today (see release.txt)
 https://pen-relay.pos090001.workers.dev
-# Oracle Seoul dedicated Pen 2 relay (see release.txt)
-https://158-180-76-7.sslip.io

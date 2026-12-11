@@ -400,11 +400,11 @@ fn relay_lists_parse_like_pen() {
         parse_relays("# head\n\n https://a.example  # trailing\r\nhttps://b.example\n"),
         ["https://a.example", "https://b.example"]
     );
-    // goat2's own relay, then the legacy pen-relay, plus the Oracle Seoul Go relay allowlist entry
+    // the Oracle Seoul dedicated relay first (the default primary), then goat2's workers.dev relay and the legacy pen-relay
     let expected = [
+        "https://158-180-76-7.sslip.io",
         RELAY,
         "https://pen-relay.pos090001.workers.dev",
-        "https://158-180-76-7.sslip.io",
     ];
     assert_eq!(allowed_relays(PenChannel::Release), expected);
     assert_eq!(allowed_relays(PenChannel::Dev), expected);
