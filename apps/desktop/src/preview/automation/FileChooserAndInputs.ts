@@ -246,9 +246,9 @@ export async function classifyEditableInputViaCdp(
         }
         return "native_input";
       }
-      if (tag === "TEXTAREA") return "native_textarea";
       const ce = getAttr(node.attributes, "contenteditable");
       if (ce !== null && ce.toLowerCase() !== "false") return "rich_editor";
+      // Note: fall through for TEXTAREA so Monaco's hidden <textarea> inside .monaco-editor is detected as rich_editor.
     }
   }
 

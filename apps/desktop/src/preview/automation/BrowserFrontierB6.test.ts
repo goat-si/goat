@@ -263,15 +263,25 @@ test("B6 AutomationActions ledger: setSpecializedInputValue reserves/replays led
   assert.equal(writeCount, 1);
   assert.equal(latched, 0);
 
-  // classifyEditableInputViaCdp distinguishes rich_editor, native_textarea, native_input, and specialized.
-  assert.equal(
-    await classifyEditableInputViaCdp(
-      { isDestroyed: () => false, isDevToolsOpened: () => false, send: async () => ({ node: { nodeName: "TEXTAREA", attributes: [] } }) },
-      12,
-    ),
-    "native_textarea",
-  );
-  // Keep unused import check satisfied.
+  // classifyEditableInputViaCdp distinguishes plain TEXTAREA vs Monaco's hidden <textarea> inside .monaco-editor.
+  let inMonaco = false;
+  const textareaSession: FileChooserSession = {
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method, params) => {
+      if (method === "DOM.describeNode") return { node: { nodeName: "TEXTAREA", attributes: [] } };
+      if (method === "DOM.resolveNode") return { object: { objectId: "obj-ta" } };
+      if (method === "Runtime.callFunctionOn") {
+        const fn = new Function("return (" + String(params?.["functionDeclaration"] ?? "") + ")")() as () => string;
+        const el = { nodeType: 1, tagName: "TEXTAREA", isContentEditable: false, closest: () => (inMonaco ? {} : null) };
+        return { result: { value: fn.call(el) } };
+      }
+      return {};
+    },
+  };
+  assert.equal(await classifyEditableInputViaCdp(textareaSession, 12), "native_textarea");
+  inMonaco = true;
+  assert.equal(await classifyEditableInputViaCdp(textareaSession, 12), "rich_editor");
   assert.equal(typeof admitLeaseCall, "function");
 });
 

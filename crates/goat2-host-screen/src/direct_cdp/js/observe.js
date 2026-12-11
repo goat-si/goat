@@ -493,8 +493,23 @@
             var name = (current.getAttribute("aria-label") || "").trim();
             if (!name && tag === "IMG") name = (current.getAttribute("alt") || "").trim();
             if (!name && (role === "button" || role === "link" || role === "heading")) {
-              var shadowText = hasShadow && current.shadowRoot ? (current.shadowRoot.textContent || "") : "";
-              name = ((current.textContent || "") || shadowText).replace(/\s+/g, " ").trim();
+              var lightText = (current.textContent || "").replace(/\s+/g, " ").trim();
+              if (lightText) {
+                name = lightText;
+              } else if (hasShadow && current.shadowRoot) {
+                var srParts = [];
+                var srKids = current.shadowRoot.childNodes || [];
+                for (var sk = 0; sk < srKids.length; sk += 1) {
+                  var sn = srKids[sk];
+                  if (sn && sn.nodeType === 1) {
+                    var sTag = (sn.tagName || "").toUpperCase();
+                    if (sTag === "STYLE" || sTag === "SCRIPT") continue;
+                  }
+                  var st = sn && sn.textContent ? sn.textContent.replace(/\s+/g, " ").trim() : "";
+                  if (st) srParts.push(st);
+                }
+                name = srParts.join(" ").trim();
+              }
             }
             if (name) entry.name = name;
             if (ownText && ownText !== name) entry.text = ownText;

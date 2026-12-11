@@ -687,7 +687,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           return mapDomStatus(probe, ref.tabId) ?? refusal("unavailable", "Unable to inspect target input.");
         }
       }
-      const reservation = ctx.ledger().reserve(requestId, `set_specialized|${ref.tabId}|${options?.frameId ?? ""}|${backendNodeId}`);
+      const reservation = ctx.ledger().reserve(requestId, `set_specialized|${ref.tabId}|${options?.frameId ?? ""}|${backendNodeId}|${value}`);
       if (reservation.kind !== "new") return reservation.receipt;
       if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
         return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
