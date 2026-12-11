@@ -389,20 +389,26 @@ fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> ViewportScal
             let Some(obj) = raw.as_object() else {
                 return ViewportScale::Invalid;
             };
-            let w = obj
-                .get("pointWidth")
-                .or_else(|| obj.get("point_width"))
-                .or_else(|| obj.get("width"))
-                .and_then(Value::as_f64);
-            let h = obj
-                .get("pointHeight")
-                .or_else(|| obj.get("point_height"))
-                .or_else(|| obj.get("height"))
-                .and_then(Value::as_f64);
-            let Some(scale) = pair(w, h) else {
+            let mut found_in_obj = false;
+            for (wk, hk) in [
+                ("pointWidth", "pointHeight"),
+                ("point_width", "point_height"),
+                ("width", "height"),
+            ] {
+                let wv = obj.get(wk).filter(|v| !v.is_null());
+                let hv = obj.get(hk).filter(|v| !v.is_null());
+                if wv.is_some() || hv.is_some() {
+                    found_in_obj = true;
+                    let Some(scale) = pair(wv.and_then(Value::as_f64), hv.and_then(Value::as_f64))
+                    else {
+                        return ViewportScale::Invalid;
+                    };
+                    candidates.push(scale);
+                }
+            }
+            if !found_in_obj {
                 return ViewportScale::Invalid;
-            };
-            candidates.push(scale);
+            }
         }
     }
     for key in ["scaleFactor", "scale_factor"] {
@@ -414,31 +420,35 @@ fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> ViewportScal
             candidates.push((sf, sf));
         }
     }
-    if let Some(raw) = value
-        .get("coordinateSpace")
-        .or_else(|| value.get("coordinate_space"))
-        .filter(|v| !v.is_null())
-    {
-        saw_metadata = true;
-        match raw.as_str() {
-            Some(s) if s.eq_ignore_ascii_case("pixels") => candidates.push((1.0, 1.0)),
-            Some(s) if s.eq_ignore_ascii_case("points") => {
-                // Points space requires explicit viewport dimensions or scaleFactor.
+    let mut declared_pixels: Option<bool> = None;
+    for key in ["coordinateSpace", "coordinate_space"] {
+        if let Some(raw) = value.get(key).filter(|v| !v.is_null()) {
+            saw_metadata = true;
+            let is_pixels = match raw.as_str() {
+                Some(s) if s.eq_ignore_ascii_case("pixels") => true,
+                Some(s) if s.eq_ignore_ascii_case("points") => false,
+                _ => return ViewportScale::Invalid,
+            };
+            if declared_pixels.is_some_and(|prev| prev != is_pixels) {
+                return ViewportScale::Invalid;
             }
-            _ => return ViewportScale::Invalid,
+            declared_pixels = Some(is_pixels);
         }
     }
-    if let Some(raw) = value
-        .get("boundsInPixels")
-        .or_else(|| value.get("bounds_in_pixels"))
-        .filter(|v| !v.is_null())
-    {
-        saw_metadata = true;
-        match raw.as_bool() {
-            Some(true) => candidates.push((1.0, 1.0)),
-            Some(false) => {}
-            None => return ViewportScale::Invalid,
+    for key in ["boundsInPixels", "bounds_in_pixels"] {
+        if let Some(raw) = value.get(key).filter(|v| !v.is_null()) {
+            saw_metadata = true;
+            let Some(is_pixels) = raw.as_bool() else {
+                return ViewportScale::Invalid;
+            };
+            if declared_pixels.is_some_and(|prev| prev != is_pixels) {
+                return ViewportScale::Invalid;
+            }
+            declared_pixels = Some(is_pixels);
         }
+    }
+    if declared_pixels == Some(true) {
+        candidates.push((1.0, 1.0));
     }
     if !saw_metadata {
         return ViewportScale::Absent;
@@ -446,20 +456,22 @@ fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> ViewportScal
     let Some(&(first_x, first_y)) = candidates.first() else {
         return ViewportScale::Invalid;
     };
-    // Fail closed when multiple viewport/scale metadata fields disagree by more than 1 pixel
+    // Fail closed when any two viewport/scale metadata fields disagree by more than 1 pixel
     // across the image dimensions (even a few percent drift can shift coordinates by tens of
     // pixels on high-resolution screens, exceeding blackout padding).
     const MAX_PIXEL_DISAGREEMENT: f64 = 1.0;
-    for &(sx, sy) in &candidates[1..] {
-        let px_drift_x = (sx - first_x).abs() * (f64::from(img_w) / first_x.min(sx));
-        let px_drift_y = (sy - first_y).abs() * (f64::from(img_h) / first_y.min(sy));
-        if !px_drift_x.is_finite()
-            || !px_drift_y.is_finite()
-            || px_drift_x > MAX_PIXEL_DISAGREEMENT
-            || px_drift_y > MAX_PIXEL_DISAGREEMENT
-        {
-            return ViewportScale::Invalid;
-        }
+    let min_x = candidates.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let max_x = candidates.iter().map(|c| c.0).fold(0.0_f64, f64::max);
+    let min_y = candidates.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+    let max_y = candidates.iter().map(|c| c.1).fold(0.0_f64, f64::max);
+    let px_drift_x = (max_x - min_x) * (f64::from(img_w) / min_x);
+    let px_drift_y = (max_y - min_y) * (f64::from(img_h) / min_y);
+    if !px_drift_x.is_finite()
+        || !px_drift_y.is_finite()
+        || px_drift_x > MAX_PIXEL_DISAGREEMENT
+        || px_drift_y > MAX_PIXEL_DISAGREEMENT
+    {
+        return ViewportScale::Invalid;
     }
     ViewportScale::Explicit(first_x, first_y)
 }
@@ -857,5 +869,29 @@ mod tier_b_tests {
         attach_observe_image(&mut subtle_drift, true, clear, clear, 512 * 1024).unwrap();
         assert_eq!(subtle_drift.value["imageIncluded"], json!(false));
         assert!(subtle_drift.image.is_none());
+
+        // 7) Contradictory coordinateSpace / boundsInPixels / camelCase vs snake_case aliases or
+        //    conflicting nested geometry dimension aliases MUST fail closed.
+        for bad_meta in [
+            json!({ "coordinateSpace": "points", "boundsInPixels": true }),
+            json!({ "coordinateSpace": "pixels", "coordinate_space": "points" }),
+            json!({ "boundsInPixels": true, "bounds_in_pixels": false }),
+            json!({ "geometry": { "pointWidth": 100.0, "pointHeight": 200.0, "width": 200.0, "height": 400.0 } }),
+        ] {
+            let mut conflict = base_reply(&b64_premasked);
+            let obj = conflict.value.as_object_mut().unwrap();
+            obj.remove("viewportWidth");
+            obj.remove("viewportHeight");
+            for (k, v) in bad_meta.as_object().unwrap() {
+                obj.insert(k.clone(), v.clone());
+            }
+            attach_observe_image(&mut conflict, true, clear, clear, 512 * 1024).unwrap();
+            assert_eq!(
+                conflict.value["imageIncluded"],
+                json!(false),
+                "contradictory metadata must fail closed: {bad_meta}"
+            );
+            assert!(conflict.image.is_none());
+        }
     }
 }
