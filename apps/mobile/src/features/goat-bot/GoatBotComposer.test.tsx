@@ -55,6 +55,7 @@ vi.mock("../../native/GoatComposerEditor", () => ({
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   I18nManager: { isRTL: false },
+  useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
   Linking: { openSettings: async () => {} },
   BackHandler: { addEventListener: () => ({ remove: () => {} }) },
   ActivityIndicator: () => <span data-busy />,
