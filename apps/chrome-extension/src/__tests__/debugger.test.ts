@@ -22,10 +22,24 @@ class FakeChromeDebugger {
   readonly ours = new Set<number>();
   readonly foreign = new Set<number>();
   attachFailure: Error | undefined;
-  private held: { readonly method: string; readonly started: () => void; readonly release: Promise<void> } | undefined;
+  private held:
+    | {
+        readonly method: string;
+        readonly answerFirst: boolean;
+        readonly started: () => void;
+        readonly release: Promise<void>;
+      }
+    | undefined;
 
-  /** The next `method` command waits until `release` resolves; `started` fires when it arrives. */
-  hold(method: string): { readonly started: Promise<void>; readonly release: () => void } {
+  /**
+   * The next `method` command waits until `release` resolves; `started` fires when it arrives.
+   * With `answerFirst` Chrome answers it at once and only the answer's delivery to the extension
+   * waits: an event handled meanwhile reaches the extension before the answer does.
+   */
+  hold(
+    method: string,
+    options: { readonly answerFirst?: boolean } = {},
+  ): { readonly started: Promise<void>; readonly release: () => void } {
     let started: () => void = () => {};
     let release: () => void = () => {};
     const startedPromise = new Promise<void>((resolve) => {
@@ -34,7 +48,7 @@ class FakeChromeDebugger {
     const releasePromise = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.held = { method, started, release: releasePromise };
+    this.held = { method, answerFirst: options.answerFirst === true, started, release: releasePromise };
     return { started: startedPromise, release };
   }
 
@@ -59,8 +73,12 @@ class FakeChromeDebugger {
     const held = this.held;
     if (held !== undefined && held.method === method) {
       this.held = undefined;
+      if (held.answerFirst && !this.ours.has(tabId)) {
+        throw new Error(`Debugger is not attached to the tab with id: ${tabId}.`);
+      }
       held.started();
       await held.release;
+      if (held.answerFirst) return {};
     }
     if (!this.ours.has(tabId)) {
       throw new Error(`Debugger is not attached to the tab with id: ${tabId}.`);
@@ -785,5 +803,99 @@ describe("debugger: MV3 recovery against Chrome's debugger state", () => {
     expect(h.cdpDetaches).toHaveLength(1);
     expect(h.tabRemovals).toHaveLength(0);
     expect(chrome.foreign.has(10)).toBe(true);
+  });
+
+  it("a user cancel that lands while reconciliation adopts a tab wins: the tab is not adopted, held or re-attached", async () => {
+    const chrome = new FakeChromeDebugger();
+    chrome.ours.add(10); // left attached by the previous worker
+    const h = createHarness({ chrome });
+    const held = chrome.hold("Target.getTargetInfo", { answerFirst: true });
+    const reconciling = h.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 0);
+    await held.started;
+
+    // Chrome answered the adoption probe, then the person cancelled the debugging banner; the
+    // cancel reaches the extension before the probe's answer does.
+    chrome.ours.delete(10);
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user");
+    held.release();
+    const result = await reconciling;
+
+    expect(result.adopted).toEqual([]);
+    expect(h.dbg.isAttached(10)).toBe(false);
+    expect(h.dbg.getAttachedTabIds()).toEqual([]);
+    expect(h.dbg.getTabState(10)).toBe("user_in_control");
+    await h.clock.advanceAsync(REATTACH_DEADLINE_MS + IDLE_DETACH_MS);
+    expect(h.attachSpy).not.toHaveBeenCalled();
+    expect(chrome.ours.has(10)).toBe(false);
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({
+      code: "user_in_control",
+      nothingSent: true,
+    });
+    expect(h.attachSpy).not.toHaveBeenCalled();
+  });
+
+  it("a user cancel during the reconnect grace wait is never adopted or re-attached", async () => {
+    const chrome = new FakeChromeDebugger();
+    chrome.ours.add(10);
+    const h = createHarness({ chrome });
+    let connected = false;
+    let waiting: () => void = () => {};
+    const inGraceWait = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const reconciling = h.dbg.reconcileOrphanAttachments(
+      new Set([10]),
+      () => {
+        waiting();
+        return connected;
+      },
+      10_000,
+    );
+    await inGraceWait;
+
+    chrome.ours.delete(10);
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user");
+    connected = true;
+    await h.clock.advanceAsync(10_000);
+    const result = await reconciling;
+
+    expect(result).toEqual({ adopted: [], detached: [] });
+    expect(h.dbg.isAttached(10)).toBe(false);
+    expect(h.dbg.getTabState(10)).toBe("user_in_control");
+    expect(h.attachSpy).not.toHaveBeenCalled();
+    expect(chrome.ours.has(10)).toBe(false);
+  });
+
+  it("an attachment made during the reconnect grace wait is never released as a stale orphan", async () => {
+    const chrome = new FakeChromeDebugger();
+    chrome.ours.add(10); // left attached by the previous worker
+    const h = createHarness({ chrome });
+    let waiting: () => void = () => {};
+    const inGraceWait = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const reconciling = h.dbg.reconcileOrphanAttachments(
+      new Set([10]),
+      () => {
+        waiting();
+        return false;
+      },
+      10_000,
+    );
+    await inGraceWait;
+
+    // A command attaches the tab while reconciliation still waits for the host.
+    await h.dbg.attachTab(10);
+    expect(h.dbg.isAttached(10)).toBe(true);
+    await h.clock.advanceAsync(10_000);
+    const result = await reconciling;
+
+    expect(result.detached).toEqual([]);
+    expect(chrome.ours.has(10)).toBe(true);
+    expect(h.dbg.isAttached(10)).toBe(true);
+    expect(h.dbg.getTabState(10)).toBe("attached");
+    h.attachSpy.mockClear();
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({});
+    expect(h.attachSpy).not.toHaveBeenCalled();
   });
 });
