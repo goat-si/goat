@@ -4068,6 +4068,11 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
                 source_id: None,
                 provenance: None,
                 client_request_id: None,
+                category: None,
+                subject: None,
+                entity_kind: None,
+                due: None,
+                status: None,
             },
         )
         .await;

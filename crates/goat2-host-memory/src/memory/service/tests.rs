@@ -413,6 +413,11 @@ async fn mcp_handlers_and_context_capture_structured_turn_receipts_and_skip_refu
             source_id: Some("run-alpha".into()),
             provenance: Some("verified".into()),
             client_request_id: None,
+            category: None,
+            subject: None,
+            entity_kind: None,
+            due: None,
+            status: None,
         },
         None,
     )

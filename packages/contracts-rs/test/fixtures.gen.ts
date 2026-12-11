@@ -2062,6 +2062,34 @@ export const client_frame__memory_effective_prompt = {
   "type": "memory_effective_prompt"
 } satisfies ClientFrame;
 
+export const client_frame__memory_external_source_add = {
+  "clientRequestId": "creq-mem-ext-2",
+  "label": "Notes",
+  "path": "/data/notes",
+  "reqId": "req-mem-ext-2",
+  "type": "memory_external_source_add"
+} satisfies ClientFrame;
+
+export const client_frame__memory_external_source_refresh = {
+  "clientRequestId": "creq-mem-ext-3",
+  "reqId": "req-mem-ext-3",
+  "sourceId": "src-0123456789ab",
+  "type": "memory_external_source_refresh"
+} satisfies ClientFrame;
+
+export const client_frame__memory_external_source_remove = {
+  "clientRequestId": "creq-mem-ext-4",
+  "reqId": "req-mem-ext-4",
+  "sourceId": "src-0123456789ab",
+  "type": "memory_external_source_remove"
+} satisfies ClientFrame;
+
+export const client_frame__memory_external_sources = {
+  "clientRequestId": "creq-mem-ext-1",
+  "reqId": "req-mem-ext-1",
+  "type": "memory_external_sources"
+} satisfies ClientFrame;
+
 export const client_frame__memory_forget = {
   "clientRequestId": "creq-mem-5",
   "memoryId": "mem-001",

@@ -733,6 +733,18 @@ pub(super) async fn execute_11(host: &Host, frame: Command) -> Executed {
         }
         Command::MemoryCompact { .. } => crate::memory::commands::compact(mem).await,
         Command::MemoryRebuildIndex { .. } => crate::memory::commands::rebuild_index(mem).await,
+        Command::MemoryExternalSources { .. } => {
+            crate::memory::commands::external_sources(mem).await
+        }
+        Command::MemoryExternalSourceAdd { path, label, .. } => {
+            crate::memory::commands::external_source_add(mem, path, label).await
+        }
+        Command::MemoryExternalSourceRefresh { source_id, .. } => {
+            crate::memory::commands::external_source_refresh(mem, source_id).await
+        }
+        Command::MemoryExternalSourceRemove { source_id, .. } => {
+            crate::memory::commands::external_source_remove(mem, source_id).await
+        }
         Command::MemoryDreamNow { dry_run, .. } => {
             crate::memory::commands::dream_now(mem, dry_run).await
         }

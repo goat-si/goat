@@ -661,6 +661,97 @@ macro_rules! client_frame_thread_edits_memory {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// List the external read-only markdown folders (Memory v3) and their index status.
+            MemoryExternalSources {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Register a local markdown folder as a read-only memory source (a person's action:
+            /// validated fail-closed on the owning host, then indexed; files are never modified).
+            MemoryExternalSourceAdd {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Absolute folder path on the owning machine.
+                #[schemars(length(min = 1, max = 4096))]
+                path: String,
+                /// Display label; defaults to the folder name.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(max = 120))]
+                label: Option<String>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Re-index one external folder now (incremental).
+            MemoryExternalSourceRefresh {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Registered source id (`src-<hex>`).
+                #[schemars(length(min = 1, max = 64))]
+                source_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Unregister one external folder and purge its index rows (files on disk untouched).
+            MemoryExternalSourceRemove {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Registered source id (`src-<hex>`).
+                #[schemars(length(min = 1, max = 64))]
+                source_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Trigger an immediate memory consolidation (dreaming) run, optionally as a dry run.
             MemoryDreamNow {
                 #[serde(deserialize_with = "client_frame_id")]

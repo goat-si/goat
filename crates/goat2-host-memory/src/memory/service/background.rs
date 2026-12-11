@@ -237,6 +237,14 @@ impl MemoryService {
         {
             return;
         }
+        // Memory v3: one external folder index pass after host start.
+        let weak_ext = Arc::downgrade(self);
+        tokio::spawn(async move {
+            if let Some(svc) = weak_ext.upgrade() {
+                svc.refresh_all_external_sources().await;
+            }
+        });
+
         // Debounced status publisher (500ms coalescing window).
         let weak = Arc::downgrade(self);
         let dirty = self.status_dirty.clone();
