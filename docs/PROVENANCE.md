@@ -24,7 +24,9 @@ where each file came from.
 `apps/web/src/v1/aliases.json`, `apps/web/src/v1/workspace-bridges.json` and `apps/web/tsconfig.v1.paths.json` were written by
 the lift; they are now hand-maintained config, and `check-v1-graph.mjs` checks that `tsconfig.v1.paths.json` equals what
 `aliases.json` + `seam/npm-aliases.json` produce, that alias and bridge targets exist, that every import of the v1 graph
-resolves under `apps/web/vite-plugin-v1.ts`'s rules (side-effect imports and CSS `@import` / `url()` included), that no
+resolves under `apps/web/vite-plugin-v1.ts`'s rules (side-effect imports and CSS `@import` / `url()` included; npm subpaths
+against the installed exports wherever `node_modules` exists) and every other source file of the in-place packages resolves
+from its own package, that the `@v1/*` entries the plugin answers itself exist and agree with `seam/npm-aliases.json`, that no
 Base UI part with a Portal is imported without its `seam/base-ui` shim, and that no bridge re-export is stale or orphaned.
 The code-budget and i18n exemptions the lift lists fed now name their files directly: `MIGRATED_LIFT_SEAM_FILES` and
 `LIFT_SPLIT_SEAM_FOLDERS` in `scripts/lib/ratchet-source.ts`, `LIFT_SPLIT_FOLDERS` in `scripts/lib/web-i18n-hardcoded.ts`.

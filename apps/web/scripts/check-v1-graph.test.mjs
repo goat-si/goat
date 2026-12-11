@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkV1Graph, expectedPathsJson } from "./check-v1-graph.mjs";
+import { BASE_UI_PORTAL_PARTS, checkV1Graph, expectedPathsJson } from "./check-v1-graph.mjs";
 
 const script = fileURLToPath(new URL("./check-v1-graph.mjs", import.meta.url));
 const realRoot = path.resolve(path.dirname(script), "../../..");
@@ -31,6 +31,13 @@ function baseFiles() {
     "apps/web/tsconfig.v1.paths.json": expectedPathsJson(aliases, npmAliases),
     "packages/v1/shared/src/a.ts": 'import { b } from "./b";\nimport "react";\nexport const a = b;\n',
     "packages/v1/shared/src/b.ts": "export const b = 1;\n",
+    "packages/v1/shared/package.json": JSON.stringify({ name: "@goat/shared", exports: { "./a": "./src/a.ts" }, dependencies: { zod: "3" } }),
+    // A package file the web never loads: resolved from its own package (dependency, self-reference, relative).
+    "packages/v1/shared/src/unreached.ts": 'import { z } from "zod";\nimport { a } from "@goat/shared/a";\nimport { b } from "./b";\nexport const u = [z, a, b];\n',
+    // Its tests run under the package's own runner.
+    "packages/v1/shared/src/unreached.test.ts": 'import pad from "left-pad";\n',
+    "apps/web/vite-plugin-v1.ts": 'const V1_NARROW_ENTRIES = new Map<string, string>([\n  ["@v1/solar", "solarEntry.ts"],\n]);\n',
+    [V1 + "/seam/goat2/surfaces.ts"]: "export {};\n",
     [V1 + "/seam/packages/shared/src/b.ts"]: "export const b = 2;\n",
     [V1 + "/seam/base-ui/dialog.ts"]: 'export * from "../../../../node_modules/@base-ui/react/dialog/index.mjs";\n',
     [V1 + "/seam/goat2/solarEntry.ts"]: 'import { a } from "@goat/shared/a";\nexport const solar = a;\n',
@@ -75,6 +82,19 @@ function problemsFor(mutate) {
   }
 }
 
+/** The same tree with node_modules installed: subpaths are checked against each package's exports. */
+function installed(files) {
+  const web = "apps/web/node_modules/";
+  files[web + "react/package.json"] = JSON.stringify({ name: "react", exports: { ".": "./index.js", "./jsx-runtime": "./jsx-runtime.js" } });
+  files[web + "@types/mdast/package.json"] = JSON.stringify({ name: "@types/mdast" });
+  files[web + "@base-ui/react/package.json"] = JSON.stringify({ name: "@base-ui/react" });
+  files[web + "@base-ui/react/dialog/index.mjs"] = "export {};\n";
+  for (const part of BASE_UI_PORTAL_PARTS) files[web + "@base-ui/react/" + part + "/index.parts.d.mts"] = "export { Portal } from './x';\n";
+  files[web + "@base-ui/react/field/index.parts.d.mts"] = "export { Root } from './x';\n";
+  files["node_modules/zod/package.json"] = JSON.stringify({ name: "zod", exports: { ".": "./index.js" } });
+  return files;
+}
+
 const withAliases = (files, change) => {
   const aliases = { ...files[V1 + "/aliases.json"] };
   change(aliases);
@@ -87,6 +107,10 @@ const appendToView = (line) => (files) => {
 
 test("the clean fixture tree passes", () => {
   assert.deepEqual(problemsFor(), []);
+});
+
+test("the clean fixture tree passes with node_modules installed", () => {
+  assert.deepEqual(problemsFor((f) => { installed(f); appendToView('import { jsx } from "react/jsx-runtime";')(f); }), []);
 });
 
 test("the repository passes", () => {
@@ -115,12 +139,25 @@ const MUTATIONS = [
   ["a missing CSS @import", (f) => { f[V1 + "/components/base.css"] = undefined; }, /unresolved \.\/base\.css in apps\/web\/src\/v1\/components\/view\.css/u],
   ["a missing CSS url() asset", (f) => { f[V1 + "/components/bg.png"] = undefined; }, /unresolved \.\/bg\.png in/u],
   ["a broken import in a package file the graph reaches", (f) => { f["packages/v1/shared/src/a.ts"] += 'import "./nope";\n'; }, /unresolved \.\/nope in packages\/v1\/shared\/src\/a\.ts/u],
+  ["a broken relative import in a package file the web never loads", (f) => { f["packages/v1/shared/src/unreached.ts"] += 'import "./missing";\n'; }, /unresolved \.\/missing in packages\/v1\/shared\/src\/unreached\.ts/u],
+  ["an undeclared dependency in a package file the web never loads", (f) => { f["packages/v1/shared/src/unreached.ts"] += 'import pad from "left-pad";\n'; }, /left-pad is not a dependency of packages\/v1\/shared/u],
+  ["a self-reference to a subpath its package does not export", (f) => { f["packages/v1/shared/src/unreached.ts"] += 'import { x } from "@goat/shared/nope";\n'; }, /@goat\/shared does not export \.\/nope/u],
+  // Installed node_modules: the subpath itself must resolve.
+  ["an npm subpath the package does not export", (f) => { installed(f); appendToView('import x from "react/does-not-exist";')(f); }, /react does not export \.\/does-not-exist/u],
+  ["a runtime import of a package only its @types answer", (f) => { installed(f); appendToView('import { visit } from "mdast";')(f); }, /mdast is not installed/u],
+  ["a node_modules path that does not exist", (f) => { installed(f); f["apps/web/node_modules/@base-ui/react/dialog/index.mjs"] = undefined; }, /unresolved \.\.\/\.\.\/\.\.\/\.\.\/node_modules\/@base-ui\/react\/dialog\/index\.mjs/u],
+  ["an installed Base UI whose portal parts drifted from the pin", (f) => { installed(f); f["apps/web/node_modules/@base-ui/react/drawer/index.parts.d.mts"] = undefined; }, /differ from BASE_UI_PORTAL_PARTS/u],
   // Rule 4: Base UI portal parts only through their shims.
   ["a portal part without a shim", appendToView('import { Drawer } from "@base-ui/react/drawer";'), /portal part without a shim: @base-ui\/react\/drawer/u],
   ["the Base UI root barrel", appendToView('import { Menu } from "@base-ui/react";'), /root import bypasses the portal shims/u],
   ["a portal part through node_modules outside seam/base-ui", appendToView('import { Menu } from "../../../../node_modules/@base-ui/react/menu/index.mjs";'), /through node_modules outside seam\/base-ui/u],
   ["a portal part aliased away from its shim", (f) => withAliases(f, (a) => { a["@base-ui/react/dialog"] = V1 + "/seam/goat2/solarEntry.ts"; }), /not its portal shim/u],
   ["a Base UI version the portal pin was not reviewed for", (f) => { f["pnpm-lock.yaml"] = f["pnpm-lock.yaml"].replace("1.9.0", "1.10.0"); }, /portal pin is 1\.9\.0/u],
+  // Rule 6: the @v1/* entries vite-plugin-v1.ts answers itself.
+  ["a missing @v1/surfaces entry", (f) => { f[V1 + "/seam/goat2/surfaces.ts"] = undefined; }, /@v1\/surfaces entry missing/u],
+  ["a narrow entry npm-aliases.json maps elsewhere", (f) => { f[V1 + "/seam/npm-aliases.json"] = { ...f[V1 + "/seam/npm-aliases.json"], "@v1/solar": V1 + "/seam/goat2/surfaces.ts" }; f["apps/web/tsconfig.v1.paths.json"] = expectedPathsJson(f[V1 + "/aliases.json"], f[V1 + "/seam/npm-aliases.json"]); }, /narrow entry @v1\/solar is .* but apps\/web\/src\/v1\/seam\/goat2\/surfaces\.ts in seam\/npm-aliases\.json/u],
+  ["a narrow entry whose file is gone", (f) => { f["apps/web/vite-plugin-v1.ts"] = f["apps/web/vite-plugin-v1.ts"].replace("]);", '  ["@v1/gone", "gone.ts"],\n]);'); }, /narrow entry @v1\/gone missing/u],
+  ["a vite-plugin-v1.ts this check cannot read", (f) => { f["apps/web/vite-plugin-v1.ts"] = "export {};\n"; }, /no V1_NARROW_ENTRIES map/u],
   // Rule 5: bridge re-exports are well-formed and used.
   ["an orphan bridge re-export", (f) => { f[V1 + "/components/View.tsx"] = f[V1 + "/components/View.tsx"].replace('import { Thing } from "./Thing";\n', "").replace("Thing, ", ""); }, /orphan bridge re-export.*components\/Thing\.ts/u],
   ["a hand-edited bridge re-export", (f) => { f[V1 + "/components/Thing.ts"] += "export const extra = 1;\n"; }, /not the one-line re-export of seam\/components\/Thing\.ts/u],

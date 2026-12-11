@@ -552,6 +552,12 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
+      # Repo Hygiene runs the v1 graph check without node_modules; here every npm subpath of the v1 graph is also
+      # resolved against the installed package's exports (apps/web/scripts/check-v1-graph.mjs rule 3).
+      - name: v1 graph check with installed packages
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node apps/web/scripts/check-v1-graph.mjs
+
   # apps/web's tests in real headless Chromium (vitest projects "browser" and "browser-perf", Playwright provider). Web &
   # Desktop runs only the node "unit" project, so 16 of 232 browser tests went red unseen (lane goat2_web_browser_tests_red,
   # 2026-12-04). A job of its own beside Web & Desktop, so it adds no wall time there.

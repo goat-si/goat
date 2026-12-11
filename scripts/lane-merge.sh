@@ -338,10 +338,12 @@ mobile_gate() {
   # @goat2/client (packages/goat2-client) is shared by the phone and the web; its own suite takes about a second.
   pnpm --filter @goat2/client test && pnpm --filter @goat/mobile test --maxWorkers=6
 }
-# Check the v1 module graph and bridge configuration when their inputs change.
+# The v1 graph check (apps/web/scripts/check-v1-graph.mjs, CI Repo Hygiene and Fast TypeScript checks) when one of its
+# inputs changes: the v1 tree, its alias and paths config, the plugin whose rules it mirrors, the in-place packages, or
+# the manifests and lockfile it reads dependencies and the Base UI version from. Returns 2 only when node is missing.
 v1_graph_gate() {
   [ -f apps/web/scripts/check-v1-graph.mjs ] || return 0
-  grep -Eq '^(apps/web/src/v1/|apps/web/tsconfig\.v1|apps/web/vite-plugin-v1\.ts|apps/web/scripts/check-v1-graph|packages/v1/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  grep -Eq '^(apps/web/src/v1/|apps/web/tsconfig\.v1|apps/web/vite-plugin-v1\.ts|apps/web/scripts/check-v1-graph|apps/web/package\.json$|packages/v1/|package\.json$|pnpm-lock\.yaml$)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   command -v node >/dev/null 2>&1 || { echo "v1 graph check: node is unavailable"; return 2; }
   node apps/web/scripts/check-v1-graph.mjs || return 1
 }

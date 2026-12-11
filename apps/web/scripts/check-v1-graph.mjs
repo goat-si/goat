@@ -7,10 +7,15 @@
 //      produce (tsc and vite-plugin-v1.ts must see one map);
 //   2. every alias target and every src/v1/workspace-bridges.json entry exists (and a bridge sits in an in-place package);
 //   3. every import in the v1 tree, and in the package files it reaches, resolves under vite-plugin-v1.ts's rules,
-//      side-effect imports and CSS @import / url() included (tsc does not see those);
+//      side-effect imports and CSS @import / url() included (tsc does not see those); the other files of those package
+//      roots, which the web never loads, resolve as Node resolves them from their own package; an npm subpath is
+//      checked against the package's exports wherever node_modules is installed (local runs, lane-merge, the release
+//      gate, Fast TypeScript checks), and against the declared dependencies alone without it (Repo Hygiene);
 //   4. no file there imports a Base UI part that renders a Portal unless the alias map answers it with its
 //      seam/base-ui shim (which mounts portals into the [data-v1][data-v1-portal] root);
 //   5. every bridge re-export file ("// Bridge: v1 ...") is well-formed and some file of the v1 graph imports it.
+//   6. the @v1/* entries vite-plugin-v1.ts answers itself (@v1/surfaces, V1_NARROW_ENTRIES) exist, and npm-aliases.json
+//      gives each narrow entry the same target, so tsc sees what Vite loads.
 // Node built-ins only: CI Repo Hygiene runs it without pnpm install.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
@@ -41,6 +46,9 @@ const CSS_IMPORT_RE = /@import\s+(?:url\(\s*)?["']([^"']+)["']/gu;
 const CSS_URL_RE = /url\(\s*["']?(\.{1,2}\/[^"')]+)["']?\s*\)/gu;
 // Entries GOAT 2 code imports that vite-plugin-v1.ts answers before the alias map.
 const V1_ENTRY = "@v1/surfaces";
+const V1_ENTRY_FILE = "surfaces.ts";
+const NARROW_ENTRY_RE = /const V1_NARROW_ENTRIES = new Map<string, string>\(\[([\s\S]*?)\]\);/u;
+const TYPE_ONLY_RE = /^\s*(?:import|export)\s+type\s/u;
 // vitest.config.ts resolve.alias for the lifted Ghostty tests: v1's repo-root native/ folder lives under src/v1/native/.
 const VITEST_ALIASES = [[/^(?:\.\.\/){5}native\/libghostty-vt\//u, "apps/web/src/v1/native/libghostty-vt/"]];
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
@@ -117,6 +125,59 @@ function globRegExp(pattern) {
   return new RegExp("^" + out + "$", "u");
 }
 
+function manifestDeps(manifest) {
+  const names = new Set();
+  if (!isFile(manifest)) return names;
+  const json = JSON.parse(readFileSync(manifest, "utf8"));
+  for (const key of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    for (const name of Object.keys(json[key] ?? {})) names.add(name);
+  }
+  return names;
+}
+
+const typesPackage = (name) => "@types/" + (name.startsWith("@") ? name.slice(1).replace("/", "__") : name);
+
+/**
+ * Whether an installed package answers a bare specifier: the package folder exists in one of nodeModules (nearest
+ * first) and its exports map (or, without one, its files) has the subpath. Type-only imports are erased by the build, so
+ * the package or its @types package being installed is enough. Returns null when it resolves, else the reason.
+ */
+export function installedResolution(spec, nodeModules, typeOnly) {
+  const name = packageName(spec);
+  const dir = nodeModules.map((root) => path.join(root, name)).find((candidate) => existsSync(candidate));
+  if (dir === undefined) {
+    const types = nodeModules.some((root) => existsSync(path.join(root, typesPackage(name))));
+    return typeOnly && types ? null : name + " is not installed";
+  }
+  if (typeOnly) return null;
+  const manifest = path.join(dir, "package.json");
+  const json = isFile(manifest) ? JSON.parse(readFileSync(manifest, "utf8")) : {};
+  const sub = spec.slice(name.length);
+  if (json.exports === undefined || json.exports === null) {
+    if (sub === "" || resolveFile(path.join(dir, sub)) !== null) return null;
+    return name + " has no file " + sub.slice(1);
+  }
+  return exportsResolution(json, sub, name);
+}
+
+/** Whether a package.json exports map has subpath sub ("" for the root); null when it does, else the reason. */
+function exportsResolution(json, sub, name) {
+  const exportsField = json.exports;
+  if (exportsField === undefined || exportsField === null) return name + " has no exports for ." + sub;
+  const map = typeof exportsField === "object" && !Array.isArray(exportsField) && Object.keys(exportsField).some((key) => key.startsWith("."))
+    ? exportsField
+    : { ".": exportsField };
+  const key = "." + sub;
+  if (map[key] !== undefined) return map[key] === null ? name + " blocks " + key : null;
+  for (const [pattern, target] of Object.entries(map)) {
+    const star = pattern.indexOf("*");
+    if (star === -1 || target === null) continue;
+    const [head, tail] = [pattern.slice(0, star), pattern.slice(star + 1)];
+    if (key.startsWith(head) && key.endsWith(tail) && key.length >= head.length + tail.length) return null;
+  }
+  return name + " does not export " + key;
+}
+
 /** Installed Base UI parts whose index.parts.d.mts exports a Portal, or null without node_modules. */
 function installedPortalParts(webRoot) {
   const baseUi = path.join(webRoot, "node_modules", "@base-ui", "react");
@@ -127,6 +188,14 @@ function installedPortalParts(webRoot) {
     if (isFile(file) && /\bPortal\b/u.test(readFileSync(file, "utf8"))) parts.push(name);
   }
   return parts;
+}
+
+/** The import specifiers of a source or CSS file, with whether each is a type-only import (erased by the build). */
+function importsOf(text, isCss) {
+  if (isCss) {
+    return [...text.matchAll(CSS_IMPORT_RE), ...text.matchAll(CSS_URL_RE)].map((m) => ({ rawSpec: m[1], typeOnly: false }));
+  }
+  return [...text.matchAll(IMPORT_RE)].map((m) => ({ rawSpec: m[1] ?? m[2] ?? m[3], typeOnly: m[1] !== undefined && TYPE_ONLY_RE.test(m[0]) }));
 }
 
 export function checkV1Graph(repoRoot) {
@@ -187,16 +256,26 @@ export function checkV1Graph(repoRoot) {
   const portalParts = new Set(BASE_UI_PORTAL_PARTS);
   const baseUiShim = path.join(seamDir, "base-ui");
 
-  // Rule 3: the import graph. Bare specifiers resolve from apps/web (vite-plugin-v1.ts webImporter): the web's own
-  // dependencies, or the root workspace's, which Node finds one folder up.
-  const declared = new Set();
-  for (const manifest of [path.join(webRoot, "package.json"), path.join(repoRoot, "package.json")]) {
-    if (!isFile(manifest)) continue;
-    const json = JSON.parse(readFileSync(manifest, "utf8"));
-    for (const key of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
-      for (const name of Object.keys(json[key] ?? {})) declared.add(name);
+  // Rule 6: the entries vite-plugin-v1.ts answers before the alias map.
+  const goat2Seam = path.join(seamDir, "goat2");
+  if (!isFile(path.join(goat2Seam, V1_ENTRY_FILE))) problems.push(V1_ENTRY + " entry missing: apps/web/src/v1/seam/goat2/" + V1_ENTRY_FILE);
+  const pluginFile = path.join(webRoot, "vite-plugin-v1.ts");
+  const narrow = isFile(pluginFile) ? NARROW_ENTRY_RE.exec(readFileSync(pluginFile, "utf8")) : null;
+  if (narrow === null) problems.push("apps/web/vite-plugin-v1.ts has no V1_NARROW_ENTRIES map this check can read");
+  else {
+    for (const [, spec, file] of narrow[1].matchAll(/\["(@v1\/[^"]+)",\s*"([^"]+)"\]/gu)) {
+      const target = "apps/web/src/v1/seam/goat2/" + file;
+      if (!isFile(path.join(repoRoot, target))) problems.push("narrow entry " + spec + " missing: " + target);
+      if (map[spec] !== target) problems.push("narrow entry " + spec + " is " + target + " in vite-plugin-v1.ts but " + (map[spec] ?? "absent") + " in seam/npm-aliases.json");
     }
   }
+
+  // Rule 3: the import graph. Bare specifiers resolve from apps/web (vite-plugin-v1.ts webImporter): the web's own
+  // dependencies, or the root workspace's, which Node finds one folder up.
+  const rootDeps = manifestDeps(path.join(repoRoot, "package.json"));
+  const declared = new Set([...manifestDeps(path.join(webRoot, "package.json")), ...rootDeps]);
+  const webNodeModules = [path.join(webRoot, "node_modules"), path.join(repoRoot, "node_modules")];
+  const installedMode = existsSync(webNodeModules[0]);
   const builtins = new Set(builtinModules);
   const tree = walk(v1Dir).filter((file) => SCANNED_EXT.test(file));
   const queue = [...tree];
@@ -231,10 +310,7 @@ export function checkV1Graph(repoRoot) {
     const inTree = importer.startsWith(v1Dir + path.sep);
     if (!fromPackage && !inTree) continue;
     const isCss = importer.endsWith(".css");
-    const specs = isCss
-      ? [...text.matchAll(CSS_IMPORT_RE)].map((m) => m[1]).concat([...text.matchAll(CSS_URL_RE)].map((m) => m[1]))
-      : [...text.matchAll(IMPORT_RE)].map((m) => m[1] ?? m[2] ?? m[3]);
-    for (const rawSpec of specs) {
+    for (const { rawSpec, typeOnly } of importsOf(text, isCss)) {
       imports++;
       const spec = rawSpec.split("?")[0];
       if (spec.startsWith("\0") || spec.startsWith("virtual:") || /^[a-z][a-z0-9+.-]*:/iu.test(spec) && !spec.startsWith("node:")) continue;
@@ -284,11 +360,12 @@ export function checkV1Graph(repoRoot) {
         continue;
       }
       const name = packageName(spec);
-      const typesName = "@types/" + (name.startsWith("@") ? name.slice(1).replace("/", "__") : name);
-      if (!declared.has(name) && !declared.has(typesName)) {
-        problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (not aliased and " + packageName(spec) +
-          " is not a dependency of apps/web)");
+      if (!declared.has(name) && !declared.has(typesPackage(name))) {
+        problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (not aliased and " + name + " is not a dependency of apps/web)");
+        continue;
       }
+      const reason = installedMode ? installedResolution(spec, webNodeModules, typeOnly) : null;
+      if (reason !== null) problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + reason + ")");
     }
     // import.meta.glob patterns count as edges for the orphan rule.
     for (const m of text.matchAll(GLOB_RE)) {
@@ -296,6 +373,41 @@ export function checkV1Graph(repoRoot) {
         const pattern = pm[1].startsWith("~/") ? path.join(v1Dir, pm[1].slice(2)) : path.resolve(path.dirname(importer), pm[1]);
         const re = globRegExp(posix(pattern));
         for (const file of tree) if (re.test(posix(file))) edge(importer, file);
+      }
+    }
+  }
+
+  // Rule 3, rest of the package roots: source files the web never loads resolve as Node resolves them from their own
+  // package (its dependencies, or itself by name through its exports). Their tests run under the package's own runner,
+  // which resolves them.
+  const packageScanned = new Set();
+  for (const root of packageRoots) {
+    const deps = new Set([...manifestDeps(path.join(root, "package.json")), ...rootDeps]);
+    const self = isFile(path.join(root, "package.json")) ? JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) : {};
+    const nodeModules = [path.join(root, "node_modules"), path.join(repoRoot, "node_modules")];
+    for (const importer of walk(root).filter((file) => SCANNED_EXT.test(file) && !TEST_FILE.test(file))) {
+      if (scanned.has(importer)) continue;
+      packageScanned.add(importer);
+      for (const { rawSpec, typeOnly } of importsOf(readFileSync(importer, "utf8"), importer.endsWith(".css"))) {
+        imports++;
+        const spec = rawSpec.split("?")[0];
+        if (spec === "" || spec.startsWith("/") || spec.startsWith("#") || /^[a-z][a-z0-9+.-]*:/iu.test(spec) || builtins.has(spec)) continue;
+        if (spec.startsWith(".")) {
+          if (resolveFile(path.resolve(path.dirname(importer), spec)) === null) problems.push("unresolved " + rawSpec + " in " + repo(importer));
+          continue;
+        }
+        const name = packageName(spec);
+        if (name === self.name) {
+          const reason = exportsResolution(self, spec.slice(name.length), name);
+          if (reason !== null) problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + reason + ")");
+          continue;
+        }
+        if (!deps.has(name) && !deps.has(typesPackage(name))) {
+          problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + name + " is not a dependency of " + repo(root) + ")");
+          continue;
+        }
+        const reason = installedMode ? installedResolution(spec, nodeModules, typeOnly) : null;
+        if (reason !== null) problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + reason + ")");
       }
     }
   }
@@ -333,7 +445,7 @@ export function checkV1Graph(repoRoot) {
   }
 
   problems.sort();
-  return { problems, stats: { treeFiles: tree.length, scanned: scanned.size, imports } };
+  return { problems, stats: { treeFiles: tree.length, scanned: scanned.size + packageScanned.size, imports } };
 }
 
 const invokedDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
