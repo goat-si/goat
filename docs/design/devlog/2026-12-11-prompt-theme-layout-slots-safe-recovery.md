@@ -44,16 +44,19 @@ following injected text, restyle every surface without the person asking. Instea
   is the person's explicit request, so it turns the toggle on (shown inline: "This also allows agent theme changes")
   and opens a new chat with the prompt in the composer. The person still presses Send.
 - The rejection message an agent sees names that path, so an agent can tell the person what to click.
-- Every accepted agent write still goes through the 15 second review (D5), so even with the toggle on, a theme the
+- Every accepted agent write still goes through the 15 second review (D3), enforced by the host, so even with the toggle on, a theme the
   person never confirmed reverts.
-- Tradeoff, stated plainly: with the toggle on and `full-access`, an agent can show a theme for up to 15 seconds
-  without asking. The sanitizer still blocks hidden protected UI, resource URLs and low contrast, and the review
-  banner sits outside the themed tree, so the worst case is a 15 second ugly screen.
+- Tradeoff, stated plainly: the toggle is ongoing permission for every agent on this host, not only the prompt that
+  turned it on; the prompt row says so and the same Settings row turns it off. With the toggle on and `full-access`,
+  an agent can show a theme for up to 15 seconds without asking; the sanitizer still blocks hidden protected UI,
+  resource URLs and low contrast, and the review bar sits behind a shadow boundary, so the worst case is a 15 second
+  ugly screen that reverts by itself.
 
-### D2. Typed layout slots are part of the theme record
+### D2. Typed layout slots are a separate agent-owned field
 
-`AppearanceLayoutSlots` (all optional, absent = today's look) rides on `EnvironmentThemeRecord.layout` and
-`AppearanceThemeSetInput.layout`:
+`AppearanceLayoutSlots` (all optional, absent = today's look) is a top-level `ClientAppearanceSettings.layout` and an
+optional `AppearanceThemeSetInput.layout`. It is independent of the color theme, so a layout-only request never
+touches colors (whatever palette is active, built-in, imported or environment, stays):
 
 | Slot | Values | Default |
 |---|---|---|
@@ -64,92 +67,119 @@ following injected text, restyle every surface without the person asking. Instea
 | `chatWidth` | `narrow` \| `standard` \| `wide` | `standard` |
 | `toolbarVisibility` | map of accessory -> bool | all shown |
 
-- Because layout lives on the record, saved presets (`customThemes`), history snapshots and Reset all carry it.
-- Input decoding is strict: an unknown slot value is refused by serde (`invalid_params`) and by the catalog schema.
-  Persisted decoding (`client.json`) is lenient per field: an unknown value or accessory from a newer build is dropped,
-  so a downgrade never freezes `client.json`.
-- `toolbarVisibility` keys: hideable accessories are `attach`, `voice`, `contextStrip`. Protected keys (`send`,
-  `stop`, `approval`, `auth`, `settings`, `modelPicker`, `runtimeMode`, `usage`) set to `false` are refused with
-  `PROTECTED_UI_HIDDEN`; any other key is refused with `CSS_PARSE_ERROR` (detail names the key). No new rejection code:
-  the 7 codes keep their meaning. Pure validation lives in `goat2-host-kit` (`appearance_layout.rs`), called from the
-  `theme_set` precheck and from the person's custom theme check.
-- Raw CSS rules are unchanged: `display`, `visibility`, `opacity`, `z-index` stay blocked for agent CSS. Slots are
-  applied by GOAT's own stylesheet.
-- Web/Desktop: root attributes `data-composer-style`, `data-toolbar-density`, `data-corner-radius`,
-  `data-sidebar-style`, `data-toolbar-hidden` (space-separated accessories), set only for non-default values, read by
-  token overrides in `index.css`. `chatWidth`: the person's own Chat width setting wins when it is not the default;
-  otherwise the theme's `narrow`/`wide` sets `data-chat-width` (`narrow` is new, `wide` reuses the existing value).
-- Mobile: the same slots map to layout tokens (composer radius and inset, control gap, corner radius) read by the
-  mobile composer.
+- `theme_set` semantics: `colors`/`variants`/`css` present -> publish the environment theme (unchanged behavior);
+  `layout` present -> replace the layout (`{}` = defaults); neither absent field is touched; `clear: true` clears both.
+  A call with neither colors nor layout keeps today's behavior.
+- Input decoding is strict (serde enums, `deny_unknown_fields`; the catalog schema lists the enums). Persisted decoding
+  of `layout` is lenient per field, so a value written by a newer build is dropped, never a reason to freeze the file.
+- Downgrade safety: `layout`, `themeHistory` and `themeReview` are top-level keys of `settings`. An older build keeps
+  unknown top-level keys through its `extra` map (`ClientAppearanceSettings.extra`, `#[serde(flatten)]`) and writes
+  them back, so a downgrade never silently erases them. Nothing new is nested inside `EnvironmentThemeRecord`.
+- `toolbarVisibility` keys: hideable accessories are `attach`, `voice`, `contextStrip`. Protected keys (`send`, `stop`,
+  `approval`, `auth`, `settings`, `modelPicker`, `runtimeMode`, `usage`) set to `false` are refused with
+  `PROTECTED_UI_HIDDEN`; any other key with `CSS_PARSE_ERROR` (detail names the key). The 7 codes keep their meaning.
+  Pure validation lives in `goat2-host-kit` (`appearance_layout.rs`).
+- Raw CSS rules are unchanged: `display`, `visibility`, `opacity`, `z-index` (and every other hiding or layout property
+  in `is_hiding_or_layout_property`) stay blocked for agent CSS. Slots are applied by GOAT's own stylesheet.
+- Web/Desktop: root attributes `data-composer-style`, `data-toolbar-density`, `data-corner-radius`, `data-sidebar-style`,
+  `data-toolbar-hidden` (space-separated accessories), set only for non-default values and read by token overrides in
+  `index.css`. `chatWidth`: the person's own Chat width setting wins when it is not the default; otherwise the slot's
+  `narrow`/`wide` sets `data-chat-width` (`narrow` is new, `wide` reuses the existing value).
+- Mobile: the same slots map to layout tokens (composer radius and inset, control gap, corner radius).
 
-### D3. A layout-only theme is valid
+### D3. Host-owned review with a last-confirmed baseline (Layer 1, host side)
 
-`theme_set` with only `layout` (no colors) keeps the current colors: the host merges an absent `colors`/`variants`/`css`
-with the current environment theme when the theme id is unchanged. Web keeps a host environment theme with no
-`canvas`/`text` as a colorless theme (default palette colors + its layout) instead of dropping it.
+`ClientAppearanceSettings.themeReview?: { generation, snapshotId, expiresAt }` and
+`themeHistory: AppearanceThemeSnapshot[]` (newest first, at most 10; a snapshot is `{id, savedAt, themeId?,
+environmentTheme?, layout?}`). All transitions are pure functions in `goat2-host-kit` (`appearance_review.rs`) run
+inside one `AppearanceStore::update_client` call, so each is atomic against the file and the watchers.
 
-### D4. Snapshot history on the host (last 10)
+- Agent write (`theme_set`, any kind) with no review open: snapshot the current confirmed state into history, open a
+  review `{generation: n+1, snapshotId, expiresAt: now + 15s}`.
+- Agent write while a review is open: the baseline snapshot stays (the unconfirmed interim theme never becomes a
+  recovery point and never enters history); `generation` increments and `expiresAt` restarts.
+- Expiry is the host's job: `theme_set` arms a timer for that generation; `Host::open` reverts a review whose
+  `expiresAt` already passed and arms a timer for one still running, so a closed, crashed or offline client, a phone
+  only session or a host restart still reverts. Clients only display the deadline. If the revert write fails, the
+  review stays and the next read retries (logged, never silent).
+- Person actions (`update_appearance.themeAction`, closed and tagged), all conditioned on the review `generation` read
+  inside the same update:
+  - `keep {generation, saveAs?: {id, label}}`: closes the review; with `saveAs` the current environment theme is copied
+    into `customThemes` in the same write (a stale generation saves nothing).
+  - `revert {generation}`: restores the baseline and closes the review; a stale generation is a no-op (answered with
+    the current value), so two windows or devices cannot fight.
+  - `restore {snapshotId}` (history row) and `resetToDefault`: push the current confirmed state first (undoable), apply,
+    and close any open review.
+  - Any other person change of `themeId` closes an open review (the person chose; the baseline stays in history).
+- Unknown snapshot ids or stale generations never write.
 
-`ClientAppearanceSettings.themeHistory: AppearanceThemeSnapshot[]` (newest first, at most 10) and
-`themeReview?: { snapshotId, startedAt }`. A snapshot holds the prior `themeId` and `environmentTheme`.
+### D4. Protected review UI (Layer 1, client side)
 
-- `theme_set` (set or clear) and the person's Reset or Restore push the state they replace.
-- Person actions ride on `update_appearance` as one optional `themeAction` (closed, tagged):
-  `keep {snapshotId}` clears the review if it still names that snapshot; `revert {snapshotId}` restores it only while the
-  review still names it (a no-op after another window kept it, so two windows cannot fight); `restore {snapshotId}`
-  restores any history entry; `resetToDefault` clears the environment theme and `themeId`. Restore and Reset push the
-  current state first, so they are undoable too.
-- An unknown snapshot id is `invalid` (message names the field). Older hosts refuse the unknown field
-  (closed frame), so clients send `themeAction` only when the host advertises `appearance_theme_actions/1`.
+Web/Desktop render the review bar inside a closed shadow root on a custom element appended to `<html>` (outside
+`<body>` and the app tree) with `all: initial` on the host and a self-contained stylesheet that uses no `var()`.
+Selectors in theme CSS cannot cross a shadow boundary; inherited custom properties are not read; and the sanitizer
+already refuses every property that could hide, move, clip or filter the host element. It shows the theme name, the
+host deadline countdown, Keep, Save preset, Undo. A browser test injects adversarial theme CSS (generic
+`[data-slot]`, `button`, `*`, root variables) and checks the bar keeps its colors and stays clickable. Mobile shows the
+same review (Keep / Undo) as a native banner.
 
-### D5. Layer 1: 15 second review in a protected root
+### D5. Layer 2: Settings and Command Palette
 
-When `themeReview` is present, Web/Desktop render a review bar in its own React root mounted on `document.body`
-outside the app tree, styled with inline literal colors (no theme tokens, no theme CSS selectors can reach it:
-it carries `data-goat2-protected-root`, and the sanitizer already refuses selectors other than the theme scope). It
-shows the theme name, a live countdown, Keep, Save preset, Undo. The countdown starts when the bar first shows in
-that window (a window opened later gets the full 15 seconds). Timeout or Undo sends `revert`; Keep sends `keep`;
-Save preset adds the theme to `customThemes` under a new id and sends `keep`. Any window's Keep clears the bar
-everywhere through the host push.
+Settings > Appearance gets "Recent themes" (up to 10 snapshot rows with Restore) and "Reset to default"
+(`resetToDefault`: clears environment theme, `themeId` and layout). The Command Palette gets "Reset appearance to
+default".
 
-### D6. Layer 2: Settings and Command Palette
+### D6. Layer 3: native Desktop escape hatch
 
-Settings > Appearance gets "Recent themes" (up to 10 snapshot rows with Restore) and "Reset to default". The Command
-Palette gets "Reset appearance to default".
+View > "Reset Appearance to Default", accelerator `CmdOrCtrl+Alt+Shift+R` (menu accelerator: handled by the main
+process before the renderer, so broken page styles cannot hide it). It sends `goat:appearance-reset` to the main window;
+the renderer runs the same reset as Settings. If the renderer is gone, the main process reloads it with
+`?safeAppearance=1`.
 
-### D7. Layer 3: native Desktop escape hatch
+### D7. Layer 4: boot safe mode and crash-loop fallback
 
-View > "Reset Appearance to Default" with accelerator `CmdOrCtrl+Alt+Shift+R` (a menu accelerator: handled by the main
-process before the renderer, so broken page styles cannot hide it). It sends `goat:appearance-reset` to the main
-window; the renderer runs the same reset as Settings. If the renderer is gone (crashed), the main process reloads it
-with `?safeAppearance=1`.
+- `?safeAppearance=1` (and the Desktop `--safe-mode` launch flag, which adds it) is read by `theme-boot.js` before any
+  app style: it sets `data-safe-appearance` and a session flag; the palette, theme CSS and layout appliers then paint
+  the default look. A protected bar offers Reset to default and Exit safe mode.
+- Crash loop: `theme-boot.js` counts boots that start with a custom palette cached; the app clears the count once it has
+  run 10 seconds. At 3 unfinished boots the next boot starts in safe mode and says why.
 
-### D8. Layer 4: boot safe mode and crash-loop fallback
+### D8. Mobile follows the host
 
-- `?safeAppearance=1` (and the Desktop `--safe-mode` launch flag, which adds it) is read by `theme-boot.js` before
-  any app style: it sets `data-safe-appearance` and a session flag; the palette, theme CSS and layout appliers then
-  paint the default look. A protected bar offers Reset to default and Exit safe mode.
-- Crash loop: `theme-boot.js` counts boots that start with a custom palette cached; the app clears the count once it
-  has run 10 seconds. At 3 unfinished boots the next boot starts in safe mode and says why.
+Phones may send `read_appearance` and receive `appearance_updated`; they may send `update_appearance` only with a
+`themeAction` and no other field (the theme list and palette stay desktop-owned). The host advertises this with
+`host_status.appearanceReview` (local UI and phones), which also tells clients the host understands `layout`,
+`themeHistory`, `themeReview` and `themeAction`; clients never send `themeAction` to a host without it (older hosts
+refuse unknown fields on the closed frame). While the host's `themeId` names the environment theme, mobile maps its
+colors (by appearance, variants first) onto mobile theme variables; the layout slots map onto mobile layout tokens.
 
-### D9. Mobile follows the host environment theme
+### D9. Out of scope, stated
 
-Mobile reads `read_appearance` and `appearance_updated` through its host client. While the host's `themeId` names
-the environment theme, its colors (by appearance, variants first) map onto mobile theme variables, and its layout
-slots onto mobile layout tokens; otherwise the person's mobile palette stays.
+Appearance stays per host for local windows and paired phones, as today: there is no remote machine (Pen) appearance
+panel on `origin/goat2`, and agents on another machine already reach that machine's `appearance.theme_set` through its
+own MCP. Adding a remote Appearance page is a separate change.
 
 ## Plan (files)
 
 1. Contracts: `crates/goat2-contracts/src/appearance.rs` (slots, snapshot, review, action, lenient decode),
-   `subscribe/client_frame_settings_projects.rs` + `closed_frames.rs` (`themeAction`), codegen, TS generated.
-2. Kit: `crates/goat2-host-kit/src/appearance_layout.rs` (pure slot validation + tests).
-3. Host: `goat2-host-core/src/appearance/{mcp,store,client_patch}.rs` (layout, merge, history, review, actions),
-   `host-ws` dispatch, capability `appearance_theme_actions/1`.
+   `subscribe/client_frame_settings_projects.rs` + `closed_frames.rs` (`themeAction`), `host_frame_status.rs`
+   (`appearanceReview`), codegen + TS generated.
+2. Kit: `crates/goat2-host-kit/src/appearance_layout.rs` (slot validation), `appearance_review.rs` (pure transitions).
+3. Host: `goat2-host-core/src/appearance/{mcp,store,client_patch}.rs`, expiry timer + open-time sweep,
+   `goat2-host-ws` dispatch, phone policy, appearance push to phones, status flag.
 4. Catalog: `crates/goat2-host-mcp-catalog/src/catalog/appearance.json` (layout schema, guide, one-call example).
-5. Web: `appearanceLayout.ts` (apply slots), `appearanceSafeMode.ts`, `AppearanceReviewRoot.tsx`,
-   `AppearancePromptRow.tsx`, history/reset rows, palette item, `theme-boot.js`, `index.css` tokens, 9 locales.
+5. Web: `appearanceLayout.ts`, `appearanceSafeMode.ts`, review shadow root, prompt row, history/reset rows, palette item,
+   `theme-boot.js`, `index.css` tokens, fake host, 9 locales.
 6. Desktop: menu item + accelerator, IPC, preload bridge, `--safe-mode`.
-7. Mobile: host appearance feed, environment theme -> variables, layout tokens in the composer.
+7. Mobile: host appearance feed, environment theme -> variables, layout tokens, review banner.
+
+## Review log
+
+- A-Gate round 1 (codex gpt-6.1-terra high, on `e7526d0cbf`): BLOCK, 5 P1. Fixed in this revision: host-owned expiry
+  (D3), last-confirmed baseline across overlapping writes (D3), shadow-root isolation with adversarial test (D4),
+  top-level storage for downgrade safety (D2), phone read/push/action policy and mobile review (D8). P2s: generation-
+  conditioned actions and atomic Save preset (D3), layout separate from colors so no merge (D2), capability gating +
+  fake host + mixed-version tests (D8, plan), remote parity stated (D9). P3: consent scope wording (D1).
 
 ## Verification plan
 
@@ -174,4 +204,5 @@ desktop menu template and IPC tests; mobile mapping tests. Gates: `cargo test` o
 ## Open Gaps
 
 (pending)
+
 
