@@ -1087,6 +1087,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             notifications: None,
             machine: None,
             goat_bot_alerts: None,
+            proactive_bot: None,
             storage_cleanup: None,
             worktree_cleanup: None,
             snooze_presets: None,

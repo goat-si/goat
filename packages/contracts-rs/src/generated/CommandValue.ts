@@ -88,6 +88,7 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { PoolPrimaryResult } from "./PoolPrimaryResult.ts";
+import type { ProactiveActionResult } from "./ProactiveActionResult.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
 import type { ProjectCloneStarted } from "./ProjectCloneStarted.ts";
@@ -563,6 +564,10 @@ revokedSecretId?: string,
  * Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer.
  */
 slackChannel?: SlackChannelResult,
+/**
+ * Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
+ */
+proactive?: ProactiveActionResult,
 /**
  * Result of `ssh_host_prepare`.
  */

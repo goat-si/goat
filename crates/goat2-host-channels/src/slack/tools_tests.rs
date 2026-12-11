@@ -384,3 +384,32 @@ async fn a_reaction_stays_inside_the_conversation() {
         ("slack/react", Some("1700000005.000500"))
     );
 }
+
+#[tokio::test]
+async fn history_forwards_optional_cursor_and_preserves_next_cursor() {
+    let io = FakeIo::default();
+    *io.answer.lock().unwrap() = Some(Ok(json!({
+        "channelId": "C0ALLOWED1",
+        "messages": [{"ts": "1700000001.000100", "text": "hi"}],
+        "hasMore": true,
+        "nextCursor": "cur-next-2"
+    })));
+    let on = all_on();
+    let out = run(
+        &io,
+        &call(None, &on),
+        "slack.history",
+        json!({"channelId": "C0ALLOWED1", "limit": 30, "cursor": "cur-prev-1"}),
+    )
+    .await
+    .unwrap();
+    let sent = io.sent();
+    assert_eq!(sent[0].0, "slack/channel_history");
+    assert_eq!(sent[0].1["cursor"], "cur-prev-1");
+    assert!(
+        out["untrustedData"]
+            .as_str()
+            .unwrap()
+            .contains("\"nextCursor\":\"cur-next-2\"")
+    );
+}

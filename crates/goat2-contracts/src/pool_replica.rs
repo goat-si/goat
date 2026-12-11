@@ -22,6 +22,8 @@ pub const POOL_REPLICA_MAX_MEMORY_BYTES: usize = 256 * 1024;
 pub const POOL_REPLICA_MAX_FIELD_BYTES: usize = 1024;
 /// Standing bot instructions.
 pub const POOL_REPLICA_MAX_INSTRUCTIONS_BYTES: usize = 64 * 1024;
+/// Serialized proactive claim ledger (30-day firing/cause dedup horizon across failover).
+pub const POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES: usize = 128 * 1024;
 /// Ids (bot id, machine id) and timestamps.
 pub const POOL_REPLICA_MAX_ID_BYTES: usize = 256;
 
@@ -63,6 +65,10 @@ pub struct PoolReplica {
     /// unknown (then both sides' lines are kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_base: Option<String>,
+    /// Pre-emit proactive briefing/nudge claim ledger (`ProactiveClaimLog` JSON) replicated under
+    /// the brain fence so a stand-in taking over after failover never duplicates an emission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proactive_claims: Option<String>,
 }
 
 /// What the person set for the main bot.
@@ -118,6 +124,7 @@ pub enum PoolReplicaInvalid {
     MessageTooLarge(usize),
     ConversationTooLarge(usize),
     MemoryTooLarge(usize),
+    ProactiveClaimsTooLarge(usize),
 }
 
 impl std::fmt::Display for PoolReplicaInvalid {
@@ -140,6 +147,10 @@ impl std::fmt::Display for PoolReplicaInvalid {
             Self::MemoryTooLarge(n) => write!(
                 f,
                 "the replica memory has {n} bytes (at most {POOL_REPLICA_MAX_MEMORY_BYTES})"
+            ),
+            Self::ProactiveClaimsTooLarge(n) => write!(
+                f,
+                "the replica proactive claims have {n} bytes (at most {POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES})"
             ),
         }
     }
@@ -214,6 +225,11 @@ impl PoolReplica {
                 bounded(rev, POOL_REPLICA_MAX_ID_BYTES, name)?;
             }
         }
+        if let Some(claims) = &self.proactive_claims
+            && claims.len() > POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES
+        {
+            return Err(PoolReplicaInvalid::ProactiveClaimsTooLarge(claims.len()));
+        }
         Ok(())
     }
 }
@@ -245,6 +261,7 @@ mod tests {
             memory_omitted: false,
             memory_rev: Some("r1".into()),
             memory_base: None,
+            proactive_claims: None,
         }
     }
 

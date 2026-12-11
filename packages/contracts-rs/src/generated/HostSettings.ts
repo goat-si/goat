@@ -7,6 +7,7 @@ import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { RemoteLiveAccess } from "./RemoteLiveAccess.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
@@ -277,4 +278,8 @@ pullRequestWatchPolicySupported?: boolean,
 /**
  * Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing).
  */
-notifications?: HostNotificationSettings, };
+notifications?: HostNotificationSettings,
+/**
+ * Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings.
+ */
+proactiveBot?: ProactiveBotSettings, };

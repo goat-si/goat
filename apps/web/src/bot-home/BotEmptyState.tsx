@@ -65,10 +65,11 @@ interface StarterChipSpec {
 export interface BotEmptyStateProps {
   readonly bot: BotRowData;
   readonly disabled?: boolean;
+  readonly hideStarters?: boolean;
   readonly onPickPrompt: (prompt: string) => void;
 }
 
-export function BotEmptyState({ bot, disabled = false, onPickPrompt }: BotEmptyStateProps) {
+export function BotEmptyState({ bot, disabled = false, hideStarters = false, onPickPrompt }: BotEmptyStateProps) {
   const copy = useBotHomeCopy();
   const botName = bot.name.trim() || "GOAT";
   const purpose = bot.purpose.trim();
@@ -144,24 +145,26 @@ export function BotEmptyState({ bot, disabled = false, onPickPrompt }: BotEmptyS
         </div>
         <h2 className="bot-empty-greeting">{fillCopy(copy.emptyGreeting, { name: botName })}</h2>
         <p className="bot-empty-subtitle">{purpose || copy.emptySubtitle}</p>
-        <div className="bot-starter-grid" role="group" aria-label={copy.emptyStartersLabel}>
-          {starters.map((starter) => (
-            <button
-              key={starter.id}
-              type="button"
-              className="bot-starter-chip"
-              data-bot-starter-chip={starter.id}
-              disabled={disabled}
-              onClick={() => onPickPrompt(starter.prompt)}
-            >
-              <span className="bot-starter-icon">{starter.icon}</span>
-              <span className="bot-starter-copy">
-                <span className="bot-starter-title">{starter.title}</span>
-                <span className="bot-starter-hint">{starter.hint}</span>
-              </span>
-            </button>
-          ))}
-        </div>
+        {!hideStarters ? (
+          <div className="bot-starter-grid" role="group" aria-label={copy.emptyStartersLabel}>
+            {starters.map((starter) => (
+              <button
+                key={starter.id}
+                type="button"
+                className="bot-starter-chip"
+                data-bot-starter-chip={starter.id}
+                disabled={disabled}
+                onClick={() => onPickPrompt(starter.prompt)}
+              >
+                <span className="bot-starter-icon">{starter.icon}</span>
+                <span className="bot-starter-copy">
+                  <span className="bot-starter-title">{starter.title}</span>
+                  <span className="bot-starter-hint">{starter.hint}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     </div>
   );

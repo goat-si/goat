@@ -292,6 +292,7 @@ struct HistoryArgs {
     limit: Option<u32>,
     oldest: Option<String>,
     latest: Option<String>,
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -537,6 +538,9 @@ pub async fn run(
                 if let Some(value) = value {
                     params[key] = json!(non_empty(key, &value, 32)?);
                 }
+            }
+            if let Some(cursor) = args.cursor {
+                params["cursor"] = json!(non_empty("cursor", &cursor, 512)?);
             }
             let read = ask("slack/channel_history", with(params), READ_TIMEOUT).await?;
             Ok(untrusted("slack.history", &read))

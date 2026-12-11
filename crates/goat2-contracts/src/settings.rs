@@ -516,6 +516,10 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<crate::HostNotificationSettings>", optional)]
     pub notifications: crate::HostNotificationSettings,
+    /// Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings.
+    #[serde(default)]
+    #[ts(as = "Option<crate::ProactiveBotSettings>", optional)]
+    pub proactive_bot: crate::ProactiveBotSettings,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -662,6 +666,7 @@ impl Default for HostSettings {
             provider_order: Vec::new(),
             remote_live_access: crate::RemoteLiveAccess::default(),
             notifications: crate::HostNotificationSettings::default(),
+            proactive_bot: crate::ProactiveBotSettings::default(),
         }
     }
 }
@@ -793,6 +798,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         pull_request_watch_policy: PullRequestWatchPolicy,
         #[serde(default)]
         notifications: crate::HostNotificationSettings,
+        #[serde(default)]
+        proactive_bot: crate::ProactiveBotSettings,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -846,6 +853,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         provider_order: f.provider_order,
         remote_live_access: f.remote_live_access,
         notifications: f.notifications.normalized(),
+        proactive_bot: f.proactive_bot.normalized(),
     })
 }
 

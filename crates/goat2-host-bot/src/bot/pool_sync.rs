@@ -250,6 +250,15 @@ pub(crate) async fn receive_with(
         return Ok(ack(false, mark_of(&replica)));
     }
     let mark = mark_of(&replica);
+    // Persist replicated proactive claims before storing the replica so failover takeover sees
+    // every pre-emit claim durably even across a crash.
+    super::proactive::checkpoint::absorb_replicated_claims(
+        &data_dir,
+        &replica.bot_id,
+        replica.proactive_claims.as_deref(),
+        now_ms() as i64,
+    )
+    .map_err(ReplicaRefusal::Io)?;
     file.floor = file.floor.max(replica.fence);
     file.replica = Some(replica);
     // The confirmation is good only until its permit ends: a pause since then may have outlived
@@ -446,6 +455,13 @@ pub(crate) fn build_replica(
         Ok((memory, rev)) => (memory, false, Some(rev)),
         Err(()) => (None, true, None),
     };
+    let proactive_claims = super::proactive::checkpoint::serialize_claims_for_replica(
+        &host.options().data_dir,
+        main_bot_id,
+        base.and_then(|b| b.proactive_claims.as_deref()),
+        now_ms() as i64,
+    )
+    .unwrap_or(None);
     PoolReplica {
         v: POOL_REPLICA_VERSION,
         bot_id: main_bot_id.to_owned(),
@@ -459,6 +475,7 @@ pub(crate) fn build_replica(
         memory_omitted,
         memory_rev,
         memory_base,
+        proactive_claims,
     }
 }
 
@@ -745,12 +762,19 @@ fn snapshot(
     ))
     .map(|b| notes::revision_of(&String::from_utf8_lossy(&b)))
     .unwrap_or_default();
+    let claims_rev = std::fs::read(super::proactive::checkpoint::claim_file_path(
+        &host.options().data_dir,
+        &main.bot_id,
+    ))
+    .map(|b| notes::revision_of(&String::from_utf8_lossy(&b)))
+    .unwrap_or_default();
     let key = format!(
-        "{}|{}|{:?}|{}|{}|{:?}|{:?}|{}",
+        "{}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}",
         source.bot_id,
         source.session_thread_id,
         host.store().last_seq(&source.session_thread_id),
         memory_rev,
+        claims_rev,
         serde_json::to_string(&profile_of(host, source)).unwrap_or_default(),
         base.map(mark_of),
         memory_base,
@@ -876,6 +900,102 @@ pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncRepor
         }
     }
     report
+}
+
+/// Synchronously replicates the updated proactive claim ledger under the live brain fence and
+/// requires a quorum of Pool desktops (`> N/2`, counting self) to explicitly acknowledge (`Ok`)
+/// a replica carrying `proactive_claims` before returning `Ok(())`. Fails closed if claim
+/// serialization fails (e.g. >128 KiB limit), if no live brain fence is held, or if peers refuse
+/// or fail to acknowledge (refusals and `TooOld` never count toward quorum).
+pub(crate) async fn replicate_proactive_claims_quorum(
+    host: &Host,
+    link: &impl ReplicaLink,
+) -> Result<(), String> {
+    if !host.bot_services().pool_on.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let data_dir = host.options().data_dir.clone();
+    let journal = read_journal(&data_dir).map_err(|e| format!("pool_journal_unreadable: {e}"))?;
+    let (Some(main), Some(me)) = (journal.main.clone(), journal.machine.clone()) else {
+        return Err("pool_not_joined: missing local machine or main bot".into());
+    };
+    let Some(held) = pool_brain::held(host).filter(|h| h.machine == me) else {
+        return Err("pool_not_primary: no live brain fence held on this machine".into());
+    };
+    if main.machine == me {
+        absorb(host, &main, &me)
+            .await
+            .map_err(|e| format!("pool_absorb_failed: {e}"))?;
+    }
+    let Some((source, base, memory_base)) = answering_bot(host, &journal, &main, &me) else {
+        return Err("pool_answering_bot_missing: cannot build proactive claim replica".into());
+    };
+
+    // Explicitly validate claim serialization fail-closed BEFORE building or pushing the replica.
+    let validated_claims = super::proactive::checkpoint::serialize_claims_for_replica(
+        &data_dir,
+        &main.bot_id,
+        base.as_ref().and_then(|b| b.proactive_claims.as_deref()),
+        now_ms() as i64,
+    )
+    .map_err(|e| format!("pool_claim_serialization_failed: {e}"))?;
+    if validated_claims.is_none() {
+        return Err("pool_claim_serialization_failed: claim ledger is empty".into());
+    }
+
+    let replica = {
+        let host = host.clone();
+        let main = main.clone();
+        let held = held.clone();
+        tokio::task::spawn_blocking(move || {
+            snapshot(&host, &source, base.as_ref(), memory_base, &main, &held)
+        })
+        .await
+        .map_err(|e| format!("pool_replica_snapshot_failed: {e}"))?
+    };
+    if replica.proactive_claims.is_none() {
+        return Err(
+            "pool_claim_serialization_failed: built replica omitted proactive_claims".into(),
+        );
+    }
+
+    let targets = link.targets(&me).await;
+    let total_desktops = 1 + targets.len();
+    let needed_acks = (total_desktops / 2) + 1;
+    let mark = mark_of(&replica);
+
+    // Push directly and count ONLY explicit `Ok(PoolReplicaAck)` confirmations proving the peer
+    // accepted this fence/seq (never count `TooOld`, `Refused`, or `Unreachable`).
+    let mut confirmed_peers = 0usize;
+    for target in &targets {
+        match link.push(target, &replica).await {
+            Ok(_) => {
+                confirmed_peers += 1;
+                host.bot_services()
+                    .pool_publish
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .settled
+                    .insert(target.clone(), mark);
+            }
+            Err(err) => {
+                tracing::debug!(
+                    target: "goat2_host_core::bot::pool_sync",
+                    %target,
+                    ?err,
+                    "proactive claim replica not acknowledged"
+                );
+            }
+        }
+    }
+
+    let confirmed = 1 + confirmed_peers;
+    if confirmed < needed_acks {
+        return Err(format!(
+            "pool_claim_quorum_failed: confirmed {confirmed}/{total_desktops} (need {needed_acks})"
+        ));
+    }
+    Ok(())
 }
 
 /// Hook (the brain keeper, after each tick): runs [`sync_once`] in its own task unless one still

@@ -395,6 +395,25 @@ impl ScopedForgeBackend for GitHubBackend {
         )))
     }
 
+    fn dispatch_repo_activity_feed(
+        &self,
+        request: &RepositoryRef,
+        input: &Value,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Dispatched<Value> {
+        let params = wire::repo_activity_feed_params(request, input)?;
+        let cx = self.context(
+            identity,
+            value,
+            &request.host,
+            Some(fence),
+            ForgeError::Unavailable,
+        )?;
+        Ok(Self::boxed(Self::call(cx, "repo.activity_feed", params)))
+    }
+
     fn dispatch_pr_read(
         &self,
         request: &PullRequestRef,

@@ -275,6 +275,7 @@ impl ForgeHost {
     }
 }
 
+mod activity_harvest;
 mod config;
 mod discovery;
 mod gh_cli;
@@ -287,6 +288,7 @@ mod thread_links;
 mod thread_pr;
 mod vcs_status;
 
+pub use activity_harvest::*;
 pub use config::*;
 pub use discovery::*;
 pub use gh_cli::*;

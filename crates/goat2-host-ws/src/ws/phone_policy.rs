@@ -482,11 +482,32 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Host-local settings: paired phones may ONLY update notification preferences (`notifications`
         // and/or `goat_bot_alerts`) for this host (`machine: None`) under `settings:write`. Every field
         // is destructured exhaustively (no `..`) so any future setting fails to compile until classified.
+        ClientFrame::ProactiveAction { action, .. } => match action.as_ref() {
+            goat2_contracts::ProactiveAction::GetStatus
+            | goat2_contracts::ProactiveAction::ListBriefings { .. }
+            | goat2_contracts::ProactiveAction::ListAudit { .. } => {
+                PhoneFramePolicy::Scope("orchestration:read")
+            }
+            goat2_contracts::ProactiveAction::RunNow { .. }
+            | goat2_contracts::ProactiveAction::DismissBriefing { .. }
+            | goat2_contracts::ProactiveAction::MarkBriefingRead { .. }
+            | goat2_contracts::ProactiveAction::SnoozeItem { .. }
+            | goat2_contracts::ProactiveAction::MuteSource { .. }
+            | goat2_contracts::ProactiveAction::DiscardDraft { .. } => {
+                PhoneFramePolicy::Scope("orchestration:operate")
+            }
+            goat2_contracts::ProactiveAction::PrepareDraftSend { .. }
+            | goat2_contracts::ProactiveAction::SendDraft { .. }
+            | goat2_contracts::ProactiveAction::UpdateDiscordToken { .. } => {
+                PhoneFramePolicy::Scope("settings:write")
+            }
+        },
         ClientFrame::UpdateSettings {
             req_id: _,
             client_request_id: _,
             goat_bot_alerts,
             notifications,
+            proactive_bot,
             storage_cleanup,
             worktree_cleanup,
             snooze_presets,
@@ -533,7 +554,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             pull_request_watch_policy,
             machine,
         } => {
-            let has_notification_patch = goat_bot_alerts.is_some() || notifications.is_some();
+            let has_notification_patch =
+                goat_bot_alerts.is_some() || notifications.is_some() || proactive_bot.is_some();
             let only_notifications = machine.is_none()
                 && storage_cleanup.is_none()
                 && worktree_cleanup.is_none()
@@ -750,4 +772,152 @@ pub fn phone_frame_allowed_for_scopes<S: AsRef<str>>(frame: &ClientFrame, scopes
 /// (`AUTH_STANDARD_CLIENT_SCOPES`).
 pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
     phone_frame_allowed_for_scopes(frame, goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES)
+}
+
+#[cfg(test)]
+mod tests {
+    use goat2_contracts::{ProactiveAction, ProactiveBotSettings, ProactiveSourceKind};
+
+    use super::*;
+
+    fn proactive_frame(action: ProactiveAction) -> ClientFrame {
+        ClientFrame::ProactiveAction {
+            req_id: "req-1".into(),
+            client_request_id: "cid-1".into(),
+            action: Box::new(action),
+        }
+    }
+
+    #[test]
+    fn proactive_read_actions_require_orchestration_read() {
+        let frames = [
+            proactive_frame(ProactiveAction::GetStatus),
+            proactive_frame(ProactiveAction::ListBriefings { limit: Some(10) }),
+            proactive_frame(ProactiveAction::ListAudit { limit: Some(20) }),
+        ];
+        for frame in &frames {
+            assert_eq!(
+                phone_frame_policy(frame),
+                PhoneFramePolicy::Scope("orchestration:read")
+            );
+            assert!(phone_frame_allowed_for_scopes(
+                frame,
+                &["orchestration:read"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(frame, &["settings:write"]));
+            assert!(phone_frame_allowed(frame));
+        }
+    }
+
+    #[test]
+    fn proactive_operational_actions_require_orchestration_operate() {
+        let frames = [
+            proactive_frame(ProactiveAction::RunNow {
+                force_include_recent: Some(false),
+            }),
+            proactive_frame(ProactiveAction::DismissBriefing {
+                briefing_id: "brf_1".into(),
+            }),
+            proactive_frame(ProactiveAction::MarkBriefingRead {
+                briefing_id: "brf_1".into(),
+            }),
+            proactive_frame(ProactiveAction::SnoozeItem {
+                cause_key: "thread_needs_you:t1:abc".into(),
+                until_ms: 1_900_000_000_000,
+            }),
+            proactive_frame(ProactiveAction::MuteSource {
+                kind: ProactiveSourceKind::Github,
+                source_id: "goat-si/goat".into(),
+                muted: true,
+            }),
+            proactive_frame(ProactiveAction::DiscardDraft {
+                draft_id: "drf_1".into(),
+            }),
+        ];
+        for frame in &frames {
+            assert_eq!(
+                phone_frame_policy(frame),
+                PhoneFramePolicy::Scope("orchestration:operate")
+            );
+            assert!(phone_frame_allowed_for_scopes(
+                frame,
+                &["orchestration:operate"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(
+                frame,
+                &["orchestration:read"]
+            ));
+            assert!(phone_frame_allowed(frame));
+        }
+    }
+
+    #[test]
+    fn proactive_privileged_actions_and_settings_require_settings_write() {
+        let privileged = [
+            proactive_frame(ProactiveAction::PrepareDraftSend {
+                draft_id: "drf_1".into(),
+            }),
+            proactive_frame(ProactiveAction::SendDraft {
+                draft_id: "drf_1".into(),
+                approval_nonce: "nonce".into(),
+                expected_channel_id: "C123".into(),
+                expected_thread_ts: Some("1700.1".into()),
+                text: "Confirmed reply".into(),
+                approved_text_sha256: "abc".into(),
+            }),
+            proactive_frame(ProactiveAction::UpdateDiscordToken {
+                token: Some("secret".into()),
+            }),
+        ];
+        let without_settings_write = ["orchestration:read", "orchestration:operate"];
+        for frame in &privileged {
+            assert_eq!(
+                phone_frame_policy(frame),
+                PhoneFramePolicy::Scope("settings:write")
+            );
+            assert!(!phone_frame_allowed_for_scopes(
+                frame,
+                &without_settings_write
+            ));
+            assert!(phone_frame_allowed_for_scopes(frame, &["settings:write"]));
+            assert!(phone_frame_allowed(frame));
+        }
+
+        // Local `UpdateSettings { proactive_bot: Some(_) }` requires `settings:write`.
+        let local_update: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "req-s1",
+            "clientRequestId": "cid-s1",
+            "proactiveBot": ProactiveBotSettings::default(),
+        }))
+        .expect("decode local proactiveBot update_settings");
+        assert_eq!(
+            phone_frame_policy(&local_update),
+            PhoneFramePolicy::Scope("settings:write")
+        );
+        assert!(!phone_frame_allowed_for_scopes(
+            &local_update,
+            &without_settings_write
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &local_update,
+            &["settings:write"]
+        ));
+        assert!(phone_frame_allowed(&local_update));
+
+        // Remote-machine `UpdateSettings { proactive_bot: Some(_), machine: Some(_) }` is desktop-only.
+        let remote_update: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "req-s2",
+            "clientRequestId": "cid-s2",
+            "proactiveBot": ProactiveBotSettings::default(),
+            "machine": { "nodeId": "peer-device-1", "name": "Peer Mac" },
+        }))
+        .expect("decode remote proactiveBot update_settings");
+        assert_eq!(
+            phone_frame_policy(&remote_update),
+            PhoneFramePolicy::LocalUiOnly
+        );
+        assert!(!phone_frame_allowed(&remote_update));
+    }
 }
