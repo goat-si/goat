@@ -27,12 +27,15 @@ interface Pending<H> {
  */
 export class RemoteThreadRecovery<H> {
   private readonly pending = new Map<string, Pending<H>>();
+  private readonly timers: TimerPort<H>;
+  private readonly resume: (threadId: string) => void;
+  private readonly policy: BackoffPolicy;
 
-  constructor(
-    private readonly timers: TimerPort<H>,
-    private readonly resume: (threadId: string) => void,
-    private readonly policy: BackoffPolicy = REMOTE_THREAD_RETRY_POLICY,
-  ) {}
+  constructor(timers: TimerPort<H>, resume: (threadId: string) => void, policy: BackoffPolicy = REMOTE_THREAD_RETRY_POLICY) {
+    this.timers = timers;
+    this.resume = resume;
+    this.policy = policy;
+  }
 
   /** The view's subscription failed with code; true when a retry is armed. Any other code ends the schedule. */
   failed(threadId: string, nodeId: string, code: string): boolean {
