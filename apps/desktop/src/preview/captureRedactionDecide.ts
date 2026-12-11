@@ -126,19 +126,20 @@ export const decideFrame = (
     show: collected.fields
       .filter(
         (field) =>
-          field.maskedByCss !== true &&
-          !isSensitiveField({
-            type: field.type,
-            autocomplete: field.autocomplete,
-            name: field.name,
-            id: field.id,
-            ariaLabel: field.ariaLabel ?? null,
-            placeholder: field.placeholder ?? null,
-            title: field.title ?? null,
-            label: field.label ?? null,
-          }) &&
-          redactText(field.value) === field.value &&
-          !matchesFilledSecret(field.value, options?.filledSecrets),
+          (field.hiddenEmpty === true && field.value === "") ||
+          (field.maskedByCss !== true &&
+            !isSensitiveField({
+              type: field.type,
+              autocomplete: field.autocomplete,
+              name: field.name,
+              id: field.id,
+              ariaLabel: field.ariaLabel ?? null,
+              placeholder: field.placeholder ?? null,
+              title: field.title ?? null,
+              label: field.label ?? null,
+            }) &&
+            redactText(field.value) === field.value &&
+            !matchesFilledSecret(field.value, options?.filledSecrets)),
       )
       .map((field) => field.index),
     mask: collected.texts.filter((text) => maskedTexts.has(text.index)).map((text) => text.index),

@@ -19,6 +19,8 @@ export interface CollectedField {
   readonly label?: string | null;
   readonly value: string;
   readonly maskedByCss?: boolean;
+  /** True only when an input/textarea is strictly empty ("") and genuinely hidden/offscreen/0x0. */
+  readonly hiddenEmpty?: boolean;
 }
 
 export interface CollectedText {
