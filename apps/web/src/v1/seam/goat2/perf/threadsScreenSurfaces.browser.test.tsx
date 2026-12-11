@@ -45,9 +45,11 @@ function surfaces() {
     const target = (a.effect as KeyframeEffect | null)?.target
     if (!(target instanceof Element)) return false
     const r = target.getBoundingClientRect()
-    // A fade-in's own opacity (0 at its first keyframe) does not hide its target; a transparent ancestor still does.
-    const fadesItself = (a.effect as KeyframeEffect).getKeyframes().some((k) => 'opacity' in k)
-    const seen = fadesItself
+    // A fade-in that has not started yet (its own first keyframe at opacity 0) does not hide its target; any other
+    // transparent target, and a transparent ancestor, still do.
+    const keyframes = (a.effect as KeyframeEffect).getKeyframes()
+    const startingFadeIn = keyframes.length > 1 && Number(keyframes[0]!.opacity) === 0 && Number(keyframes.at(-1)!.opacity) > 0 && (a.pending || Number(a.currentTime) === 0)
+    const seen = startingFadeIn
       ? target.checkVisibility({ visibilityProperty: true }) && (target.parentElement?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ?? true)
       : target.checkVisibility({ visibilityProperty: true, opacityProperty: true })
     return !seen || r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth

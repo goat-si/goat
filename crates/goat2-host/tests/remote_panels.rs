@@ -1122,8 +1122,7 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(denied["error"]["reason"], "failed_precondition", "{denied}");
     assert_eq!(
-        denied["error"]["message"],
-        "No git remote is configured for this repository.",
+        denied["error"]["message"], "No git remote is configured for this repository.",
         "{denied}"
     );
     assert_eq!(
