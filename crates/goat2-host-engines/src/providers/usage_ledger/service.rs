@@ -6,6 +6,8 @@
 //! - Coalesces concurrent refreshes into a single-flight scan (no scan stampedes).
 //! - Refreshes periodically every 60s ONLY while at least one subscriber is active.
 //! - Caps `by_session` per bucket to [`MAX_WIRE_SESSIONS`] to keep WebSocket frames bounded.
+//! - Caps `by_day` to the latest [`MAX_WIRE_DAYS`] days and `by_hour` to
+//!   [`goat2_contracts::MAX_USAGE_LEDGER_HOURLY_ROWS`] rows, for the same reason.
 //! - Holds the parsed events in memory only while they are used: with no subscriber, a ledger left
 //!   unused for [`DEFAULT_RELEASE_AFTER`] is dropped and reopened from the cursor file by the next
 //!   scan (PERF-P0-02; 128K events held ~47 MB live plus allocator retention).
@@ -19,10 +21,10 @@ use chrono::{SecondsFormat, Utc};
 use goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
 use goat2_contracts::{
     UsageLedgerAggregate as WireAggregate, UsageLedgerBucket as WireBucket,
-    UsageLedgerDailyRow as WireDailyRow, UsageLedgerModelRow as WireModelRow,
-    UsageLedgerProvider as WireProvider, UsageLedgerProviderRow as WireProviderRow,
-    UsageLedgerSessionRow as WireSessionRow, UsageLedgerSnapshot as WireSnapshot,
-    UsageLedgerWindow as WireWindow,
+    UsageLedgerDailyRow as WireDailyRow, UsageLedgerHourlyRow as WireHourlyRow,
+    UsageLedgerModelRow as WireModelRow, UsageLedgerProvider as WireProvider,
+    UsageLedgerProviderRow as WireProviderRow, UsageLedgerSessionRow as WireSessionRow,
+    UsageLedgerSnapshot as WireSnapshot, UsageLedgerWindow as WireWindow,
 };
 use serde_json::Value;
 use tokio::sync::{Notify, watch};
@@ -33,9 +35,9 @@ use super::pricing_catalog::{
     PricingOverridesFile, parse_litellm_catalog,
 };
 use super::types::{
-    DailyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate,
-    UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageLedgerSnapshot, UsageProvider,
-    UsageWindow,
+    DailyUsageRow, HourlyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow,
+    UsageAggregate, UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageLedgerSnapshot,
+    UsageProvider, UsageWindow,
 };
 
 /// Default periodic refresh interval while at least one WS subscriber is active.
@@ -46,6 +48,38 @@ pub const PRICING_REFRESH_ERROR_BACKOFF: Duration = Duration::from_secs(60 * 60)
 
 /// Maximum sessions included per window bucket on the wire to keep WS frames small and bounded.
 pub const MAX_WIRE_SESSIONS: usize = 50;
+
+/// Most distinct days a bucket's `by_day` carries on the wire: two years and a day, enough for the
+/// all-time calendar while a long history keeps frames bounded. Totals still cover every day.
+pub const MAX_WIRE_DAYS: usize = 731;
+
+/// Keeps the rows of the latest [MAX_WIRE_DAYS] distinct days. `rows` is sorted by day.
+pub fn cap_wire_days(mut rows: Vec<WireDailyRow>) -> Vec<WireDailyRow> {
+    let mut seen = 0usize;
+    let mut previous: Option<&str> = None;
+    let mut first_kept = 0usize;
+    for (index, row) in rows.iter().enumerate().rev() {
+        if previous != Some(row.day.as_str()) {
+            seen += 1;
+            previous = Some(row.day.as_str());
+        }
+        if seen > MAX_WIRE_DAYS {
+            first_kept = index + 1;
+            break;
+        }
+    }
+    rows.drain(..first_kept);
+    rows
+}
+
+/// Keeps the latest [goat2_contracts::MAX_USAGE_LEDGER_HOURLY_ROWS] rows. `rows` is sorted by hour.
+pub fn cap_wire_hours(mut rows: Vec<WireHourlyRow>) -> Vec<WireHourlyRow> {
+    let excess = rows
+        .len()
+        .saturating_sub(goat2_contracts::MAX_USAGE_LEDGER_HOURLY_ROWS);
+    rows.drain(..excess);
+    rows
+}
 
 /// How long a ledger may sit unused with no subscriber before the service drops its parsed events.
 /// The cursor file holds everything needed to reopen it on the next scan.
@@ -404,6 +438,12 @@ impl UsageLedgerService {
     /// filesystem scan finished.
     pub fn has_persisted_snapshot(&self) -> bool {
         self.inner.persisted_hydrated.load(Ordering::Acquire)
+    }
+
+    /// True once the service holds real totals: a completed scan or a hydrated persisted snapshot
+    /// (what a peer's /mesh/usage waits for before it answers).
+    pub fn has_snapshot(&self) -> bool {
+        self.has_scanned() || self.has_persisted_snapshot()
     }
 
     /// Reads the persisted wire snapshot from SQLite `meta` (< 1ms, no cursor/file scan) and
@@ -1022,6 +1062,7 @@ pub fn empty_wire_bucket(window: WireWindow) -> WireBucket {
         by_model: Vec::new(),
         by_day: Vec::new(),
         by_session: Vec::new(),
+        by_hour: Vec::new(),
     }
 }
 
@@ -1113,15 +1154,30 @@ fn to_wire_bucket(bucket: &UsageBucketReport) -> WireBucket {
                 aggregate: to_wire_aggregate(&row.aggregate),
             })
             .collect(),
-        by_day: bucket
-            .by_day
-            .iter()
-            .map(|row: &DailyUsageRow| WireDailyRow {
-                day: row.day.clone(),
-                provider: to_wire_provider(row.provider),
-                aggregate: to_wire_aggregate(&row.aggregate),
-            })
-            .collect(),
+        by_day: cap_wire_days(
+            bucket
+                .by_day
+                .iter()
+                .map(|row: &DailyUsageRow| WireDailyRow {
+                    day: row.day.clone(),
+                    provider: to_wire_provider(row.provider),
+                    session_count: Some(clamp_u64(row.session_count)),
+                    aggregate: to_wire_aggregate(&row.aggregate),
+                })
+                .collect(),
+        ),
+        by_hour: cap_wire_hours(
+            bucket
+                .by_hour
+                .iter()
+                .map(|row: &HourlyUsageRow| WireHourlyRow {
+                    hour: row.hour.clone(),
+                    provider: to_wire_provider(row.provider),
+                    session_count: clamp_u64(row.session_count),
+                    aggregate: to_wire_aggregate(&row.aggregate),
+                })
+                .collect(),
+        ),
         by_session: bucket
             .by_session
             .iter()

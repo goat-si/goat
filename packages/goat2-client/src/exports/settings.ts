@@ -137,4 +137,10 @@ export {
   nextDisabledBuiltInSkills,
   type UpdateSettingsBody,
 } from "../settings.ts";
-export { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "../usageLedger.ts";
+export {
+  parseScopedUsageLedgerCommandValue,
+  parseUsageLedgerCommandValue,
+  parseUsageLedgerScopeReport,
+  parseUsageLedgerSnapshot,
+  type ScopedUsageLedger,
+} from "../usageLedger.ts";

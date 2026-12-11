@@ -9,6 +9,7 @@ import {
   publishInboxFeed,
   publishProviderFeed,
   publishReplayedFeed,
+  queryScopedUsageLedgerOnce,
   refreshUsageLedgerOnce,
   releaseProviderFeed,
   resetMachineOpens,
@@ -283,6 +284,32 @@ describe("usage ledger", () => {
     expect(s.pending.size).toBe(0);
     h.state.open = false;
     await expect(refreshUsageLedgerOnce(s, { link: h.link, timers: t.timers, newId: () => "q2", timeoutMs: 100 })).resolves.toBeNull();
+  });
+
+  it("sends a scoped read with machine or fleet and hands the raw answer to its own parser", async () => {
+    const h = harness();
+    const t = fakeTimers();
+    const s = slot();
+    const machine = { nodeId: "studio", name: "studio" };
+    const answer = queryScopedUsageLedgerOnce(s, { link: h.link, timers: t.timers, newId: () => "s1", timeoutMs: 100 }, { machine }, { parse: (value) => ({ value }) });
+    expect(h.sent).toEqual([{ type: "query_usage", reqId: "s1", machine }]);
+    const pending = s.pending.get("s1");
+    expect(pending?.scoped).toBeTypeOf("function");
+    s.pending.delete("s1");
+    pending?.scoped?.({ usageLedger: 1 });
+    await expect(answer).resolves.toEqual({ value: { usageLedger: 1 } });
+
+    const fleet = queryScopedUsageLedgerOnce(s, { link: h.link, timers: t.timers, newId: () => "s2", timeoutMs: 100 }, { fleet: true }, { refresh: true, parse: () => "never" });
+    expect(h.sent.at(-1)).toEqual({ type: "query_usage", reqId: "s2", refresh: true, fleet: true });
+    // A refusal answers null through the shared waiter path.
+    s.pending.get("s2")?.resolve(null);
+    await expect(fleet).resolves.toBeNull();
+
+    const late = queryScopedUsageLedgerOnce(s, { link: h.link, timers: t.timers, newId: () => "s3", timeoutMs: 100 }, { fleet: true }, { parse: () => "never" });
+    t.advance(100);
+    await expect(late).resolves.toBeNull();
+    h.state.open = false;
+    await expect(queryScopedUsageLedgerOnce(s, { link: h.link, timers: t.timers, newId: () => "s4", timeoutMs: 100 }, { fleet: true }, { parse: () => "never" })).resolves.toBeNull();
   });
 });
 

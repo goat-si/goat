@@ -19,6 +19,26 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 refresh: Option<bool>,
+                /// Read this Pen-linked machine's ledger instead of the connected host's (over Pen 2). Sent only
+                /// when `host_status.remoteUsageLedger` is true. Not combined with `fleet`.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                /// Read every reachable machine's ledger, merged (this host and its enabled Pen peers, bounded
+                /// fan-out). Sent only when `host_status.remoteUsageLedger` is true. Absent-only; null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                fleet: Option<bool>,
             },
             #[serde(deserialize_with = "closed_keybindings_get")]
             #[schemars(extend("additionalProperties" = false))]

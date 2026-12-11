@@ -3039,21 +3039,20 @@ impl WsHost for Host {
         Some(self.inner.forge.checkpoints().clone())
     }
 
-    fn watch_usage(
-        &self,
-    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
+    fn watch_usage(&self) -> Option<crate::api::UsageWatch> {
         Some(self.inner.usage_ledger.subscribe())
     }
 
     fn usage_has_scanned(&self) -> Option<bool> {
-        Some(
-            self.inner.usage_ledger.has_scanned()
-                || self.inner.usage_ledger.has_persisted_snapshot(),
-        )
+        Some(self.inner.usage_ledger.has_snapshot())
     }
 
     async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
         Some(self.inner.usage_ledger.query(refresh).await)
+    }
+
+    fn pen_links(&self) -> Option<Arc<crate::pen_links::PenLinks>> {
+        self.inner.mesh.pen_links_expect()
     }
 
     async fn diagnostics_snapshot(

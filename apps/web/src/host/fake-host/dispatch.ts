@@ -14,6 +14,7 @@ import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from ".
 import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
 import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
+import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
 
 export abstract class FakeHostDispatch extends FakeHostForgeCommands {
 
@@ -48,6 +49,16 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         });
       } else {
         const snapshot = this.getUsageLedgerSnapshot();
+        const scope = this.remoteUsageLedgers;
+        if (scope !== null && (frame.machine !== undefined || frame.fleet === true)) {
+          const named = (nodeId: string): MachineRef => ({ nodeId, name: nodeId });
+          const machines: Array<readonly [MachineRef, FakeMachineLedger]> =
+            frame.machine !== undefined
+              ? [[frame.machine, frame.machine.nodeId === scope.local.nodeId ? snapshot : (scope.byNode[frame.machine.nodeId] ?? "unreachable")]]
+              : [[scope.local, snapshot], ...Object.entries(scope.byNode).map(([nodeId, ledger]) => [named(nodeId), ledger] as const)];
+          this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: fakeScopedLedger(this.opts.now(), machines) });
+          return;
+        }
         this.emit({
           type: "command_result",
           reqId: frame.reqId,
