@@ -58,24 +58,78 @@ pub fn tree_change(before: &[DesktopRow], after: &[DesktopRow]) -> Option<String
     ))
 }
 
-/// The tree change that proves a write reshaped its control (desktop/expected_change.rs): the tree
-/// changed and a row the earlier read did not have holds `value` (already stripped of its
-/// committing line break). None without such a row. The value never goes into the evidence.
+/// Roles that take typed text: a value still sitting in one of them is typed, not committed.
+const TEXT_ENTRY_ROLES: [&str; 10] = [
+    "textfield",
+    "textarea",
+    "combobox",
+    "searchfield",
+    "securetextfield",
+    "edit",
+    "entry",
+    "text",
+    "passwordtext",
+    "document",
+];
+
+fn is_text_entry(role: &str) -> bool {
+    let bare: String = bare_role(role)
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+        .collect();
+    TEXT_ENTRY_ROLES.contains(&bare.as_str())
+}
+
+fn holds(row: &DesktopRow, value: &str) -> bool {
+    row.name.contains(value) || row.text.as_deref().is_some_and(|text| text.contains(value))
+}
+
+/// Rows of `from` that `against` lacks, compared without their selection (a row that only
+/// became selected is not a new row).
+fn unmatched_ignoring_selection<'a>(
+    from: &'a [DesktopRow],
+    against: &[DesktopRow],
+) -> Vec<&'a DesktopRow> {
+    let key = |row: &DesktopRow| {
+        serde_json::json!([bare_role(&row.role), row.name, row.text]).to_string()
+    };
+    let mut counts = HashMap::new();
+    for row in against {
+        *counts.entry(key(row)).or_insert(0usize) += 1;
+    }
+    from.iter()
+        .filter(|row| {
+            let count = counts.entry(key(row)).or_insert(0);
+            if *count == 0 {
+                true
+            } else {
+                *count -= 1;
+                false
+            }
+        })
+        .collect()
+}
+
+/// The proof that a write was committed into something other than a text entry
+/// (desktop/expected_change.rs: a tag token, the new name a rename field gives way to). `value` is
+/// the written text without its committing line break. It must appear in no row of the earlier
+/// read, and in a new row of the later read whose role does not take typed text: text still
+/// sitting in a field is typed, not committed, and a row that only changed its selection is not
+/// new. The evidence counts rows only; no name, text or value goes into it.
 pub fn written_value_appeared(
     before: &[DesktopRow],
     after: &[DesktopRow],
     value: &str,
 ) -> Option<String> {
-    if value.trim().is_empty() {
+    if value.trim().is_empty() || before.iter().any(|row| holds(row, value)) {
         return None;
     }
-    let change = tree_change(before, after)?;
-    unmatched(after, before)
+    let added = unmatched_ignoring_selection(after, before);
+    let removed = unmatched_ignoring_selection(before, after);
+    added
         .iter()
-        .any(|row| {
-            row.text.as_deref().is_some_and(|text| text.contains(value)) || row.name.contains(value)
-        })
-        .then_some(change)
+        .any(|row| !is_text_entry(&row.role) && holds(row, value))
+        .then(|| format!("observed:tree_changed:+{} -{}", added.len(), removed.len()))
 }
 /// Reads the window again after a write the driver reported as a likely no-op and, when its tree
 /// changed, promotes the write. `written` is the value a typed or set-value write sent (None for
@@ -270,5 +324,60 @@ mod tests {
 
         let pointer = run(something_else, None).await;
         assert_eq!(pointer.category, DispatchCategory::Confirmed);
+    }
+
+    fn sel_row(role: &str, name: &str, text: Option<&str>, selected: Option<bool>) -> DesktopRow {
+        DesktopRow {
+            role: role.into(),
+            name: name.into(),
+            text: text.map(str::to_owned),
+            selected,
+            driver_token: format!("{role}-{name}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_written_value_counts_only_once_committed_into_a_new_non_entry_row() {
+        let field = sel_row("AXTextField", "Tags", None, None);
+        let before = vec![field.clone(), sel_row("AXRow", "a.txt", None, Some(false))];
+        // The tag became a token: proven, and the evidence names no row or value.
+        let token = vec![
+            field.clone(),
+            before[1].clone(),
+            sel_row("AXButton", "Work", None, None),
+        ];
+        let proof = written_value_appeared(&before, &token, "Work").expect("token proves it");
+        assert_eq!(proof, "observed:tree_changed:+1 -0");
+        assert!(!proof.contains("Work"));
+        // Still typed in the field (Return never landed): not committed.
+        let typed = vec![
+            sel_row("AXTextField", "Tags", Some("Work"), None),
+            before[1].clone(),
+        ];
+        assert_eq!(written_value_appeared(&before, &typed, "Work"), None);
+        // A row that already held the value and only changed its selection proves nothing.
+        let held = vec![field.clone(), sel_row("AXRow", "Work", None, Some(false))];
+        let reselected = vec![field.clone(), sel_row("AXRow", "Work", None, Some(true))];
+        assert_eq!(written_value_appeared(&held, &reselected, "Work"), None);
+        // A value the earlier read already showed anywhere proves nothing either.
+        let elsewhere = vec![
+            field.clone(),
+            sel_row("AXStaticText", "Work notes", None, None),
+        ];
+        let plus = vec![
+            field,
+            elsewhere[1].clone(),
+            sel_row("AXButton", "Work", None, None),
+        ];
+        assert_eq!(written_value_appeared(&elsewhere, &plus, "Work"), None);
+        // A partial write ("Wo") never matches the whole value.
+        let partial = vec![
+            before[0].clone(),
+            before[1].clone(),
+            sel_row("AXButton", "Wo", None, None),
+        ];
+        assert_eq!(written_value_appeared(&before, &partial, "Work"), None);
+        assert_eq!(written_value_appeared(&before, &token, "  "), None);
     }
 }

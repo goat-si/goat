@@ -7,7 +7,9 @@
 //!
 //! The host confirms such an input only with its own proof of the intended change, read after the
 //! input: the bound window is gone from a complete listing of its process (a dismissal), or the
-//! window's tree changed and a changed row holds the typed value (a reconfiguration). Anything
+//! typed value, absent from the earlier read, now sits in a new row that takes no typed text, such
+//! as a token or the renamed item (a reconfiguration; tree_effect.rs written_value_appeared). Text
+//! still sitting in the field is typed, not committed, and proves nothing. Anything
 //! else, including every transport loss, timeout or GOAT-side refusal, keeps its ambiguous answer.
 
 use serde_json::{Map, Value};

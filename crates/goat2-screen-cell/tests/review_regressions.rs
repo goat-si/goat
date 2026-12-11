@@ -2510,7 +2510,6 @@ fn prelude_scroll_accepts_target_object_and_rejects_conflicts() {
     assert_eq!(res["value"]["allInvalidRefused"], json!(true), "{res}");
 }
 
-
 // Live field retro 20261211.1 (slice S2): the observe option and cache rules the computer-use
 // skill documents, pinned so the skill text cannot drift from the prelude.
 #[test]
@@ -2615,7 +2614,11 @@ fn refused_result_carries_the_hosts_detail_and_throws_it() {
         }
         json!({"v": null, "c": "refused", "e": ["driver:code=save_panel_restricted"], "r": r})
     };
-    for detail in [Some("dotfile_or_traversal"), Some("dotfile_or_traversal"), None] {
+    for detail in [
+        Some("dotfile_or_traversal"),
+        Some("dotfile_or_traversal"),
+        None,
+    ] {
         let call = p.next_work();
         assert_eq!(call["method"], "type_text", "{call}");
         p.send(json!({"t":"reply","cellId":"save-panel-detail","callId":call["callId"],"result":refused(detail)}));
@@ -2623,10 +2626,22 @@ fn refused_result_carries_the_hosts_detail_and_throws_it() {
     let result = p.next_work();
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["value"]["r1"]["verdict"], "refused", "{result}");
-    assert_eq!(result["value"]["r1"]["refusalCode"], "save_panel_restricted", "{result}");
-    assert_eq!(result["value"]["r1"]["detail"], "dotfile_or_traversal", "{result}");
-    assert_eq!(result["value"]["thrown"]["detail"], "dotfile_or_traversal", "{result}");
-    assert_eq!(result["value"]["thrown"]["rawCode"], "save_panel_restricted", "{result}");
+    assert_eq!(
+        result["value"]["r1"]["refusalCode"], "save_panel_restricted",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["r1"]["detail"], "dotfile_or_traversal",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["thrown"]["detail"], "dotfile_or_traversal",
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["thrown"]["rawCode"], "save_panel_restricted",
+        "{result}"
+    );
     // Without a host detail the result has no detail key and a throw keeps the refusal code.
     assert!(result["value"]["r3"].get("detail").is_none(), "{result}");
 }
