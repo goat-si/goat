@@ -430,6 +430,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                     &wake.client_request_id,
                     &caller.thread_id,
                     &caller.run_id,
+                    host.store().last_seq(&caller.thread_id),
                 );
                 match crate::mcp::agent_attachments::deliver(
                     host,

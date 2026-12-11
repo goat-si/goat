@@ -160,18 +160,23 @@ impl ScreenState {
         &self.computer_use_state
     }
 
+    /// Records a dispatch from `sender_run` toward `target_thread` before its input is accepted
+    /// there; `sender_seq` is the sender thread's last log seq at the dispatch (the point a
+    /// computer use provenance check judges the sender run at, #4917).
     pub fn record_pending_dispatched_input(
         &self,
         target_thread: &ThreadId,
         client_request_id: &str,
         sender_thread: &ThreadId,
         sender_run: &RunId,
+        sender_seq: Option<u64>,
     ) {
         self.dispatched_input_runs.record_pending(
             target_thread,
             client_request_id,
             sender_thread,
             sender_run,
+            sender_seq,
         );
     }
 
@@ -190,7 +195,7 @@ impl ScreenState {
         &self,
         target_thread: &ThreadId,
         input_id: &goat2_contracts::InputId,
-    ) -> Option<(ThreadId, RunId)> {
+    ) -> Option<crate::cua::desk::DispatchedSender> {
         self.dispatched_input_runs.lookup(target_thread, input_id)
     }
 }

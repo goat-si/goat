@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    InputId, InputSource, LaunchLineageKind, LogEvent, RunId, RuntimeMode, ThreadCard, ThreadId,
-    ThreadKind,
+    DeliveredAs, DeliveryOutcome, InputId, InputSource, LaunchLineageKind, LogEvent, LogLine,
+    RunId, RuntimeMode, ThreadCard, ThreadId, ThreadKind,
 };
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    DeskEvents, DispatchedInputRef, RunInputProvenance, inspect_run_inputs_in, person_facing_thread,
+    DeskEvents, DispatchedInputRef, RunInputProvenance, inspect_run_inputs_before,
+    person_facing_thread,
 };
 use crate::gate_log::LogViews;
 use crate::store::ThreadStore;
@@ -21,6 +22,88 @@ use crate::store::ThreadStore;
 const MAX_DISPATCHED_INPUT_RUNS: usize = 4096;
 const MAX_CUA_ANCESTRY_DEPTH: usize = 32;
 const MAX_VERIFIED_PROVENANCE_RUNS: usize = 64;
+
+/// When a dispatch (a launch, a start, a send, a report) left its sender run. The sender run is
+/// judged as it stood at that point: a person's input it accepted later does not vouch for the
+/// dispatch (owner 2026-12-11).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DispatchPoint {
+    /// The sender thread's last log seq when the host recorded the dispatch: exact.
+    Seq(u64),
+    /// The dispatched input's log time on the target as a sortable UTC key ([utc_sort_key]),
+    /// used once the in-memory binding is gone (eviction, restart).
+    At(String),
+    /// Nothing proves when: no input steered into the sender run counts as the person's.
+    Unknown,
+}
+
+impl DispatchPoint {
+    fn from_seq(seq: Option<u64>) -> Self {
+        seq.map_or(DispatchPoint::Unknown, DispatchPoint::Seq)
+    }
+
+    fn from_at(at: &str) -> Self {
+        utc_sort_key(at).map_or(DispatchPoint::Unknown, DispatchPoint::At)
+    }
+
+    /// Whether this point comes after `line` was written.
+    fn is_after(&self, line: &LogLine) -> bool {
+        match self {
+            DispatchPoint::Seq(seq) => line.seq <= *seq,
+            DispatchPoint::At(at) => utc_sort_key(&line.at).is_some_and(|key| key < *at),
+            DispatchPoint::Unknown => false,
+        }
+    }
+}
+
+/// A log line's RFC 3339 UTC time (`YYYY-MM-DDTHH:MM:SS[.f{1,9}]Z`, what the store writes) as a
+/// key that sorts by time. Anything else is None, and a comparison with None fails closed.
+fn utc_sort_key(at: &str) -> Option<String> {
+    let body = at.strip_suffix('Z')?;
+    let (secs, frac) = body.split_once('.').unwrap_or((body, ""));
+    let shape = secs.len() == 19
+        && secs.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        });
+    (shape && frac.len() <= 9 && frac.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("{secs}.{frac:0<9}"))
+}
+
+/// The inputs steered into `run` that the run had not accepted at `point`: no
+/// `input.delivered {steer, accepted}` for `run` written before it.
+fn late_steers(lines: &[LogLine], run: &RunId, point: &DispatchPoint) -> HashSet<InputId> {
+    let mut steered = HashSet::new();
+    let mut on_time = HashSet::new();
+    for line in lines {
+        match &line.event {
+            LogEvent::InputSteering(s) if &s.run_id == run => {
+                steered.insert(s.input_id.clone());
+            }
+            LogEvent::InputDelivered(d)
+                if &d.run_id == run && d.delivered_as == DeliveredAs::Steer =>
+            {
+                steered.insert(d.input_id.clone());
+                if d.outcome == DeliveryOutcome::Accepted && point.is_after(line) {
+                    on_time.insert(d.input_id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    steered.retain(|id| !on_time.contains(id));
+    steered
+}
+
+/// The sender run a dispatched input came from, and when it left that run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchedSender {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub point: DispatchPoint,
+}
 
 /// Bounded FIFO-evicting map so overflow evicts only the oldest entries instead of wiping
 /// active provenance bindings mid-session (`#4917`).
@@ -92,8 +175,8 @@ impl Default for DispatchedInputRuns {
 }
 
 struct DispatchedInputRunsInner {
-    pending_by_key: BoundedFifoMap<(ThreadId, String), (ThreadId, RunId)>,
-    by_input_id: BoundedFifoMap<(ThreadId, InputId), (ThreadId, RunId)>,
+    pending_by_key: BoundedFifoMap<(ThreadId, String), DispatchedSender>,
+    by_input_id: BoundedFifoMap<(ThreadId, InputId), DispatchedSender>,
 }
 
 impl DispatchedInputRuns {
@@ -106,12 +189,16 @@ impl DispatchedInputRuns {
         }
     }
 
+    /// Records a dispatch from `sender_run` before its input reaches `target_thread`;
+    /// `sender_seq` is the sender thread's last log seq right now (None: unknown, which only
+    /// makes the check stricter).
     pub fn record_pending(
         &self,
         target_thread: &ThreadId,
         client_request_id: &str,
         sender_thread: &ThreadId,
         sender_run: &RunId,
+        sender_seq: Option<u64>,
     ) {
         if client_request_id.is_empty() {
             return;
@@ -119,7 +206,11 @@ impl DispatchedInputRuns {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.pending_by_key.insert(
             (target_thread.clone(), client_request_id.to_owned()),
-            (sender_thread.clone(), sender_run.clone()),
+            DispatchedSender {
+                thread_id: sender_thread.clone(),
+                run_id: sender_run.clone(),
+                point: DispatchPoint::from_seq(sender_seq),
+            },
         );
     }
 
@@ -132,21 +223,16 @@ impl DispatchedInputRuns {
     ) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let key = (target_thread.clone(), client_request_id.to_owned());
-        if let Some((recorded_sender, sender_run)) = guard.pending_by_key.remove(&key)
-            && &recorded_sender == sender_thread
+        if let Some(recorded) = guard.pending_by_key.remove(&key)
+            && &recorded.thread_id == sender_thread
         {
-            guard.by_input_id.insert(
-                (target_thread.clone(), input_id.clone()),
-                (recorded_sender, sender_run),
-            );
+            guard
+                .by_input_id
+                .insert((target_thread.clone(), input_id.clone()), recorded);
         }
     }
 
-    pub fn lookup(
-        &self,
-        target_thread: &ThreadId,
-        input_id: &InputId,
-    ) -> Option<(ThreadId, RunId)> {
+    pub fn lookup(&self, target_thread: &ThreadId, input_id: &InputId) -> Option<DispatchedSender> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .by_input_id
@@ -168,7 +254,7 @@ pub trait CuaProvenanceHost: Send + Sync {
         &self,
         thread_id: &ThreadId,
         input_id: &InputId,
-    ) -> Option<(ThreadId, RunId)>;
+    ) -> Option<DispatchedSender>;
 }
 
 fn full_access_cua_ancestry_inner<H: CuaProvenanceHost>(
@@ -278,16 +364,22 @@ fn resolve_durable_creation_sender_run(
     store: &dyn ThreadStore,
     thread_id: &ThreadId,
     dep: &DispatchedInputRef,
-) -> Option<(ThreadId, RunId)> {
+) -> Option<DispatchedSender> {
     let card = store.card(thread_id)?;
     let lines = store.read_after(thread_id, 0).ok()?;
-    let input = lines.iter().find_map(|line| match &line.event {
-        LogEvent::InputAccepted(i) if i.input_id == dep.input_id => Some(i),
+    let (input, at) = lines.iter().find_map(|line| match &line.event {
+        LogEvent::InputAccepted(i) if i.input_id == dep.input_id => Some((i, &line.at)),
         _ => None,
     })?;
     if input.sender_thread_id.as_ref() != Some(&dep.sender_thread_id) {
         return None;
     }
+    // The dispatched input's own log time: the sender run is judged as it stood before it.
+    let sender = |run_id: RunId| DispatchedSender {
+        thread_id: dep.sender_thread_id.clone(),
+        run_id,
+        point: DispatchPoint::from_at(at),
+    };
     if let Some(lineage) = &card.launched_by
         && lineage.environment_id.is_none()
         && lineage.kind == LaunchLineageKind::Launch
@@ -301,7 +393,7 @@ fn resolve_durable_creation_sender_run(
             && (input.client_request_id == exact_default
                 || input.client_request_id.starts_with(&keyed_prefix))
         {
-            return Some((dep.sender_thread_id.clone(), RunId::new(run_text.as_str())));
+            return Some(sender(RunId::new(run_text.as_str())));
         }
     }
     if let Some(parent_ref) = &card.parent
@@ -310,7 +402,7 @@ fn resolve_durable_creation_sender_run(
     {
         let start_key = format!("mcp:{thread_id}:start");
         if input.from == InputSource::System && input.client_request_id == start_key {
-            return Some((dep.sender_thread_id.clone(), parent_run));
+            return Some(sender(parent_run));
         }
     }
     None
@@ -335,17 +427,22 @@ fn resolve_durable_question_child_run(
     })
 }
 
+/// `point` is None for the run asking (depth 0, judged as it stands now) and the dispatch point
+/// for every sender run above it.
+#[allow(clippy::too_many_arguments)]
 async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,
     thread_id: &ThreadId,
     run_id: &RunId,
+    point: Option<&DispatchPoint>,
     depth: usize,
     active_stack: &mut HashSet<(ThreadId, RunId)>,
-    verified_runs: &mut HashSet<(ThreadId, RunId)>,
+    verified_runs: &mut HashSet<(ThreadId, RunId, Option<DispatchPoint>)>,
 ) -> bool {
     let key = (thread_id.clone(), run_id.clone());
-    if verified_runs.contains(&key) {
+    let verified_key = (thread_id.clone(), run_id.clone(), point.cloned());
+    if verified_runs.contains(&verified_key) {
         return true;
     }
     if depth >= MAX_CUA_ANCESTRY_DEPTH
@@ -364,6 +461,7 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         let store = host.store();
         let thread = thread_id.clone();
         let run = run_id.clone();
+        let cutoff = point.cloned();
         let use_views = if depth == 0 { views.cloned() } else { None };
         // Evaluate `child_wake_deps` uniformly at `depth >= 0` (`#4917`): every wake is strictly
         // validated below through `is_owned_local_child` and recursive `FullAccess` provenance.
@@ -371,22 +469,28 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         let provenance = tokio::task::spawn_blocking(move || match use_views {
             Some(views) => views
                 .with_events(store.as_ref(), &thread, |events| {
-                    inspect_run_inputs_in(
+                    inspect_run_inputs_before(
                         events.iter().copied(),
                         &run,
                         &ancestors,
                         allow_child_wakes,
+                        &HashSet::new(),
                     )
                 })
                 .unwrap_or(RunInputProvenance::Unauthorized),
             None => store
                 .read_after(&thread, 0)
                 .map(|lines| {
-                    inspect_run_inputs_in(
+                    let late = cutoff
+                        .as_ref()
+                        .map(|point| late_steers(&lines, &run, point))
+                        .unwrap_or_default();
+                    inspect_run_inputs_before(
                         lines.iter().map(|l| &l.event),
                         &run,
                         &ancestors,
                         allow_child_wakes,
+                        &late,
                     )
                 })
                 .unwrap_or(RunInputProvenance::Unauthorized),
@@ -405,9 +509,9 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         for dep in agent_deps {
             let resolved = host
                 .lookup_dispatched_input(thread_id, &dep.input_id)
-                .filter(|(sender, _)| sender == &dep.sender_thread_id);
-            let sender_pair = match resolved {
-                Some(pair) => Some(pair),
+                .filter(|sender| sender.thread_id == dep.sender_thread_id);
+            let sender = match resolved {
+                Some(sender) => Some(sender),
                 None => {
                     let store_fb = host.store();
                     let tid_fb = thread_id.clone();
@@ -420,14 +524,15 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                     .flatten()
                 }
             };
-            let Some((sender_tid, sender_run_id)) = sender_pair else {
+            let Some(sender) = sender else {
                 return false;
             };
             if !Box::pin(is_full_access_cua_run_inner(
                 host,
                 views,
-                &sender_tid,
-                &sender_run_id,
+                &sender.thread_id,
+                &sender.run_id,
+                Some(&sender.point),
                 depth + 1,
                 active_stack,
                 verified_runs,
@@ -454,13 +559,19 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
             if !is_owned_local_child {
                 return false;
             }
+            // A report the child sent: its run is judged as it stood when the report left it
+            // (exact from the in-memory binding; from the wake key alone nothing proves when, so
+            // no person input steered into the child's run counts).
             let resolved_child_run = host
                 .lookup_dispatched_input(thread_id, &wake.input_id)
-                .filter(|(sender, _)| sender == &wake.child_thread_id)
-                .map(|(_, run_id)| run_id)
-                .or(wake.durable_child_run_id);
+                .filter(|sender| sender.thread_id == wake.child_thread_id)
+                .map(|sender| (sender.run_id, sender.point))
+                .or_else(|| {
+                    wake.durable_child_run_id
+                        .map(|run_id| (run_id, DispatchPoint::Unknown))
+                });
             let child_run_id = match resolved_child_run {
-                Some(run_id) => Some(run_id),
+                Some(found) => Some(found),
                 None => match wake.legacy_question_request_hash {
                     Some(hash_hex) => {
                         let store_fb = host.store();
@@ -475,11 +586,12 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                         .await
                         .ok()
                         .flatten()
+                        .map(|run_id| (run_id, DispatchPoint::Unknown))
                     }
                     None => None,
                 },
             };
-            let Some(child_run_id) = child_run_id else {
+            let Some((child_run_id, child_point)) = child_run_id else {
                 return false;
             };
             if wake.is_steer
@@ -492,6 +604,7 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                 views,
                 &wake.child_thread_id,
                 &child_run_id,
+                Some(&child_point),
                 depth + 1,
                 active_stack,
                 verified_runs,
@@ -507,7 +620,7 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
     .await;
     active_stack.remove(&key);
     if result {
-        verified_runs.insert(key);
+        verified_runs.insert(verified_key);
     }
     result
 }
@@ -526,6 +639,7 @@ pub async fn is_full_access_cua_run_with_views<H: CuaProvenanceHost>(
         views,
         thread_id,
         run_id,
+        None,
         0,
         &mut active_stack,
         &mut verified_runs,
@@ -547,7 +661,7 @@ mod tests {
             let key = format!("k_{i}");
             let input_id = InputId::new(format!("in_{i}"));
             let run_id = RunId::new(format!("run_{i}"));
-            tracker.record_pending(&target, &key, &sender, &run_id);
+            tracker.record_pending(&target, &key, &sender, &run_id, Some(i));
             tracker.bind(&target, &key, &input_id, &sender);
         }
 
@@ -557,7 +671,11 @@ mod tests {
         for i in 1..5 {
             assert_eq!(
                 tracker.lookup(&target, &InputId::new(format!("in_{i}"))),
-                Some((sender.clone(), RunId::new(format!("run_{i}"))))
+                Some(DispatchedSender {
+                    thread_id: sender.clone(),
+                    run_id: RunId::new(format!("run_{i}")),
+                    point: DispatchPoint::Seq(i),
+                })
             );
         }
 
@@ -568,6 +686,7 @@ mod tests {
                 &format!("pk_{i}"),
                 &sender,
                 &RunId::new(format!("pr_{i}")),
+                None,
             );
         }
         tracker.bind(&target, "pk_10", &InputId::new("in_p10"), &sender);
@@ -575,7 +694,113 @@ mod tests {
         tracker.bind(&target, "pk_14", &InputId::new("in_p14"), &sender);
         assert_eq!(
             tracker.lookup(&target, &InputId::new("in_p14")),
-            Some((sender.clone(), RunId::new("pr_14")))
+            Some(DispatchedSender {
+                thread_id: sender.clone(),
+                run_id: RunId::new("pr_14"),
+                point: DispatchPoint::Unknown,
+            })
         );
+    }
+
+    #[test]
+    fn utc_sort_key_orders_store_times_and_rejects_other_shapes() {
+        let a = utc_sort_key("2026-12-11T05:12:33.5Z").unwrap();
+        let b = utc_sort_key("2026-12-11T05:12:33.123456789Z").unwrap();
+        let c = utc_sort_key("2026-12-11T05:12:34Z").unwrap();
+        assert!(b < a && a < c, "{b} < {a} < {c}");
+        for bad in [
+            "2026-12-11T05:12:33+09:00",
+            "2026-12-11 05:12:33Z",
+            "2026-12-11T05:12:33.1234567891Z",
+            "2026-12-11T05:12:3xZ",
+            "",
+        ] {
+            assert_eq!(utc_sort_key(bad), None, "{bad}");
+        }
+    }
+
+    fn line(seq: u64, at: &str, event: LogEvent) -> LogLine {
+        LogLine {
+            v: goat2_contracts::limits::LOG_FORMAT_VERSION,
+            seq,
+            at: at.to_owned(),
+            event,
+        }
+    }
+
+    fn delivered(input: &str, outcome: DeliveryOutcome) -> LogEvent {
+        LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+            input_id: InputId::new(input),
+            run_id: RunId::new("run_1"),
+            delivered_as: DeliveredAs::Steer,
+            outcome,
+        })
+    }
+
+    #[test]
+    fn late_steers_are_those_not_accepted_before_the_dispatch_point() {
+        let steering = |input: &str| {
+            LogEvent::InputSteering(goat2_contracts::InputSteering {
+                input_id: InputId::new(input),
+                run_id: RunId::new("run_1"),
+            })
+        };
+        let lines = vec![
+            line(10, "2026-12-11T00:00:10Z", steering("in_early")),
+            line(
+                11,
+                "2026-12-11T00:00:11Z",
+                delivered("in_early", DeliveryOutcome::Accepted),
+            ),
+            line(12, "2026-12-11T00:00:12Z", steering("in_late")),
+            line(
+                13,
+                "2026-12-11T00:00:13Z",
+                delivered("in_late", DeliveryOutcome::Accepted),
+            ),
+            line(14, "2026-12-11T00:00:14Z", steering("in_unknown")),
+            line(
+                15,
+                "2026-12-11T00:00:15Z",
+                delivered("in_unknown", DeliveryOutcome::KnownUnknown),
+            ),
+        ];
+        let run = RunId::new("run_1");
+        let ids = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| InputId::new(*n))
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(
+            late_steers(&lines, &run, &DispatchPoint::Seq(12)),
+            ids(&["in_late", "in_unknown"])
+        );
+        assert_eq!(
+            late_steers(
+                &lines,
+                &run,
+                &DispatchPoint::from_at("2026-12-11T00:00:12.5Z")
+            ),
+            ids(&["in_late", "in_unknown"])
+        );
+        // Strictly before: a steer accepted in the same instant as the dispatch is late.
+        assert_eq!(
+            late_steers(
+                &lines,
+                &run,
+                &DispatchPoint::from_at("2026-12-11T00:00:11Z")
+            ),
+            ids(&["in_early", "in_late", "in_unknown"])
+        );
+        assert_eq!(
+            late_steers(&lines, &run, &DispatchPoint::Unknown),
+            ids(&["in_early", "in_late", "in_unknown"])
+        );
+        assert_eq!(
+            late_steers(&lines, &run, &DispatchPoint::from_at("not a time")),
+            ids(&["in_early", "in_late", "in_unknown"])
+        );
+        assert!(late_steers(&lines, &RunId::new("run_other"), &DispatchPoint::Unknown).is_empty());
     }
 }

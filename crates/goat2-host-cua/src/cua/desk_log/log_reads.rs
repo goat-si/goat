@@ -283,6 +283,32 @@ pub fn inspect_run_inputs_in<'a>(
     allowed_senders: &std::collections::HashSet<ThreadId>,
     allow_child_wakes: bool,
 ) -> RunInputProvenance {
+    inspect_run_inputs_before(
+        events,
+        run,
+        allowed_senders,
+        allow_child_wakes,
+        &std::collections::HashSet::new(),
+    )
+}
+
+/// [inspect_run_inputs_in] for a run judged at a dispatch point (a child it launched, a report it
+/// sent): `late_steers` are the inputs steered into `run` that the run had not accepted yet at
+/// that point. A late person input neither authorizes nor poisons the run there, so a person's
+/// steer never vouches after the fact for what the run did before it (owner 2026-12-11). Every
+/// other late input still counts against the run (fails closed).
+///
+/// In a run that holds an on-time person input the person drives the run: inputs from the
+/// thread's own verified local ancestors (`allowed_senders`: a launch message, a `thread.send`
+/// follow-up) are data there like host wakes, so their sender runs need no verification. Agent
+/// input from any other thread still fails closed.
+pub fn inspect_run_inputs_before<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+    allowed_senders: &std::collections::HashSet<ThreadId>,
+    allow_child_wakes: bool,
+    late_steers: &std::collections::HashSet<goat2_contracts::InputId>,
+) -> RunInputProvenance {
     let mut trusted_inputs: std::collections::HashMap<goat2_contracts::InputId, TrustedInputKind> =
         std::collections::HashMap::new();
     let mut wake_inputs = std::collections::HashSet::new();
@@ -371,7 +397,7 @@ pub fn inspect_run_inputs_in<'a>(
             continue;
         }
         match trusted_inputs.get(id) {
-            Some(TrustedInputKind::Person) => has_person = true,
+            Some(TrustedInputKind::Person) => has_person |= !late_steers.contains(id),
             Some(TrustedInputKind::Agent(dep)) => agent_deps.push(dep.clone()),
             Some(TrustedInputKind::ChildWake {
                 input_id,
@@ -392,8 +418,10 @@ pub fn inspect_run_inputs_in<'a>(
         }
     }
     if has_person {
-        // The person's run: wakes in it are data, so none of them needs a provenance check.
+        // The person's run: wakes and ancestors' inputs in it are data, so none of them needs a
+        // provenance check.
         child_wake_deps.clear();
+        agent_deps.clear();
     } else if untrusted_wakes {
         return RunInputProvenance::Unauthorized;
     }
@@ -906,4 +934,6 @@ mod tests {
             );
         }
     }
+
+    include!("log_reads_person_run_tests.rs");
 }

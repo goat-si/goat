@@ -350,6 +350,7 @@ impl McpSurface {
                     &first.client_request_id,
                     &caller.thread_id,
                     &caller.run_id,
+                    self.store().last_seq(&caller.thread_id),
                 );
                 match crate::mcp::agent_attachments::deliver(
                     self,
@@ -659,6 +660,7 @@ impl McpSurface {
             &input.client_request_id,
             &caller.thread_id,
             &caller.run_id,
+            self.store().last_seq(&caller.thread_id),
         );
         match crate::mcp::agent_attachments::deliver(
             self,
