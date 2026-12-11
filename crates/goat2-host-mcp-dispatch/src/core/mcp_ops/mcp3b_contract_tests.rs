@@ -1785,6 +1785,8 @@ async fn sota7a_chats_disabled_never_opens_escalation_approval() {
             shape: "circle".into(),
             color: "blue".into(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2063,6 +2065,8 @@ async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
             shape: "circle".into(),
             color: "blue".into(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2365,6 +2369,8 @@ async fn isolated_bot_cannot_send_to_personal_bot() {
         shape: "circle".into(),
         color: "blue".into(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     };
     let model = ModelSelection {
         instance_id: "codex".into(),
@@ -2545,6 +2551,8 @@ async fn recipient_rechecks_capabilities_after_precheck() {
         shape: "circle".into(),
         color: "blue".into(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     };
     let model = ModelSelection {
         instance_id: "codex".into(),
@@ -2629,6 +2637,8 @@ async fn thread_send_refuses_capability_change_before_admission() {
         shape: "circle".into(),
         color: "blue".into(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     };
     let model = ModelSelection {
         instance_id: "codex".into(),
@@ -2702,6 +2712,7 @@ async fn thread_send_refuses_capability_change_before_admission() {
         default_model_selection: None,
         instructions: None,
         exclude_shared_memory: None,
+        final_confirm: None,
         tools: None,
         approved_fallbacks: None,
     })
@@ -2737,6 +2748,8 @@ async fn vault_access_serializes_with_capability_revocation() {
             shape: "circle".into(),
             color: "blue".into(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2787,6 +2800,7 @@ async fn vault_access_serializes_with_capability_revocation() {
         default_model_selection: None,
         instructions: None,
         exclude_shared_memory: None,
+        final_confirm: None,
         tools: None,
         approved_fallbacks: None,
     })
@@ -2828,6 +2842,8 @@ async fn child_inherits_the_parent_capability_ceiling() {
             shape: "circle".into(),
             color: "blue".into(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2903,6 +2919,8 @@ async fn explicit_and_legacy_memory_isolation_have_the_same_scope() {
             shape: "circle".into(),
             color: "blue".into(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),

@@ -30,7 +30,7 @@ import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputer
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
-import { BotInspector } from "../bot-home/BotInspector.tsx";
+import { BotInspector, type InspectorTab } from "../bot-home/BotInspector.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
@@ -545,6 +545,18 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // v1's Home); opening it shows the sheet as left. Widening with the sheet open docks it.
   const botPanelShown = responsiveRightPanel.effectiveOpen || Boolean(ui.splitThreadId && ui.panelOpen);
   const botPanelKept = (responsiveRightPanel.isNarrow && ui.panelOpen) || responsiveRightPanel.overlayHeld;
+  const [inspectorTabState, setInspectorTabState] = useState<{ readonly botId: string | null; readonly tab: InspectorTab }>({
+    botId: null,
+    tab: "activity",
+  });
+  const activeInspectorTab: InspectorTab =
+    inspectorTabState.botId === (bot?.botId ?? null) ? inspectorTabState.tab : "activity";
+  const botInspectorActivityVisible =
+    botPanelShown &&
+    !splitThreadId &&
+    !ui.panelThreadId &&
+    !(bot?.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open) &&
+    activeInspectorTab === "activity";
   const botRightPanelContent = bot && (botPanelShown || botPanelKept)
     ? (splitThreadId
         ? <WithHostCards render={(cards) => <SplitThreadPane threadId={splitThreadId} cards={cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} />} />
@@ -570,7 +582,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onEdit={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } })}
               onOpenMachines={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
               onOpenRoutines={() => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId })}
-              onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } })} /></DeferredMount>)
+              onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } })}
+              onOpenMediaStudio={() => leaveBotFor({ mode: "media" })}
+              activeTab={activeInspectorTab}
+              onTabChange={(nextTab) => setInspectorTabState({ botId: bot.botId, tab: nextTab })} /></DeferredMount>)
     : null;
   const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
   // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff
@@ -611,7 +626,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChat key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChat key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: bot.botId, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} /></div>} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 

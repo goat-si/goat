@@ -413,6 +413,8 @@ mod part2_tests {
                 shape: "round".into(),
                 color: "blue".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             role: BotRole::Member,
             session_thread_id: ThreadId::from("thr-1"),
@@ -427,6 +429,7 @@ mod part2_tests {
             capabilities: None,
             trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
+            final_confirm: false,
             chat_tabs: Vec::new(),
         }
     }

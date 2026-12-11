@@ -35,6 +35,7 @@ async fn run(host: &Host, frame: ClientFrame) -> crate::api::CommandReply {
 fn update(bot: &BotProfile, key: &str, mode: Option<RuntimeMode>) -> ClientFrame {
     ClientFrame::UpdateBot {
         runtime_mode: mode,
+        final_confirm: None,
         machine: None,
         tools: None,
         req_id: format!("req-{key}"),
@@ -54,6 +55,7 @@ fn update(bot: &BotProfile, key: &str, mode: Option<RuntimeMode>) -> ClientFrame
 fn create(key: &str, mode: Option<RuntimeMode>) -> ClientFrame {
     ClientFrame::CreateBot {
         runtime_mode: mode,
+        final_confirm: None,
         machine: None,
         req_id: format!("req-{key}"),
         client_request_id: format!("cid-{key}"),
@@ -63,6 +65,8 @@ fn create(key: &str, mode: Option<RuntimeMode>) -> ClientFrame {
             shape: "circle".into(),
             color: "#225588".into(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
         model_selection: ModelSelection {
             instance_id: ProviderInstanceId::new("codex"),

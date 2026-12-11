@@ -13,6 +13,7 @@ pub(in crate::screen) enum TabMethod {
     ListTabs,
     SelectTab,
     Claim,
+    ClaimExternalTab,
     Keep,
     Reload,
     Status,
@@ -66,6 +67,7 @@ impl TabMethod {
             "list_tabs" => Self::ListTabs,
             "select_tab" => Self::SelectTab,
             "claim_tab" => Self::Claim,
+            "claim_external_tab" => Self::ClaimExternalTab,
             "keep_tab" => Self::Keep,
             "reload_tab" => Self::Reload,
             "tab_status" => Self::Status,
@@ -135,6 +137,7 @@ impl TabMethod {
             | Self::Forward
             | Self::Reload
             | Self::Claim
+            | Self::ClaimExternalTab
             | Self::Keep
             | Self::Click
             | Self::RightClick

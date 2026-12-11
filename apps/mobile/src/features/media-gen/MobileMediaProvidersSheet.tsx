@@ -29,9 +29,8 @@ export function MobileMediaProvidersSheet({
       await controller.toggleProvider(p.provider, !p.enabled);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : gt("Could not update provider"));
-    } finally {
-      setBusyProvider(null);
     }
+    setBusyProvider(null);
   }
 
   async function onSaveKey(provider: string) {
@@ -44,9 +43,8 @@ export function MobileMediaProvidersSheet({
       setDraftKeys((prev) => ({ ...prev, [provider]: "" }));
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : gt("Could not save API key"));
-    } finally {
-      setBusyProvider(null);
     }
+    setBusyProvider(null);
   }
 
   async function onDeleteKey(provider: string) {
@@ -56,9 +54,8 @@ export function MobileMediaProvidersSheet({
       await controller.deleteProviderKey(provider);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : gt("Could not remove API key"));
-    } finally {
-      setBusyProvider(null);
     }
+    setBusyProvider(null);
   }
 
   function statusLabel(p: MediaProviderStatus): string {
@@ -128,7 +125,7 @@ export function MobileMediaProvidersSheet({
     <Sheet title={gt("Providers")} onClose={onClose}>
       <ScrollView contentContainerClassName="gap-3 p-4">
         <AppText className="font-sans text-xs text-foreground-muted">{gt("Only enabled and ready providers appear in the model picker.")}</AppText>
-        {errorText ? <AppText className="font-sans text-xs text-destructive">{errorText}</AppText> : null}
+        {errorText ? <AppText className="font-sans text-xs text-danger-foreground">{errorText}</AppText> : null}
         {localProviders.length > 0 ? (
           <View className="gap-2">
             <AppText className="px-1 font-sans text-xs text-foreground-muted">{gt("Subscription & local")}</AppText>

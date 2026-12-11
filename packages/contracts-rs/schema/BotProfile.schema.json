@@ -42,7 +42,7 @@
       "type": "object"
     },
     "BotFace": {
-      "description": "A bot's face, drawn by `packages/bot-face`.",
+      "description": "A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.",
       "properties": {
         "color": {
           "type": "string"
@@ -50,6 +50,20 @@
         "goat": {
           "description": "The GOAT mark instead of a generated face.",
           "type": "boolean"
+        },
+        "imageCrop": {
+          "description": "Optional crop framing for custom avatar images (`\"circle\" | \"rounded\" | \"square\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageUrl": {
+          "description": "Optional host-stored custom avatar image path (`/api/bots/avatars/av_<32hex>.<ext>`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "shape": {
           "type": "string"
@@ -319,6 +333,10 @@
     },
     "face": {
       "$ref": "#/$defs/BotFace"
+    },
+    "finalConfirm": {
+      "description": "When true, this bot pauses once via `request.ask` before externally visible sends, posts,\npurchases, deletions, or final submits not yet confirmed. Default false (follow through).",
+      "type": "boolean"
     },
     "instructions": {
       "description": "v1 `BotInstructions`: at most 16384 characters, checked by serde and schema alike. v1's\n16384 UTF-8 byte cap is enforced by the host's bot store, not by this contract.",

@@ -180,6 +180,8 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
         shape: "circle".into(),
         color: "blue".into(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     };
 
     // 1. Unknown provider instance is rejected with InvalidRequest.
@@ -198,6 +200,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap_err();
@@ -219,6 +222,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap_err();
@@ -255,6 +259,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap_err();
@@ -286,6 +291,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                 ]),
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap();
@@ -341,6 +347,8 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
                 shape: "circle".into(),
                 color: "green".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: ModelSelection {
                 instance_id: ProviderInstanceId::new("codex"),
@@ -348,6 +356,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap();
@@ -446,6 +455,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         }),
         instructions: None,
         exclude_shared_memory: None,
+        final_confirm: None,
         capabilities: None,
         approved_fallbacks: None,
     })
@@ -555,6 +565,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         }),
         instructions: None,
         exclude_shared_memory: None,
+        final_confirm: None,
         capabilities: None,
         approved_fallbacks: None,
     })

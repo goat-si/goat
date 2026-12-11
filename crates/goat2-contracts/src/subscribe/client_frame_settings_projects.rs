@@ -549,6 +549,16 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 cua_strict_input_guards: Option<bool>,
+                /// Sets [crate::HostSettings::final_confirm]. Absent leaves it; null is invalid.
+                /// A person's setting: controls whether normal threads ask before external actions.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                final_confirm: Option<bool>,
                 /// Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
                 /// invalid. A person's setting: when false, agents cannot use browser tabs.
                 #[serde(

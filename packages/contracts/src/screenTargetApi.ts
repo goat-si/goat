@@ -106,7 +106,9 @@ interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; ve
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it`;
 
 const SCREEN_TAB = `  tab(q: string | { tabId?: string; url?: string; mentionId?: string }): Promise<Tab>; // a string is a tab id or URL; reuse a matching open tab
-  openTab(q: { url: string }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not`;
+  openTab(q: { url: string; engine?: "builtin" | "chrome" | "aside" | "ego"; profile?: string; profileId?: string; incognito?: boolean }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; engine: "chrome" strictly pins to the connected Chrome MV3 extension (no silent fallback to builtin)
+  listTabs(q?: { engine?: "builtin" | "chrome" | "aside" | "ego"; profile?: string }): Promise<{ tabs: object[] }>;
+  claimTab(q: { engine?: "chrome"; tabId: string | number; profile?: string; expectedOrigin?: string; expectedUrl?: string }): Promise<Tab>; // binds an existing non-incognito Chrome user tab in-place; fails closed with stale_tab_mention on origin/URL drift`;
 const SCREEN_APP = `  // Native apps and browser dialogs only; web pages in any browser go through tab()/openTab(), never app().
   // app() without window_id: a running app with one window on screen binds it, never opening another; several
   // windows or processes are ambiguous; for a minimized or hidden window, pass the window_id screen.discover() lists with its title instead of opening a new one.

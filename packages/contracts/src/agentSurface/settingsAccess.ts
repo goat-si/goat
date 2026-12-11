@@ -82,6 +82,9 @@ export const SETTINGS_ACCESS = {
   defaultRuntimeMode: person(
     "It sets the runtime mode new threads start in; a person chooses how much agents may do.",
   ),
+  finalConfirm: person(
+    "A person chooses whether agents pause for final confirmation before external actions.",
+  ),
   projectSettingsOverrides: person(
     "Each entry replaces a project's whole override set, including runtime mode, agent access and provider overrides. Project defaults go through project.update and project standing instructions through environment.preferences_update.",
   ),

@@ -13,6 +13,8 @@ import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
 import { MobileBotProfileSheet } from "../goat-bot/MobileBotProfileSheet";
+import { useMobileBotAvatarActions } from "../goat-bot/useMobileBotAvatarActions";
+import { useMobileGoatBotColorEditable } from "../goat-bot/useMobileGoatBotMemberModel";
 import {
   isComputerReadable,
   useComputerReadable,
@@ -251,6 +253,8 @@ function GoatBotProfileSection({
       ? [...(main === undefined ? [] : [main]), ...activeMembers]
       : [];
   const manage = useMobileBotManage(environmentId, main?.name);
+  const colorEditable = useMobileGoatBotColorEditable(environmentId);
+  const avatarActions = useMobileBotAvatarActions(environmentId);
   // The sheet holds the bot's profile, so a list read again on reconnect keeps it open; it closes
   // for good once this computer may not be read.
   const [editing, setEditing] = useState<BotProfile | null>(null);
@@ -326,6 +330,8 @@ function GoatBotProfileSection({
             mode="edit"
             isMainBot={editing.role === "main"}
             initial={editing}
+            colorEditable={colorEditable}
+            avatarActions={avatarActions}
             tools={capabilities?.goatBotTools === true ? (editing.tools ?? null) : undefined}
             instructionsEditable={capabilities?.goatBotInstructions === true}
             canSubmit={manage.canEdit}

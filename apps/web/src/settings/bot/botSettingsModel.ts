@@ -75,7 +75,12 @@ export interface BotDrafts {
   readonly instructionsSent?: FieldEdit<string>;
 }
 
-const sameFace = (a: BotFace, b: BotFace) => a.shape === b.shape && a.color === b.color && a.goat === b.goat;
+const sameFace = (a: BotFace, b: BotFace) =>
+  a.shape === b.shape &&
+  a.color === b.color &&
+  a.goat === b.goat &&
+  (a.imageUrl ?? null) === (b.imageUrl ?? null) &&
+  (a.imageCrop ?? null) === (b.imageCrop ?? null);
 const sameText = (a: string, b: string) => a.trim() === b.trim();
 
 /**

@@ -287,7 +287,7 @@
       ]
     },
     "BotFace": {
-      "description": "A bot's face, drawn by `packages/bot-face`.",
+      "description": "A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.",
       "properties": {
         "color": {
           "type": "string"
@@ -295,6 +295,20 @@
         "goat": {
           "description": "The GOAT mark instead of a generated face.",
           "type": "boolean"
+        },
+        "imageCrop": {
+          "description": "Optional crop framing for custom avatar images (`\"circle\" | \"rounded\" | \"square\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageUrl": {
+          "description": "Optional host-stored custom avatar image path (`/api/bots/avatars/av_<32hex>.<ext>`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "shape": {
           "type": "string"
@@ -5022,7 +5036,16 @@
             "not_authorized",
             "expired",
             "blocked_host",
-            "blocked_hosts_unsupported"
+            "blocked_hosts_unsupported",
+            "extension_not_connected",
+            "profile_selection_required",
+            "version_mismatch",
+            "restricted_url",
+            "tab_discarded",
+            "user_owned_tab",
+            "stale_tab_mention",
+            "file_access_not_enabled",
+            "unsupported_oopif_upload"
           ],
           "type": "string"
         },
@@ -7884,6 +7907,10 @@
           "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
           "type": "boolean"
         },
+        "finalConfirm": {
+          "description": "Sets [crate::HostSettings::final_confirm]. Absent leaves it; null is invalid.\nA person's setting: controls whether normal threads ask before external actions.",
+          "type": "boolean"
+        },
         "followChangeRequestTemplates": {
           "type": "boolean"
         },
@@ -8599,6 +8626,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "finalConfirm": {
+          "description": "Sets `BotProfile.finalConfirm` (absent leaves it unchanged).",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "instructions": {
@@ -15338,6 +15372,13 @@
         },
         "face": {
           "$ref": "#/$defs/BotFace"
+        },
+        "finalConfirm": {
+          "description": "Sets `BotProfile.finalConfirm` (default false = follow through).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",

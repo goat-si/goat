@@ -2673,6 +2673,8 @@ mod tests {
                     shape: "circle".into(),
                     color: "blue".into(),
                     goat: false,
+                    image_url: None,
+                    image_crop: None,
                 },
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -2680,6 +2682,7 @@ mod tests {
                     options: None,
                 },
                 approved_fallbacks: None,
+                final_confirm: None,
             })
             .await
             .unwrap();

@@ -65,6 +65,8 @@ export interface GoatBotHeadArt {
   readonly eyes: string;
   readonly strokes: string;
   readonly sleepMark: boolean;
+  /** Optional subtle mouth/expression cue stroked in the eye colour on larger faces. */
+  readonly accent?: string | undefined;
 }
 
 const LEFT = 8.9;
@@ -144,12 +146,23 @@ function arc(x: number, y: number, halfSpan: number, bend: number): string {
 const HEAD_ART: Record<GoatBotFaceState, GoatBotHeadArt> = {
   idle: { eyes: eyePair(HALF_WIDTH, HALF_HEIGHT, 0), strokes: "", sleepMark: false },
   // Looking down at what it reads; the sweep is faceMotion's.
-  reading: { eyes: eyePair(0.81, 1.48, 0.7), strokes: "", sleepMark: false },
-  working: { eyes: eyePair(HALF_WIDTH, 1.02, 0.3), strokes: "", sleepMark: false },
+  reading: {
+    eyes: eyePair(0.81, 1.48, 0.7),
+    strokes: "",
+    sleepMark: false,
+    accent: "M10.9 16.45 H13.1",
+  },
+  working: {
+    eyes: eyePair(HALF_WIDTH, 1.02, 0.3),
+    strokes: "",
+    sleepMark: false,
+    accent: arc(12, 16.05, 1.05, 0.55),
+  },
   waiting: {
     eyes: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN),
     strokes: arc(LEFT, EYE_Y + 0.6, 1.4, -1.8),
     sleepMark: false,
+    accent: arc(12, 15.85, 1.25, 0.9),
   },
   failed: {
     eyes: "",
@@ -171,11 +184,13 @@ const HEAD_ART: Record<GoatBotFaceState, GoatBotHeadArt> = {
       " " +
       n(EYE_Y + 0.8),
     sleepMark: false,
+    accent: arc(12, 16.6, 1.25, -0.9),
   },
   finished: {
     eyes: "",
     strokes: arc(LEFT, EYE_Y + 0.9, 1.4, -2.4) + " " + arc(RIGHT, EYE_Y + 0.9, 1.4, -2.4),
     sleepMark: false,
+    accent: arc(12, 15.65, 1.6, 1.45),
   },
   sleeping: {
     eyes: "",

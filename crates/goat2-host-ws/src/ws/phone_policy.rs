@@ -471,6 +471,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             automatic_server_updates,
             computer_use_enabled,
             cua_strict_input_guards,
+            final_confirm,
             enable_agent_browser_access,
             blocked_browser_hosts,
             show_agent_cursor,
@@ -518,6 +519,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && automatic_server_updates.is_none()
                 && computer_use_enabled.is_none()
                 && cua_strict_input_guards.is_none()
+                && final_confirm.is_none()
                 && enable_agent_browser_access.is_none()
                 && blocked_browser_hosts.is_none()
                 && show_agent_cursor.is_none()

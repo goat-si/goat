@@ -190,6 +190,20 @@ async fn brief_omits_duplicate_standing_notes_when_l1_carries_bot_memory_and_rot
         Some("profile")
     );
 
+    // Toggling final_confirm also triggers profile rotation and injects FINAL_CONFIRM_RULE only when true.
+    let (prefix_off, _) = build(&host, &bot, "deploy now", &[]);
+    assert!(!prefix_off.contains(FINAL_CONFIRM_RULE));
+    assert!(prefix_off.contains(FOLLOW_THROUGH_RULE));
+    let mut confirm_bot = bot.clone();
+    confirm_bot.final_confirm = true;
+    assert_eq!(
+        rotation_reason(&host, &confirm_bot, Some(&engine_ref)),
+        Some("profile")
+    );
+    let (prefix_on, _) = build(&host, &confirm_bot, "deploy now", &[]);
+    assert!(prefix_on.contains(FINAL_CONFIRM_RULE));
+    assert!(prefix_on.contains(FOLLOW_THROUGH_RULE));
+
     host.shutdown().await;
 }
 

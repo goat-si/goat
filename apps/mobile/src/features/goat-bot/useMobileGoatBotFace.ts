@@ -4,6 +4,7 @@ import {
   advanceGoatBotFace,
   createFaceMotionArbiter,
   faceMotionEligible,
+  faceMotionStatePriority,
   goatBotFaceKey,
   goatBotFaceMotion,
   goatBotFaceTasks,
@@ -120,6 +121,7 @@ export function useMobileGoatBotFaceMotion(
   rank: number,
   since: number | null,
   onScreen: boolean,
+  seed?: string | null,
 ): FaceMotion | null {
   const active = useAppActive();
   const reducedMotion = useReduceMotionEnabled();
@@ -131,12 +133,13 @@ export function useMobileGoatBotFaceMotion(
     active,
     reducedMotion,
   });
+  const effectiveRank = faceMotionStatePriority(state) * 10 + rank;
   // oxlint-disable-next-line goat/react-effect-budget -- holds this face's claim in the app's one-motion arbiter while it may move
   useEffect(() => {
     if (!eligible) return;
-    faceMotionArbiter.claim(label, rank, since);
+    faceMotionArbiter.claim(label, effectiveRank, since);
     return () => faceMotionArbiter.release(label);
-  }, [eligible, label, rank, since]);
+  }, [eligible, label, effectiveRank, since]);
   const owner = useSyncExternalStore(faceMotionArbiter.subscribe, faceMotionArbiter.owner);
-  return eligible && owner === label ? goatBotFaceMotion(state) : null;
+  return eligible && owner === label ? goatBotFaceMotion(state, seed) : null;
 }
