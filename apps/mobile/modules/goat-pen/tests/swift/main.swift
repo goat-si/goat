@@ -141,6 +141,64 @@ func testDiscoveryHelpers() {
   check(PenLANDiscovery.hostPort(nil) == nil, "no endpoint")
 }
 
+func testDiscoveryPermissionAndAddresses() {
+  check(PenLANDiscovery.isPolicyDenied(.dns(-65570)), "PolicyDenied (-65570) is the Local Network permission")
+  check(!PenLANDiscovery.isPolicyDenied(.dns(-65555)), "NoAuth (-65555) is not the permission")
+  check(!PenLANDiscovery.isPolicyDenied(.posix(.ECONNREFUSED)), "a refused connection is not the permission")
+  func endpoint(_ host: NWEndpoint.Host, _ port: UInt16) -> NWEndpoint { .hostPort(host: host, port: NWEndpoint.Port(rawValue: port)!) }
+  check(PenLANDiscovery.usableHostPort(endpoint(.ipv4(IPv4Address("192.168.1.20")!), 47021)) == "192.168.1.20:47021", "a private IPv4 address is usable")
+  check(PenLANDiscovery.usableHostPort(endpoint(.ipv4(IPv4Address("169.254.3.4")!), 47021)) == nil, "IPv4 link-local is not")
+  check(PenLANDiscovery.usableHostPort(endpoint(.ipv6(IPv6Address("fe80::1")!), 47021)) == nil, "IPv6 link-local is not")
+  check(PenLANDiscovery.usableHostPort(endpoint(.ipv6(IPv6Address("fd7a:115c:a1e0::1")!), 47022)) == "[fd7a:115c:a1e0::1]:47022", "an IPv6 ULA is usable")
+  check(PenLANDiscovery.usableHostPort(endpoint(.ipv6(IPv6Address("2001:db8::1")!), 47021)) == nil, "a global IPv6 address is dropped by Go, so it is not usable")
+  if let zoned = IPv6Address("fd00::1%lo0") {
+    check(zoned.interface == nil || PenLANDiscovery.usableHostPort(endpoint(.ipv6(zoned), 1)) == nil, "a zoned address is not usable")
+  }
+}
+
+func testDiscoveryStatusEventsAndPathChange() {
+  let discovery = PenLANDiscovery(defaults: UserDefaults(suiteName: "pen-lan-test-status")!, browseWindow: .milliseconds(300), candidateDebounce: .milliseconds(200))
+  let initial = discovery.status(for: "n1")
+  check(initial["permission"] as? String == "unknown" && initial["browsing"] as? Bool == false && initial["resolved"] as? Bool == false && initial["lastResult"] as? String == "", "a fresh discovery knows nothing: \(initial)")
+  let lock = NSLock()
+  var emitted: [String] = []
+  discovery.onCandidate = { node in lock.lock(); emitted.append(node); lock.unlock() }
+  discovery.onQueue {
+    discovery.recordAddress("n1", "192.168.1.20:47021")
+    discovery.recordAddress("n1", "192.168.1.21:47021")
+    discovery.recordAddress("n2", "192.168.1.30:47021")
+  }
+  Thread.sleep(forTimeInterval: 0.5)
+  lock.lock(); let first = emitted.sorted(); lock.unlock()
+  check(first == ["n1", "n2"], "one debounced event per node with a new address: \(first)")
+  discovery.onQueue { discovery.recordAddress("n1", "192.168.1.21:47021") }
+  Thread.sleep(forTimeInterval: 0.4)
+  lock.lock(); let second = emitted.count; lock.unlock()
+  check(second == 2, "the same address again sends nothing")
+  let resolved = discovery.status(for: "n1")
+  check(resolved["resolved"] as? Bool == true && resolved["lastResult"] as? String == "resolved", "status after a resolution: \(resolved)")
+
+  // The first path only seeds; the same path keeps the addresses; a new path drops them.
+  discovery.networkChanged(summary: "satisfied|wifi|wifi:en0")
+  discovery.networkChanged(summary: "satisfied|wifi|wifi:en0")
+  check(discovery.candidates(for: "n1") == "192.168.1.21:47021", "the same path keeps the address")
+  discovery.networkChanged(summary: "satisfied|cellular|cellular:pdp_ip0")
+  check(discovery.candidates(for: "n1") == "", "a new path drops the addresses")
+  check(discovery.status(for: "n1")["lastResult"] as? String == "", "and what the last resolution found")
+
+  // A browse runs for a bounded window, then stops; pause stops it at once.
+  discovery.start()
+  Thread.sleep(forTimeInterval: 0.1)
+  check(discovery.status(for: "n1")["browsing"] as? Bool == true, "browsing after start")
+  Thread.sleep(forTimeInterval: 0.5)
+  check(discovery.status(for: "n1")["browsing"] as? Bool == false, "the browse window ended")
+  discovery.start()
+  Thread.sleep(forTimeInterval: 0.1)
+  discovery.pause()
+  check(discovery.status(for: "n1")["browsing"] as? Bool == false, "paused in the background")
+  discovery.stop()
+}
+
 /// Real dispatch queue, real clock: how long a burst's second frame waits for JS with an 8 ms and a 2 ms window.
 func measureBurstLatency(windowNs: UInt64) -> (idle: Double, burstMax: Double) {
   let queue = DispatchQueue(label: "measure")
@@ -187,6 +245,8 @@ testCaps()
 testStreamsAreSeparate()
 testFinishDropReset()
 testDiscoveryHelpers()
+testDiscoveryPermissionAndAddresses()
+testDiscoveryStatusEventsAndPathChange()
 if ProcessInfo.processInfo.environment["PEN_MEASURE"] == "1" {
   for window: UInt64 in [8_000_000, 2_000_000] {
     var idle: [Double] = [], burst: [Double] = []
