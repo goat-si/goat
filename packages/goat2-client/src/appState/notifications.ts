@@ -22,6 +22,58 @@ export const DEFAULT_HOST_NOTIFICATION_SETTINGS: HostNotificationSettings = {
   muteExemptNeedsYou: true,
 };
 
+export interface NotificationFatigueConfig {
+  /** Window within which repeated non-urgent alerts for the same thread coalesce into one summary. */
+  readonly coalesceWindowMs: number;
+  /** Maximum non-urgent audible deliveries per thread within `burstWindowMs` before quiet downgrade/coalesce. */
+  readonly burstCapPerThread: number;
+  /** Sliding window used to evaluate `burstCapPerThread`. */
+  readonly burstWindowMs: number;
+  /** Delay before a quiet-held `needs_you` escalates once quietly. */
+  readonly quietEscalationDelayMs: number;
+  /** Bounded cap on tracked threads so mobile notification state never grows unbounded. */
+  readonly maxTrackedThreads: number;
+}
+
+export type NotificationFatigueVerdict =
+  | "deliver"
+  | "deliver_quiet"
+  | "coalesce"
+  | "suppress_quiet_hours";
+
+export const DEFAULT_NOTIFICATION_FATIGUE_CONFIG: Readonly<NotificationFatigueConfig> = {
+  coalesceWindowMs: 15_000,
+  burstCapPerThread: 3,
+  burstWindowMs: 120_000,
+  quietEscalationDelayMs: DEFAULT_HOST_NOTIFICATION_SETTINGS.heldEscalationSecs * 1_000,
+  maxTrackedThreads: 128,
+};
+
+const MIN_QUIET_ESCALATION_DELAY_MS = 5_000;
+const MAX_QUIET_ESCALATION_DELAY_MS = 30 * 60 * 1_000;
+
+/** Derives a bounded notification fatigue config from host notification settings. */
+export function resolveNotificationFatigueConfig(
+  hostSettings?: HostNotificationSettings | null,
+  overrides?: Partial<NotificationFatigueConfig>,
+): NotificationFatigueConfig {
+  const hostDelayMs =
+    hostSettings && Number.isFinite(hostSettings.heldEscalationSecs)
+      ? Math.round(hostSettings.heldEscalationSecs * 1_000)
+      : DEFAULT_NOTIFICATION_FATIGUE_CONFIG.quietEscalationDelayMs;
+  const clampedQuietEscalationDelayMs = Math.min(
+    MAX_QUIET_ESCALATION_DELAY_MS,
+    Math.max(MIN_QUIET_ESCALATION_DELAY_MS, hostDelayMs),
+  );
+  return {
+    coalesceWindowMs: overrides?.coalesceWindowMs ?? DEFAULT_NOTIFICATION_FATIGUE_CONFIG.coalesceWindowMs,
+    burstCapPerThread: overrides?.burstCapPerThread ?? DEFAULT_NOTIFICATION_FATIGUE_CONFIG.burstCapPerThread,
+    burstWindowMs: overrides?.burstWindowMs ?? DEFAULT_NOTIFICATION_FATIGUE_CONFIG.burstWindowMs,
+    quietEscalationDelayMs: overrides?.quietEscalationDelayMs ?? clampedQuietEscalationDelayMs,
+    maxTrackedThreads: overrides?.maxTrackedThreads ?? DEFAULT_NOTIFICATION_FATIGUE_CONFIG.maxTrackedThreads,
+  };
+}
+
 export const GOAT2_NOTIFICATIONS_METHODS = {
   get: "goat2.notifications.get",
   update: "goat2.notifications.update",

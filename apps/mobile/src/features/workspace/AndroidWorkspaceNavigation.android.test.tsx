@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   summaryCount: 0,
   demoEnabled: false,
   demoInboxLength: 0,
+  keyboardHookCalls: 0,
 }));
 
 vi.mock("expo", () => ({
@@ -32,7 +33,10 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 vi.mock("react-native-keyboard-controller", () => ({
-  useKeyboardState: () => false,
+  useKeyboardState: () => {
+    mocks.keyboardHookCalls += 1;
+    return false;
+  },
 }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1 }),
@@ -96,10 +100,23 @@ describe("AndroidWorkspaceNavigation.android", () => {
 
     mocks.demoEnabled = true;
     mocks.demoInboxLength = 7;
+    mocks.keyboardHookCalls = 0;
     await act(async () => {
-      root.render(createElement(AndroidWorkspaceNavigation, { onNewThread: () => {}, rail: true }));
+      root.render(
+        createElement(AndroidWorkspaceNavigation, {
+          onNewThread: () => {},
+          rail: true,
+          compactRail: true,
+        }),
+      );
     });
-    expect(mocks.nativeProps.at(-1)).toMatchObject({ rail: true, inboxBadgeCount: 7 });
+    expect(mocks.nativeProps.at(-1)).toMatchObject({
+      rail: true,
+      compactRail: true,
+      inboxBadgeCount: 7,
+    });
+    // Unfolded split-view rail must not subscribe to useKeyboardState.
+    expect(mocks.keyboardHookCalls).toBe(0);
 
     act(() => root.unmount());
   });

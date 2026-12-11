@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.selection.selectable
@@ -61,6 +63,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -79,6 +82,9 @@ class GoatWorkspaceNavigationModule : Module() {
         view.selectedTab = value
       }
       Prop("rail") { view: GoatWorkspaceNavigationView, value: Boolean -> view.rail = value }
+      Prop("compactRail") { view: GoatWorkspaceNavigationView, value: Boolean ->
+        view.compactRail = value
+      }
       Prop("dark") { view: GoatWorkspaceNavigationView, value: Boolean -> view.dark = value }
       Prop("textScale") { view: GoatWorkspaceNavigationView, value: Float ->
         view.textScale = value
@@ -135,6 +141,7 @@ class GoatWorkspaceNavigationView(
   var tabs by mutableStateOf(listOf("bots", "threads", "inbox", "library", "settings"))
   var selectedTab by mutableStateOf("bots")
   var rail by mutableStateOf(false)
+  var compactRail by mutableStateOf(false)
   var dark by mutableStateOf(false)
   var textScale by mutableStateOf(1f)
   var newEnabled by mutableStateOf(false)
@@ -253,10 +260,17 @@ class GoatWorkspaceNavigationView(
       backDispatcher?.addCallback(callback)
       onDispose { callback.remove() }
     }
+    val railWidth = if (compactRail) COMPACT_RAIL_WIDTH else RAIL_WIDTH
+    val expandedWidth = if (compactRail) COMPACT_EXPANDED_RAIL_WIDTH else EXPANDED_RAIL_WIDTH
+    val railInset = if (compactRail) COMPACT_RAIL_INSET else RAIL_INSET
+    val menuButtonSize = if (compactRail) COMPACT_ITEM_VISUAL_SIZE else ITEM_HEIGHT
+    val menuIconSize = if (compactRail) COMPACT_ICON_SIZE else ICON_SIZE
+    val primaryTabs = tabs.filter { it != "settings" }
+    val settingsTab = tabs.firstOrNull { it == "settings" }
     val density = LocalDensity.current
     Box(
       Modifier.fillMaxSize().onSizeChanged {
-        roomy = with(density) { it.width.toDp() } >= EXPANDED_RAIL_WIDTH
+        roomy = with(density) { it.width.toDp() } >= expandedWidth
       },
     ) {
       val fraction = progress.coerceIn(0f, 1f)
@@ -270,72 +284,107 @@ class GoatWorkspaceNavigationView(
       Column(
         Modifier
           .fillMaxHeight()
-          .width(lerp(RAIL_WIDTH, EXPANDED_RAIL_WIDTH, progress.coerceAtLeast(0f)))
+          .width(lerp(railWidth, expandedWidth, progress.coerceAtLeast(0f)))
           .shadow(RAIL_SHADOW * fraction, RAIL_EXPANDED_SHAPE, clip = false)
           .background(Color(containerColor), RAIL_EXPANDED_SHAPE)
-          .padding(top = safeAreaTop.dp, bottom = safeAreaBottom.dp + 12.dp)
+          .padding(top = safeAreaTop.dp, bottom = safeAreaBottom.dp + 8.dp)
           .selectableGroup(),
       ) {
         // As tall as the list toolbar so the menu lines up with the toolbar's actions.
         Box(
-          Modifier.height(headerHeight.dp).padding(start = RAIL_INSET),
+          Modifier.height(headerHeight.dp).padding(start = railInset),
           contentAlignment = Alignment.CenterStart,
         ) {
           IconButton(
             onClick = { expanded = !expanded },
-            modifier = Modifier.semantics {
-              contentDescription =
-                if (expanded) "Collapse navigation rail" else "Expand navigation rail"
-            },
+            modifier = Modifier
+              .size(menuButtonSize)
+              .semantics {
+                contentDescription =
+                  if (expanded) "Collapse navigation rail" else "Expand navigation rail"
+              },
           ) {
             Icon(
               painterResource(R.drawable.goat_menu),
               contentDescription = null,
+              modifier = Modifier.size(menuIconSize),
               tint = Color(unselectedColor),
             )
           }
         }
         if (selectedTab == "threads") {
-          newThreadButton(fraction) {
+          newThreadButton(
+            fraction = fraction,
+            railInset = railInset,
+            expandedWidth = expandedWidth,
+          ) {
             expanded = false
             onNewThread(emptyMap<String, Any>())
           }
         }
-        Spacer(Modifier.weight(1f))
-        tabs.forEach { tab ->
-          railItem(tab, fraction) {
+        Spacer(Modifier.height(if (compactRail) 16.dp else 20.dp))
+        primaryTabs.forEach { tab ->
+          railItem(
+            tab = tab,
+            fraction = fraction,
+            railInset = railInset,
+            expandedWidth = expandedWidth,
+          ) {
             expanded = false
             onTabSelected(mapOf("tab" to tab))
           }
         }
         Spacer(Modifier.weight(1f))
+        if (settingsTab != null) {
+          railItem(
+            tab = settingsTab,
+            fraction = fraction,
+            railInset = railInset,
+            expandedWidth = expandedWidth,
+          ) {
+            expanded = false
+            onTabSelected(mapOf("tab" to settingsTab))
+          }
+        }
       }
     }
   }
 
   /** The collapsed FAB widens with the rail and reveals its label as it goes. */
   @Composable
-  private fun newThreadButton(fraction: Float, onClick: () -> Unit) {
+  private fun newThreadButton(
+    fraction: Float,
+    railInset: Dp,
+    expandedWidth: Dp,
+    onClick: () -> Unit,
+  ) {
+    val fabSize = if (compactRail) COMPACT_FAB_SIZE else FAB_SIZE
+    val iconSize = if (compactRail) COMPACT_FAB_ICON_SIZE else ICON_SIZE
+    val labelWidth = expandedWidth - railInset * 2 - (fabSize - iconSize) / 2 - iconSize - LABEL_GAP
     Surface(
       onClick = onClick,
       enabled = newEnabled,
-      shape = MaterialTheme.shapes.large,
+      shape = if (compactRail) COMPACT_FAB_SHAPE else MaterialTheme.shapes.large,
       color = Color(actionColor),
       contentColor = Color(actionContentColor),
-      shadowElevation = 3.dp,
+      shadowElevation = if (compactRail) 1.dp else 3.dp,
       modifier = Modifier
-        .padding(start = RAIL_INSET, top = 12.dp)
-        .height(FAB_SIZE)
-        .width(lerp(FAB_SIZE, EXPANDED_RAIL_WIDTH - RAIL_INSET * 2, fraction))
+        .padding(start = railInset, top = if (compactRail) 6.dp else 10.dp)
+        .height(fabSize)
+        .width(lerp(fabSize, expandedWidth - railInset * 2, fraction))
         .alpha(if (newEnabled) 1f else DISABLED_ALPHA)
         .semantics { contentDescription = "New thread" },
     ) {
       Row(
-        Modifier.padding(start = (FAB_SIZE - ICON_SIZE) / 2).clipToBounds(),
+        Modifier.padding(start = (fabSize - iconSize) / 2).clipToBounds(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(painterResource(R.drawable.goat_new_thread), contentDescription = null)
-        railLabel("New thread", fraction)
+        Icon(
+          painterResource(R.drawable.goat_new_thread),
+          contentDescription = null,
+          modifier = Modifier.size(iconSize),
+        )
+        railLabel("New thread", fraction, maxWidth = labelWidth)
       }
     }
   }
@@ -345,40 +394,68 @@ class GoatWorkspaceNavigationView(
    * the icon and label. The icon never moves, so the collapsed and expanded rails share it.
    */
   @Composable
-  private fun railItem(tab: String, fraction: Float, onClick: () -> Unit) {
+  private fun railItem(
+    tab: String,
+    fraction: Float,
+    railInset: Dp,
+    expandedWidth: Dp,
+    onClick: () -> Unit,
+  ) {
     val selected = selectedTab == tab
     val title = expandedTabTitle(tab)
     val badgeCount = if (tab == "inbox" && inboxBadgeCount > 0) inboxBadgeCount else 0
     val accessibilityLabel = if (badgeCount > 0) "$title, $badgeCount pending" else title
     val tint = Color(if (selected) selectedColor else unselectedColor)
+    val visualSize = if (compactRail) COMPACT_ITEM_VISUAL_SIZE else ITEM_HEIGHT
+    val touchHeight = if (compactRail) COMPACT_ITEM_TOUCH_HEIGHT else ITEM_HEIGHT + 4.dp
+    val iconSize = if (compactRail) COMPACT_ICON_SIZE else ICON_SIZE
+    val labelWidth =
+      expandedWidth - railInset * 2 - (visualSize - iconSize) / 2 - iconSize - LABEL_GAP
+    // Preserve full 48dp vertical touch target while rendering a crisp 40dp active pill on foldables.
     Box(
       Modifier
-        .padding(start = RAIL_INSET, bottom = 4.dp)
-        .height(ITEM_HEIGHT)
-        .width(lerp(ITEM_HEIGHT, EXPANDED_RAIL_WIDTH - RAIL_INSET * 2, fraction))
-        .clip(CircleShape)
-        .background(if (selected) Color(indicatorColor) else Color.Transparent)
+        .height(touchHeight)
+        .width(lerp(if (compactRail) COMPACT_RAIL_WIDTH else RAIL_WIDTH, expandedWidth, fraction))
         .selectable(selected = selected, role = Role.Tab, onClick = onClick)
         .semantics { contentDescription = accessibilityLabel },
+      contentAlignment = Alignment.CenterStart,
     ) {
-      Row(
-        Modifier.fillMaxHeight().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2).clipToBounds(),
-        verticalAlignment = Alignment.CenterVertically,
+      Box(
+        Modifier
+          .padding(start = railInset)
+          .height(visualSize)
+          .width(lerp(visualSize, expandedWidth - railInset * 2, fraction))
+          .clip(CircleShape)
+          .background(if (selected) Color(indicatorColor) else Color.Transparent),
       ) {
-        tabIcon(tab, tint = tint)
-        railLabel(title, fraction, tint)
+        Row(
+          Modifier.fillMaxHeight().padding(start = (visualSize - iconSize) / 2).clipToBounds(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          tabIcon(tab, tint = tint, iconSize = iconSize)
+          railLabel(title, fraction, tint, maxWidth = labelWidth)
+        }
       }
     }
   }
 
   @Composable
-  private fun tabIcon(tab: String, tint: Color? = null) {
+  private fun tabIcon(tab: String, tint: Color? = null, iconSize: Dp = ICON_SIZE) {
     val badgeCount = if (tab == "inbox" && inboxBadgeCount > 0) inboxBadgeCount else 0
     val iconContent: @Composable () -> Unit = {
       if (tint != null) {
-        Icon(tabIconPainter(tab), contentDescription = null, tint = tint)
+        Icon(
+          tabIconPainter(tab),
+          contentDescription = null,
+          modifier = Modifier.size(iconSize),
+          tint = tint,
+        )
       } else {
-        Icon(tabIconPainter(tab), contentDescription = null)
+        Icon(
+          tabIconPainter(tab),
+          contentDescription = null,
+          modifier = Modifier.size(iconSize),
+        )
       }
     }
     if (badgeCount > 0) {
@@ -406,7 +483,12 @@ class GoatWorkspaceNavigationView(
   }
 
   @Composable
-  private fun railLabel(text: String, fraction: Float, color: Color = Color.Unspecified) {
+  private fun railLabel(
+    text: String,
+    fraction: Float,
+    color: Color = Color.Unspecified,
+    maxWidth: Dp = RAIL_LABEL_WIDTH,
+  ) {
     // autoSize isn't in Text's element equality; re-key so new bounds apply.
     key(textScale) {
       Text(
@@ -415,7 +497,7 @@ class GoatWorkspaceNavigationView(
           .padding(start = LABEL_GAP)
           // Sized against the open rail, not the animating row, so autosize settles once.
           .wrapContentWidth(Alignment.Start, unbounded = true)
-          .widthIn(max = RAIL_LABEL_WIDTH)
+          .widthIn(max = maxWidth)
           .alpha(labelAlpha(fraction))
           .clearAndSetSemantics {},
         color = color,
@@ -459,13 +541,23 @@ class GoatWorkspaceNavigationView(
   )
 
   private companion object {
-    // Material's 80dp compact rail, minus 8dp: still a 48dp touch target with 12dp margins.
+    // Material's 80dp compact rail, minus 8dp: still a 48dp touch target with 12dp margins on tablets.
     val RAIL_WIDTH = 72.dp
     val EXPANDED_RAIL_WIDTH = 240.dp
     val RAIL_INSET = 12.dp
     val ITEM_HEIGHT = 48.dp
     val FAB_SIZE = 48.dp
     val ICON_SIZE = 24.dp
+    // Slimmer 52dp rail on compact foldables (600-839dp) with 40dp visual pills inside 48dp touch rows.
+    val COMPACT_RAIL_WIDTH = 52.dp
+    val COMPACT_EXPANDED_RAIL_WIDTH = 224.dp
+    val COMPACT_RAIL_INSET = 6.dp
+    val COMPACT_ITEM_VISUAL_SIZE = 40.dp
+    val COMPACT_ITEM_TOUCH_HEIGHT = 48.dp
+    val COMPACT_FAB_SIZE = 40.dp
+    val COMPACT_FAB_ICON_SIZE = 20.dp
+    val COMPACT_ICON_SIZE = 21.dp
+    val COMPACT_FAB_SHAPE = RoundedCornerShape(12.dp)
     val LABEL_GAP = 12.dp
     val RAIL_LABEL_WIDTH =
       EXPANDED_RAIL_WIDTH - RAIL_INSET * 2 - (ITEM_HEIGHT - ICON_SIZE) / 2 - ICON_SIZE - LABEL_GAP

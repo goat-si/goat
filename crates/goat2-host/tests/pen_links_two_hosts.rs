@@ -628,8 +628,19 @@ async fn retry_machine_over_ui_dials_bound_remote_and_denies_other_targets() {
         json!({"type":"subscribe_fleet", "subId":"fleet-retry"}),
     )
     .await;
+    // A new fleet observer starts an unlinked reachability probe at once (Perf-R7, #5307), which shows the
+    // remote as `connecting` until it settles back to `idle`: wait for the settled frame, not the first one.
+    let remote_phase = |f: &Value| {
+        f["snapshot"]["machines"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|m| m["status"]["machine"]["nodeId"] == REMOTE_DEVICE_ID)
+                .map(|m| m["status"]["link"]["phase"].clone())
+        })
+    };
     let snapshot = recv_until(&mut ws, |f| {
-        f["type"] == "fleet" && f["subId"] == "fleet-retry"
+        f["type"] == "fleet"
+            && f["subId"] == "fleet-retry"
+            && remote_phase(f).is_some_and(|phase| phase != "connecting")
     })
     .await;
     let machines = snapshot["snapshot"]["machines"].as_array().unwrap();

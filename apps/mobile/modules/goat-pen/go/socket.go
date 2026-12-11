@@ -3,6 +3,8 @@ package penbridge
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/goat-si/goat/apps/pen/mobile"
@@ -38,8 +41,9 @@ var (
 )
 
 type writeReq struct {
-	text string
-	res  chan error
+	text   string
+	binary bool
+	res    chan error
 }
 
 type streamIO struct {
@@ -159,6 +163,14 @@ type Socket struct {
 
 	// path is the winning path kind of the Pen session under the socket (path.go).
 	path socketPath
+
+	// SchemaBinary state (Part 9 P9-1): off until EnableSchemaBinary accepts the host's grant.
+	binaryMu        sync.Mutex
+	binaryEnabled   bool
+	offeredReqID    string
+	s2Expected      uint32
+	s2UnackedFrames uint32
+	s2UnackedBytes  int
 }
 
 func (s *Socket) localClose() (bool, int, string) {
@@ -207,10 +219,14 @@ func (s *Socket) terminalWriteErr() error {
 	return errSocketClosed
 }
 
-func (s *Socket) writeOne(text string) error {
+func (s *Socket) writeOne(req writeReq) error {
 	ctx, cancel := context.WithTimeout(s.writeCtx, s.writeTimeout)
 	defer cancel()
-	err := s.conn.Write(ctx, websocket.MessageText, []byte(text))
+	typ := websocket.MessageText
+	if req.binary {
+		typ = websocket.MessageBinary
+	}
+	err := s.conn.Write(ctx, typ, []byte(req.text))
 	if err != nil && errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: %w", errWriteTimeout, err)
 	}
@@ -236,7 +252,7 @@ func (s *Socket) writeLoop() {
 			s.drainWrites(s.terminalWriteErr())
 			return
 		case req := <-s.writes:
-			err := s.writeOne(req.text)
+			err := s.writeOne(req)
 			req.res <- err
 			if err != nil {
 				s.abortWrites(err)
@@ -318,6 +334,10 @@ func openSocketWithTimeout(ctx context.Context, stream io.ReadWriteCloser, host,
 }
 
 func (s *Socket) enqueueWrite(text string) (<-chan error, error) {
+	return s.enqueueMessage(text, false)
+}
+
+func (s *Socket) enqueueMessage(text string, binary bool) (<-chan error, error) {
 	if len(text) > maxMessageBytes {
 		return nil, errors.New("penbridge: message exceeds 8 MiB")
 	}
@@ -326,7 +346,7 @@ func (s *Socket) enqueueWrite(text string) (<-chan error, error) {
 		return nil, s.terminalWriteErr()
 	default:
 	}
-	req := writeReq{text: text, res: make(chan error, 1)}
+	req := writeReq{text: text, binary: binary, res: make(chan error, 1)}
 	timer := time.NewTimer(s.writeTimeout)
 	defer timer.Stop()
 	select {
@@ -348,6 +368,10 @@ func (s *Socket) SendText(text string) error {
 	if err != nil {
 		return err
 	}
+	return s.awaitWrite(res)
+}
+
+func (s *Socket) awaitWrite(res <-chan error) error {
 	select {
 	case err := <-res:
 		return err
@@ -362,6 +386,8 @@ func (s *Socket) SendText(text string) error {
 }
 
 // RecvText blocks for the next message. A peer or relay close is reported as closed:<code>:<reason>.
+// A binary message is a SchemaBinary frame: without an accepted grant it closes the socket with 1003;
+// with one its JSON text is returned like a text message and S2 frames are acknowledged.
 func (s *Socket) RecvText() (string, error) {
 	typ, b, err := s.conn.Read(context.Background())
 	if err != nil {
@@ -387,13 +413,256 @@ func (s *Socket) RecvText() (string, error) {
 		}
 		return "", fmt.Errorf("broken: %w", err)
 	}
-	if typ != websocket.MessageText {
-		s.abortWrites(errSocketClosed)
-		<-s.writerDone
-		_ = s.conn.Close(websocket.StatusUnsupportedData, "text required")
+	if typ == websocket.MessageText {
+		s.observeGrant(b)
+		return string(b), nil
+	}
+	if !s.schemaBinaryEnabled() {
+		s.refuse(websocket.StatusUnsupportedData, "text required")
 		return "", errors.New("broken: binary websocket message refused")
 	}
-	return string(b), nil
+	text, ack, err := s.acceptSchemaBinary(b)
+	if err != nil {
+		var sbErr *schemaBinaryError
+		code, reason := websocket.StatusProtocolError, err.Error()
+		if errors.As(err, &sbErr) {
+			code, reason = sbErr.code, sbErr.reason
+		}
+		s.refuse(code, reason)
+		return "", fmt.Errorf("broken: schema-binary frame refused: %s", reason)
+	}
+	if ack != nil {
+		// Queued behind earlier writes; a failed write aborts the socket and the next read reports it.
+		if _, err := s.enqueueMessage(string(ack), true); err != nil {
+			return "", err
+		}
+	}
+	return text, nil
+}
+
+func (s *Socket) refuse(code websocket.StatusCode, reason string) {
+	s.abortWrites(errSocketClosed)
+	<-s.writerDone
+	_ = s.conn.Close(code, reason)
+}
+
+// SchemaBinary v1 (Part 9 P9-1): a 20-byte big-endian header (magic GSB1, version 1, flags, stream,
+// reserved, sequence, decoded length, wire length) and the UTF-8 JSON text of one frame. This bridge
+// has no zstd decoder, so it never offers codec/zstd-v1 and refuses compressed frames.
+const (
+	schemaBinaryHeaderLen  = 20
+	schemaBinaryMaxDecoded = 8 * 1024 * 1024
+	// A whole frame is one WebSocket message, at most maxMessageBytes: the wire payload gets the rest.
+	schemaBinaryMaxWire = maxMessageBytes - schemaBinaryHeaderLen
+	sbFlagZstd          = 0x01
+	sbFlagAck           = 0x02
+	sbFlagIdempotent    = 0x04
+	sbStreamControl     = 0
+	sbStreamVT          = 2
+	creditWindowBytes   = 256 * 1024
+	ackWindowFrames     = 4
+	maxVTFrameBytes     = creditWindowBytes / 2
+
+	capQuic         = "transport/quic-v1"
+	capSchemaBinary = "codec/schema-binary-v1"
+	capCreditWindow = "flow/credit-window-v1"
+	capZstd         = "codec/zstd-v1"
+)
+
+var schemaBinaryMagic = [4]byte{'G', 'S', 'B', '1'}
+
+type schemaBinaryError struct {
+	code   websocket.StatusCode
+	reason string
+}
+
+func (e *schemaBinaryError) Error() string { return e.reason }
+
+func sbRefused(code websocket.StatusCode, reason string) error {
+	return &schemaBinaryError{code: code, reason: reason}
+}
+
+type schemaBinaryFrame struct {
+	flags   byte
+	stream  byte
+	seq     uint32
+	payload []byte
+}
+
+// decodeSchemaBinary checks the whole header, including the 8 MiB cap, before it touches the payload.
+func decodeSchemaBinary(b []byte) (schemaBinaryFrame, error) {
+	if len(b) < schemaBinaryHeaderLen {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusProtocolError, "truncated frame")
+	}
+	if [4]byte(b[0:4]) != schemaBinaryMagic || b[4] != 1 {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusProtocolError, "bad magic or version")
+	}
+	flags, stream := b[5], b[6]
+	if flags&^(sbFlagZstd|sbFlagAck|sbFlagIdempotent) != 0 || stream > sbStreamVT || b[7] != 0 {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusProtocolError, "unknown flags or stream")
+	}
+	seq := binary.BigEndian.Uint32(b[8:12])
+	decoded := binary.BigEndian.Uint32(b[12:16])
+	wire := binary.BigEndian.Uint32(b[16:20])
+	if decoded > schemaBinaryMaxDecoded || wire > schemaBinaryMaxWire {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusMessageTooBig, "frame over the 8 MiB cap")
+	}
+	if int(wire) != len(b)-schemaBinaryHeaderLen {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusProtocolError, "wire length mismatch")
+	}
+	if flags&sbFlagZstd != 0 {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusUnsupportedData, "zstd was not negotiated")
+	}
+	if flags&sbFlagAck != 0 {
+		if flags != sbFlagAck || decoded != 0 || wire != 0 {
+			return schemaBinaryFrame{}, sbRefused(websocket.StatusProtocolError, "malformed acknowledgement")
+		}
+	} else if decoded != wire {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusProtocolError, "length mismatch")
+	} else if !utf8.Valid(b[schemaBinaryHeaderLen:]) {
+		return schemaBinaryFrame{}, sbRefused(websocket.StatusInvalidFramePayloadData, "payload is not UTF-8")
+	}
+	return schemaBinaryFrame{flags: flags, stream: stream, seq: seq, payload: b[schemaBinaryHeaderLen:]}, nil
+}
+
+func encodeSchemaBinary(stream, flags byte, seq uint32, payload []byte) []byte {
+	out := make([]byte, schemaBinaryHeaderLen, schemaBinaryHeaderLen+len(payload))
+	copy(out[0:4], schemaBinaryMagic[:])
+	out[4], out[5], out[6] = 1, flags, stream
+	binary.BigEndian.PutUint32(out[8:12], seq)
+	binary.BigEndian.PutUint32(out[12:16], uint32(len(payload)))
+	binary.BigEndian.PutUint32(out[16:20], uint32(len(payload)))
+	return append(out, payload...)
+}
+
+// SchemaBinaryOffer is the comma-separated offer this bridge can honour: the codec and the credit
+// window, no zstd (no decoder) and no QUIC (no listener yet).
+func SchemaBinaryOffer() string { return capSchemaBinary + "," + capCreditWindow }
+
+// OfferSchemaBinary sends the transport_negotiate offer. The host's transport_negotiated answer is
+// applied by RecvText before it returns that answer, so binary is on before the next frame is read
+// (the host may send S2 frames right after its grant).
+func (s *Socket) OfferSchemaBinary(reqID string) error {
+	if reqID == "" || len(reqID) > 128 {
+		return errors.New("penbridge: offer needs a request id of at most 128 bytes")
+	}
+	frame, err := json.Marshal(map[string]any{
+		"type":  "transport_negotiate",
+		"reqId": reqID,
+		"offer": strings.Split(SchemaBinaryOffer(), ","),
+	})
+	if err != nil {
+		return err
+	}
+	s.binaryMu.Lock()
+	if s.binaryEnabled || s.offeredReqID != "" {
+		s.binaryMu.Unlock()
+		return errors.New("penbridge: schema-binary already offered")
+	}
+	s.offeredReqID = reqID
+	s.binaryMu.Unlock()
+	return s.SendText(string(frame))
+}
+
+// observeGrant applies the answer to this socket's offer. A refused or malformed grant keeps the
+// socket on text.
+func (s *Socket) observeGrant(b []byte) {
+	s.binaryMu.Lock()
+	reqID := s.offeredReqID
+	s.binaryMu.Unlock()
+	if reqID == "" || !strings.Contains(string(b), "transport_negotiated") {
+		return
+	}
+	var reply struct {
+		Type    string   `json:"type"`
+		ReqID   string   `json:"reqId"`
+		Granted []string `json:"granted"`
+		Error   *string  `json:"error"`
+	}
+	if json.Unmarshal(b, &reply) != nil || reply.Type != "transport_negotiated" || reply.ReqID != reqID {
+		return
+	}
+	s.binaryMu.Lock()
+	s.offeredReqID = ""
+	s.binaryMu.Unlock()
+	if reply.Error == nil {
+		_ = s.EnableSchemaBinary(strings.Join(reply.Granted, ","))
+	}
+}
+
+// EnableSchemaBinary takes the host's comma-separated grant. A grant beyond the offer or with only
+// one of codec and credit window is refused; an empty grant keeps the socket text-only.
+func (s *Socket) EnableSchemaBinary(granted string) error {
+	set := map[string]bool{}
+	for _, token := range strings.Split(granted, ",") {
+		if token = strings.TrimSpace(token); token != "" {
+			set[token] = true
+		}
+	}
+	if set[capZstd] || set[capQuic] {
+		return errors.New("penbridge: grant names a capability that was not offered")
+	}
+	if set[capSchemaBinary] != set[capCreditWindow] {
+		return errors.New("penbridge: schema-binary and credit-window come together")
+	}
+	s.binaryMu.Lock()
+	defer s.binaryMu.Unlock()
+	if s.binaryEnabled {
+		return errors.New("penbridge: schema-binary already enabled")
+	}
+	s.binaryEnabled = set[capSchemaBinary]
+	return nil
+}
+
+func (s *Socket) schemaBinaryEnabled() bool {
+	s.binaryMu.Lock()
+	defer s.binaryMu.Unlock()
+	return s.binaryEnabled
+}
+
+// acceptSchemaBinary decodes one frame and, for S2, returns the acknowledgement when one is due
+// (every ackWindowFrames frames or half the credit window).
+func (s *Socket) acceptSchemaBinary(b []byte) (string, []byte, error) {
+	frame, err := decodeSchemaBinary(b)
+	if err != nil {
+		return "", nil, err
+	}
+	if frame.flags&sbFlagAck != 0 {
+		// This bridge sends no S2 frames, so the host has nothing to acknowledge.
+		return "", nil, sbRefused(websocket.StatusProtocolError, "unexpected acknowledgement")
+	}
+	var ack []byte
+	if frame.stream == sbStreamVT {
+		s.binaryMu.Lock()
+		if frame.seq != s.s2Expected || len(frame.payload) > maxVTFrameBytes {
+			s.binaryMu.Unlock()
+			return "", nil, sbRefused(websocket.StatusProtocolError, "S2 frame out of order or too large")
+		}
+		s.s2Expected++
+		s.s2UnackedFrames++
+		s.s2UnackedBytes += len(frame.payload)
+		if s.s2UnackedFrames >= ackWindowFrames || s.s2UnackedBytes >= creditWindowBytes/2 {
+			s.s2UnackedFrames, s.s2UnackedBytes = 0, 0
+			ack = encodeSchemaBinary(sbStreamVT, sbFlagAck, frame.seq, nil)
+		}
+		s.binaryMu.Unlock()
+	}
+	return string(frame.payload), ack, nil
+}
+
+// SendSchemaBinary sends one frame's JSON text as an S0 SchemaBinary frame; refused before a grant.
+func (s *Socket) SendSchemaBinary(text string) error {
+	if !s.schemaBinaryEnabled() {
+		return errors.New("penbridge: schema-binary not negotiated")
+	}
+	if !utf8.ValidString(text) || len(text) > schemaBinaryMaxWire {
+		return errors.New("penbridge: schema-binary frame must be UTF-8 and fit one 8 MiB message")
+	}
+	res, err := s.enqueueMessage(string(encodeSchemaBinary(sbStreamControl, 0, 0, []byte(text))), true)
+	if err != nil {
+		return err
+	}
+	return s.awaitWrite(res)
 }
 
 const closeHandshakeTimeout = 250 * time.Millisecond

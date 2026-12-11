@@ -18,6 +18,8 @@ Object.assign(process.env, repoEnv);
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.GOAT_IOS_PERSONAL_TEAM === "1";
+const isIosWatchCompanionEnabled =
+  repoEnv.GOAT_IOS_WATCH_COMPANION === "1" && !isIosPersonalTeamBuild;
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -29,8 +31,9 @@ const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 // QR pairing (expo-camera) and composer Take Photo (expo-image-picker) share the iOS camera prompt.
 const CAMERA_PERMISSION =
   "Allow GOAT 2 to use your camera to take photos for your messages and scan pairing QR codes.";
-// Android layers are rendered by scripts/export-android-icons.ts from the shared GOAT mark.
-// The wordmark sits inside the adaptive safe zone; the channel color is a full-bleed background.
+// Android layers are rendered by scripts/export-android-icons.ts from the GOAT 2 head the iOS and desktop tiles draw
+// (assets/goat2/README.md): the head sits inside the adaptive 66 dp safe circle and the Android 12+ splash's 192 dp
+// circle; the channel colour is the full-bleed background, the launch splash background and the eyes' colour.
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
 
 if (
@@ -225,6 +228,11 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       multipleShareMimeTypes: ["*/*"],
     },
   },
+];
+
+const watchCompanionPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
+  "./plugins/withAppleWatchCompanion.cjs",
+  { enabled: true },
 ];
 
 const config: ExpoConfig = {
@@ -436,6 +444,8 @@ const config: ExpoConfig = {
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
+    // Opt-in Apple Watch companion wiring: disabled by default so existing builds never change.
+    ...(isIosWatchCompanionEnabled ? [watchCompanionPlugin] : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidReleasePerf.cjs",

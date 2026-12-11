@@ -21,15 +21,21 @@ export function WorkspaceListToolbarRow(props: {
   readonly onOpenEnvironments: () => void;
   /** Stays trailing while searching, so it never moves and still narrows the results. */
   readonly filter: ReactNode;
+  readonly compact?: boolean;
 }) {
   const { height } = useToolbarLayout();
+  const compact = Boolean(props.compact);
   return (
-    <View className="flex-row items-center gap-1" style={{ minHeight: height }}>
+    <View
+      className={compact ? "flex-row items-center gap-0" : "flex-row items-center gap-1"}
+      style={{ minHeight: height }}
+    >
       {props.searching ? (
         <>
           <AndroidHeaderIconButton
             accessibilityLabel="Close search"
             icon="arrow.left"
+            compact={compact}
             onPress={props.onCloseSearch}
           />
           {props.searchField}
@@ -37,7 +43,7 @@ export function WorkspaceListToolbarRow(props: {
         </>
       ) : (
         <>
-          <View className="min-w-0 flex-1 pl-4">
+          <View className={compact ? "min-w-0 flex-1 pl-1.5" : "min-w-0 flex-1 pl-4"}>
             <WorkspaceConnectionTitle
               grow
               onPress={props.onOpenEnvironments}
@@ -53,6 +59,8 @@ export function WorkspaceListToolbarRow(props: {
           <AndroidHeaderIconButton
             accessibilityLabel={props.searchAccessibilityLabel}
             icon="magnifyingglass"
+            compact={compact}
+            iconScale={compact ? 0.92 : 1}
             onPress={props.onOpenSearch}
           />
           {props.filter}
