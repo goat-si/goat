@@ -326,7 +326,7 @@
       "type": "object"
     },
     "ComposerLayout": {
-      "description": "`layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the\ncontrol row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the\ncontrols gathered at the right and shown as icons. Combines with `composerStyle`.",
+      "description": "`layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the\ncontrol row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the\ncontrols gathered at the right; the access and model labels stay. Combines with `composerStyle`.",
       "enum": [
         "stacked",
         "inline",

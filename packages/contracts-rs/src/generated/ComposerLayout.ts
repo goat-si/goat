@@ -3,6 +3,6 @@
 /**
  * `layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the
  * control row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the
- * controls gathered at the right and shown as icons. Combines with `composerStyle`.
+ * controls gathered at the right; the access and model labels stay. Combines with `composerStyle`.
  */
 export type ComposerLayout = "stacked" | "inline" | "compact-bar";

@@ -181,7 +181,8 @@ no new state:
   `SidebarThreadRow`). Mapped onto the person's own row setting in `sidebarRowLayout.ts`; the person's setting wins
   when it is not its default (same rule as `chatWidth`).
 - `composerLayout`: `stacked` (today), `inline` (input and control row on one row, wrapping when narrow),
-  `compact-bar` (controls gathered at the right, labels visually hidden but still named). Applied as
+  `compact-bar` (controls gathered at the right of a tighter bar; the access, model and effort labels stay, after
+  the C-Gate delta flagged hiding them). Applied as
   `data-composer-layout` with GOAT's own CSS; Send and Stop are never hidden. Combines with `composerStyle`.
 - `typography`: presets `uiFont` (system, pretendard, inter, serif, mono) and `monoFont` (system, jetbrains, sf-mono,
   geist-mono) map to installed-font stacks; `uiFontFamily` / `monoFontFamily` name any font installed on the device;
@@ -199,6 +200,12 @@ no new state:
   and phone fonts are a follow-up with their own simulator evidence.
 - MCP: `appearance.json` lists the fields; the listed tool stays under the 4,000-byte ceiling by keeping detail in
   the guide; a full-restyle example shows colors + slim rows + inline docked composer + a local code font.
+- Downgrade safety (C-Gate delta P1): a persisted layout keeps what this build cannot read. `from_lenient_value` puts
+  unknown keys and undecodable values (top level and inside `typography`) into a `preserved` map that serializes
+  back flattened and is never read from input, so an older build that rewrites `client.json` (a settings write, an
+  expiry, a restore) keeps a newer build's slots in the active layout, every history entry and the review baseline.
+  No build on `origin/goat2` has the layout decoder yet, so this guards every later slot; the one deliberate drop is
+  an unsafe local font name.
 
 ## Plan (files)
 
@@ -216,7 +223,10 @@ no new state:
 
 ## Review log
 
-- C-Gate delta (D10, owner addition): see the PR body for the verdict on the delta head.
+- C-Gate delta round 1 (on `a6d5e2304b`): BLOCK, 1 P1 (an older build's lenient layout decode erased newer slots in
+  the layout, history and review baseline on its next write; fixed with the `preserved` map, D10), P2 `fontScale`
+  schema bounds refused values the host clamps (bounds removed, clamp described), P2 `compact-bar` hid the access and
+  model labels (they stay now). Round 2: see the PR body.
 - C-Gate round 2 (on `3b457522b7`): APPROVE, 0 P0/P1; each round-1 P1 verified.
 - C-Gate round 1 (codex gpt-6.1-terra high, on `11df11063c`): BLOCK, 4 P1, fixed in `3b457522b7`: a window's first-sync
   upload no longer treats a host with an agent layout, review or history as fresh (it would have closed the review as

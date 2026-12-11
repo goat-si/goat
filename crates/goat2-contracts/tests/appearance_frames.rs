@@ -278,3 +278,43 @@ fn local_font_family_names_round_trip_and_unsafe_stored_names_are_dropped() {
     assert_eq!(typography.ui_font_family, None);
     assert_eq!(typography.mono_font_family.as_deref(), Some("Maple Mono"));
 }
+
+#[test]
+fn a_newer_builds_layout_survives_a_read_and_write_by_this_build() {
+    use goat2_contracts::{AppearanceThemeSetInput, ClientAppearanceSettings};
+    // A later build's slots and slot values, in the active layout, a history entry and a review baseline.
+    let newer = json!({
+        "composerStyle": "docked",
+        "chatWidth": "ultra",
+        "futureSlot": {"rows": 4},
+        "typography": {"uiFont": "serif", "monoFont": "later-mono", "letterSpacing": "wide"}
+    });
+    let file = json!({
+        "themeMode": "system",
+        "customThemes": [],
+        "layout": newer,
+        "themeHistory": [{"id": "s1", "savedAt": "2026-12-12T00:00:00.000Z", "layout": newer}],
+        "themeReview": {"generation": 2, "snapshotId": "s1", "expiresAt": "2026-12-12T00:00:15.000Z",
+            "applied": {"layout": newer}},
+        "themeReviewGeneration": 2
+    });
+    let settings: ClientAppearanceSettings = serde_json::from_value(file.clone()).unwrap();
+    let layout = settings.layout.as_ref().unwrap();
+    assert_eq!(
+        layout.composer_style,
+        Some(goat2_contracts::ComposerStyle::Docked)
+    );
+    assert_eq!(layout.chat_width, None);
+    let written = serde_json::to_value(&settings).unwrap();
+    assert_eq!(written["layout"], newer);
+    assert_eq!(written["themeHistory"][0]["layout"], newer);
+    assert_eq!(written["themeReview"]["applied"]["layout"], newer);
+    // Input stays strict: an unknown slot is still refused.
+    for layout in [
+        json!({"futureSlot": 1}),
+        json!({"typography": {"letterSpacing": "wide"}}),
+    ] {
+        let input = json!({"clientRequestId": "k", "layout": layout});
+        assert!(serde_json::from_value::<AppearanceThemeSetInput>(input).is_err());
+    }
+}

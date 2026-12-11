@@ -237,7 +237,8 @@
 }
 
 /* layout.composerLayout: inline puts the input and the control row on one line (wrapping when narrow); compact-bar
-   keeps one control row with the controls gathered at the right as icons. Send and Stop are never hidden. */
+   gathers the controls at the right of a tighter bar. Send, Stop and the runtime mode, model and effort labels stay
+   visible (the person always sees which access and model a send uses). */
 [data-v1]:is([data-composer-layout="inline"] *) [data-chat-composer-surface] {
   display: flex;
   flex-wrap: wrap;
@@ -265,15 +266,6 @@
 
 [data-v1]:is([data-composer-layout="compact-bar"] *) [data-chat-composer-controls="left"] > [data-resting-controls-spacer] {
   order: -10000;
-}
-
-[data-v1]:is([data-composer-layout="compact-bar"] *) [data-chat-composer-footer] :is([data-composer-control-label], [data-model-chip-label], [data-model-effort-label]) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 
 [data-v1]:is([data-composer-layout="compact-bar"] *) [data-chat-composer-body] {

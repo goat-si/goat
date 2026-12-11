@@ -35,7 +35,7 @@
     ],
     "summary": "Restyle this host's GOAT in one call: colors, light/dark variants, optional CSS and layout slots.",
     "description": "Set or clear the host environment theme (colors, variants, optional sanitized CSS) and layout slots (composer, toolbar, corners, sidebar, chat width, typography, hideable accessories). Requires enableAgentThemeWrites. Each change opens a 15 second review on every GOAT window and paired phone; unless the person presses Keep, the host restores the previous look. Requires clientRequestId; reconcile with appearance.theme_read.",
-    "guide": "Turn a person's description (or a reference screenshot) into one call that restyles the whole app: colors plus layout and typography together. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout: composerStyle floating|docked|minimal, toolbarDensity compact|default|comfortable, cornerRadius sharp|default|soft, sidebarStyle default|compact, chatWidth narrow|standard|wide, sidebarRowLayout slim (one line per thread)|compact (two lines for active threads, one for settled)|card (three-line cards with branch and model; the person's own row setting wins), composerLayout stacked|inline (input and controls on one row)|compact-bar (one icon bar; Send and Stop always stay), typography {uiFont system|pretendard|inter|serif|mono, monoFont system|jetbrains|sf-mono|geist-mono, uiFontFamily / monoFontFamily: any font installed on the device by name (letters, digits, spaces, - _ . only, at most 64 characters; never a URL), fontScale 0.90..1.15}, toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to change structure and keep the current colors; send layout {} to restore the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots instead. Returns AGENT_THEME_DISABLED while the person has not allowed agent theme changes (Settings > Appearance > Customize with a prompt turns it on). Tell the person to press Keep in the review bar within 15 seconds if they like it; otherwise it reverts. Reconcile with appearance.theme_read.",
+    "guide": "Turn a person's description (or a reference screenshot) into one call that restyles the whole app: colors plus layout and typography together. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout: composerStyle floating|docked|minimal, toolbarDensity compact|default|comfortable, cornerRadius sharp|default|soft, sidebarStyle default|compact, chatWidth narrow|standard|wide, sidebarRowLayout slim (one line per thread)|compact (two lines for active threads, one for settled)|card (three-line cards with branch and model; the person's own row setting wins), composerLayout stacked|inline (input and controls on one row)|compact-bar (controls gathered at the right of a tighter bar; Send, Stop and the access/model labels stay), typography {uiFont system|pretendard|inter|serif|mono, monoFont system|jetbrains|sf-mono|geist-mono, uiFontFamily / monoFontFamily: any font installed on the device by name (letters, digits, spaces, - _ . only, at most 64 characters; never a URL), fontScale 0.90..1.15}, toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to change structure and keep the current colors; send layout {} to restore the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots instead. Returns AGENT_THEME_DISABLED while the person has not allowed agent theme changes (Settings > Appearance > Customize with a prompt turns it on). Tell the person to press Keep in the review bar within 15 seconds if they like it; otherwise it reverts. Reconcile with appearance.theme_read.",
     "effect": "write",
     "capability": "settings.write",
     "idempotency": "key",
@@ -158,7 +158,7 @@
                 "inline",
                 "compact-bar"
               ],
-              "description": "Input above controls, on one row, or one icon bar. Send/Stop stay visible."
+              "description": "Input above controls, on one row, or controls gathered right. Send/Stop stay."
             },
             "typography": {
               "type": "object",
@@ -198,8 +198,7 @@
                 },
                 "fontScale": {
                   "type": "number",
-                  "minimum": 0.9,
-                  "maximum": 1.15
+                  "description": "Clamped to 0.90..1.15."
                 }
               }
             },

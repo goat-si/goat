@@ -154,7 +154,8 @@ test("sidebarRowLayout card gives every thread a three-line card with branch and
   const cards = await page.locator('[data-testid="sidebar-row-card"]').count();
   expect(cards).toBeGreaterThan(0);
   await expect(page.locator("[data-sidebar-row-detail]")).toHaveCount(cards);
-  // Compact bar: labels become icons, Send/Stop stays.
+  // Compact bar: controls gathered at the right; Send/Stop and the access label stay.
   await expect(page.locator("[data-goat2-composer] [data-composer-primary-action]").first()).toBeVisible();
+  await expect(page.locator('[data-goat2-composer] [data-resting-block="mode"] [data-composer-control-label]').first()).toBeVisible();
   await shot(page, "thread-light-card-compact-bar");
 });

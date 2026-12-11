@@ -112,7 +112,7 @@ pub enum SidebarRowLayout {
 
 /// `layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the
 /// control row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the
-/// controls gathered at the right and shown as icons. Combines with `composerStyle`.
+/// controls gathered at the right; the access and model labels stay. Combines with `composerStyle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ComposerLayout {
@@ -194,6 +194,12 @@ pub struct AppearanceTypography {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mono_font_family: Option<String>,
+    /// Persisted keys this build does not read (a newer build's fields), written back unchanged so a downgrade
+    /// never erases them. Never taken from input.
+    #[serde(default, flatten, skip_deserializing)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub preserved: BTreeMap<String, serde_json::Value>,
 }
 
 /// Longest local font family name `layout.typography` takes.
@@ -261,6 +267,13 @@ pub struct AppearanceLayoutSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub toolbar_visibility: Option<BTreeMap<String, bool>>,
+    /// Persisted keys this build does not read, or values it cannot decode (a newer build's slots or slot
+    /// values), written back unchanged so running an older build never erases a newer build's layout, history
+    /// or review baseline. Never taken from input (strict input still refuses unknown keys).
+    #[serde(default, flatten, skip_deserializing)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub preserved: BTreeMap<String, serde_json::Value>,
 }
 
 impl AppearanceLayoutSlots {
@@ -269,50 +282,117 @@ impl AppearanceLayoutSlots {
         self == &Self::default()
     }
 
-    /// Reads a persisted layout, keeping each slot that decodes and dropping the rest (a value or
-    /// key a newer build wrote). None when the value is not an object.
+    /// Reads a persisted layout, keeping each slot that decodes. A key or value a newer build wrote goes to
+    /// [Self::preserved] (applied by nobody here, written back as is). An unsafe local font name is dropped.
+    /// None when the value is not an object.
     pub fn from_lenient_value(value: &serde_json::Value) -> Option<Self> {
+        type Object = serde_json::Map<String, serde_json::Value>;
+        type Kept = BTreeMap<String, serde_json::Value>;
         fn slot<T: serde::de::DeserializeOwned>(
-            object: &serde_json::Map<String, serde_json::Value>,
+            object: &Object,
             key: &str,
+            kept: &mut Kept,
         ) -> Option<T> {
+            let raw = object.get(key)?;
+            let decoded = serde_json::from_value(raw.clone()).ok();
+            if decoded.is_none() {
+                kept.insert(key.to_owned(), raw.clone());
+            }
+            decoded
+        }
+        fn unknown(object: &Object, known: &[&str], kept: &mut Kept) {
+            for (key, raw) in object {
+                if !known.contains(&key.as_str()) {
+                    kept.insert(key.clone(), raw.clone());
+                }
+            }
+        }
+        fn family(object: &Object, key: &str) -> Option<String> {
             object
                 .get(key)
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| is_safe_font_family(name))
+                .map(str::to_owned)
         }
         let object = value.as_object()?;
+        let mut kept = Kept::new();
+        unknown(
+            object,
+            &[
+                "composerStyle",
+                "toolbarDensity",
+                "cornerRadius",
+                "sidebarStyle",
+                "chatWidth",
+                "sidebarRowLayout",
+                "composerLayout",
+                "typography",
+                "toolbarVisibility",
+            ],
+            &mut kept,
+        );
+        let typography = match object.get("typography") {
+            None => None,
+            Some(serde_json::Value::Object(t)) => {
+                let mut kept_t = Kept::new();
+                unknown(
+                    t,
+                    &[
+                        "uiFont",
+                        "monoFont",
+                        "fontScale",
+                        "uiFontFamily",
+                        "monoFontFamily",
+                    ],
+                    &mut kept_t,
+                );
+                let font_scale = match t.get("fontScale") {
+                    None => None,
+                    Some(raw) => match raw.as_f64().filter(|v| v.is_finite()) {
+                        Some(v) => Some(FontScale(v)),
+                        None => {
+                            kept_t.insert("fontScale".to_owned(), raw.clone());
+                            None
+                        }
+                    },
+                };
+                Some(AppearanceTypography {
+                    ui_font: slot(t, "uiFont", &mut kept_t),
+                    mono_font: slot(t, "monoFont", &mut kept_t),
+                    font_scale,
+                    ui_font_family: family(t, "uiFontFamily"),
+                    mono_font_family: family(t, "monoFontFamily"),
+                    preserved: kept_t,
+                })
+            }
+            Some(raw) => {
+                kept.insert("typography".to_owned(), raw.clone());
+                None
+            }
+        };
+        let toolbar_visibility = match object.get("toolbarVisibility") {
+            None => None,
+            Some(serde_json::Value::Object(map)) => Some(
+                map.iter()
+                    .filter_map(|(k, v)| v.as_bool().map(|shown| (k.clone(), shown)))
+                    .collect(),
+            ),
+            Some(raw) => {
+                kept.insert("toolbarVisibility".to_owned(), raw.clone());
+                None
+            }
+        };
         Some(Self {
-            composer_style: slot(object, "composerStyle"),
-            toolbar_density: slot(object, "toolbarDensity"),
-            corner_radius: slot(object, "cornerRadius"),
-            sidebar_style: slot(object, "sidebarStyle"),
-            chat_width: slot(object, "chatWidth"),
-            sidebar_row_layout: slot(object, "sidebarRowLayout"),
-            composer_layout: slot(object, "composerLayout"),
-            typography: object
-                .get("typography")
-                .and_then(serde_json::Value::as_object)
-                .map(|t| AppearanceTypography {
-                    ui_font: slot(t, "uiFont"),
-                    mono_font: slot(t, "monoFont"),
-                    font_scale: t
-                        .get("fontScale")
-                        .and_then(serde_json::Value::as_f64)
-                        .filter(|v| v.is_finite())
-                        .map(FontScale),
-                    ui_font_family: slot::<String>(t, "uiFontFamily")
-                        .filter(|name| is_safe_font_family(name)),
-                    mono_font_family: slot::<String>(t, "monoFontFamily")
-                        .filter(|name| is_safe_font_family(name)),
-                }),
-            toolbar_visibility: object
-                .get("toolbarVisibility")
-                .and_then(serde_json::Value::as_object)
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(k, v)| v.as_bool().map(|shown| (k.clone(), shown)))
-                        .collect()
-                }),
+            composer_style: slot(object, "composerStyle", &mut kept),
+            toolbar_density: slot(object, "toolbarDensity", &mut kept),
+            corner_radius: slot(object, "cornerRadius", &mut kept),
+            sidebar_style: slot(object, "sidebarStyle", &mut kept),
+            chat_width: slot(object, "chatWidth", &mut kept),
+            sidebar_row_layout: slot(object, "sidebarRowLayout", &mut kept),
+            composer_layout: slot(object, "composerLayout", &mut kept),
+            typography,
+            toolbar_visibility,
+            preserved: kept,
         })
     }
 }
