@@ -59,8 +59,7 @@ import { PullRequestGlyph } from "../../../../components/pullRequest/pullRequest
 import { readPullRequestListPreferences } from "../../../../components/pullRequest/pullRequestListPreferences";
 import { useWebT } from "../../../../../i18n/index.ts";
 import { useSyncExternalStore } from "react";
-import { openArtifactsStudio } from "../../../../../artifacts/navigation.ts";
-import { getArtifactPaletteTarget, subscribeArtifactPaletteTarget, type ArtifactPaletteAction } from "../../../../../artifacts/artifactPalette.ts";
+import { getArtifactPaletteTarget, openArtifactsStudio, subscribeArtifactPaletteTarget, type ArtifactPaletteAction } from "../artifactPalette.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
 import { openHistorySearch } from "../../historySearch/historySearch.ts";
 import { openShortcutsHelp } from "../../shortcutsHelpStore.ts";
