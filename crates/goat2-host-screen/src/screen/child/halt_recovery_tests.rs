@@ -93,22 +93,20 @@ async fn only_a_whole_fresh_read_of_the_same_window_lifts_the_cells_halt() {
             Effect::Unknown,
         )),
     );
-    let observation = |extra: &str| {
-        Ok(AppReply {
-            value: json!({"observationId": "obs", "elements": [], "indexedText": extra}),
-            effect: Effect::NotSent,
-            image: None,
-        })
+    let observation = |extra: &str| AppReply {
+        value: json!({"observationId": "obs", "elements": [], "indexedText": extra}),
+        effect: Effect::NotSent,
+        image: None,
     };
     // query, page, window B, an oversized read of A, then a whole read of A.
     for _ in 0..3 {
-        app.push(AppMethod::GetAccessibilityTree, observation(""));
+        app.push(AppMethod::GetAccessibilityTree, Ok(observation("")));
     }
     app.push(
         AppMethod::GetAccessibilityTree,
-        observation(&"x".repeat(4 * 1024 * 1024)),
+        Ok(observation(&"x".repeat(4 * 1024 * 1024))),
     );
-    app.push(AppMethod::GetAccessibilityTree, observation(""));
+    app.push(AppMethod::GetAccessibilityTree, Ok(observation("")));
     app.push(
         AppMethod::PressKey,
         Ok(AppReply {
