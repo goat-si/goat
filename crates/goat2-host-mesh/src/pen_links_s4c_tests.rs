@@ -7,6 +7,7 @@ async fn slow_status_dial_has_its_own_budget() {
         fn open(&self, target: ServiceTarget) -> TransportFuture {
             let inner = self.0.open(target);
             Box::pin(async move {
+                // discipline-allow: test-fixed-sleep paused time: the fake transport's cold dial takes 5 s of virtual time
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 inner.await
             })
