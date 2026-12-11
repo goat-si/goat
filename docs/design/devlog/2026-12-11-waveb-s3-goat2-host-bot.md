@@ -10,10 +10,11 @@ the same time).
 
 ## Baseline & Audit Evidence
 
-- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, last merged with `origin/goat2` `b3c136faac`
-  (S2 #5179 already landed); no upstream commit touched `crates/goat2-host-core/src/bot/`.
-- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 129,157 at
-  `b3c136faac`, 119,460 on this branch (-9,697). Ceiling lowered 152,090 -> 119,460 in `scripts/ratchets.json`.
+- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, last merged with `origin/goat2` `3393ca9e2b`
+  (S2 #5179 already landed). The only upstream edit to a moved bot file was #5215's `SessionCleared` stop in
+  `bot::brief::tail`, ported to `crates/goat2-host-bot/src/bot/brief.rs`.
+- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 129,042 at
+  `3393ca9e2b`, 119,270 on this branch (-9,772). Ceiling lowered 152,090 -> 119,270 in `scripts/ratchets.json`.
 - The ADR's audit tables (`docs/design/adr-host-core-upward-mcp-bot-split-audit.md` A4, A6) gave the edges; the
   compiler gave the rest.
 
@@ -52,6 +53,12 @@ the same time).
   `goat2_host_bot::bot::...`, assertions unchanged. The pre-S2 plan to move `mcp/remote_dispatch_brain_tests.rs` into
   this crate (and its `brain_test_support` re-exports) was dropped: this PR changes nothing under
   `crates/goat2-host-core/src/mcp/`.
+- **Upstream code that calls moved functions.** #5215 (`/clear`, bot session and memory reset) calls
+  `crate::bot::brief::forget_record` from `core/actor/clear_session.rs` and `core/commands/reset_bot_memory.rs`; it
+  reaches the bot services through one more seam method, `BotRuntime::forget_brief_record` (`NoBots`: `Ok(())`,
+  a host without bot services writes no brief record). Its `core/clear_session_tests.rs` (7 of 9 tests drive the main
+  bot's brief) moved whole to `crates/goat2-host-bot/src/bot/core_tests/clear_session_tests.rs` with the services
+  installed; under `NoBots` the brief-leak assertions would pass with no brief at all.
 - **Hygiene.** Production lock `expect`s became `unwrap_or_else(PoisonError::into_inner)` (precedent #5139); the crate
   denies `clippy::unwrap_used`/`expect_used` outside tests; the seven files over 1000 lines were split by topic.
 
@@ -63,7 +70,31 @@ the same time).
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Exact head `d901f42e29` (code; this devlog commit follows it), merged with `origin/goat2` `3393ca9e2b`:
+
+- `cargo fmt --all --check`: pass.
+- `cargo check --workspace --all-targets`: pass.
+- `cargo clippy -p goat2-host-bot -p goat2-host-core -p goat2-host -p goat2-host-mcp-dispatch --all-targets -- -D warnings`:
+  pass.
+- `cargo test -p goat2-host-bot`: 168 passed, 0 failed, 0 ignored.
+- `cargo test -p goat2-host-mcp-dispatch`: 521 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-host-core`: 773 passed, 0 failed, 2 ignored. In earlier full runs
+  `scheduled_tasks::cadence_tests::ticker_loop_backs_off_...` sometimes missed its 500 ms shutdown bound; it fails
+  the same way on `origin/goat2` (3 of 3 runs of `--lib scheduled_tasks` at `b3c136faac`) and passes alone.
+- `cargo test -p goat2-host`: 1723 passed, 4 failed, 9 ignored. Run alone, `core_behaviour` (330/0) and
+  `phone_ws` (22/0) pass: load timing. `forge_wiring::vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval`
+  and `remote_panels::remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live` fail alone on this branch and
+  on `origin/goat2` `3393ca9e2b` (same assertion: nested probe in worktree status). `bot_runtime` is timing-flaky on
+  `origin/goat2` too (1 failure in 2 of 3 runs at `adc8c9e2f4`); it passed in the final run.
+- Test inventory: 3,215 `#[test]`/`#[tokio::test]` functions across host-core, mcp-dispatch, host-bot and the facade on
+  both `origin/goat2` and this branch, none missing by name; `#[ignore]` 12 = 12.
+- `python3 scripts/check-layers.py --manifests` and the `cargo metadata` form: ok, 54 crates, 0 violations.
+- `pnpm check:ratchets`: pass (`host-core-src-lines` 119,270 / 119,270). `pnpm check:parity`: 0 findings.
+- `node --experimental-strip-types scripts/check-discipline.ts <merge-base> HEAD`: 0 findings.
+- Largest file in `crates/goat2-host-bot`: 981 lines.
+- Review: Codex `gpt-6.1-terra` high, full review APPROVE (0 P0/P1) at `a3b708411e`; delta review of
+  `a3b708411e..d901f42e29` APPROVE (no findings).
+- NOT RUN: `cargo test --workspace`; other OS (Linux/Windows); a live packaged-app run.
 
 ## Open
 
