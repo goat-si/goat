@@ -4,7 +4,5 @@
 //! lives here.
 
 pub use goat2_host_channels::*;
-// Keep the previous host-facing module path for downstream users.
-pub use goat2_host_channels::slack_transport as slack_helper;
 
 pub mod slack_runtime;

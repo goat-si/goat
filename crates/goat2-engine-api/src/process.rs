@@ -21,7 +21,8 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_ENGINE_HELPER_ENTRY",
     "GOAT2_ENGINE_HELPER_NODE",
     "GOAT2_ENGINE_HELPER_RUN_AS_NODE",
-    // The NODE_OPTIONS an engine helper on the shipped Node hands its children (goat2-engine-sdk HelperLaunch).
+    // The NODE_OPTIONS the retired engine helper handed its children. The GOAT2_ENGINE_HELPER_* names and this one
+    // stay for one release after Node Exit EH-2 deleted the helper: an older desktop app can still set them.
     "GOAT2_HELPER_CHILD_NODE_OPTIONS",
     "GOAT2_FORGE_HELPER_ENTRY",
     "GOAT2_FORGE_HELPER_NODE",
