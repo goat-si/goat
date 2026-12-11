@@ -29,9 +29,8 @@ export function MobileMediaProvidersSheet({
       await controller.toggleProvider(p.provider, !p.enabled);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : gt("Could not update provider"));
-    } finally {
-      setBusyProvider(null);
     }
+    setBusyProvider(null);
   }
 
   async function onSaveKey(provider: string) {
@@ -44,9 +43,8 @@ export function MobileMediaProvidersSheet({
       setDraftKeys((prev) => ({ ...prev, [provider]: "" }));
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : gt("Could not save API key"));
-    } finally {
-      setBusyProvider(null);
     }
+    setBusyProvider(null);
   }
 
   async function onDeleteKey(provider: string) {
@@ -56,9 +54,8 @@ export function MobileMediaProvidersSheet({
       await controller.deleteProviderKey(provider);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : gt("Could not remove API key"));
-    } finally {
-      setBusyProvider(null);
     }
+    setBusyProvider(null);
   }
 
   function statusLabel(p: MediaProviderStatus): string {
