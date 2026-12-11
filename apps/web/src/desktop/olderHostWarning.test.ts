@@ -9,6 +9,8 @@ describe("older attached service host", () => {
     ["unknown", "1.3.0", "service", false],
     ["1.2.0", "unknown", "service", false],
     ["1.2.0", "1.3.0", "app", false],
+    ["1.2.0-nightly.1", "1.3.0", "service", false],
+    ["1.2.0", "1.3.0-nightly.1", "service", false],
   ])("compares %s to %s for %s", (host, app, owner, expected) => {
     expect(olderHostWarning(host, app, owner)).toBe(expected);
   });
