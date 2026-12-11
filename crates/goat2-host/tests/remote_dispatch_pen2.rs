@@ -5051,6 +5051,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .expect("create bot");
@@ -5110,6 +5111,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap();
@@ -5129,6 +5131,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
             default_model_selection: None,
             instructions: None,
             exclude_shared_memory: None,
+            final_confirm: None,
             tools: None,
             approved_fallbacks: None,
         })

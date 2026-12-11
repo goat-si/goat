@@ -704,6 +704,7 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap();

@@ -2702,6 +2702,7 @@ async fn thread_send_refuses_capability_change_before_admission() {
         default_model_selection: None,
         instructions: None,
         exclude_shared_memory: None,
+        final_confirm: None,
         tools: None,
         approved_fallbacks: None,
     })
@@ -2787,6 +2788,7 @@ async fn vault_access_serializes_with_capability_revocation() {
         default_model_selection: None,
         instructions: None,
         exclude_shared_memory: None,
+        final_confirm: None,
         tools: None,
         approved_fallbacks: None,
     })

@@ -79,6 +79,7 @@
   "chat.openChat": "打开聊天",
   "chat.openCreatedThread": "打开已创建的线程",
   "chat.openFile": "打开文件",
+  "chat.openInSidebar": "在侧边栏中打开",
   "chat.openNamed": "打开 {name}",
   "chat.openSourceConversation": "打开原始对话",
   "chat.openSubagent": "打开子代理：{title}",

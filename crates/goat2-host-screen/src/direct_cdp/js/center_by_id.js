@@ -34,6 +34,20 @@
 
   var el = lookupId(backendNodeId);
   if (!el) return null;
+  if (el.nodeType === 3) {
+    if (typeof document.createRange !== "function") return null;
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var preTextRect = range.getBoundingClientRect();
+    if (preTextRect.width === 0 && preTextRect.height === 0) return null;
+    if (el.parentElement && typeof el.parentElement.scrollIntoView === "function") {
+      el.parentElement.scrollIntoView({ block: "center", inline: "center" });
+    }
+    var textRect = range.getBoundingClientRect();
+    if (textRect.width === 0 && textRect.height === 0) return { hiddenAfterScroll: true };
+    return { x: Math.round(textRect.left + textRect.width / 2), y: Math.round(textRect.top + textRect.height / 2) };
+  }
+  if (el.nodeType !== 1 || typeof el.getBoundingClientRect !== "function") return null;
   var preRect = el.getBoundingClientRect();
   if (preRect.width === 0 && preRect.height === 0) return null;
   if (typeof el.scrollIntoView === "function") {

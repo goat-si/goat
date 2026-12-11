@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "diff 패널과 인라인 파일 diff에서 공백만 바뀐 줄을 기본으로 숨겨요.",
   "settings.general.diff.whitespaceResetLabel": "diff에서 공백 무시",
   "settings.general.diff.whitespaceTitle": "diff에서 공백 무시",
+  "settings.general.finalConfirm.description": "기본 꺼짐: 멈추지 않고 끝까지 완료합니다. 켜면 전송, 게시, 결제, 삭제, 최종 제출 전에 한 번 확인을 요청합니다.",
+  "settings.general.finalConfirm.title": "외부 작업 전 최종 확인",
   "settings.general.hostLoading": "호스트 설정을 불러오는 중…",
   "settings.general.hostUnavailable": "현재 연결에서는 호스트 설정을 사용할 수 없어요.",
   "settings.general.jump.composer": "입력창",

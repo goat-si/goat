@@ -202,6 +202,7 @@ pub(super) async fn execute_9(
             automatic_server_updates,
             computer_use_enabled,
             cua_strict_input_guards,
+            final_confirm,
             enable_agent_browser_access,
             blocked_browser_hosts,
             show_agent_cursor,
@@ -425,6 +426,9 @@ pub(super) async fn execute_9(
                     // Strict computer-use input guards toggle (`DF-411`, default true).
                     if let Some(on) = cua_strict_input_guards {
                         s.cua_strict_input_guards = on;
+                    }
+                    if let Some(on) = final_confirm {
+                        s.final_confirm = on;
                     }
                     // Person-only; enforced live by the tab gate and both browsers' egress guards (Track 6A-2).
                     if let Some(on) = enable_agent_browser_access {

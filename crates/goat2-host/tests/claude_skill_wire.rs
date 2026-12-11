@@ -184,6 +184,7 @@ impl World {
                     options: None,
                 },
                 approved_fallbacks: None,
+                final_confirm: None,
             })
             .await
             .unwrap()

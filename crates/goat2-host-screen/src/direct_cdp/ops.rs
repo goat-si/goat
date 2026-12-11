@@ -421,6 +421,10 @@ async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value>
     Ok((before, shot))
 }
 
+fn round_metric(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
 async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if request.get("region").is_some_and(|r| !r.is_null()) {
         // Region capture needs region-relative masking; Phase 2B. Refused, nothing captured.
@@ -430,20 +434,116 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         None | Some("png") => {}
         Some(_) => return refused("unsupported_op"),
     }
-    let masked = match masked_viewport_png(handle).await {
-        Ok(masked) => masked,
+    let (masked, dom_dpr) = match masked_viewport_png_with_dpr(handle).await {
+        Ok(res) => res,
         Err(refusal) => return refusal,
     };
     let Ok(image) = image::load_from_memory_with_format(&masked, image::ImageFormat::Png) else {
         return refused("redaction_refused");
     };
-    handle.with_tab(|t| t.unknown_effect = false);
-    let value = json!({
-        "mimeType": "image/png",
-        "base64": base64::engine::general_purpose::STANDARD.encode(&masked),
-        "width": image.width(),
-        "height": image.height(),
+    let pixel_w = image.width();
+    let pixel_h = image.height();
+    let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await.ok();
+    let num = |ptr: &str| {
+        metrics
+            .as_ref()
+            .and_then(|m| m.pointer(ptr))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    };
+    let layout_w =
+        num("/cssLayoutViewport/clientWidth").or_else(|| num("/layoutViewport/clientWidth"));
+    let layout_h =
+        num("/cssLayoutViewport/clientHeight").or_else(|| num("/layoutViewport/clientHeight"));
+    let visual_w =
+        num("/cssVisualViewport/clientWidth").or_else(|| num("/visualViewport/clientWidth"));
+    let visual_h =
+        num("/cssVisualViewport/clientHeight").or_else(|| num("/visualViewport/clientHeight"));
+    let visual_ox = num("/cssVisualViewport/offsetX")
+        .or_else(|| num("/visualViewport/offsetX"))
+        .unwrap_or(0.0);
+    let visual_oy = num("/cssVisualViewport/offsetY")
+        .or_else(|| num("/visualViewport/offsetY"))
+        .unwrap_or(0.0);
+    let page_scale = num("/cssVisualViewport/scale")
+        .or_else(|| num("/visualViewport/scale"))
+        .filter(|&v| v > 0.0)
+        .unwrap_or(1.0);
+    let zoomed = (page_scale - 1.0).abs() > 1e-4;
+    let fallback_dpr = if dom_dpr.is_finite() && dom_dpr > 0.0 {
+        dom_dpr
+    } else {
+        1.0
+    };
+    let (css_w, css_h) = if zoomed
+        && let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0))
+    {
+        (vw, vh)
+    } else if let (Some(lw), Some(lh)) =
+        (layout_w.filter(|&v| v > 0.0), layout_h.filter(|&v| v > 0.0))
+    {
+        (lw, lh)
+    } else {
+        (
+            f64::from(pixel_w) / fallback_dpr,
+            f64::from(pixel_h) / fallback_dpr,
+        )
+    };
+    let dpr = if !zoomed && let Some(lw) = layout_w.filter(|&v| v > 0.0) {
+        round_metric(f64::from(pixel_w) / lw)
+    } else {
+        round_metric(fallback_dpr)
+    };
+    let scale_x = if pixel_w > 0 && css_w > 0.0 {
+        css_w / f64::from(pixel_w)
+    } else {
+        1.0
+    };
+    let scale_y = if pixel_h > 0 && css_h > 0.0 {
+        css_h / f64::from(pixel_h)
+    } else {
+        1.0
+    };
+    // Wire `scale` matches Desktop & host images.rs: pixelWidth / effectiveCssWidth (e.g. 2.0 on 2x Retina).
+    let wire_scale = if css_w > 0.0 && pixel_w > 0 {
+        f64::from(pixel_w) / css_w
+    } else {
+        1.0
+    };
+    let offset_x = if zoomed { visual_ox } else { 0.0 };
+    let offset_y = if zoomed { visual_oy } else { 0.0 };
+    handle.with_tab(|t| {
+        t.unknown_effect = false;
+        t.screenshot_scale = Some((scale_x, scale_y, offset_x, offset_y));
     });
+    let mut obj = Map::new();
+    obj.insert("mimeType".into(), json!("image/png"));
+    obj.insert(
+        "base64".into(),
+        json!(base64::engine::general_purpose::STANDARD.encode(&masked)),
+    );
+    obj.insert("width".into(), json!(pixel_w));
+    obj.insert("height".into(), json!(pixel_h));
+    obj.insert("pixelWidth".into(), json!(pixel_w));
+    obj.insert("pixelHeight".into(), json!(pixel_h));
+    obj.insert("cssWidth".into(), json!(round_metric(css_w)));
+    obj.insert("cssHeight".into(), json!(round_metric(css_h)));
+    obj.insert("scale".into(), json!(round_metric(wire_scale)));
+    obj.insert("dpr".into(), json!(dpr));
+    obj.insert("pageScaleFactor".into(), json!(round_metric(page_scale)));
+    if let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0)) {
+        obj.insert(
+            "visualViewport".into(),
+            json!({
+                "offsetX": round_metric(visual_ox),
+                "offsetY": round_metric(visual_oy),
+                "scale": round_metric(page_scale),
+                "width": round_metric(vw),
+                "height": round_metric(vh),
+            }),
+        );
+    }
+    let value = Value::Object(obj);
     if !fits_value_budget(&value) {
         return refused("unavailable");
     }
@@ -453,6 +553,12 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
 /// The viewport as a PNG with every field, flagged text run and opaque frame masked, or the refusal.
 /// Pixels never leave this function unmasked (screenshot and live_frame both encode from its result).
 pub(crate) async fn masked_viewport_png(handle: &TabHandle) -> Result<Vec<u8>, Value> {
+    masked_viewport_png_with_dpr(handle)
+        .await
+        .map(|(png, _)| png)
+}
+
+async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f64), Value> {
     // The page's own scripts and every CSS/Web animation and transition are stopped for the capture:
     // timers, rAF, handlers and animations cannot reveal or move anything between the collection and
     // the pixels, and a DOM mutation during it refuses the shot (screenshotRedaction.ts freeze +
@@ -474,5 +580,7 @@ pub(crate) async fn masked_viewport_png(handle: &TabHandle) -> Result<Vec<u8>, V
     } else {
         png_mask::mask_png(&png, &mask_rects(&before), before.collection.dpr)
     };
-    masked.map_err(|_| refused("redaction_refused"))
+    masked
+        .map(|bytes| (bytes, before.collection.dpr))
+        .map_err(|_| refused("redaction_refused"))
 }

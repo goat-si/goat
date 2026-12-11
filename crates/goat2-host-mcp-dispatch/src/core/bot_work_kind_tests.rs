@@ -135,6 +135,7 @@ async fn bot_thread(host: &Host, key: &str) -> ThreadId {
             },
             model_selection: selection(),
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .expect("create bot");
@@ -465,6 +466,7 @@ async fn a_bots_workers_inherit_its_exact_model_selection() {
             },
             model_selection: with_effort.clone(),
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .expect("create bot");

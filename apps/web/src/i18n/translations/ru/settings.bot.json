@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "Управление машинами",
   "settings.bot.computers.title": "Компьютеры и каналы",
   "settings.bot.discard": "Сбросить",
+  "settings.bot.finalConfirm.description": "По умолчанию выкл.: выполняет задачи от начала до конца. Вкл.: делает одну паузу для подтверждения перед отправкой, публикацией, покупкой, удалением или финальной подачей.",
+  "settings.bot.finalConfirm.title": "Финальное подтверждение перед внешними действиями",
   "settings.bot.identity.color": "Цвет",
   "settings.bot.identity.colorAria": "Цвет: {color}",
   "settings.bot.identity.description": "Как выглядит этот бот и для чего он нужен.",

@@ -13,6 +13,8 @@ export const ChannelCreateBotInput = Schema.Struct({
   defaultModelSelection: BotProfile.fields.defaultModelSelection,
   /** Read by servers with `goatBotProfileColor`; absent leaves the bot neutral. */
   color: Schema.optionalKey(BotColor),
+  /** Pause once before externally visible actions; default false (follow through). */
+  finalConfirm: Schema.optionalKey(Schema.Boolean),
 });
 export type ChannelCreateBotInput = typeof ChannelCreateBotInput.Type;
 

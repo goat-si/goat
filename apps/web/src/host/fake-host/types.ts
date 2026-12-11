@@ -47,6 +47,8 @@ export interface FakeThread {
 export const FAKE_KEYBINDINGS_PATH = "~/.goat2/keybindings.json";
 
 export interface FakeWorld {
+  /** Host files outside every workspace (scene "bot-file-links"): absolute path -> UTF-8 text, or null for a binary file. */
+  hostFiles?: Readonly<Record<string, string | null>>;
   forgePullRequests?: {
     cwd?: string;
     host: string;

@@ -596,12 +596,34 @@ impl Actor {
                     let memory_ceiling_at_build =
                         host.inner.secrets.memory().thread_ceiling(&spec.thread_id);
                     let mut is_bot_thread = false;
+                    let mut final_confirm = settings.final_confirm;
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
                             is_bot_thread = card.kind == goat2_contracts::ThreadKind::Bot;
                             let memory_ceiling =
                                 host.inner.secrets.memory().thread_ceiling(&spec.thread_id);
                             let bot_profile = resolve_owning_bot(&host, &card);
+                            let personal_memory_allowed =
+                                crate::bot::capabilities::personal_memory_access(
+                                    &host,
+                                    &spec.thread_id,
+                                );
+                            let briefed_bot_worker = card.kind
+                                == goat2_contracts::ThreadKind::Worker
+                                && ((!personal_memory_allowed && bot_profile.is_some())
+                                    || card.parent.as_ref().is_some_and(|p| {
+                                        crate::bot::registry::bot_of_thread(&host, &p.thread_id)
+                                            .is_some()
+                                    }));
+                            if is_bot_thread || briefed_bot_worker {
+                                final_confirm = false;
+                            } else if let Some(bot) = bot_profile.as_ref() {
+                                final_confirm = bot.final_confirm
+                                    || crate::bot::capabilities::is_external_boundary(
+                                        &host,
+                                        &spec.thread_id,
+                                    );
+                            }
                             let exclude_shared_memory =
                                 !crate::bot::capabilities::effective_thread_capabilities(
                                     &host,
@@ -703,6 +725,7 @@ impl Actor {
                                 card_workspace.as_ref(),
                             )
                             .await,
+                        final_confirm,
                     };
                     let screen_listed = has_goat_tools && crate::mcp::listed("screen.run");
                     let code_run_listed = has_goat_tools && crate::mcp::listed("code.run");

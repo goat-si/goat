@@ -16,7 +16,7 @@ import { ToolsCard } from "../settings/bot/ToolsCard.tsx";
 import { BORDER, BotCard, CardCommandsProvider, InlineError, SUBTLE, fieldStyle, useCardCommand } from "../settings/bot/ui.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { DEFAULT_SELECTION, ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
-import { Button, FAINT, INK, MUTED, Plus, text } from "./ui.tsx";
+import { Button, FAINT, INK, MUTED, Plus, text, Toggle } from "./ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 
 /** The Model card: the composer's model picker, sent with update_bot (defaultModelSelection) for the bot's next turn. */
@@ -58,7 +58,9 @@ function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable:
 export function BotRuntimeModeCard({ bot, editable }: { bot: BotProfile; editable: boolean }) {
   const tr = useWebT();
   const cmd = useCardCommand(bot.botId + ":runtime-mode");
-  return <BotCard title={tr("settings.bot.runtimeMode.title")} data="runtime-mode" busy={cmd.busy}>
+  const confirmCmd = useCardCommand(bot.botId + ":final-confirm");
+  const finalConfirmOn = bot.finalConfirm === true;
+  return <BotCard title={tr("settings.bot.runtimeMode.title")} data="runtime-mode" busy={cmd.busy || confirmCmd.busy}>
     <select aria-label={tr("settings.bot.runtimeMode.title")} value={bot.runtimeMode ?? "full-access"} disabled={!editable || cmd.busy} style={fieldStyle(!editable)}
       onChange={(event) => { void cmd.run({ type: "update_bot", botId: bot.botId, runtimeMode: event.currentTarget.value as RuntimeModeKnown }); }}>
       <option value="approval-required">{tr("settings.bot.runtimeMode.supervised")}</option>
@@ -67,6 +69,19 @@ export function BotRuntimeModeCard({ bot, editable }: { bot: BotProfile; editabl
       <option value="full-access">{tr("settings.slack.unlinkedMode.fullAccess")}</option>
     </select>
     {cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
+    <div style={{ alignItems: "flex-start", borderTop: "1px solid " + BORDER, display: "flex", gap: 16, justifyContent: "space-between", paddingTop: 12 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+        <span style={text(13, INK, 500)}>{tr("settings.bot.finalConfirm.title")}</span>
+        <span style={text(12, MUTED)}>{tr("settings.bot.finalConfirm.description")}</span>
+      </div>
+      <Toggle
+        on={finalConfirmOn}
+        label={tr("settings.bot.finalConfirm.title")}
+        disabled={!editable || confirmCmd.busy}
+        onChange={(next) => { void confirmCmd.run({ type: "update_bot", botId: bot.botId, finalConfirm: next }); }}
+      />
+    </div>
+    {confirmCmd.error ? <InlineError>{confirmCmd.error}</InlineError> : null}
   </BotCard>;
 }
 

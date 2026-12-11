@@ -30,6 +30,7 @@ export const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16 = 4096;
 export type HostGeneralSettingsField =
   | "newWorktreesStartFromOrigin"
   | "keepAwakeWhileAgentsWork"
+  | "finalConfirm"
   | "automaticRuntimeUpdates"
   | "automaticServerUpdates"
   | "textGenerationModelSelection"

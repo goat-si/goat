@@ -828,6 +828,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         }),
         instructions: None,
         exclude_shared_memory: None,
+        final_confirm: None,
         capabilities: None,
         approved_fallbacks: None,
     })
@@ -1213,6 +1214,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
                 default_model_selection: None,
                 instructions: None,
                 exclude_shared_memory: None,
+                final_confirm: None,
                 capabilities: Some(caps),
                 tools: None,
                 approved_fallbacks: None,

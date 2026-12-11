@@ -715,6 +715,52 @@ export function withLongBotAnswer(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "bot-file-links" (owner bug 2026-12-11): the Reviewer bot answers with links to a folder and files
+ * outside its workspace, as a bot does after writing notes under the person's documents (e2e/bot-file-links.spec.ts). */
+export const BOT_FILE_LINKS_FOLDER = "/Users/jun/Documents/GEHI084";
+export const BOT_FILE_LINKS_ANSWER = [
+  "정리 끝났어요. 강의 자료는 [📁 GEHI084](" + BOT_FILE_LINKS_FOLDER + ") 폴더에 있고, 목차는 [M↓ INDEX.md](" + BOT_FILE_LINKS_FOLDER + "/INDEX.md)에 정리했어요.",
+  "",
+  "- 요약본: [대운하요약.pdf](" + BOT_FILE_LINKS_FOLDER + "/대운하요약.pdf)",
+  "- 필기: [1강~14강 필기.hwp](<" + BOT_FILE_LINKS_FOLDER + "/1강~14강 필기.hwp>)",
+].join("\n");
+export function withBotFileLinks(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-reviewer"];
+  if (!t) return w;
+  const asked = at(15, 8);
+  const answered = at(15, 9);
+  t.lines.push(
+    line(0, asked, userIn("in-r3", "GEHI084 강의 자료 정리해서 어디 있는지 알려줘.")),
+    line(0, asked, { type: "run.started", runId: "run-r3", inputIds: ["in-r3"], generation: 1, engineRef: null }),
+    line(0, answered, say("t-reviewer", "run-r3", "r3-a", answered, BOT_FILE_LINKS_ANSWER)),
+    line(0, answered, { type: "run.finished", runId: "run-r3", outcome: "completed" }),
+  );
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.card = { ...t.card, appliedSeq: t.lines.length };
+  w.hostFiles = {
+    [BOT_FILE_LINKS_FOLDER + "/INDEX.md"]: [
+      "# GEHI084 강의 노트",
+      "",
+      "14주 강의를 주차별로 정리했습니다.",
+      "",
+      "## 자료",
+      "",
+      "- **1강~14강 필기.hwp**: 손으로 쓴 필기를 옮긴 원본",
+      "- **대운하요약.pdf**: 대운하 단원 한 장 요약",
+      "- notes/: 주차별 Markdown 메모",
+      "",
+      "## 다음 할 일",
+      "",
+      "- [x] 1~7강 정리",
+      "- [ ] 8~14강 예시 보강",
+    ].join("\n"),
+    [BOT_FILE_LINKS_FOLDER + "/notes/week01.md"]: "# 1주차\n\n강의 개요와 평가 방식.\n",
+    [BOT_FILE_LINKS_FOLDER + "/대운하요약.pdf"]: null,
+    [BOT_FILE_LINKS_FOLDER + "/1강~14강 필기.hwp"]: null,
+  };
+  return w;
+}
+
 /**
  * Scene "artifacts" (ART-UX, e2e/artifacts.spec.ts): a finished thread here creates its flicker report (artifact.create,
  * logged as the host logs it: output omitted, outputMeta naming the artifact) and updates it through goat_call (v2), so

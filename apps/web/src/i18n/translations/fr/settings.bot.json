@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "Gérer les machines",
   "settings.bot.computers.title": "Ordinateurs et canaux",
   "settings.bot.discard": "Abandonner",
+  "settings.bot.finalConfirm.description": "Désactivé par défaut : exécute de bout en bout. Activé : marque une pause pour demander avant d’envoyer, publier, acheter, supprimer ou soumettre.",
+  "settings.bot.finalConfirm.title": "Confirmation finale avant les actions externes",
   "settings.bot.identity.color": "Couleur",
   "settings.bot.identity.colorAria": "Couleur {color}",
   "settings.bot.identity.description": "L’apparence de ce bot et son rôle.",
