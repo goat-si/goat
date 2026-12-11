@@ -109,7 +109,7 @@ const timeline = () => document.querySelector<HTMLElement>('[data-timeline="' + 
 const editor = () => timeline()?.closest('[data-chat-column]')?.querySelector<HTMLElement>('[contenteditable="true"]') ?? null
 
 /** Streams ten deltas of one new answer into the open thread (after a first one that mounts its row) and counts them. */
-async function streamTenDeltas(label: string): Promise<{ counts: RenderCounts; text: string }> {
+async function streamTenDeltas(label: string): Promise<{ counts: RenderCounts; last: string }> {
   const subId = client.getSnapshot().state.threads[openId]!.subId!
   const itemId = 'r9-answer-' + answerSeq++
   let text = 'Streaming answer ' + itemId + '. '
@@ -117,7 +117,7 @@ async function streamTenDeltas(label: string): Promise<{ counts: RenderCounts; t
   await frames(4); await quiet()
   resetRenderCounts()
   for (let i = 0; i < 10; i++) {
-    const delta = 'word' + i + ' arrives. '
+    const delta = itemId + ' word' + i + ' arrives. '
     fake.frame({ type: 'text_append', subId, threadId: openId, itemId, offset: text.length, text: delta })
     text += delta
     await frames(2)
@@ -125,7 +125,7 @@ async function streamTenDeltas(label: string): Promise<{ counts: RenderCounts; t
   await quiet()
   const counts = readRenderCounts()
   console.log(label + ': commits=' + counts.commits + ' renders=' + counts.total + ' | ' + topRenders(counts, 40))
-  return { counts, text }
+  return { counts, last: itemId + ' word9 arrives.' }
 }
 
 async function typeFive(label: string): Promise<RenderCounts> {
@@ -142,11 +142,10 @@ async function typeFive(label: string): Promise<RenderCounts> {
 }
 
 it('a streamed delta re-renders the timeline only: the composer, its banners and the history control stay as they are', async () => {
-  const { counts, text } = await streamTenDeltas('stream 10 deltas')
+  const { counts, last } = await streamTenDeltas('stream 10 deltas')
   for (const name of counts.byName.keys()) streamedNames.add(name)
   // The person sees the answer grow to its last word.
-  await vi.waitFor(() => expect(timeline()?.textContent).toContain('word9 arrives.'))
-  expect(text).toContain('word9')
+  await vi.waitFor(() => expect(timeline()?.textContent).toContain(last))
   expect(rendered(counts, COMPOSER), topRenders(counts, 40)).toEqual([])
   expect(counts.byName.get('TimelineHistoryControl') ?? 0).toBe(0)
   // ed6cc456f96: 632 renders; after: 382 here.
@@ -178,8 +177,8 @@ it('with a 3,600-line diff open in the Changes tab, streaming and typing leave t
   console.log('diff tab opened: ' + diffTab.length + ' components | ' + topRenders(opened, 40))
   expect(diffTab).toContain('DiffPanel')
   expect(diffTab).toContain('HunkActionsMenu')
-  const { counts } = await streamTenDeltas('stream with diff open')
-  await vi.waitFor(() => expect(timeline()?.textContent).toContain('word9 arrives.'))
+  const { counts, last } = await streamTenDeltas('stream with diff open')
+  await vi.waitFor(() => expect(timeline()?.textContent).toContain(last))
   // V1ChangesSurface reads the thread's view (its revision follows the log); everything it draws keeps its props.
   expect(diffTab.filter((name) => name !== 'V1ChangesSurface' && (counts.byName.get(name) ?? 0) > 0), topRenders(counts, 60)).toEqual([])
   const typed = await typeFive('type with diff open')

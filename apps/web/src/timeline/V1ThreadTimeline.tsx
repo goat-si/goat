@@ -466,12 +466,16 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.
   const threadKey = scopedThreadKey(threadRef);
 
-  // Keyed on the projected items only (React Compiler caches it on them): a new map on every streamed delta re-rendered
-  // every row reading the context.
-  const projectedItemsById = new Map<string, OrchestrationV2ProjectedTurnItem>();
-  for (const item of projectedLines.visibleTurnItems) {
-    projectedItemsById.set(item.sourceItemId, item);
-  }
+  // Kept as a memo: checkpointRollback.test.tsx (plain unit project, no compiler) holds the context's consumers at one
+  // render across streamed deltas, which a new map per render would break.
+  // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta
+  const projectedItemsById = useMemo(() => {
+    const map = new Map<string, OrchestrationV2ProjectedTurnItem>();
+    for (const item of projectedLines.visibleTurnItems) {
+      map.set(item.sourceItemId, item);
+    }
+    return map;
+  }, [projectedLines.visibleTurnItems]);
 
   const cardRun = stopped ? null : cardActiveRun(card, lines);
   // Background work an ended turn left running parks it at idle: banner only, no Working/Thinking row (GOAT 1

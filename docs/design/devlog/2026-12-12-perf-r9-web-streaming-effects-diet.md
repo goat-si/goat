@@ -46,21 +46,22 @@ Compiler bailout and no new `useRenderPhase` call. TS-only; no change under `app
   set-draft, agents-panel, cancel-setup and load-older handlers, and the composer's change and submit handlers use
   `useStableCallback` (they run from handlers only); the history control value and the banner stack's lines and running
   items are read into locals before the JSX. New hooks sit next to existing hook calls so no cache scope is split.
-- Manual memos removed (13), each checked in the compiled output to land in a cache block keyed on the old deps or a
+- Manual memos removed (12), each checked in the compiled output to land in a cache block keyed on the old deps or a
   finer set: `useThreadComposerState` (`setDraft`, `setLargePastes`, `setDraftWithPastes`, `handleLargePaste`,
   `removeLargePaste`, `expandLargePaste`), `useComposerTriggers` (`selectItem`, `dismiss`, `onTriggerEvent`,
-  `onEditorKeyDown`), `V1ThreadTimeline` (`openTurnDiff`, `projectedItemsById`, `steerSources`).
+  `onEditorKeyDown`), `V1ThreadTimeline` (`openTurnDiff`, `steerSources`).
 - Effects removed (2): `ThreadFind`'s close reset of the load attempt joins the load effect (both follow `open`);
   `WorkerPanel`'s interval becomes the shared visibility-aware `secondTick` through `useSyncExternalStore`, and the
   second is an argument of the clock read so the compiled panel reads the clock each second.
-- Kept, with the reason: `V1ThreadTimeline` `projectedLines` (hidden `webLocale` input), `childProjected` and
+- Kept, with the reason: `V1ThreadTimeline` `projectedItemsById` (`checkpointRollback.test.tsx`, in the plain unit project, holds its
+  consumers at one render across deltas; tried and put back), `projectedLines` (hidden `webLocale` input), `childProjected` and
   `optimisticMessages` (cross later hooks; without a memo `useIncrementalTimelineEntries` would set state on every
   plain render); `steerOrder.ts` facts and order (merging them would recompute the facts on every delta);
   `ComposerPromptEditor` `extensions` (TipTap editor identity); `useComposerTriggerSources` port and items. The
   remaining counted effects in these folders are external sync: TipTap attribute and value sync, window listeners
   (paste-as-text, outside pointer, Escape), menu anchor measurement and aria mirroring, debounced workspace search,
   CUA target refresh, the reply-target registration, the timeline host install and the review host install.
-- Ceilings: react-effect-hooks 141 -> 139, manual-memo-hooks 37 -> 24 (`scripts/ratchets.json`).
+- Ceilings: react-effect-hooks 141 -> 139, manual-memo-hooks 37 -> 25 (`scripts/ratchets.json`).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -73,7 +74,7 @@ On the branch (2026-12-12, observed):
   same file fails all 3 (counts in the table above).
 - `vitest --project unit --project unit-compiled src/composer src/threads src/bot-home src/app/BotChat`: 148 files,
   1064 passed, 1 skipped.
-- `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0 (react-effect-hooks 139 / 139, manual-memo-hooks 24 / 24,
+- `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0 (react-effect-hooks 139 / 139, manual-memo-hooks 25 / 25,
   use-render-phase-calls 35 / 35, react-compiler-bailouts 0 / 0).
 - `node scripts/react-compiler-bailouts.ts` on every touched file: CLEAN.
 
