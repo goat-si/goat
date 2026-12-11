@@ -393,9 +393,11 @@ pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
 /// - A frame without comparable elements ([`wait_stable_fingerprint`] returns `None`: blank,
 ///   loading, video-only or malformed) shows nothing that could change, so it restarts the window.
 /// - At the deadline the wait settles when the layout's window reaches `stable_ms` by then, it was
-///   seen on at least two frames, its last frame is fresh (no older than one poll interval plus the
-///   slowest observation of this wait, so a hung observation cannot stand in for the end of the
-///   window) and the host curtain did not change after that frame.
+///   seen on at least two frames, its last frame is fresh (no older than one poll interval plus that
+///   frame's own observation time, so an observation hung for longer than the last one took cannot
+///   stand in for the end of the window) and the host curtain did not change after that frame.
+///   The window counts from the start of the first observation, so it can overstate the layout's
+///   age by at most that observation's latency: the same sampling tolerance as between two frames.
 pub(crate) async fn wait_until_stable<O, OF, C>(
     method: &'static str,
     stable_ms: u64,
@@ -425,7 +427,6 @@ where
     let poll_interval = Duration::from_millis(stable_ms.clamp(25, 100));
     let mut polls: u64 = 0;
     let mut run: Option<StableRun> = None;
-    let mut slowest_poll = Duration::ZERO;
     let mut elementless_polls: u64 = 0;
     let mut saw_unresolved_transient_curtain = false;
     // Frames without explicit clear security flags since the last clear one: a wait that ends on
@@ -445,7 +446,7 @@ where
         }
         polls += 1;
         let now = Instant::now();
-        slowest_poll = slowest_poll.max(now.saturating_duration_since(poll_started));
+        let latency = now.saturating_duration_since(poll_started);
         match receipt.verdict {
             CommandVerdict::Confirmed => match classify_wait_security(&receipt.detail) {
                 WaitSecurityState::HardCurtain => return curtain_refusal(method),
@@ -473,6 +474,7 @@ where
                                 Some(prev) if prev.fingerprint == fingerprint => StableRun {
                                     frames: prev.frames + 1,
                                     last_seen: now,
+                                    last_latency: latency,
                                     snapshot_id: receipt.snapshot_id.clone(),
                                     curtain: after,
                                     ..prev
@@ -482,6 +484,7 @@ where
                                     since: poll_started,
                                     frames: 1,
                                     last_seen: now,
+                                    last_latency: latency,
                                     snapshot_id: receipt.snapshot_id.clone(),
                                     curtain: after,
                                 },
@@ -524,7 +527,7 @@ where
     if let Some(run) = run
         && run.frames >= 2
         && deadline.saturating_duration_since(run.since) >= stable
-        && deadline.saturating_duration_since(run.last_seen) <= poll_interval + slowest_poll
+        && deadline.saturating_duration_since(run.last_seen) <= poll_interval + run.last_latency
     {
         let now_curtain = curtain();
         if now_curtain.active || now_curtain != run.curtain {
@@ -548,6 +551,8 @@ struct StableRun {
     frames: u64,
     /// When the latest frame with this layout came back.
     last_seen: Instant,
+    /// How long the observation of the latest frame took.
+    last_latency: Duration,
     snapshot_id: Option<SnapshotId>,
     /// The host curtain read right after the latest frame.
     curtain: CurtainSnapshot,
@@ -588,7 +593,8 @@ const WAIT_STABLE_CHROME_ROLES: &[&str] = &[
 ];
 
 /// The layout of one frame: foreground app, orientation, and each content element's role, label,
-/// text and rounded bounds. `None` when the frame has nothing to compare: no `elements` array,
+/// text, value (never a secure element's) and rounded bounds. `None` when the frame has nothing to
+/// compare: no `elements` array,
 /// an `elementsMalformed` tree, or no element beyond chrome (a blank, loading or video-only
 /// screen). Two such frames can show different screens, so they never count as the same layout.
 fn wait_stable_fingerprint(detail: &Value) -> Option<Vec<String>> {
@@ -612,6 +618,19 @@ fn wait_stable_fingerprint(detail: &Value) -> Option<Vec<String>> {
         }
         let label = item.get("label").and_then(Value::as_str).unwrap_or("");
         let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+        let secure = item
+            .get("isSecure")
+            .or_else(|| item.get("is_secure"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let value = if secure {
+            String::new()
+        } else {
+            item.get("value")
+                .filter(|v| !v.is_null())
+                .map(Value::to_string)
+                .unwrap_or_default()
+        };
         let bounds = item.get("bounds");
         let q = |key: &str| {
             bounds
@@ -622,7 +641,7 @@ fn wait_stable_fingerprint(detail: &Value) -> Option<Vec<String>> {
                 .unwrap_or(0)
         };
         parts.push(format!(
-            "el|{role}|{label}|{text}|{}|{}|{}|{}",
+            "el|{role}|{label}|{text}|{value}|{}|{}|{}|{}",
             q("x"),
             q("y"),
             q("width"),

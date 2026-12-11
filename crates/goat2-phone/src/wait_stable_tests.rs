@@ -120,6 +120,58 @@ async fn a_change_inside_a_whole_window_wait_times_out() {
     assert_eq!(out.error_code.as_deref(), Some("wait_timeout"), "{out:?}");
 }
 
+/// One slow observation cannot vouch for a later hung one: the frame before the hang came back at
+/// once, so a hang that leaves the end of the window unseen times out.
+#[tokio::test(start_paused = true)]
+async fn an_earlier_slow_observation_does_not_excuse_a_hang_at_the_deadline() {
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_until_stable(
+        "phone.waitStable",
+        1_000,
+        1_000,
+        || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match n {
+                    0 => slow(Duration::from_millis(700), frame(labelled("Settings"))).await,
+                    1 => frame(labelled("Settings")),
+                    _ => std::future::pending().await,
+                }
+            }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("wait_timeout"), "{out:?}");
+}
+
+/// A switch or slider whose value keeps changing is not a settled screen.
+#[tokio::test(start_paused = true)]
+async fn a_changing_element_value_never_settles() {
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_until_stable(
+        "phone.waitStable",
+        200,
+        1_000,
+        || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            let elements = json!([{
+                "role": "switch",
+                "label": "Wi-Fi",
+                "value": if n.is_multiple_of(2) { "1" } else { "0" },
+                "bounds": { "x": 300, "y": 200, "width": 51, "height": 31 },
+            }]);
+            let r = frame(elements);
+            async move { r }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("wait_timeout"), "{out:?}");
+}
+
 /// The last frame must be fresh at the deadline: an observation that hangs after a few matching
 /// frames leaves the end of the window unseen, so the wait times out.
 #[tokio::test(start_paused = true)]

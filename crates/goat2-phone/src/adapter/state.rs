@@ -899,6 +899,7 @@ impl Goat2PhoneAdapter {
         let fresh_fg = fresh_guard.foreground_bundle.clone();
         let fresh_locked = fresh_guard.locked;
         let fresh_secure = fresh_guard.secure_screen_detected;
+        let fresh_boxes_complete = fresh_guard.secure_boxes_complete;
         let fg_changed = matches!(
             (prev_fg.as_deref(), fresh_fg.as_deref()),
             (Some(prev), Some(curr)) if !prev.eq_ignore_ascii_case(curr)
@@ -949,6 +950,14 @@ impl Goat2PhoneAdapter {
             return Err(refused(
                 "foreground_changed",
                 "foreground app changed since last observation; re-observe before acting",
+            ));
+        }
+        if require_fresh_secure_boxes && !fresh_boxes_complete {
+            // The probe did not account for every element, so a secure field that just appeared
+            // could be on the trajectory: screening needs the whole tree.
+            return Err(refused(
+                "policy_denied",
+                "live screen could not be fully read to screen the swipe for secure elements; observe and retry",
             ));
         }
         Ok(VerifiedSidecarForeground {

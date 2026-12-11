@@ -112,20 +112,29 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
 }
 
 /// Bounds of every secure element (`isSecure` or `is_secure` true) in an observation, and whether
-/// that list is complete: the `elements` array was present and well formed and every secure
-/// element had finite bounds.
+/// that list is complete: the tree is neither `truncated` nor `elementsMalformed`, every entry is
+/// an object whose `isSecure` / `is_secure` is a boolean or absent, and every secure element has
+/// finite bounds. Anything else could hide a secure element.
 fn parse_secure_boxes(detail: &Value) -> (Vec<BoundingBox>, bool) {
+    let flag = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(true);
     let Some(items) = detail.get("elements").and_then(Value::as_array) else {
         return (Vec::new(), false);
     };
-    let mut complete = detail.get("elementsMalformed").and_then(Value::as_bool) != Some(true);
+    let mut complete = !flag("truncated") && !flag("elementsMalformed");
     let mut boxes = Vec::new();
     for el in items {
-        let secure = el
-            .get("isSecure")
-            .or_else(|| el.get("is_secure"))
-            .and_then(Value::as_bool)
-            == Some(true);
+        let Some(fields) = el.as_object() else {
+            complete = false;
+            continue;
+        };
+        let mut secure = false;
+        for key in ["isSecure", "is_secure"] {
+            match fields.get(key) {
+                None | Some(Value::Null) => {}
+                Some(Value::Bool(b)) => secure |= *b,
+                Some(_) => complete = false,
+            }
+        }
         if !secure {
             continue;
         }

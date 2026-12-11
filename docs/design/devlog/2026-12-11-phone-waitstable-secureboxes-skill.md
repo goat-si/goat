@@ -41,8 +41,15 @@ Baseline `origin/goat2` at `853902ddd3`. Inferred from reading code on that comm
 - Frames without comparable elements restart the window and are counted in `elementlessPolls` on `wait_timeout`; the
   skill tells agents to use `observe({ screenshot: true })` on blank or video screens. No screenshot hashing: it would
   add a per-poll image capture with its own privacy checks.
-- Secure boxes: a probe whose `elements` array is present, not `elementsMalformed`, and whose every secure element has
-  finite bounds replaces the cached boxes (including with none); any other probe adds its boxes to the cached ones.
+- Review round 1 P2s fixed here: the deadline freshness bound uses the latency of the run's last frame (one slow
+  earlier observation no longer excuses a later hang), and the fingerprint includes non-secure element `value` (a
+  flipping switch is not settled). Kept as a documented tolerance: the window counts from the start of the first
+  observation, so it can overstate the layout's age by at most that observation's latency.
+- Secure boxes: a probe's list is complete only when the tree is neither `truncated` nor `elementsMalformed`, every
+  entry is an object whose `isSecure` / `is_secure` is a boolean or absent, and every secure element has finite
+  bounds. A complete probe replaces the cached boxes (including with none); any other probe adds its boxes to the
+  cached ones, and a swipe that needs fresh boxes is refused `policy_denied` (nothing sent) on it, crossing a known
+  box or not, since an unread entry could be a new password field (review round 1, P1).
   Sidecar swipes are screened once, inside `act_with_locked` after the probe (or against the caller's observation on
   the fast path, as before); in-process devices keep the pre-dispatch cache check. After an app switch the swipe is
   now refused `foreground_changed` (re-observe) instead of `policy_denied` for a box from the previous app.
@@ -58,6 +65,15 @@ Baseline `origin/goat2` at `853902ddd3`. Inferred from reading code on that comm
 
 ## Verification Proofs
 
+- Review round 1 (Codex `gpt-6.1-terra` high, read-only, head `dee855dfe3`): P0 0, P1 1 (incomplete probe tree
+  treated complete). RED for the fixes on `dee855dfe3`: `an_incomplete_probe_refuses_swipes_and_never_clears_a_known_secure_box`
+  (null-entry probe let the swipe through), `an_earlier_slow_observation_does_not_excuse_a_hang_at_the_deadline` (settled)
+  and `a_changing_element_value_never_settles` (settled); GREEN after.
+- Live, pinned `agent-iphone v0.1.0-alpha.13` darwin-arm64 (SHA-256 matches `crates/goat2-phone/src/pin.rs`) under
+  `serve --mock` on a scratch socket, temporary test not committed: a `background: true` observe returns the full
+  tree (2 object elements with boolean `isSecure` and finite bounds, no `truncated`), so the probe counts as complete.
+  On the mock's locked screen `Goat2PhoneAdapter` answered waitStable `1000/1000` Refused `privacy_curtain_active`
+  and both swipes Refused `device_locked`, nothing sent.
 - RED on `853902ddd3` + new tests (`cargo test --locked -p goat2-phone -- wait_stable_tests a_cleared_probe_drops`): 6
   failed, 2 passed. `a_stable_window_equal_to_the_timeout_settles_on_an_unchanging_screen` and
   `a_stable_window_close_to_the_timeout_absorbs_observation_latency` ended `wait_timeout`;
@@ -73,8 +89,9 @@ Baseline `origin/goat2` at `853902ddd3`. Inferred from reading code on that comm
   `screen::tabs::tests::leapfrog::text_label_placeholder_and_test_id_locators_resolve_through_the_read_only_chain`
   (browser `tab_evaluate` `redaction_refused`); it fails the same way with this change stashed on `853902ddd3`, so it is
   not from this change (browser lane).
-- NOT RUN: physical iPhone or Android device, and the pinned agent-iphone `--mock` daemon; the new behavior is proven
-  against the in-crate fake sidecar and paused-clock observation fakes.
+- NOT RUN: physical iPhone or Android device; the unlocked path on the pinned mock daemon (unlocking it needs its
+  vault-backed fill-secret flow). The unlocked behavior is proven against the in-crate fake sidecar and paused-clock
+  observation fakes.
 
 ## Open Gaps
 
