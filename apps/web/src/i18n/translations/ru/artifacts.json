@@ -13,7 +13,7 @@
   "artifacts.actions.keepDraft": "Сохранить мой черновик поверх v{version}",
   "artifacts.actions.latestContent": "Последняя версия содержимого",
   "artifacts.actions.more": "Ещё",
-  "artifacts.actions.newVersion": "Доступна v{version}",
+  "artifacts.actions.newVersion": "Новая версия: v{version}",
   "artifacts.actions.noThread": "Для сохранения нужна исходная беседа.",
   "artifacts.actions.openLatest": "Открыть последнюю версию",
   "artifacts.actions.openSourceThread": "Открыть исходную беседу",

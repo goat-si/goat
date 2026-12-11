@@ -13,7 +13,7 @@
   "artifacts.actions.keepDraft": "Meinen Entwurf über v{version} behalten",
   "artifacts.actions.latestContent": "Aktueller Inhalt",
   "artifacts.actions.more": "Mehr",
-  "artifacts.actions.newVersion": "v{version} verfügbar",
+  "artifacts.actions.newVersion": "Neuere Version: v{version}",
   "artifacts.actions.noThread": "Zum Speichern ist ein Quell-Thread erforderlich.",
   "artifacts.actions.openLatest": "Neueste Version öffnen",
   "artifacts.actions.openSourceThread": "Quell-Thread öffnen",

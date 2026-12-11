@@ -13,7 +13,7 @@
   "artifacts.actions.keepDraft": "Garder mon brouillon sur v{version}",
   "artifacts.actions.latestContent": "Contenu le plus récent",
   "artifacts.actions.more": "Plus",
-  "artifacts.actions.newVersion": "v{version} disponible",
+  "artifacts.actions.newVersion": "Version plus récente : v{version}",
   "artifacts.actions.noThread": "Un fil source est nécessaire pour enregistrer.",
   "artifacts.actions.openLatest": "Ouvrir la dernière version",
   "artifacts.actions.openSourceThread": "Ouvrir le fil source",

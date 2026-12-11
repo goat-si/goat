@@ -13,7 +13,7 @@
   "artifacts.actions.keepDraft": "Manter meu rascunho sobre a v{version}",
   "artifacts.actions.latestContent": "Conteúdo mais recente",
   "artifacts.actions.more": "Mais",
-  "artifacts.actions.newVersion": "v{version} disponível",
+  "artifacts.actions.newVersion": "Versão mais recente: v{version}",
   "artifacts.actions.noThread": "Uma conversa de origem é necessária para salvar.",
   "artifacts.actions.openLatest": "Abrir versão mais recente",
   "artifacts.actions.openSourceThread": "Abrir conversa de origem",

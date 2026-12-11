@@ -13,7 +13,7 @@
   "artifacts.actions.keepDraft": "Keep my draft over v{version}",
   "artifacts.actions.latestContent": "Latest content",
   "artifacts.actions.more": "More",
-  "artifacts.actions.newVersion": "v{version} available",
+  "artifacts.actions.newVersion": "Newer version: v{version}",
   "artifacts.actions.noThread": "A source thread is required to save to a workspace.",
   "artifacts.actions.openLatest": "Open latest",
   "artifacts.actions.openSourceThread": "Open source thread",
