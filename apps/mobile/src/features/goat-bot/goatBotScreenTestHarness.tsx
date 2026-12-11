@@ -10,6 +10,13 @@ import type { MobileBotLiveStatus } from "./mobileBotLiveStatus";
 import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
 
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "test-command-id" }));
+// /clear and the bot resets (#5215) call the host through the live transport session, whose module graph loads
+// Expo's native runtime; the screen tests stub that boundary like the thread and session hooks below.
+vi.mock("../../lib/goat2SessionActions", () => ({
+  clearMobileSession: vi.fn(async () => ({ ok: false, message: "not connected" })),
+  resetMobileBotMemory: vi.fn(async () => ({ ok: false, message: "not connected" })),
+  confirmResetMobileBotMemory: vi.fn(),
+}));
 
 // The GoatBotScreen DOM harness: native modules, the session, the list and the composer, mocked
 // once for the screen's appearance and unread suites.

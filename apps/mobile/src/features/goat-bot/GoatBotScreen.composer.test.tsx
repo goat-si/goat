@@ -82,6 +82,9 @@ it("puts the message box, +, the model control, the mic and Send in one glass su
     expect(chat.surface()?.contains(chat.box() ?? null)).toBe(true);
     expect(chat.labels()).toEqual([
       "Add to message",
+      // The + menu's session actions (#5215) sit after its attach and routine actions.
+      "Add to message: Reset session",
+      "Add to message: Reset bot memory",
       mainMenu.accessibilityLabel,
       "Start dictation",
       "Send message",
