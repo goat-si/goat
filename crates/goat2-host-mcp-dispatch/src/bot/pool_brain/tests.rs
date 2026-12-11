@@ -1135,7 +1135,8 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
         }),
         Arc::new(host.doorbell_gate()),
         crate::core::presence::system_probe(),
-    );
+    )
+    .expect("push HTTP client");
     doorbell.ring(crate::push::doorbell::DoorbellEvent::new(
         crate::push::sign::PushKind::NeedsYou,
         thread.clone(),

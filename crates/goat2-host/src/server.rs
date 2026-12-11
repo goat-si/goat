@@ -476,7 +476,8 @@ async fn start_inner(
             Arc::new(creds),
             Arc::new(host.doorbell_gate()),
             goat2_host_core::core::presence::system_probe(),
-        );
+        )
+        .map_err(|e| format!("push doorbell HTTP client: {e}"))?;
         if host.set_doorbell(doorbell).is_err() {
             return Err(String::from("push doorbell already installed").into());
         }

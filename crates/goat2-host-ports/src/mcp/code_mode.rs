@@ -79,7 +79,7 @@ impl CodeModeProbeStore {
         source: String,
     ) {
         let notify = {
-            let mut slots = self.slots.lock().expect("code_mode_probes");
+            let mut slots = crate::sync::lock(&self.slots);
             let slot = slots
                 .entry((thread_id.clone(), process_generation))
                 .or_default();
@@ -98,7 +98,7 @@ impl CodeModeProbeStore {
         client_name: Option<&str>,
         has_native_cap: bool,
     ) {
-        let mut slots = self.slots.lock().expect("code_mode_probes");
+        let mut slots = crate::sync::lock(&self.slots);
         let slot = slots
             .entry((thread_id.clone(), process_generation))
             .or_default();
@@ -129,7 +129,7 @@ impl CodeModeProbeStore {
 
         // 1. Frozen decision wins immediately (prompt cache stability).
         {
-            let slots = self.slots.lock().expect("code_mode_probes");
+            let slots = crate::sync::lock(&self.slots);
             if let Some(slot) = slots.get(&key)
                 && let Some(exposed) = slot.frozen
             {
@@ -156,7 +156,7 @@ impl CodeModeProbeStore {
         //    `goat_run`; otherwise Codex's static default is native Code Mode (`true` -> hide).
         if driver == Some("codex") {
             let exposed = {
-                let slots = self.slots.lock().expect("code_mode_probes");
+                let slots = crate::sync::lock(&self.slots);
                 matches!(
                     slots.get(&key).and_then(|s| s.engine_probe.as_ref()),
                     Some((false, _))
@@ -172,7 +172,7 @@ impl CodeModeProbeStore {
             && static_native_code_mode(d) == Some(false)
         {
             let has_native = {
-                let slots = self.slots.lock().expect("code_mode_probes");
+                let slots = crate::sync::lock(&self.slots);
                 slots.get(&key).is_some_and(|s| {
                     s.engine_probe.as_ref().is_some_and(|(native, _)| *native)
                         || s.mcp_init.as_ref().is_some_and(|(_, native)| *native)
@@ -184,7 +184,7 @@ impl CodeModeProbeStore {
         // 6. Dynamic / unknown drivers (`acpRegistry`, custom ACP, or unknown): wait up to
         //    `wait_budget` (2s) for Layer 1 engine probe; if still unknown -> `unknown -> Off`.
         let wait_notify = {
-            let mut slots = self.slots.lock().expect("code_mode_probes");
+            let mut slots = crate::sync::lock(&self.slots);
             let slot = slots.entry(key.clone()).or_default();
             if let Some(frozen) = slot.frozen {
                 return frozen;
@@ -204,7 +204,7 @@ impl CodeModeProbeStore {
             // Register waiter before re-checking to prevent missed wakeups.
             notified.as_mut().enable();
             let already_arrived = {
-                let slots = self.slots.lock().expect("code_mode_probes");
+                let slots = crate::sync::lock(&self.slots);
                 slots
                     .get(&key)
                     .is_some_and(|s| s.frozen.is_some() || s.engine_probe.is_some())
@@ -215,7 +215,7 @@ impl CodeModeProbeStore {
         }
 
         let (exposed, unknown_fallback) = {
-            let slots = self.slots.lock().expect("code_mode_probes");
+            let slots = crate::sync::lock(&self.slots);
             let slot = slots.get(&key);
             if let Some(frozen) = slot.and_then(|s| s.frozen) {
                 return frozen;
@@ -254,7 +254,7 @@ impl CodeModeProbeStore {
     }
 
     fn freeze(&self, key: &(ThreadId, u64), exposed: bool) -> bool {
-        let mut slots = self.slots.lock().expect("code_mode_probes");
+        let mut slots = crate::sync::lock(&self.slots);
         let slot = slots.entry(key.clone()).or_default();
         if let Some(existing) = slot.frozen {
             return existing;
@@ -265,7 +265,7 @@ impl CodeModeProbeStore {
 
     /// Clear all probe slots for `thread_id` (called on process exit / token revoke / thread delete).
     pub fn clear_thread(&self, thread_id: &ThreadId) {
-        let mut slots = self.slots.lock().expect("code_mode_probes");
+        let mut slots = crate::sync::lock(&self.slots);
         slots.retain(|(tid, _), _| tid != thread_id);
     }
 }
@@ -522,9 +522,7 @@ mod tests {
         assert!(store.slots.is_poisoned());
 
         let g = grant("thr_poison", 1, Some("codex"), ProviderCodeMode::Auto);
-        store
-            .resolve_exposed(&g, Duration::from_millis(10))
-            .await;
+        store.resolve_exposed(&g, Duration::from_millis(10)).await;
         store.clear_thread(&ThreadId::new("thr_poison"));
     }
 }

@@ -86,6 +86,7 @@ fn setup(url: String, gate: Arc<dyn OutputGate>, idle: Option<Duration>) -> Door
             backoff_base: Duration::from_millis(1),
         },
     )
+    .expect("push HTTP client")
 }
 async fn relay(
     responses: Vec<String>,

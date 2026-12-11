@@ -24,6 +24,8 @@ use std::{
 };
 use tokio::sync::Notify;
 
+use crate::sync::lock;
+
 pub const MAX_BADGE_HINT: u32 = 1_000_000;
 const LONG_TURN_THRESHOLD_MS: u64 = 60_000;
 
@@ -198,12 +200,14 @@ impl Doorbell {
             recorded: Some(recorded),
         }
     }
+    /// Starts the push worker. Fails when the HTTP client cannot be built (the TLS backend could
+    /// not load), so the caller decides what a host without push does.
     pub fn spawn(
         cfg: PushRelayConfig,
         creds: Arc<dyn CredentialSource>,
         gate: Arc<dyn OutputGate>,
         presence: Arc<dyn PresenceProbe>,
-    ) -> Self {
+    ) -> Result<Self, reqwest::Error> {
         Self::spawn_with(cfg, creds, gate, presence, Timeouts::default())
     }
     pub fn spawn_with(
@@ -212,13 +216,12 @@ impl Doorbell {
         gate: Arc<dyn OutputGate>,
         presence: Arc<dyn PresenceProbe>,
         timeouts: Timeouts,
-    ) -> Self {
+    ) -> Result<Self, reqwest::Error> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeouts.connect)
             .timeout(timeouts.total)
-            .build()
-            .expect("push HTTP client");
+            .build()?;
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 queue: VecDeque::new(),
@@ -243,20 +246,20 @@ impl Doorbell {
                 timeouts,
             },
         ));
-        Self {
+        Ok(Self {
             shared: Some(shared),
             #[cfg(any(test, feature = "test-support"))]
             recorded: None,
-        }
+        })
     }
     pub fn ring(&self, ev: DoorbellEvent) {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(recorded) = &self.recorded {
-            recorded.lock().unwrap().push(ev.kind);
+            lock(recorded.as_ref()).push(ev.kind);
             return;
         }
         let Some(shared) = &self.shared else { return };
-        let mut state = shared.state.lock().unwrap();
+        let mut state = lock(&shared.state);
         if state.queue.len() >= 256 {
             state.stats.dropped_overflow += 1;
             if let Some(i) = state
@@ -276,7 +279,7 @@ impl Doorbell {
     pub fn cancel_request(&self, thread_id: &ThreadId, request_id: &str) {
         let Some(shared) = &self.shared else { return };
         let now = Instant::now();
-        let mut state = shared.state.lock().unwrap();
+        let mut state = lock(&shared.state);
         let mut removed = state.held.cancel_request(thread_id.as_str(), request_id);
         let before = state.queue.len();
         state.queue.retain(|e| {
@@ -292,7 +295,7 @@ impl Doorbell {
     pub fn cancel_thread_read(&self, thread_id: &ThreadId) {
         let Some(shared) = &self.shared else { return };
         let now = Instant::now();
-        let mut state = shared.state.lock().unwrap();
+        let mut state = lock(&shared.state);
         let mut removed = state.held.cancel_thread_read(thread_id.as_str());
         let before = state.queue.len();
         state.queue.retain(|e| {
@@ -310,7 +313,7 @@ impl Doorbell {
     /// left; an alert still in flight gets its dismiss once it is delivered (N-2).
     pub fn dismiss(&self, thread_id: &ThreadId, open_asks: u32) {
         let Some(shared) = &self.shared else { return };
-        let mut state = shared.state.lock().unwrap();
+        let mut state = lock(&shared.state);
         let action = state
             .phone
             .settled(thread_id.as_str(), open_asks, Instant::now());
@@ -322,7 +325,7 @@ impl Doorbell {
     }
     pub fn flush_held_on_away(&self) {
         let Some(shared) = &self.shared else { return };
-        let mut state = shared.state.lock().unwrap();
+        let mut state = lock(&shared.state);
         let flushed = state.held.drain_all();
         if flushed.is_empty() {
             return;
@@ -337,7 +340,7 @@ impl Doorbell {
     }
     pub fn note_run_started(&self, thread_id: &ThreadId) {
         let Some(shared) = &self.shared else { return };
-        let mut state = shared.state.lock().unwrap();
+        let mut state = lock(&shared.state);
         if state.run_started_at.len() >= 1024 {
             state.run_started_at.clear();
         }
@@ -347,18 +350,13 @@ impl Doorbell {
     }
     pub fn take_run_duration_ms(&self, thread_id: &ThreadId) -> Option<u64> {
         let shared = self.shared.as_ref()?;
-        let started = shared
-            .state
-            .lock()
-            .unwrap()
-            .run_started_at
-            .remove(thread_id)?;
+        let started = lock(&shared.state).run_started_at.remove(thread_id)?;
         u64::try_from(started.elapsed().as_millis()).ok()
     }
     pub fn stats(&self) -> DoorbellStats {
         self.shared
             .as_ref()
-            .map_or_else(DoorbellStats::default, |s| s.state.lock().unwrap().stats)
+            .map_or_else(DoorbellStats::default, |s| lock(&s.state).stats)
     }
 }
 async fn probe_idle(presence: &Arc<dyn PresenceProbe>) -> Option<Duration> {
@@ -391,7 +389,7 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
     } = ctx;
     while let Some(s) = shared.upgrade() {
         let (ev, next_deadline) = {
-            let mut state = s.state.lock().unwrap();
+            let mut state = lock(&s.state);
             let due = state.held.drain_due(Instant::now());
             if !due.is_empty() {
                 state.stats.held_flushed += due.len() as u64;
@@ -434,7 +432,7 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         let credentials = match tokio::task::spawn_blocking(move || source.load()).await {
             Ok(Ok(c)) => c,
             result => {
-                let mut state = s.state.lock().unwrap();
+                let mut state = lock(&s.state);
                 finish_send(&mut state, &ev, false);
                 state.stats.skipped_creds += 1;
                 if state.stats.skipped_creds.is_power_of_two() {
@@ -497,12 +495,12 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                 Ok(_) => None,
                 Err(_) => Some(timeouts.backoff_base * (1 << (attempt - 1))),
             };
-            if attempt == 3 || delay.is_none() {
+            let Some(delay) = delay.filter(|_| attempt < 3) else {
                 break;
-            }
-            tokio::time::sleep(delay.unwrap()).await;
+            };
+            tokio::time::sleep(delay).await;
         }
-        let mut state = s.state.lock().unwrap();
+        let mut state = lock(&s.state);
         if success {
             state.stats.sent += 1
         } else {
@@ -571,11 +569,11 @@ async fn admit(
     presence: &Arc<dyn PresenceProbe>,
 ) -> Option<DoorbellEvent> {
     if !gate.allowed(&ev.thread_id).await {
-        s.state.lock().unwrap().stats.skipped_gate += 1;
+        lock(&s.state).stats.skipped_gate += 1;
         return None;
     }
     {
-        let mut state = s.state.lock().unwrap();
+        let mut state = lock(&s.state);
         if state.is_cancelled(&ev, Instant::now()) {
             state.stats.held_cancelled += 1;
             return None;
@@ -583,7 +581,7 @@ async fn admit(
     }
     let settings = gate.notification_settings();
     if ev.bot_id.is_some() && ev.kind != PushKind::NeedsYou && !gate.bot_alerts_enabled() {
-        s.state.lock().unwrap().stats.skipped_gate += 1;
+        lock(&s.state).stats.skipped_gate += 1;
         return None;
     }
     if ev.kind == PushKind::TurnCompleted
@@ -591,17 +589,17 @@ async fn admit(
             || (settings.turn_complete_mode == TurnCompleteNotificationMode::LongOnly
                 && ev.turn_duration_ms.unwrap_or(0) < LONG_TURN_THRESHOLD_MS))
     {
-        s.state.lock().unwrap().stats.skipped_quiet += 1;
+        lock(&s.state).stats.skipped_quiet += 1;
         return None;
     }
     if ev.kind == PushKind::TurnFailed
         && settings.turn_complete_mode == TurnCompleteNotificationMode::Off
     {
-        s.state.lock().unwrap().stats.skipped_quiet += 1;
+        lock(&s.state).stats.skipped_quiet += 1;
         return None;
     }
     if is_muted_by_quiet_hours(&settings, ev.kind, chrono::Utc::now()) {
-        s.state.lock().unwrap().stats.skipped_quiet += 1;
+        lock(&s.state).stats.skipped_quiet += 1;
         return None;
     }
     let away_window = if cfg.suppress_window.is_zero() {
@@ -618,7 +616,7 @@ async fn admit(
         // Verify OS is not locked/asleep/headless or HID-away before holding.
         let idle = probe_idle(presence).await;
         if idle.is_some_and(|d| d < away_window) {
-            let mut state = s.state.lock().unwrap();
+            let mut state = lock(&s.state);
             if state.is_cancelled(&ev, Instant::now()) {
                 state.stats.held_cancelled += 1;
                 return None;
@@ -648,11 +646,11 @@ async fn admit(
     {
         let idle = probe_idle(presence).await;
         if !should_ring(ev.kind, idle, away_window) {
-            s.state.lock().unwrap().stats.skipped_presence += 1;
+            lock(&s.state).stats.skipped_presence += 1;
             return None;
         }
     }
-    let mut state = s.state.lock().unwrap();
+    let mut state = lock(&s.state);
     let now = Instant::now();
     if state.is_cancelled(&ev, now)
         || state

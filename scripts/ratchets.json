@@ -14,7 +14,7 @@
       "description": "Rust todo! and unimplemented! outside tests"
     },
     "rust-production-unwrap-expect": {
-      "max": 2113,
+      "max": 1935,
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
