@@ -11,6 +11,7 @@ use goat2_contracts::{
 
 use crate::appearance::AppearanceStore;
 use crate::appearance::sanitizer;
+use goat2_host_kit::appearance_review;
 
 /// Theme modes Settings > Appearance offers.
 const THEME_MODES: [&str; 3] = ["system", "light", "dark"];
@@ -43,18 +44,20 @@ impl AppearanceStore {
         patch: ClientAppearancePatch,
     ) -> Result<ClientAppearanceSettings, AppearanceUpdateError> {
         let patch = checked_client_patch(patch).map_err(AppearanceUpdateError::Invalid)?;
-        self.update_client(|settings| {
-            if let Some(mode) = patch.theme_mode {
-                settings.theme_mode = mode;
-            }
-            if let Some(theme_id) = patch.theme_id {
-                settings.theme_id = theme_id;
-            }
-            if let Some(themes) = patch.custom_themes {
-                settings.custom_themes = themes;
-            }
-        })
-        .map_err(AppearanceUpdateError::NotSaved)
+        let mut refused = None;
+        let saved = self
+            .update_client(|settings| {
+                let new_id = || uuid::Uuid::new_v4().to_string();
+                refused = appearance_review::apply_person_patch(
+                    settings,
+                    patch,
+                    chrono::Utc::now(),
+                    new_id,
+                )
+                .err();
+            })
+            .map_err(AppearanceUpdateError::NotSaved)?;
+        refused.map_or(Ok(saved), |why| Err(AppearanceUpdateError::Invalid(why)))
     }
 }
 
@@ -77,6 +80,9 @@ pub fn checked_client_patch(
         } else if trimmed.len() != id.len() {
             patch.theme_id = Some(Some(trimmed.to_owned()));
         }
+    }
+    if let Some(action) = &mut patch.theme_action {
+        appearance_review::check_theme_action(action)?;
     }
     if let Some(themes) = &mut patch.custom_themes {
         if themes.len() > MAX_CUSTOM_THEMES {

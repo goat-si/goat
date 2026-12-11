@@ -3355,5 +3355,12 @@
   "ffc4eae02b2cdf59": "Aussi après avoir quitté l’application",
   "ffd49822d34cbd30": "Autoriser les modifications des mainteneurs",
   "fffc443072c8d72e": "Aucune routine dans ce projet sur {machine}.",
-  "fffe4b4a5ee40c3a": "Tous les états"
+  "fffe4b4a5ee40c3a": "Tous les états",
+  "bf3edc4e0b201311": "Le changement de disposition",
+  "ee11ef69ceeea254": "Garder cette apparence ?",
+  "8d6aae4e824007ef": "{name} sera annulé dans {seconds} s si vous ne le gardez pas.",
+  "65ca6ca43f7d2d66": "Garder",
+  "dd1a4f937fbfc58e": "Thème de l'agent",
+  "a2af8b308068156a": "Rétablir par défaut",
+  "f8f5c250ccb8d943": "Retire le thème et la disposition qu'un agent a définis sur cette machine."
 }

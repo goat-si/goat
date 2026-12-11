@@ -6,6 +6,9 @@ import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // (asks first, then ends the running host and starts a fresh one) here.
 import { Menu, type MenuItemConstructorOptions } from "electron";
 
+/** View > Reset Appearance to Default. */
+export const RESET_APPEARANCE_ACCELERATOR = "CmdOrCtrl+Alt+Shift+R";
+
 export type MainWindowZoomDirection = "in" | "out" | "reset";
 export type MainWindowContentsCommand = "reload" | "forceReload" | "toggleDevTools";
 
@@ -17,6 +20,8 @@ export interface DesktopApplicationMenuActions {
   readonly checkForUpdates?: () => void;
   readonly openSettings?: () => void;
   readonly openShortcutsHelp?: () => void;
+  /** Appearance recovery (Layer 3): back to the default look, handled by main even when page styles are broken. */
+  readonly resetAppearance?: () => void;
   readonly zoomMain: (direction: MainWindowZoomDirection) => void;
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
 }
@@ -179,6 +184,17 @@ export function buildApplicationMenuTemplate(
                 accelerator: "Shift+CmdOrCtrl+/",
                 registerAccelerator: false,
                 click: actions.openShortcutsHelp,
+              },
+              { type: "separator" as const },
+            ]
+          : []),
+        ...(actions.resetAppearance
+          ? [
+              {
+                label: t("resetAppearance"),
+                // A real menu accelerator: main handles it before the renderer, so a theme cannot hide or eat it.
+                accelerator: RESET_APPEARANCE_ACCELERATOR,
+                click: actions.resetAppearance,
               },
               { type: "separator" as const },
             ]

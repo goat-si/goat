@@ -7,7 +7,7 @@ worktreeNotReadyReason,
 } from "../threadCwd.ts";
 import type { CommandError } from "@goat2/contracts-rs";
 import { REPLAY_MAX_BYTES } from "@goat2/contracts-rs";
-import type { ClientAppearanceSettings,EnvironmentThemeRecord,MachineRef } from "@goat2/contracts-rs";
+import type { AppearanceThemeAction, AppearanceThemeSnapshot, ClientAppearanceSettings, EnvironmentThemeRecord, MachineRef } from "@goat2/contracts-rs";
 import { demoFolderExists, demoHostEntry, demoHostListing, demoProjectListing, demoProjectLogoUrl } from "../fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
@@ -602,6 +602,17 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     if (Array.isArray(frame.customThemes)) {
       next.customThemes = frame.customThemes as EnvironmentThemeRecord[];
     }
+    if ("themeId" in frame && next.themeId !== this.appearance.themeId) {
+      // As the host: a person's palette choice closes an open agent theme review.
+      delete next.themeReview;
+    }
+    if (frame.themeAction) {
+      const refused = applyFakeThemeAction(next, frame.themeAction, Date.parse(this.opts.now()));
+      if (refused) {
+        this.emit({ ...this.fail("invalid_request", refused), reqId: frame.reqId });
+        return;
+      }
+    }
     this.appearance = next;
     this.emit({
       type: "command_result",
@@ -611,5 +622,67 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     });
     // Like the real host: every window, the sender included, gets the stored value.
     this.emit({ type: "appearance_updated", appearance: next });
+  }
+}
+
+/**
+ * The host's answer to a person's themeAction (goat2-host-kit appearance_review.rs apply_person_action), on a copy of
+ * the stored value. Returns why it was refused, or null.
+ */
+function applyFakeThemeAction(next: ClientAppearanceSettings, action: AppearanceThemeAction, now: number): string | null {
+  const review = next.themeReview;
+  const history = [...(next.themeHistory ?? [])];
+  const look = (id: string): AppearanceThemeSnapshot => ({
+    id,
+    savedAt: new Date(now).toISOString(),
+    ...(next.themeId ? { themeId: next.themeId } : {}),
+    ...(next.environmentTheme ? { environmentTheme: next.environmentTheme } : {}),
+    ...(next.layout ? { layout: next.layout } : {}),
+  });
+  const putBack = (snapshot: AppearanceThemeSnapshot) => {
+    if (snapshot.themeId) next.themeId = snapshot.themeId;
+    else delete next.themeId;
+    if (snapshot.environmentTheme) next.environmentTheme = snapshot.environmentTheme;
+    else delete next.environmentTheme;
+    if (snapshot.layout) next.layout = snapshot.layout;
+    else delete next.layout;
+  };
+  switch (action.kind) {
+    case "keep":
+      if (review?.generation !== action.generation) return null;
+      if (action.saveAs) {
+        if (!next.environmentTheme) return "themeAction.saveAs needs an environment theme on screen";
+        const copy = { ...next.environmentTheme, id: action.saveAs.id, label: action.saveAs.label };
+        next.customThemes = [...(next.customThemes ?? []).filter((t) => t.id !== copy.id), copy];
+      }
+      delete next.themeReview;
+      return null;
+    case "revert": {
+      if (review?.generation !== action.generation) return null;
+      const index = history.findIndex((entry) => entry.id === review.snapshotId);
+      const baseline = index >= 0 ? history.splice(index, 1)[0] : undefined;
+      if (baseline) putBack(baseline);
+      next.themeHistory = history;
+      delete next.themeReview;
+      return null;
+    }
+    case "restore": {
+      const index = history.findIndex((entry) => entry.id === action.snapshotId);
+      const target = index < 0 ? undefined : history.splice(index, 1)[0];
+      if (!target) return "themeAction.snapshotId names no saved theme";
+      if (!review) history.unshift(look("fake-snap-" + now));
+      putBack(target);
+      next.themeHistory = history.slice(0, 10);
+      delete next.themeReview;
+      return null;
+    }
+    case "resetToDefault":
+      if (!review && (next.themeId || next.environmentTheme || next.layout)) history.unshift(look("fake-snap-" + now));
+      delete next.themeId;
+      delete next.environmentTheme;
+      delete next.layout;
+      delete next.themeReview;
+      next.themeHistory = history.slice(0, 10);
+      return null;
   }
 }

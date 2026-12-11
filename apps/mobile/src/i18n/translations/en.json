@@ -3355,5 +3355,12 @@
   "ffc4eae02b2cdf59": "Also after quitting the app",
   "ffd49822d34cbd30": "Allow edits from maintainers",
   "fffc443072c8d72e": "No routines in this project on {machine}.",
-  "fffe4b4a5ee40c3a": "All states"
+  "fffe4b4a5ee40c3a": "All states",
+  "bf3edc4e0b201311": "The layout change",
+  "ee11ef69ceeea254": "Keep this look?",
+  "8d6aae4e824007ef": "{name} goes back in {seconds}s unless you keep it.",
+  "65ca6ca43f7d2d66": "Keep",
+  "dd1a4f937fbfc58e": "Agent theme",
+  "a2af8b308068156a": "Reset to default",
+  "f8f5c250ccb8d943": "Removes the theme and layout an agent set on this machine."
 }

@@ -58,6 +58,8 @@ import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 import { ThemeImportRow } from "./ThemeImportRow.tsx";
 import { ThemeSearchRow } from "./ThemeSearchRow.tsx";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { AppearanceHistoryRows, AppearancePromptRow } from "./appearance/AppearanceCustomizeRows.tsx";
+import { AppearanceAgentFontsRow } from "./appearance/AppearanceAgentFontsRow.tsx";
 
 function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
   if (mode === "system") {
@@ -363,6 +365,18 @@ export function AppearanceSettingsScreen() {
     }));
   };
 
+  /** The prompt row's one-click consent: turns on Agent theme changes and says why it could not. */
+  const enableAgentThemesForPrompt = async (): Promise<string | null> => {
+    if (!hostClient || hostStatus !== "live") return webT("settings.appearance.agentThemes.disconnected");
+    const result = await hostClient.command({ type: "update_settings", enableAgentThemeWrites: true });
+    if (!result.ok) return result.error?.message || "unknown error";
+    setLiveSettings((prev) => ({ ...(prev ?? DEFAULT_HOST_SETTINGS), enableAgentThemeWrites: true }));
+    return null;
+  };
+
+  const paletteLabelFor = (paletteId: string): string | undefined =>
+    BUILT_IN_THEMES.find((t) => t.id === paletteId)?.label ?? customThemes.find((t) => t.id === paletteId)?.label;
+
   const resolvedModeLabel =
     resolvedTheme === "dark"
       ? webT("settings.appearance.mode.dark")
@@ -411,6 +425,12 @@ export function AppearanceSettingsScreen() {
       <FallbackToastProviders>
         <SettingsPageContainer>
           <SettingsSection id="theme" title={webT("settings.appearance.themeSection")}>
+            <AppearancePromptRow
+              hostLive={hostStatus === "live"}
+              agentThemesEnabled={agentThemeEnabled}
+              enableAgentThemes={enableAgentThemesForPrompt}
+            />
+
             <SettingsRow
               id="theme-mode"
               title={webT("settings.appearance.mode.title")}
@@ -695,6 +715,9 @@ export function AppearanceSettingsScreen() {
                 </div>
               ) : null}
             </SettingsRow>
+
+            <AppearanceHistoryRows labelFor={paletteLabelFor} />
+            <AppearanceAgentFontsRow />
 
             <SettingsRow
               id="high-contrast"

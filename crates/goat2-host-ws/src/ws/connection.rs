@@ -117,21 +117,25 @@ pub(super) async fn connection(
     // mutates (e.g. via `appearance.theme_set` / `machine.color_set`). Mark the current value seen
     // synchronously before spawning so mutations right after connect are never missed and connect
     // does not emit an unsolicited frame ahead of `computer_use_state`.
-    let _appearance_task = if phone.is_none() {
-        app.host.watch_appearance().map(|mut appearance_rx| {
-            appearance_rx.borrow_and_update();
-            let tx = tx.clone();
-            let handle = tokio::spawn(async move {
-                while appearance_rx.changed().await.is_ok() {
-                    let appearance = appearance_rx.borrow_and_update().clone();
+    // A paired phone gets the same push while its pairing holds orchestration:read (checked before
+    // every frame, so a revoked pairing or scope stops it at once).
+    let appearance_allowed: Box<dyn Fn() -> bool + Send + Sync> = match phone.as_ref() {
+        None => Box::new(|| true),
+        Some(session) => Box::new(session.scope_check("orchestration:read")),
+    };
+    let _appearance_task = app.host.watch_appearance().map(|mut appearance_rx| {
+        appearance_rx.borrow_and_update();
+        let tx = tx.clone();
+        let handle = tokio::spawn(async move {
+            while appearance_rx.changed().await.is_ok() {
+                let appearance = appearance_rx.borrow_and_update().clone();
+                if appearance_allowed() {
                     send(&tx, HostFrame::appearance_updated(appearance));
                 }
-            });
-            AbortOnDrop(handle)
-        })
-    } else {
-        None
-    };
+            }
+        });
+        AbortOnDrop(handle)
+    });
     // Push `keybindings_updated` to local UI clients after every saved keybindings change (any
     // window's `keybindings_save`), so each open window recompiles its shortcuts. The current value is
     // marked seen first: a client reads it with `keybindings_get`, connect sends nothing.

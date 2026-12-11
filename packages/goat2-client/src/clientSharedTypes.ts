@@ -6,6 +6,7 @@ import type {
   ClientAppearanceSettings,
   CommandError,
   DecisionItem,
+  AppearanceThemeAction,
   EnvironmentThemeRecord,
   FleetSnapshot,
   GitActionProgressEvent,
@@ -101,6 +102,8 @@ export type AppearanceSettingsPatch = {
   readonly themeMode?: string;
   readonly themeId?: string | null;
   readonly customThemes?: ReadonlyArray<EnvironmentThemeRecord>;
+  /** Keep, undo, restore or reset (host_status.appearanceReview hosts only). */
+  readonly themeAction?: AppearanceThemeAction;
 };
 export type AppearanceReadAnswer =
   | { readonly ok: true; readonly value: ClientAppearanceSettings }

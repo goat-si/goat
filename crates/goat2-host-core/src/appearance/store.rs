@@ -430,6 +430,57 @@ impl AppearanceStore {
         Ok(())
     }
 
+    /// Applies an agent's `appearance.theme_set` change and opens (or continues) the review
+    /// (`goat2_host_kit::appearance_review::apply_agent_write`), in one write. Returns what was saved
+    /// and the review. The caller arms [Self::arm_review_timer].
+    pub fn apply_agent_write(
+        &self,
+        write: goat2_host_kit::appearance_review::AgentAppearanceWrite,
+    ) -> Result<
+        (
+            ClientAppearanceSettings,
+            goat2_contracts::AppearanceThemeReview,
+        ),
+        String,
+    > {
+        let mut review = None;
+        let saved = self.update_client(|client| {
+            review = Some(goat2_host_kit::appearance_review::apply_agent_write(
+                client,
+                write,
+                chrono::Utc::now(),
+                || uuid::Uuid::new_v4().to_string(),
+            ));
+        })?;
+        let review = review.ok_or("appearance review was not opened")?;
+        Ok((saved, review))
+    }
+
+    /// Reverts a review whose deadline has passed (no-op otherwise). Returns the deadline of the
+    /// review still open afterwards, if any.
+    pub fn settle_review(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+        if self.read_client().theme_review.is_none() {
+            return Ok(None);
+        }
+        let saved = self.update_client(|client| {
+            goat2_host_kit::appearance_review::settle_expired(client, chrono::Utc::now());
+        })?;
+        Ok(goat2_host_kit::appearance_review::review_deadline(&saved))
+    }
+
+    /// Makes the host revert an open review at its deadline, whether or not any window is open (idempotent).
+    /// Outside a Tokio runtime it does nothing; [Self::settle_review] at open still covers a missed deadline.
+    pub fn arm_review_timer(self: &std::sync::Arc<Self>) {
+        let deadline = goat2_host_kit::appearance_review::review_deadline(&self.read_client());
+        if let (Some(deadline), Ok(runtime)) = (deadline, tokio::runtime::Handle::try_current()) {
+            let store = self.clone();
+            let settle = move || store.settle_review();
+            runtime.spawn(goat2_host_kit::appearance_review::run_review_timer(
+                deadline, settle,
+            ));
+        }
+    }
+
     pub fn set_machine_color(
         &self,
         record: MachineColorRecord,
