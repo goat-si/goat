@@ -675,6 +675,12 @@ async fn phone_connection(
                     .capabilities
                     .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
             }
+            // This host decides phone alerts and sends them on this socket (phone_alert frames).
+            if app.options.phone_alerts.is_some() {
+                hello
+                    .capabilities
+                    .push(goat2_contracts::PHONE_ALERTS_CAPABILITY.to_owned());
+            }
             if client.account_verified
                 && app.mobile_live_view == MobileLiveView::BrowserView
                 && !hello.capabilities.iter().any(|c| c == "live_view_control")
@@ -720,6 +726,10 @@ mod scope_tests;
 #[cfg(test)]
 #[path = "phone_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "phone_alerts_tests.rs"]
+mod phone_alerts_tests;
 
 #[cfg(test)]
 #[path = "phone_mobile_live_view_mode_tests.rs"]

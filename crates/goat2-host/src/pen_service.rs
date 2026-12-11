@@ -328,7 +328,7 @@ fn spawn_woken(
                     last_channel_mismatch = None;
                     if !node.left_mesh() {
                         let started = std::time::Instant::now();
-                        match session(&host, &node, options, &mesh).await {
+                        match session(&host, &node, options.clone(), &mesh).await {
                             Ok(reason) => {
                                 restart = next_restart(restart, started.elapsed());
                                 tracing::info!(
@@ -449,7 +449,7 @@ async fn session(
     let (peers, peer_rx) = mpsc::channel(512);
     let server = tokio::spawn(serve_peers(
         peer_rx,
-        peer_router(host.clone(), access.clone(), options),
+        peer_router(host.clone(), access.clone(), options.clone()),
     ));
     let _server = AbortOnDrop(server);
     // a paired phone's streams (ServiceFrom::Client): the dedicated phone router, never the peer router

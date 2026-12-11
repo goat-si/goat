@@ -61,9 +61,14 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             voice_active,
             banners_deliverable,
         } => {
-            if dismiss_forwarder.is_none() && let Some(rx) = app.host.notification_dismissals() {
-                let tx = tx.for_subscription(); let live = tx.live.clone();
-                *dismiss_forwarder = Some(Sub::new(tokio::spawn(notification_dismiss::forward(rx, tx)), None, live));
+            if dismiss_forwarder.is_none() {
+                let dismissals = app.host.notification_dismissals();
+                // Only a paired phone's connection gets the phone alert feed (phone_alerts/1).
+                let alerts = phone.is_some().then(|| app.options.phone_alerts.as_ref().map(|hub| hub.subscribe())).flatten();
+                if dismissals.is_some() || alerts.is_some() {
+                    let tx = tx.for_subscription(); let live = tx.live.clone();
+                    *dismiss_forwarder = Some(Sub::new(tokio::spawn(notification_dismiss::forward_all(dismissals, alerts, tx)), None, live));
+                }
             }
             app.host.update_presence(
                 conn_id,

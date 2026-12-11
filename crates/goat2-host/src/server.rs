@@ -450,20 +450,29 @@ async fn start_inner(
     let sched = host.scheduler();
     sched.startup.begin(Box::new(sched.hold_new_runs()));
     let ticker = ticker_stall.spawn_ticker_while(host.watch_active_runs());
-    if let Some(cfg) = goat2_host_core::push::config::PushRelayConfig::load(&data_dir) {
+    // The doorbell decides every phone alert (output gate, settings, desktop hold and presence) and sends it to
+    // the push relay when the host has one, and to paired phones' live sockets either way (phone_alerts/1), so a
+    // phone without push still gets the host's decision instead of guessing it.
+    let phone_alerts = goat2_host_ports::push::phone_alerts::PhoneAlertHub::default();
+    let relay = goat2_host_core::push::config::PushRelayConfig::load(&data_dir).map(|cfg| {
         let creds = goat2_host_core::push::doorbell::PenCredentials {
             pen_home: crate::pen_service::pen_node(&data_dir).dir,
             account_override: cfg.account_override.clone(),
         };
-        let doorbell = goat2_host_core::push::doorbell::Doorbell::spawn(
+        goat2_host_ports::push::doorbell::Relay {
             cfg,
-            Arc::new(creds),
-            Arc::new(host.doorbell_gate()),
-            goat2_host_core::core::presence::system_probe(),
-        );
-        if host.set_doorbell(doorbell).is_err() {
-            return Err(String::from("push doorbell already installed").into());
+            creds: Arc::new(creds),
         }
+    });
+    let doorbell = goat2_host_core::push::doorbell::Doorbell::spawn_routes(
+        relay,
+        Arc::new(host.doorbell_gate()),
+        goat2_host_core::core::presence::system_probe(),
+        goat2_host_core::push::doorbell::Timeouts::default(),
+        Some(phone_alerts.clone()),
+    );
+    if host.set_doorbell(doorbell).is_err() {
+        return Err(String::from("push doorbell already installed").into());
     }
     if real_engine {
         host.start_real_server_services()?;
@@ -620,7 +629,10 @@ async fn start_inner(
     let _ = host.set_pen_service(crate::pen_service::spawn_managed(
         Arc::new(host.clone()),
         data_dir.clone(),
-        crate::ws::WsOptions::default(),
+        crate::ws::WsOptions {
+            phone_alerts: Some(phone_alerts.clone()),
+            ..crate::ws::WsOptions::default()
+        },
         crate::pen_service::MeshParts {
             links,
             bindings: Arc::new(crate::pen_links::Bindings::load(&data_dir)),

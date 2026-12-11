@@ -4,5 +4,6 @@
 pub mod credentials;
 pub mod dismiss;
 pub mod doorbell;
+pub mod phone_alerts;
 pub mod ring;
 pub mod sign;

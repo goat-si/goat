@@ -122,6 +122,15 @@ export function sendGoat2ClientPresence(
     .pipe(Effect.catch(() => Effect.void));
 }
 
+/**
+ * The host's phone alerts on this socket (capability phone_alerts/1, HostFrame phone_alert). Its own method name:
+ * GOAT2_NOTIFICATIONS_METHODS (@goat2/client/notifications) names the settings, presence and dismissal methods.
+ */
+export const GOAT2_PHONE_ALERTS_METHOD = "goat2.notifications.subscribePhoneAlerts";
+/** Whether the host decides phone alerts and sends them on the socket. */
+export const GOAT2_PHONE_ALERTS_SUPPORTED_METHOD = "goat2.notifications.phoneAlertsSupported";
+export const GOAT2_PHONE_ALERTS_CAPABILITY = "phone_alerts/1";
+
 export const registerGoat2NotificationsMethods = () => ({
   [GOAT2_NOTIFICATIONS_METHODS.get]: (wire: Goat2Wire) => readGoat2NotificationSettings(wire),
   [GOAT2_NOTIFICATIONS_METHODS.update]: (wire: Goat2Wire, input: unknown) =>
@@ -132,4 +141,10 @@ export const registerGoat2NotificationsMethods = () => ({
     wire.notificationDismissals,
   [GOAT2_NOTIFICATIONS_METHODS.consumeDismissalsOverflow]: (wire: Goat2Wire) =>
     Effect.sync(() => wire.consumeNotificationDismissalsOverflow()),
+  [GOAT2_PHONE_ALERTS_METHOD]: (wire: Goat2Wire) => wire.phoneAlerts,
+  [GOAT2_PHONE_ALERTS_SUPPORTED_METHOD]: (wire: Goat2Wire) =>
+    wire.hello.pipe(
+      Effect.map((hello) => hello.hello.capabilities.includes(GOAT2_PHONE_ALERTS_CAPABILITY)),
+      Effect.orElseSucceed(() => false),
+    ),
 });

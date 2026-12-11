@@ -762,6 +762,10 @@
     "./goat2/history-search": {
       "types": "./src/goat2/historySearchMethods.ts",
       "default": "./src/goat2/historySearchMethods.ts"
+    },
+    "./goat2/notifications": {
+      "types": "./src/goat2/notificationsMethods.ts",
+      "default": "./src/goat2/notificationsMethods.ts"
     }
   },
   "scripts": {

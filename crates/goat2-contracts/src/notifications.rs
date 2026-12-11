@@ -167,3 +167,17 @@ pub enum NotificationDismissReason {
     /// The person read the thread on some surface (its read mark moved forward).
     ThreadRead,
 }
+
+/// Capability in `phone_hello`: the host decides phone alerts itself and sends each one it lets through to the
+/// phone's live socket (`HostFrame::PhoneAlert`), whether or not it also reached the push relay.
+pub const PHONE_ALERTS_CAPABILITY: &str = "phone_alerts/1";
+
+/// What a phone alert is about (the push doorbell kinds that alert; a silent dismiss is never one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneAlertKind {
+    NeedsYou,
+    BotReply,
+    TurnCompleted,
+    TurnFailed,
+}

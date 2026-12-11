@@ -361,6 +361,27 @@ describe("phone wire", () => {
     })));
     expect(closeErr).toMatchObject({ code: 4001, reason: "closed" });
   });
+  it("streams the host's phone_alert frames, keeps the ones before the reader attaches, and names the capability", async () => {
+    const alert = (eventId: string) => ({
+      type: "phone_alert" as const,
+      eventId,
+      kind: "needs_you" as const,
+      threadId: "thr-1",
+      requestId: "req-1",
+      pushed: false,
+    });
+    const received = await run(scoped((h, w) => Effect.gen(function* () {
+      yield* w.hello;
+      // Sent right after presence, before the phone's alert reader attaches: kept for it.
+      h.push(alert("evt-1"));
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.phoneAlerts.pipe(Stream.take(2))));
+      yield* Effect.yieldNow;
+      h.push(alert("evt-2"));
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(received.map((frame) => frame.eventId)).toEqual(["evt-1", "evt-2"]);
+    expect(received[0]).toEqual(alert("evt-1"));
+  });
   it("uses 90s default silence timeout, tracks awaitingReply, and dispatches thread_event_batch", async () => {
     expect(HOST_SILENCE_TIMEOUT_MS).toBe(90_000);
     const host = makeHostDouble({

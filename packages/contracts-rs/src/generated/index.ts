@@ -643,6 +643,7 @@ export type * from "./PermissionGuideOutcomeOther.ts";
 export type * from "./PermissionGuidePermission.ts";
 export type * from "./PermissionGuideRefusalReason.ts";
 export type * from "./PermissionGuideTarget.ts";
+export type * from "./PhoneAlertKind.ts";
 export type * from "./PhoneCapacity.ts";
 export type * from "./PhoneInvite.ts";
 export type * from "./PhonePairingOutcome.ts";
