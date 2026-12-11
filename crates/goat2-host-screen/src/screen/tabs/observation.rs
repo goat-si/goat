@@ -27,6 +27,15 @@ pub(super) fn render_element_body(element: &Value) -> String {
     if let Some(name) = element["name"].as_str() {
         body.push_str(&format!(" {name:?}"));
     }
+    // An empty text field's prompt, when the desktop found one that adds to the name.
+    if let Some(placeholder) = element
+        .get("field")
+        .and_then(|field| field.get("placeholder"))
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    {
+        body.push_str(&format!(" placeholder={placeholder:?}"));
+    }
     if let Some(text) = element["text"].as_str() {
         body.push(' ');
         body.push_str(text);

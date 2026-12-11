@@ -75,7 +75,7 @@ function fakeDesktop(withReload: boolean) {
               reloads.push({ tabId: id, ignoreCache });
               const current = states.get(id) as DesktopPreviewTabState;
               const url = current.navStatus.kind === "Success" ? current.navStatus.url : "";
-              emit(id, { ...current, navStatus: { kind: "Loading", url } });
+              emit(id, { ...current, navStatus: { kind: "Loading", url, title: "" } });
               emit(id, { ...current, navStatus: { kind: "Success", url, title: "Reload page" } });
             },
           }
@@ -129,6 +129,7 @@ test("reload: a desktop build without the guest reload refuses with nothing sent
   const desktop = fakeDesktop(false);
   const port = desktop.ports.portFor(THREAD);
   const opened = await serveRequest(port, reqId(11), { op: "open", url: "https://app.example/form" }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
   const ref = opened.tabRef as NonNullable<typeof opened.tabRef>;
   assert.deepEqual(await serveRequest(port, reqId(12), { op: "reload", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "unavailable" });
   assert.ok(!desktop.cdpMethods.includes("Page.reload"));
@@ -141,6 +142,7 @@ test("reload: the CDP lease refuses Page.reload", async () => {
   const desktop = fakeDesktop(true);
   const port = desktop.ports.portFor(THREAD);
   const opened = await serveRequest(port, reqId(21), { op: "open", url: "https://app.example/form" }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
   const ref = opened.tabRef as NonNullable<typeof opened.tabRef>;
   const lease = await port.cdp(ref);
   assert.ok(!("kind" in lease));

@@ -58,6 +58,11 @@ export interface FieldState {
   readonly checked?: boolean;
   /** select only: the chosen options' labels (masked like any text). */
   readonly selected?: ReadonlyArray<string>;
+  /**
+   * An empty text field's placeholder hint (page text, masked like a name), only when it says something the name does
+   * not: a labelled field's placeholder ("name@example.com") or a search box's prompt.
+   */
+  readonly placeholder?: string;
 }
 
 /** v1's allow-listed tree attributes (S/pageSecrets.ts:176-177 @916b5ccc1b2) plus focus and occlusion. */
@@ -344,8 +349,8 @@ export function finalizeObservation(
     if (element.text !== undefined) base.text = element.text;
     if (element.href !== undefined) base.href = element.href;
     if (element.field) {
-      const { kind, filled, required, checked, selected } = element.field;
-      base.field = { kind: kindOf(kind), filled, ...(required !== undefined ? { required } : {}), ...(checked !== undefined ? { checked } : {}), ...(selected ? { selected: selected.slice(0, limits.maxSelected) } : {}) };
+      const { kind, filled, required, checked, selected, placeholder } = element.field;
+      base.field = { kind: kindOf(kind), filled, ...(required !== undefined ? { required } : {}), ...(checked !== undefined ? { checked } : {}), ...(selected ? { selected: selected.slice(0, limits.maxSelected) } : {}), ...(typeof placeholder === "string" && placeholder !== "" ? { placeholder } : {}) };
       if (selected && selected.length > limits.maxSelected) truncated = true;
     }
     elements.push(base);
@@ -378,6 +383,12 @@ export function finalizeObservation(
       const field = element.field;
       element.field = { ...field, selected: labels };
       labels.forEach((_, index) => slots.push({ get: () => labels[index] as string, set: (value) => (labels[index] = value), max: limits.maxNameChars }));
+    }
+    const hinted = element.field;
+    if (hinted?.placeholder !== undefined) {
+      const holder: { -readonly [K in keyof FieldState]: FieldState[K] } = { ...hinted };
+      element.field = holder;
+      slots.push({ get: () => holder.placeholder as string, set: (value) => (holder.placeholder = value), max: limits.maxNameChars });
     }
   }
   if (maskAndCapSlots(slots, masking, limits.maxTextChars).cut) truncated = true;
@@ -676,6 +687,7 @@ export function observationSlots(observation: Observation): Slot[] {
       if (element[key] !== undefined) slots.push(slotOf(element as unknown as Writable, key, Infinity));
     const selected = element.field?.selected;
     if (selected) selected.forEach((_, index) => slots.push(slotOf(selected as unknown as Writable, String(index), Infinity)));
+    if (element.field?.placeholder !== undefined) slots.push(slotOf(element.field as unknown as Writable, "placeholder", Infinity));
   }
   return slots;
 }

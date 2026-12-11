@@ -5165,6 +5165,27 @@ fn b4_render_element_body_annotates_file_inputs_without_changing_non_file_elemen
     assert_eq!(super::render_element_body(&text_field), "textbox \"Email\"");
 }
 
+#[test]
+fn render_element_body_shows_an_empty_fields_placeholder_after_its_name() {
+    let hinted = json!({
+        "role": "textbox",
+        "name": "Email",
+        "field": { "kind": "email", "filled": false, "placeholder": "name@example.com" }
+    });
+    assert_eq!(
+        super::render_element_body(&hinted),
+        "textbox \"Email\" placeholder=\"name@example.com\""
+    );
+    let unnamed = json!({
+        "role": "searchbox",
+        "field": { "kind": "search", "filled": false, "placeholder": "Search docs" }
+    });
+    assert_eq!(
+        super::render_element_body(&unnamed),
+        "searchbox placeholder=\"Search docs\""
+    );
+}
+
 #[tokio::test]
 async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_benign() {
     let relay = relay();
