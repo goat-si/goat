@@ -6,9 +6,10 @@
 //! Fail-closed rules on top of the reference: the sensitive-path policy (strict, as for media) and the
 //! host data folder guard on the path as asked and as resolved, no `..` segment, no `.git` entry, no
 //! network or device path, the resolved file inside the resolved referenced folder (a symlink never
-//! leads out of it), a regular file opened without following links and pinned (Unix: device and
-//! inode) so a swap between mint and serve is refused. It is served as `application/octet-stream`
-//! under `nosniff`, so a browser never renders it as a page.
+//! leads out of it), a regular file opened without following links and pinned by device and inode
+//! so a swap between mint and serve is refused. It is served as `application/octet-stream` under
+//! `nosniff`, so a browser never renders it as a page. Unix only: other hosts have no file identity to
+//! pin, so they refuse (fail closed).
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -62,15 +63,6 @@ fn blocked(
     None
 }
 
-#[cfg(windows)]
-fn inside(root: &Path, path: &Path) -> bool {
-    super::host_media::path_within_windows_root(path, root)
-}
-#[cfg(not(windows))]
-fn inside(root: &Path, path: &Path) -> bool {
-    path.starts_with(root)
-}
-
 impl AssetService {
     /// The folders (or the path itself) among `roots` that the thread's own assistant and tool items
     /// name, read newest first within [SCAN_MAX_LINES] lines and [SCAN_MAX_TEXT_BYTES] of text. The
@@ -95,6 +87,9 @@ impl AssetService {
             };
             for line in lines.iter().rev() {
                 lines_read += 1;
+                if lines_read > SCAN_MAX_LINES {
+                    return found;
+                }
                 let LogEvent::ItemCompleted(done) = &line.event else {
                     continue;
                 };
@@ -107,23 +102,16 @@ impl AssetService {
                 let mut texts = Vec::new();
                 strings_of(&value, &mut texts);
                 for text in texts {
+                    if bytes_read.saturating_add(text.len()) > SCAN_MAX_TEXT_BYTES {
+                        return found;
+                    }
                     bytes_read += text.len();
-                    let mut rest: Vec<PathBuf> = roots
-                        .iter()
-                        .filter(|r| !found.contains(*r))
-                        .cloned()
-                        .collect();
-                    while let Some(root) = thread_refs::referenced_root(text, &rest, home).cloned()
-                    {
-                        rest.retain(|r| r != &root);
-                        found.insert(root);
+                    for root in thread_refs::referenced_roots(text, roots, home) {
+                        found.insert(root.clone());
                     }
                     if found.len() == roots.len() {
                         return found;
                     }
-                }
-                if lines_read >= SCAN_MAX_LINES || bytes_read >= SCAN_MAX_TEXT_BYTES {
-                    return found;
                 }
             }
             match lines.first() {
@@ -140,6 +128,9 @@ impl AssetService {
         requested: &str,
         thread_id: &ThreadId,
     ) -> Result<AssetUrl, FileFailure> {
+        if !cfg!(unix) {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
         let home = paths::home_dir();
         let lexical = thread_refs::lexical_absolute(requested, home.as_deref())
             .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
@@ -179,10 +170,6 @@ impl AssetService {
                 FileFailure::WorkspacePathOutsideRoot
             }
         })?;
-        #[cfg(windows)]
-        let canonical = PathBuf::from(super::agent_files::strip_verbatim(
-            &canonical.to_string_lossy(),
-        ));
         if let Some(failure) = blocked(&canonical, &guard, Some(&scope)) {
             return Err(failure);
         }
@@ -190,12 +177,8 @@ impl AssetService {
         // folder never reaches anything outside it.
         let contained = referenced.iter().any(|root| {
             std::fs::canonicalize(root).is_ok_and(|real_root| {
-                #[cfg(windows)]
-                let real_root = PathBuf::from(super::agent_files::strip_verbatim(
-                    &real_root.to_string_lossy(),
-                ));
                 blocked(&real_root, &guard, Some(&scope)).is_none()
-                    && inside(&real_root, &canonical)
+                    && canonical.starts_with(&real_root)
             })
         });
         if !contained {
@@ -240,25 +223,9 @@ impl AssetService {
                 },
             ))
         }
-        #[cfg(windows)]
-        {
-            let _ = pinned;
-            let (file, len, path) = super::host_media::open_windows_handle_verified(
-                canonical,
-                None,
-                Some((guard, Some(scope))),
-            )
-            .map_err(reject)?;
-            Ok((
-                file,
-                len,
-                AssetSource::ThreadReferencedFile {
-                    canonical_path: path,
-                    thread_id: thread_id.clone(),
-                },
-            ))
-        }
-        #[cfg(not(any(unix, windows)))]
+        // Elsewhere there is no stable file identity to pin between mint and serve (std has no
+        // Windows file index yet), so a replaced file could be served: refuse instead.
+        #[cfg(not(unix))]
         {
             let _ = (canonical, pinned, thread_id, guard, scope, reject);
             Err(FileFailure::WorkspacePathOutsideRoot)

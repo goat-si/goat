@@ -34,6 +34,13 @@ Inferred from code at the baseline:
   `application/octet-stream` under `nosniff`. Same code serves the Pen 2 remote path (`mint_peer_workspace_asset`).
 - Reads and listings keep their v1 rules; they were not narrowed to referenced paths (that would regress the Files
   viewer's existing host-file reads). Saves stay confined to the thread's workspace (unchanged; covered by the new test).
+- Review round 1 (Codex gpt-6.1-terra, high) on 119abb1f28: BLOCK with two P1 and one P2, all fixed.
+  P1 matching: whitespace ended a match inside a longer path, so `/a/Reports 2026/notes.pdf` named `/a/Reports`.
+  `thread_refs::path_references` now takes each reference whole (a link destination, `<...>`, code or quotes up to
+  its closing mark; a bare path up to whitespace, dropped when the next word may continue it) and compares it exactly,
+  percent-decoding the reference itself. P1 Windows: no stable file identity to pin between mint and serve, so the
+  download path refuses on non-Unix hosts. P2: every log line counts toward the line limit, and the text limit is
+  checked before each string is searched.
 - Web: `bot-home/botPanelFileOpens.ts` subscribes to the bot thread's panel and swaps the thread's panel in for a file or
   Files open; the existing Back bar returns to the overview. Markdown outside the workspace opens in the rendered
   Preview mode: host files are read-only, so the editable WYSIWYG mode is not offered there.

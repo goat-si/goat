@@ -82,62 +82,110 @@ fn spellings(root: &Path, home: Option<&Path>) -> Vec<String> {
     out
 }
 
-fn is_closing(c: char) -> bool {
+fn is_opener(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            ')' | '>' | ']' | '`' | '"' | '\'' | ',' | ';' | '#' | '*' | '|'
+            '(' | '<' | '[' | '`' | '"' | '\'' | '=' | ':' | ',' | '*' | '|'
         )
 }
 
-fn opens_token(text: &str, at: usize) -> bool {
-    let before = &text[..at];
-    if before.is_empty() || before.ends_with("file://") {
-        return true;
+/// Where a path reference that starts after `opener` ends: a Markdown link destination `(...)`,
+/// `<...>`, code or quotes end at their closing mark (a name inside may hold spaces); `None` for a bare
+/// path, which ends at the first whitespace.
+fn closer_for(opener: Option<char>) -> Option<char> {
+    match opener {
+        Some('(') => Some(')'),
+        Some('<') => Some('>'),
+        Some('`') => Some('`'),
+        Some('"') => Some('"'),
+        Some('\'') => Some('\''),
+        _ => None,
     }
-    before.chars().next_back().is_some_and(|c| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '(' | '<' | '[' | '`' | '"' | '\'' | '=' | ':' | ',' | '*' | '|'
-            )
-    })
 }
 
-/// Whether the text after a match ends the path there: a space or closing mark, a line suffix
-/// (`path:12`), or one `.` / `/` / `:` that ends a sentence or names the folder. A name
-/// character after it means a longer path (`/a/b` inside `/a/b.txt` or `/a/b/c`).
-fn closes_token(rest: &str) -> bool {
-    let mut chars = rest.chars();
-    let Some(first) = chars.next() else {
-        return true;
+fn starts_path(rest: &str) -> bool {
+    let b = rest.as_bytes();
+    rest.starts_with('/')
+        || rest.starts_with("~/")
+        || rest.starts_with("~\\")
+        || (b.len() > 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
+}
+
+/// A reference without its line suffix (`:12`, `:12:3`), a bare path's sentence punctuation, and a
+/// trailing separator (`folder/`).
+fn trim_reference(span: &str, bare: bool) -> &str {
+    const PUNCT: [char; 6] = ['.', ',', ';', '!', '?', ':'];
+    let mut s = if bare {
+        span.trim_end_matches(PUNCT)
+    } else {
+        span
     };
-    if is_closing(first) {
-        return true;
+    for _ in 0..2 {
+        if let Some(i) = s.rfind(':')
+            && i + 1 < s.len()
+            && s[i + 1..].bytes().all(|b| b.is_ascii_digit())
+        {
+            s = &s[..i];
+        }
     }
-    if !matches!(first, ':' | '.' | '!' | '?' | '/' | '\\') {
-        return false;
+    if bare {
+        s = s.trim_end_matches(PUNCT);
     }
-    match chars.next() {
-        None => true,
-        Some(next) => is_closing(next) || (first == ':' && next.is_ascii_digit()),
-    }
+    s.trim_end_matches(['/', '\\'])
 }
 
-/// Whether `text` names `needle` as a whole path token.
-pub fn mentions(text: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return false;
-    }
-    let mut from = 0;
-    while let Some(found) = text[from..].find(needle) {
-        let at = from + found;
-        if opens_token(text, at) && closes_token(&text[at + needle.len()..]) {
-            return true;
+/// Whether a bare path that stopped at whitespace may go on past it: the next word holds a
+/// separator or a dot inside it (`/a/Reports 2026/notes.pdf`, `/a/My Report.md`). Such a reference is
+/// dropped rather than read as the shorter path.
+fn bare_may_continue(after: &str) -> bool {
+    let next = after
+        .trim_start_matches(|c: char| c.is_whitespace() && c != '\n')
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or("");
+    let core = next.trim_end_matches(['.', ',', ';', '!', '?', ':', ')', ']', '*']);
+    core.contains(['/', '\\']) || core.contains('.')
+}
+
+/// Every complete path reference in `text` (absolute, `~/`, `file://`), as written and
+/// percent-decoded. A reference is the whole span between its delimiters, so a shorter path that a
+/// longer one starts with (`/a/b` in `/a/b.txt`, `/a/b/c` or `(/a/b 2026/c)`) is never one.
+pub fn path_references(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (at, _) in text.char_indices() {
+        let rest = &text[at..];
+        if !starts_path(rest) {
+            continue;
         }
-        from = at + needle.chars().next().map_or(1, char::len_utf8);
+        let before = &text[..at];
+        let before = before.strip_suffix("file://").unwrap_or(before);
+        let opener = before.chars().next_back();
+        if opener.is_some_and(|c| !is_opener(c)) {
+            continue;
+        }
+        let closer = closer_for(opener);
+        let end = match closer {
+            Some(close) => rest.find([close, '\n']),
+            None => rest.find(char::is_whitespace),
+        }
+        .unwrap_or(rest.len());
+        if closer.is_none() && end < rest.len() && bare_may_continue(&rest[end..]) {
+            continue;
+        }
+        let span = trim_reference(&rest[..end], closer.is_none());
+        if span.is_empty() {
+            continue;
+        }
+        if let Some(decoded) = percent_decoded(span) {
+            out.push(decoded.trim_end_matches(['/', '\\']).to_owned());
+        }
+        out.push(span.to_owned());
     }
-    false
+    out
 }
 
 /// `text` with `%XX` escapes decoded (Markdown link destinations write spaces as `%20`), or
@@ -178,18 +226,33 @@ fn hex(b: u8) -> Option<u8> {
     }
 }
 
-/// The deepest of `roots` (from [candidate_roots]) that `text` names, as written or percent-decoded.
+/// The deepest of `roots` (from [candidate_roots]) that `text` names as a complete reference.
 pub fn referenced_root<'a>(
     text: &str,
     roots: &'a [PathBuf],
     home: Option<&Path>,
 ) -> Option<&'a PathBuf> {
-    let decoded = percent_decoded(text);
-    roots.iter().find(|root| {
-        spellings(root, home).iter().any(|needle| {
-            mentions(text, needle) || decoded.as_deref().is_some_and(|d| mentions(d, needle))
+    referenced_roots(text, roots, home).into_iter().next()
+}
+
+/// Every one of `roots` that `text` names as a complete reference, deepest first.
+pub fn referenced_roots<'a>(
+    text: &str,
+    roots: &'a [PathBuf],
+    home: Option<&Path>,
+) -> Vec<&'a PathBuf> {
+    let references = path_references(text);
+    if references.is_empty() {
+        return Vec::new();
+    }
+    roots
+        .iter()
+        .filter(|root| {
+            spellings(root, home)
+                .iter()
+                .any(|needle| references.iter().any(|r| r == needle))
         })
-    })
+        .collect()
 }
 
 #[cfg(all(test, unix))]
@@ -247,7 +310,6 @@ mod tests {
             "[x](<~/Docs/My Report.md>)",
             "wrote `/Users/me/Docs/My Report.md:12`",
             "file:///Users/me/Docs/My%20Report.md",
-            "Done: /Users/me/Docs/My Report.md.",
             "folder ~/Docs/ has it",
         ] {
             assert!(referenced_root(text, &file, home).is_some(), "{text}");
@@ -260,6 +322,34 @@ mod tests {
         ] {
             assert_eq!(referenced_root(text, &file, home), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_longer_path_with_a_space_never_names_a_shorter_folder() {
+        // Review P1: `/a/Reports 2026/notes.pdf` named in a link or in text never names `/a/Reports`.
+        let home = Some(Path::new("/home/me"));
+        let file = candidate_roots(Path::new("/home/me/Documents/Reports/private.hwp"), home);
+        for text in [
+            "[r](/home/me/Documents/Reports 2026/notes.pdf)",
+            "[r](/home/me/Documents/Reports%202026/notes.pdf)",
+            "saved /home/me/Documents/Reports 2026/notes.pdf today",
+            "saved /home/me/Documents/Reports%202026/notes.pdf",
+            "wrote /home/me/Documents/Reports draft.md",
+        ] {
+            assert_eq!(referenced_root(text, &file, home), None, "{text}");
+        }
+        // The folder itself, named whole, still counts.
+        assert!(
+            referenced_root(
+                "in [📁 Reports](/home/me/Documents/Reports) now",
+                &file,
+                home
+            )
+            .is_some()
+        );
+        assert!(
+            referenced_root("look in /home/me/Documents/Reports for it", &file, home).is_some()
+        );
     }
 
     #[test]
