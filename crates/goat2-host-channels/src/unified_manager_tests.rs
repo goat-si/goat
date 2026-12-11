@@ -133,14 +133,17 @@ async fn make_standard_mgr(
                 "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/oauth2/authorize","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatBot?start=n1","nonce":"n1","expiresAt":1_900_000_000u64}))),
-                "/v1/channels/oauth/redeem" if b["handoffCode"].as_str().unwrap_or("").starts_with("slack-") => {
+                "/v1/channels/oauth/redeem" if b["platform"] == "slack" && b["handoffCode"].as_str().unwrap_or("").starts_with("slack-") && !b["hostState"].as_str().unwrap_or("").is_empty() => {
                     let (team, name) = if b["handoffCode"] == "slack-2" { ("T2BETA02", "Beta") } else { ("T1ACME01", "Acme") };
                     (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"","teamId":team,"teamName":name,"botUserId":"U1BOT001","botToken":"xoxb-CANARY","refreshToken":"xoxe-CANARY","expiresIn":3600,"scope":"chat:write"}})))
                 }
-                "/v1/channels/oauth/redeem" if b["handoffCode"].as_str() == Some("tg-verified-code") => {
+                "/v1/channels/oauth/redeem" if b["platform"] == "telegram" && b["handoffCode"].as_str() == Some("tg-verified-code") && b["hostState"].as_str() == Some("n1") => {
                     (StatusCode::OK, Json(json!({"handoff":{"platform":"telegram","connectionId":"tg-managed","chatId":"10042","telegramUserId":"55001","chatTitle":"Ops","botId":"777","botUsername":"GoatTgBot"}})))
                 }
-                "/v1/channels/oauth/redeem" if b["handoffCode"].as_str().unwrap_or("").starts_with("disc-") => {
+                "/v1/channels/oauth/redeem" if b["platform"] == "telegram" && b["handoffCode"].as_str() == Some("tg-verified-code") => {
+                    (StatusCode::FORBIDDEN, Json(json!({"error":"state_mismatch","message":"hostState does not match Telegram deep-link nonce"})))
+                }
+                "/v1/channels/oauth/redeem" if b["platform"] == "discord" && b["handoffCode"].as_str().unwrap_or("").starts_with("disc-") && !b["hostState"].as_str().unwrap_or("").is_empty() => {
                     (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"","guildId":"G_42","guildName":"Acme Guild","botUserId":"D_BOT"}})))
                 }
                 "/v1/channels/oauth/redeem" => (StatusCode::NOT_FOUND, Json(json!({"error":"handoff_not_found","message":"unverified handoff"}))),
@@ -369,22 +372,26 @@ async fn byob_telegram_polling_e2e_inbound_and_outbox_flush() {
 async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
     let dir = tempfile::tempdir().unwrap();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<()>();
+    let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<String>();
     let bridge_url = spawn_router(Router::new()
         .route("/v1/host/connect", get(move |ws: WebSocketUpgrade| {
-            let dtx = done_tx.clone();
+            let (dtx, atx) = (done_tx.clone(), ack_tx.clone());
             async move {
                 ws.on_upgrade(move |mut s| async move {
                     let frames = [
                         json!({"type":"connected","expiresAt":1_900_000_000u64}),
-                        json!({"type":"telegram_deeplink_bound","connectionId":"tg-evil","chatId":"666","nonce":"forged-nonce","telegramUserId":"999"}),
-                        json!({"type":"telegram_deeplink_bound","connectionId":"tg-ws-bound","chatId":"777888","nonce":"bridge-nonce-1","chatTitle":"WS Ops","botUsername":"GoatManagedBot","telegramUserId":"777001"}),
-                        json!({"type":"inbound_event","event":{"platform":"discord","kind":"interaction","externalScopeId":"G_MANAGED","connectionId":"disc-managed","channelId":"C_DISC_1","interactionId":"int-100","senderId":"U_DISC_1","senderName":"dana","text":"/ask status","dedupKey":"discord:interaction:int-100"}}),
-                        json!({"type":"inbound_event","event":{"platform":"telegram","kind":"message","externalScopeId":"777888","connectionId":"tg-ws-bound","channelId":"777888","messageId":"m-tg-1","senderId":"777001","senderName":"tina","text":"hello managed telegram","dedupKey":"telegram:update:9001"}}),
-                        json!({"type":"inbound_event","event":{"platform":"slack","kind":"message","externalScopeId":"T1MGD001","connectionId":"slack-T1MGD001","channelId":"C1SLK001","messageId":"1700000001.000100","senderId":"U1SLK001","text":"hello managed slack","dedupKey":"slack:event:Ev0001"}}),
+                        json!({"type":"telegram_deeplink_bound","deliveryId":"del-evil","connectionId":"tg-evil","chatId":"666","nonce":"forged-nonce","telegramUserId":"999"}),
+                        json!({"type":"telegram_deeplink_bound","deliveryId":"del-tg-bound","connectionId":"tg-ws-bound","chatId":"777888","nonce":"bridge-nonce-1","chatTitle":"WS Ops","botUsername":"GoatManagedBot","telegramUserId":"777001"}),
+                        json!({"type":"inbound_event","deliveryId":"del-disc-1","event":{"platform":"discord","kind":"interaction","externalScopeId":"G_MANAGED","connectionId":"disc-managed","channelId":"C_DISC_1","interactionId":"int-100","senderId":"U_DISC_1","senderName":"dana","text":"/ask status","dedupKey":"discord:interaction:int-100"}}),
+                        json!({"type":"inbound_event","deliveryId":"del-tg-1","event":{"platform":"telegram","kind":"message","externalScopeId":"777888","connectionId":"tg-ws-bound","channelId":"777888","messageId":"m-tg-1","senderId":"777001","senderName":"tina","text":"hello managed telegram","dedupKey":"telegram:update:9001"}}),
+                        json!({"type":"inbound_event","deliveryId":"del-slk-1","event":{"platform":"slack","kind":"message","externalScopeId":"T1MGD001","connectionId":"slack-T1MGD001","channelId":"C1SLK001","messageId":"1700000001.000100","senderId":"U1SLK001","text":"hello managed slack","dedupKey":"slack:event:Ev0001"}}),
                     ];
                     for f in frames { let _ = s.send(AxumMsg::Text(f.to_string().into())).await; }
                     let _ = dtx.send(());
-                    while let Some(Ok(_)) = s.next().await {}
+                    while let Some(Ok(AxumMsg::Text(t))) = s.next().await {
+                        if let Ok(v) = serde_json::from_str::<Value>(&t) && v["type"] == "delivery_ack"
+                            && let Some(id) = v["deliveryId"].as_str() { let _ = atx.send(id.to_owned()); }
+                    }
                 })
             }
         }))
@@ -393,8 +400,8 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
                 "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/o","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/o","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatManagedBot?start=bridge-nonce-1","nonce":"bridge-nonce-1","expiresAt":1_900_000_000u64}))),
-                "/v1/channels/oauth/redeem" if b["handoffCode"] == "slack-mgd" => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1MGD001","teamId":"T1MGD001","teamName":"ManagedSlack","botUserId":"U1BOT999","botToken":"xoxb-MGD-CANARY","expiresIn":3600,"scope":"chat:write"}}))),
-                "/v1/channels/oauth/redeem" if b["handoffCode"] == "disc-mgd" => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-managed","guildId":"G_MANAGED","guildName":"ManagedGuild","botUserId":"D_BOT_9"}}))),
+                "/v1/channels/oauth/redeem" if b["platform"] == "slack" && b["handoffCode"] == "slack-mgd" && !b["hostState"].as_str().unwrap_or("").is_empty() => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1MGD001","teamId":"T1MGD001","teamName":"ManagedSlack","botUserId":"U1BOT999","botToken":"xoxb-MGD-CANARY","expiresIn":3600,"scope":"chat:write"}}))),
+                "/v1/channels/oauth/redeem" if b["platform"] == "discord" && b["handoffCode"] == "disc-mgd" && !b["hostState"].as_str().unwrap_or("").is_empty() => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-managed","guildId":"G_MANAGED","guildName":"ManagedGuild","botUserId":"D_BOT_9"}}))),
                 _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
             }
         }))).await;
@@ -426,8 +433,253 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
     assert!(seen.contains(&(ChannelPlatform::Telegram, "tg-ws-bound".into(), "hello managed telegram".into())));
     assert!(seen.contains(&(ChannelPlatform::Slack, "slack-T1MGD001".into(), "hello managed slack".into())));
 
+    let mut acked = Vec::new();
+    for _ in 0..5 { acked.push(tokio::time::timeout(TEST_TIMEOUT, ack_rx.recv()).await.unwrap().unwrap()); }
+    for id in ["del-tg-bound", "del-disc-1", "del-tg-1", "del-slk-1"] { assert!(acked.iter().any(|a| a == id), "missing delivery_ack for {id}"); }
+
     assert!(mgr.telegram().get_connection("tg-evil").unwrap().is_none());
     let (tg_cfg, tg_links) = mgr.telegram().get_connection("tg-ws-bound").unwrap().expect("correlated deeplink bound");
     assert_eq!((tg_cfg.external_scope_id.as_deref(), tg_links.len(), tg_links[0].external_user_id.as_str()), (Some("777888"), 1, "777001"));
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_outbound_envelopes_match_bridge_contract_and_retry_without_losing_replies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fail_disc, fail_tg, fail_slk) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(true)));
+    let ((d_tx, mut d_rx), (t_tx, mut t_rx), (s_tx, mut s_rx)) = (mpsc::unbounded_channel::<(bool, Value)>(), mpsc::unbounded_channel::<(bool, Value)>(), mpsc::unbounded_channel::<(bool, Value)>());
+    let (fd, ft, fs) = (fail_disc.clone(), fail_tg.clone(), fail_slk.clone());
+    let bridge_url = spawn_router(Router::new()
+        .route("/v1/host/connect", get(|ws: WebSocketUpgrade| async move {
+            ws.on_upgrade(|mut s| async move {
+                let frames = [
+                    json!({"type":"connected","expiresAt":1_900_000_000u64}),
+                    json!({"type":"inbound_event","deliveryId":"o-d","event":{"platform":"discord","kind":"interaction","externalScopeId":"G_OUT","connectionId":"disc-out","channelId":"CH_OUT","interactionId":"int-out","senderId":"U1","text":"hi","dedupKey":"d:out:1"}}),
+                    json!({"type":"inbound_event","deliveryId":"o-t1","event":{"platform":"telegram","kind":"message","externalScopeId":"777888","connectionId":"tg-out","channelId":"777888","threadId":"1","messageId":"m1","senderId":"55001","text":"general","dedupKey":"telegram:update:701"}}),
+                    json!({"type":"inbound_event","deliveryId":"o-t2","event":{"platform":"telegram","kind":"message","externalScopeId":"777888","connectionId":"tg-out","channelId":"777888","threadId":"42","messageId":"m2","senderId":"55001","text":"topic","dedupKey":"telegram:update:702"}}),
+                    json!({"type":"inbound_event","deliveryId":"o-s","event":{"platform":"slack","kind":"message","externalScopeId":"T1OUT001","connectionId":"slack-T1OUT001","channelId":"C1OUT001","threadId":"1700.1","messageId":"1700.2","senderId":"U1","text":"hi","dedupKey":"slack:event:EvOut1"}}),
+                ];
+                for f in frames { let _ = s.send(AxumMsg::Text(f.to_string().into())).await; }
+                while let Some(Ok(_)) = s.next().await {}
+            })
+        }))
+        .fallback(post(move |uri: Uri, Json(b): Json<Value>| {
+            let (fd, ft, d_tx, t_tx) = (fd.clone(), ft.clone(), d_tx.clone(), t_tx.clone());
+            async move {
+                match uri.path() {
+                    "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/o","expiresAt":1_900_000_000u64}))),
+                    "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/o","expiresAt":1_900_000_000u64}))),
+                    "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatBot?start=nonce-out","nonce":"nonce-out","expiresAt":1_900_000_000u64}))),
+                    "/v1/channels/oauth/redeem" if b["platform"] == "slack" => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1OUT001","teamId":"T1OUT001","teamName":"Out","botUserId":"U1BOT","botToken":"xoxb-OUT-CANARY","expiresIn":3600,"scope":"chat:write"}}))),
+                    "/v1/channels/oauth/redeem" if b["platform"] == "discord" => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-out","guildId":"G_OUT","guildName":"OutGuild","botUserId":"D1"}}))),
+                    "/v1/channels/oauth/redeem" if b["platform"] == "telegram" && b["hostState"] == "nonce-out" => (StatusCode::OK, Json(json!({"handoff":{"platform":"telegram","connectionId":"tg-out","chatId":"777888","telegramUserId":"55001","chatTitle":"Ops","botId":"777","botUsername":"GoatBot"}}))),
+                    "/v1/channels/discord/send" => {
+                        let valid = b["guildId"].as_str() == Some("G_OUT") && b["channelId"].as_str() == Some("CH_OUT") && !b["content"].as_str().unwrap_or("").is_empty();
+                        if !valid { return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing_target","message":"guildId, channelId, content required"}))); }
+                        let fail = fd.load(Ordering::SeqCst);
+                        let _ = d_tx.send((!fail, b));
+                        if fail { (StatusCode::BAD_GATEWAY, Json(json!({"error":"discord_upstream_error","message":"transient"}))) }
+                        else { (StatusCode::OK, Json(json!({"ok":true,"messageId":"dm-1"}))) }
+                    }
+                    "/v1/channels/telegram/send" => {
+                        let p = &b["payload"];
+                        let bad_general = p.get("message_thread_id").and_then(Value::as_i64) == Some(1);
+                        let valid = b["chatId"].as_str() == Some("777888") && b["method"].as_str() == Some("sendMessage")
+                            && p["chat_id"].as_str() == Some("777888") && p["parse_mode"].as_str() == Some("HTML")
+                            && !p["text"].as_str().unwrap_or("").is_empty() && !bad_general;
+                        if !valid { return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_telegram_envelope"}))); }
+                        let fail = ft.load(Ordering::SeqCst);
+                        let _ = t_tx.send((!fail, b));
+                        if fail { (StatusCode::BAD_GATEWAY, Json(json!({"error":"telegram_upstream_error","message":"transient"}))) }
+                        else { (StatusCode::OK, Json(json!({"ok":true,"messageId":"tm-1"}))) }
+                    }
+                    _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
+                }
+            }
+        }))).await;
+    let slack_url = spawn_router(Router::new().route("/chat.postMessage", post(move |hdr: HeaderMap, Json(b): Json<Value>| {
+        let (fs, s_tx) = (fs.clone(), s_tx.clone());
+        async move {
+            assert_eq!(hdr.get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer xoxb-OUT-CANARY"));
+            let fail = fs.load(Ordering::SeqCst);
+            let _ = s_tx.send((!fail, b));
+            if fail { Json(json!({"ok":false,"error":"channel_not_found"})) } else { Json(json!({"ok":true,"ts":"1700.99"})) }
+        }
+    }))).await;
+
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url).with_slack_api_base(slack_url);
+    let ctx = test_ctx();
+    let s0 = start_oauth(&mgr, ChannelPlatform::Slack, Some("slack-T1OUT001"), None, None, &ctx).await;
+    mgr.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Slack, state: s0, handoff_code: SecretPlaintext::new("s-code") }, ctx.clone()).await.unwrap();
+    mgr.handle_op(BotChannelOp::UpdateRouting { platform: ChannelPlatform::Slack, connection_id: "slack-T1OUT001".into(), enabled: Some(true), auth_mode: Some(ChannelAuthMode::Workspace), unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired), channel_scope: Some(ChannelScope::All), allowed_scope_ids: None, bot_bindings: None }, ctx.clone()).await.unwrap();
+    let d0 = start_oauth(&mgr, ChannelPlatform::Discord, Some("disc-out"), None, None, &ctx).await;
+    mgr.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Discord, state: d0, handoff_code: SecretPlaintext::new("d-code") }, ctx.clone()).await.unwrap();
+    mgr.handle_op(BotChannelOp::UpdateRouting { platform: ChannelPlatform::Discord, connection_id: "disc-out".into(), enabled: Some(true), auth_mode: Some(ChannelAuthMode::Workspace), unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired), channel_scope: Some(ChannelScope::All), allowed_scope_ids: None, bot_bindings: None }, ctx.clone()).await.unwrap();
+    let t0 = start_oauth(&mgr, ChannelPlatform::Telegram, Some("tg-out"), None, None, &ctx).await;
+    mgr.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state: t0, handoff_code: SecretPlaintext::new("t-code") }, ctx.clone()).await.unwrap();
+
+    let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-live".into(), "node-live".into())));
+    mgr.start(sink.clone());
+    let (mut d_tid, mut tg_gen_tid, mut tg_top_tid, mut s_tid) = (None, None, None, None);
+    for _ in 0..4 {
+        let m = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv()).await.unwrap().unwrap();
+        let tid = ThreadId::new(m.suggested_thread_id);
+        match (m.platform, m.text.as_str()) {
+            (ChannelPlatform::Discord, _) => d_tid = Some(tid),
+            (ChannelPlatform::Telegram, "general") => tg_gen_tid = Some(tid),
+            (ChannelPlatform::Telegram, _) => tg_top_tid = Some(tid),
+            (ChannelPlatform::Slack, _) => s_tid = Some(tid),
+        }
+    }
+    let (d_tid, tg_gen_tid, tg_top_tid, s_tid) = (d_tid.unwrap(), tg_gen_tid.unwrap(), tg_top_tid.unwrap(), s_tid.unwrap());
+
+    // First attempt fails on all 3 platforms -> notified_seq MUST stay 0 so replies are NOT lost.
+    sink.emit_bot_reply(&d_tid, 10, "hello @everyone discord");
+    sink.emit_bot_reply(&tg_gen_tid, 20, "**bold** general");
+    sink.emit_bot_reply(&s_tid, 30, "hello slack");
+    assert!(!tokio::time::timeout(TEST_TIMEOUT, d_rx.recv()).await.unwrap().unwrap().0);
+    assert!(!tokio::time::timeout(TEST_TIMEOUT, t_rx.recv()).await.unwrap().unwrap().0);
+    assert!(!tokio::time::timeout(TEST_TIMEOUT, s_rx.recv()).await.unwrap().unwrap().0);
+    assert_eq!(mgr.discord().store().get_conversation_by_thread(d_tid.as_str()).unwrap().unwrap().notified_seq, 0);
+    assert_eq!(mgr.telegram().store().get_conversation_by_thread(tg_gen_tid.as_str()).unwrap().unwrap().notified_seq, 0);
+
+    // Clear transient failures and re-trigger outbound scan -> retries MUST succeed with exact envelopes.
+    fail_disc.store(false, Ordering::SeqCst);
+    fail_tg.store(false, Ordering::SeqCst);
+    fail_slk.store(false, Ordering::SeqCst);
+    let _ = sink.updates_tx.send(d_tid.clone());
+    let _ = sink.updates_tx.send(tg_gen_tid.clone());
+    sink.emit_bot_reply(&tg_top_tid, 25, "topic reply");
+    let _ = sink.updates_tx.send(s_tid.clone());
+
+    let (ok_d, body_d) = tokio::time::timeout(TEST_TIMEOUT, d_rx.recv()).await.unwrap().unwrap();
+    assert!(ok_d && body_d["guildId"] == "G_OUT" && body_d["channelId"] == "CH_OUT");
+    assert!(!body_d["content"].as_str().unwrap().contains("@everyone"));
+
+    let (ok_t1, body_t1) = tokio::time::timeout(TEST_TIMEOUT, t_rx.recv()).await.unwrap().unwrap();
+    let (ok_t2, body_t2) = tokio::time::timeout(TEST_TIMEOUT, t_rx.recv()).await.unwrap().unwrap();
+    assert!(ok_t1 && ok_t2);
+    let (gen_b, top_b) = if body_t1["payload"].get("message_thread_id").is_none() { (body_t1, body_t2) } else { (body_t2, body_t1) };
+    assert_eq!((gen_b["chatId"].as_str(), gen_b["method"].as_str(), gen_b["payload"]["parse_mode"].as_str()), (Some("777888"), Some("sendMessage"), Some("HTML")));
+    assert!(gen_b["payload"]["text"].as_str().unwrap().contains("<b>bold</b>") && gen_b["payload"].get("message_thread_id").is_none());
+    assert_eq!(top_b["payload"]["message_thread_id"], 42);
+
+    let (ok_s, body_s) = tokio::time::timeout(TEST_TIMEOUT, s_rx.recv()).await.unwrap().unwrap();
+    assert!(ok_s && body_s["channel"] == "C1OUT001" && body_s["text"] == "hello slack" && body_s["thread_ts"] == "1700.1");
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn inbound_attachments_wired_across_discord_telegram_byob_managed_and_slack() {
+    let dir = tempfile::tempdir().unwrap();
+    let gw_ws = spawn_router(Router::new().route("/", get(|ws: WebSocketUpgrade| async move {
+        ws.on_upgrade(|mut s| async move {
+            let _ = s.send(AxumMsg::Text(json!({"op": 10, "d": {"heartbeat_interval": 45_000}}).to_string().into())).await;
+            while let Some(Ok(AxumMsg::Text(txt))) = s.next().await {
+                if serde_json::from_str::<Value>(&txt).ok().and_then(|v| v["op"].as_u64()) == Some(2) {
+                    let ready = json!({"op":0,"s":1,"t":"READY","d":{"session_id":"s1","resume_gateway_url":"","user":{"id":"9001","username":"GoatDiscord"}}});
+                    let msg = json!({"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":"msg-att","guild_id":"G100","channel_id":"CH200","author":{"id":"U777","username":"alice","bot":false},"content":"see spec","attachments":[{"id":"att-d1","filename":"spec.png","url":"https://cdn.discordapp.com/attachments/1/2/spec.png?ex=1","content_type":"image/png","size":2048}]}});
+                    let _ = s.send(AxumMsg::Text(ready.to_string().into())).await;
+                    let _ = s.send(AxumMsg::Text(msg.to_string().into())).await;
+                }
+            }
+        })
+    }))).await.replacen("http://", "ws://", 1);
+
+    let tg_once = Arc::new(AtomicBool::new(false));
+    let tg_url = spawn_router(Router::new().fallback(any(move |uri: Uri, body: String| {
+        let tg_once = tg_once.clone();
+        async move {
+            let p = uri.path();
+            if p.ends_with("/getMe") { Json(json!({"ok":true,"result":{"id":777,"is_bot":true,"first_name":"TG","username":"GoatTgBot"}})) }
+            else if p.ends_with("/getUpdates") && !tg_once.swap(true, Ordering::SeqCst) {
+                Json(json!({"ok":true,"result":[{"update_id":801,"message":{"message_id":90,"chat":{"id":444555,"type":"private"},"from":{"id":444555,"is_bot":false,"first_name":"Bob"},"date":1700000000,"caption":"byob files","document":{"file_id":"doc-1","file_name":"report.pdf","mime_type":"application/pdf","file_size":4096},"photo":[{"file_id":"ph-2","width":100,"height":100,"file_size":1024}]}}]}))
+            } else if p.ends_with("/getFile") {
+                let fid = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["file_id"].as_str().map(str::to_owned)).unwrap_or_default();
+                let fpath = if fid == "doc-1" { "documents/report.pdf" } else { "photos/p.jpg" };
+                Json(json!({"ok":true,"result":{"file_id":fid,"file_size":4096,"file_path":fpath}}))
+            } else if p.ends_with("/getUpdates") { Json(json!({"ok":true,"result":[]})) }
+            else { Json(json!({"ok":true,"result":true})) }
+        }
+    }))).await;
+
+    let bridge_url = spawn_router(Router::new()
+        .route("/v1/host/connect", get(|ws: WebSocketUpgrade| async move {
+            ws.on_upgrade(|mut s| async move {
+                let frames = [
+                    json!({"type":"connected","expiresAt":1_900_000_000u64}),
+                    json!({"type":"inbound_event","deliveryId":"att-d","event":{"platform":"discord","kind":"interaction","externalScopeId":"G_ATT","connectionId":"disc-mgd-att","channelId":"C1","interactionId":"i-att","senderId":"U1","text":"mgd disc","dedupKey":"d:att:1","attachments":[{"id":"da1","fileName":"shot.png","mimeType":"image/png","sizeBytes":512,"directUrl":"https://cdn.discordapp.com/attachments/1/2/shot.png"}]}}),
+                    json!({"type":"inbound_event","deliveryId":"att-t","event":{"platform":"telegram","kind":"message","externalScopeId":"888999","connectionId":"tg-mgd-att","channelId":"888999","messageId":"m-att","senderId":"55001","text":"mgd tg","dedupKey":"telegram:update:991","attachments":[{"fileId":"tg-f1","fileName":"invoice.pdf","mimeType":"application/pdf","sizeBytes":4096,"managedDownloadUnsupported":true}]}}),
+                    json!({"type":"inbound_event","deliveryId":"att-s","event":{"platform":"slack","kind":"message","externalScopeId":"T1ATT001","connectionId":"slack-T1ATT001","channelId":"C1ATT","messageId":"1700.5","senderId":"U1","text":"mgd slack","dedupKey":"slack:event:EvAtt1","attachments":[{"id":"F1","fileName":"arch.png","mimeType":"image/png","sizeBytes":1024,"directUrl":"https://files.slack.com/files-pri/T1ATT001-F1/arch.png"}]}}),
+                ];
+                for f in frames { let _ = s.send(AxumMsg::Text(f.to_string().into())).await; }
+                while let Some(Ok(_)) = s.next().await {}
+            })
+        }))
+        .fallback(post(|uri: Uri, Json(b): Json<Value>| async move {
+            match uri.path() {
+                "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/o","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/o","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatBot?start=nonce-att","nonce":"nonce-att","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/oauth/redeem" if b["platform"] == "slack" => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1ATT001","teamId":"T1ATT001","teamName":"Att","botUserId":"U1BOT","botToken":"xoxb-ATT-CANARY","expiresIn":3600,"scope":"files:read"}}))),
+                "/v1/channels/oauth/redeem" if b["platform"] == "discord" => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-mgd-att","guildId":"G_ATT","guildName":"AttG","botUserId":"D1"}}))),
+                "/v1/channels/oauth/redeem" if b["platform"] == "telegram" && b["hostState"] == "nonce-att" => (StatusCode::OK, Json(json!({"handoff":{"platform":"telegram","connectionId":"tg-mgd-att","chatId":"888999","telegramUserId":"55001","chatTitle":"Ops","botId":"777","botUsername":"GoatBot"}}))),
+                _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
+            }
+        }))).await;
+
+    let (d_api, _) = RecordingDiscordApi::new(gw_ws);
+    let mgr = build_mgr(dir.path(), d_api, Some(tg_url), &bridge_url).with_telegram_poll_timeout_secs(Some(1));
+    let ctx = test_ctx();
+    mgr.handle_op(BotChannelOp::ConfigureByob {
+        platform: ChannelPlatform::Discord, connection_id: Some("disc-byob-att".into()), enabled: true,
+        auth_mode: Some(ChannelAuthMode::Workspace), unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
+        channel_scope: Some(ChannelScope::All), allowed_scope_ids: None, bot_bindings: None,
+        credentials: Some(ChannelCredentialsInput { bot_token: Some(SecretPlaintext::new("disc-byob-tok")), ..Default::default() }),
+    }, ctx.clone()).await.unwrap();
+    mgr.handle_op(BotChannelOp::ConfigureByob {
+        platform: ChannelPlatform::Telegram, connection_id: Some("tg-byob-att".into()), enabled: true,
+        auth_mode: Some(ChannelAuthMode::Workspace), unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
+        channel_scope: Some(ChannelScope::All), allowed_scope_ids: None, bot_bindings: None,
+        credentials: Some(ChannelCredentialsInput { bot_token: Some(SecretPlaintext::new("123456:TG_BYOB_ATT_CANARY")), ..Default::default() }),
+    }, ctx.clone()).await.unwrap();
+    for (p, cid, hc) in [(ChannelPlatform::Slack, "slack-T1ATT001", "s1"), (ChannelPlatform::Discord, "disc-mgd-att", "d1"), (ChannelPlatform::Telegram, "tg-mgd-att", "t1")] {
+        let st = start_oauth(&mgr, p, Some(cid), None, None, &ctx).await;
+        mgr.handle_op(BotChannelOp::CompleteOAuth { platform: p, state: st, handoff_code: SecretPlaintext::new(hc) }, ctx.clone()).await.unwrap();
+        if p != ChannelPlatform::Telegram {
+            mgr.handle_op(BotChannelOp::UpdateRouting { platform: p, connection_id: cid.into(), enabled: Some(true), auth_mode: Some(ChannelAuthMode::Workspace), unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired), channel_scope: Some(ChannelScope::All), allowed_scope_ids: None, bot_bindings: None }, ctx.clone()).await.unwrap();
+        }
+    }
+
+    let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-live".into(), "node-live".into())));
+    mgr.start(sink);
+    let mut got = BTreeMap::new();
+    for _ in 0..5 {
+        let m = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv()).await.unwrap().unwrap();
+        got.insert(m.connection_id.clone(), m);
+    }
+
+    let db = &got["disc-byob-att"];
+    assert_eq!((db.attachments.len(), db.attachments[0].channel_kind.as_str(), db.attachments[0].external_id.as_str()), (1, "discord", "att-d1"));
+    assert!(db.auth_header_value.is_none());
+
+    let dm = &got["disc-mgd-att"];
+    assert_eq!((dm.attachments.len(), dm.attachments[0].channel_kind.as_str(), dm.attachments[0].download_url.as_str()), (1, "discord", "https://cdn.discordapp.com/attachments/1/2/shot.png"));
+    assert!(dm.auth_header_value.is_none());
+
+    let tb = &got["tg-byob-att"];
+    assert_eq!(tb.attachments.len(), 2);
+    assert!(tb.attachments[0].download_url.ends_with("/file/bot123456:TG_BYOB_ATT_CANARY/documents/report.pdf"));
+    assert!(tb.attachments[1].download_url.ends_with("/file/bot123456:TG_BYOB_ATT_CANARY/photos/p.jpg"));
+    assert!(tb.auth_header_value.is_none());
+
+    let tm = &got["tg-mgd-att"];
+    assert!(tm.attachments.is_empty() && tm.auth_header_value.is_none());
+    assert!(tm.text.contains("Attachment unavailable: invoice.pdf") && !tm.text.contains("TG_BYOB_ATT_CANARY"));
+
+    let sm = &got["slack-T1ATT001"];
+    assert_eq!((sm.attachments.len(), sm.attachments[0].channel_kind.as_str(), sm.auth_header_value.as_deref()), (1, "slack", Some("xoxb-ATT-CANARY")));
+    assert!(!format!("{sm:?}").contains("xoxb-ATT-CANARY"));
     mgr.shutdown().await;
 }

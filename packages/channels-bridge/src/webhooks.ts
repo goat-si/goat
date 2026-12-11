@@ -35,6 +35,8 @@ export interface WebhookRuntime {
   readonly nowSec: () => number;
 }
 
+type DeliverableBridgeHostFrame = Extract<BridgeHostFrame, { readonly deliveryId: string }>;
+
 async function claimWebhookDedup(
   db: D1Database,
   dedupKey: string,
@@ -49,6 +51,14 @@ async function claimWebhookDedup(
     .bind(dedupKey, platform, nowSec + WEBHOOK_DEDUP_TTL_SECS)
     .run();
   return (res.meta.changes ?? 0) === 1;
+}
+
+async function releaseWebhookDedup(db: D1Database, dedupKey: string): Promise<void> {
+  await db
+    .prepare("DELETE FROM webhook_dedup WHERE dedup_key = ?")
+    .bind(dedupKey)
+    .run()
+    .catch(() => undefined);
 }
 
 async function lookupActiveBinding(
@@ -69,17 +79,16 @@ async function enqueuePendingWebhookDelivery(
   db: D1Database,
   hostNodeId: string,
   platform: Platform,
-  frame: BridgeHostFrame,
+  frame: DeliverableBridgeHostFrame,
   nowSec: number,
 ): Promise<void> {
-  const deliveryId = randomBase64Url(18);
   await db
     .prepare(
       "INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at) " +
         "VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(
-      deliveryId,
+      frame.deliveryId,
       hostNodeId,
       platform,
       JSON.stringify(frame),
@@ -93,9 +102,12 @@ async function deliverFrameToHostHub(
   env: Env,
   hostNodeId: string,
   platform: Platform,
-  frame: BridgeHostFrame,
+  dedupKey: string,
+  frame: DeliverableBridgeHostFrame,
   nowSec: number,
 ): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
+  let delivered = false;
+  let shouldQueue = false;
   try {
     const id = env.HOST_HUB.idFromName(hostNodeId);
     const stub = env.HOST_HUB.get(id);
@@ -105,17 +117,38 @@ async function deliverFrameToHostHub(
       body: JSON.stringify(frame),
     });
     if (resp.status === 200) {
-      return { delivered: true, queued: false };
+      delivered = true;
+    } else if (resp.status === 202 || resp.status >= 500) {
+      shouldQueue = true;
     }
-    if (resp.status === 202 || resp.status >= 500) {
+  } catch {
+    shouldQueue = true;
+  }
+
+  if (delivered) {
+    return { delivered: true, queued: false };
+  }
+
+  if (shouldQueue) {
+    try {
       await enqueuePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec);
       return { delivered: false, queued: true };
+    } catch {
+      await releaseWebhookDedup(env.DB, dedupKey);
+      throw new BridgeError(
+        503,
+        "delivery_unavailable",
+        "Failed to deliver webhook to host or persist offline delivery queue",
+      );
     }
-    return { delivered: false, queued: false };
-  } catch {
-    await enqueuePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec);
-    return { delivered: false, queued: true };
   }
+
+  await releaseWebhookDedup(env.DB, dedupKey);
+  throw new BridgeError(
+    503,
+    "delivery_unavailable",
+    "Host delivery rejected; retryable",
+  );
 }
 
 async function deliverToHostHub(
@@ -124,11 +157,13 @@ async function deliverToHostHub(
   event: NormalizedInboundEvent,
   nowSec: number,
 ): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
+  const deliveryId = randomBase64Url(18);
   return deliverFrameToHostHub(
     env,
     hostNodeId,
     event.platform,
-    { type: "inbound_event", event },
+    event.dedupKey,
+    { type: "inbound_event", deliveryId, event },
     nowSec,
   );
 }
@@ -706,8 +741,9 @@ export async function handleTelegramWebhook(
         )
         .run();
 
-      const boundFrame: BridgeHostFrame = {
+      const boundFrame: DeliverableBridgeHostFrame = {
         type: "telegram_deeplink_bound",
+        deliveryId: randomBase64Url(18),
         platform: "telegram",
         connectionId: pending.connection_id,
         dedupKey,
@@ -725,6 +761,7 @@ export async function handleTelegramWebhook(
         env,
         pending.host_node_id,
         "telegram",
+        dedupKey,
         boundFrame,
         nowSec,
       );

@@ -39,6 +39,7 @@ interface ActiveSocketSession {
   iat: number;
   exp: number;
   readonly connectedAt: number;
+  readonly inflightDeliveryIds: Set<string>;
 }
 
 export interface HostHubOptions {
@@ -82,7 +83,6 @@ export class HostHub {
   private readonly createPair: () => BridgeWebSocketPair;
   private readonly createUpgradeResp: (client: BridgeWebSocket) => Response;
   private readonly sessions = new Map<BridgeWebSocket, ActiveSocketSession>();
-  private drainingPendingDeliveries = false;
 
   constructor(state: DurableObjectState, env: Env, options?: HostHubOptions) {
     this.state = state;
@@ -114,12 +114,20 @@ export class HostHub {
     }
   }
 
-  private sendFrame(ws: BridgeWebSocket, frame: BridgeHostFrame): void {
-    try {
-      ws.send(JSON.stringify(frame));
-    } catch {
-      // Closed sockets will be cleaned up on close/alarm.
+  private sendRaw(ws: BridgeWebSocket, serialized: string): boolean {
+    if (ws.readyState !== 1) {
+      return false;
     }
+    try {
+      ws.send(serialized);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private sendFrame(ws: BridgeWebSocket, frame: BridgeHostFrame): boolean {
+    return this.sendRaw(ws, JSON.stringify(frame));
   }
 
   private async cleanupSessionRow(sessionId: string): Promise<void> {
@@ -146,46 +154,57 @@ export class HostHub {
     }
   }
 
+  private serializePendingPayload(deliveryId: string, payloadJson: string): string | null {
+    try {
+      const parsed: unknown = JSON.parse(payloadJson);
+      if (!isRecord(parsed)) {
+        return null;
+      }
+      if (parsed["deliveryId"] === deliveryId) {
+        return payloadJson;
+      }
+      return JSON.stringify({ ...parsed, deliveryId });
+    } catch {
+      return null;
+    }
+  }
+
   private async drainPendingWebhookDeliveries(
     ws: BridgeWebSocket,
     nodeId: string,
     nowSec: number,
   ): Promise<void> {
-    if (this.drainingPendingDeliveries) {
+    let rows: {
+      readonly results: readonly { readonly delivery_id: string; readonly payload_json: string }[];
+    };
+    try {
+      rows = await this.env.DB.prepare(
+        "SELECT delivery_id, payload_json FROM pending_webhook_deliveries " +
+          "WHERE node_id = ? AND expires_at > ? ORDER BY created_at ASC, rowid ASC",
+      )
+        .bind(nodeId, nowSec)
+        .all<{ readonly delivery_id: string; readonly payload_json: string }>();
+    } catch {
       return;
     }
-    this.drainingPendingDeliveries = true;
-    try {
-      let rows: { readonly results: readonly { readonly delivery_id: string; readonly payload_json: string }[] };
-      try {
-        rows = await this.env.DB.prepare(
-          "SELECT delivery_id, payload_json FROM pending_webhook_deliveries " +
-            "WHERE node_id = ? AND expires_at > ? ORDER BY created_at ASC, rowid ASC",
-        )
-          .bind(nodeId, nowSec)
-          .all<{ readonly delivery_id: string; readonly payload_json: string }>();
-      } catch {
-        return;
-      }
 
-      for (const row of rows.results) {
-        if (!this.sessions.has(ws) || ws.readyState !== 1) {
-          break;
-        }
-        try {
-          ws.send(row.payload_json);
-        } catch {
-          break;
-        }
-        await this.env.DB.prepare(
-          "DELETE FROM pending_webhook_deliveries WHERE delivery_id = ?",
-        )
-          .bind(row.delivery_id)
-          .run()
-          .catch(() => undefined);
+    for (const row of rows.results) {
+      const sess = this.sessions.get(ws);
+      if (sess === undefined || ws.readyState !== 1) {
+        break;
       }
-    } finally {
-      this.drainingPendingDeliveries = false;
+      if (sess.inflightDeliveryIds.has(row.delivery_id)) {
+        continue;
+      }
+      const serialized = this.serializePendingPayload(row.delivery_id, row.payload_json);
+      if (serialized === null) {
+        continue;
+      }
+      sess.inflightDeliveryIds.add(row.delivery_id);
+      if (!this.sendRaw(ws, serialized)) {
+        sess.inflightDeliveryIds.delete(row.delivery_id);
+        break;
+      }
     }
   }
 
@@ -234,6 +253,7 @@ export class HostHub {
       iat: identity.iat,
       exp: identity.exp,
       connectedAt: nowSec,
+      inflightDeliveryIds: new Set<string>(),
     };
     this.sessions.set(pair.server, session);
 
@@ -247,13 +267,17 @@ export class HostHub {
       });
     }
 
-    this.sendFrame(pair.server, {
+    const connectedSent = this.sendFrame(pair.server, {
       type: "connected",
       nodeId: identity.nodeId,
       accountId: identity.accountId,
       expiresAt: identity.exp,
     });
-    await this.drainPendingWebhookDeliveries(pair.server, identity.nodeId, nowSec);
+    if (connectedSent) {
+      await this.drainPendingWebhookDeliveries(pair.server, identity.nodeId, nowSec);
+    } else {
+      await this.closeSocket(pair.server, 1011, "send_failed");
+    }
     await this.scheduleNextAlarm();
 
     return this.createUpgradeResp(pair.client);
@@ -343,6 +367,44 @@ export class HostHub {
       await this.scheduleNextAlarm();
       return;
     }
+
+    if (frame.type === "delivery_ack") {
+      const deliveryId = readStringField(parsed, "deliveryId")?.trim() ?? "";
+      if (deliveryId.length === 0) {
+        this.sendFrame(ws, {
+          type: "error",
+          code: "invalid_delivery_ack",
+          message: "delivery_ack requires a non-empty deliveryId",
+        });
+        return;
+      }
+      let hasTracked = sess.inflightDeliveryIds.has(deliveryId);
+      if (!hasTracked) {
+        for (const candidate of this.sessions.values()) {
+          if (candidate.nodeId === sess.nodeId && candidate.inflightDeliveryIds.has(deliveryId)) {
+            hasTracked = true;
+            break;
+          }
+        }
+      }
+      if (hasTracked) {
+        try {
+          await this.env.DB.prepare(
+            "DELETE FROM pending_webhook_deliveries WHERE delivery_id = ? AND node_id = ?",
+          )
+            .bind(deliveryId, sess.nodeId)
+            .run();
+          for (const candidate of this.sessions.values()) {
+            if (candidate.nodeId === sess.nodeId) {
+              candidate.inflightDeliveryIds.delete(deliveryId);
+            }
+          }
+        } catch {
+          // Leave row in D1 so it can be redelivered or re-acked safely.
+        }
+      }
+      return;
+    }
   }
 
   private matchesTermination(
@@ -407,10 +469,12 @@ export class HostHub {
     if (!isRecord(raw)) {
       throw new BridgeError(400, "invalid_deliver_payload", "Expected JSON object body");
     }
+    const rawDeliveryId = readStringField(raw, "deliveryId")?.trim() ?? "";
+    const deliveryId = rawDeliveryId.length > 0 ? rawDeliveryId : randomBase64Url(18);
     const frame: BridgeHostFrame =
       raw["type"] === "inbound_event" || raw["type"] === "telegram_deeplink_bound"
-        ? (raw as unknown as BridgeHostFrame)
-        : { type: "inbound_event", event: raw as unknown as NormalizedInboundEvent };
+        ? ({ ...raw, deliveryId } as unknown as BridgeHostFrame)
+        : { type: "inbound_event", deliveryId, event: raw as unknown as NormalizedInboundEvent };
     const nowSec = this.runtime.nowSec();
     const expired: BridgeWebSocket[] = [];
     const live: BridgeWebSocket[] = [];
@@ -427,10 +491,22 @@ export class HostHub {
     if (live.length === 0) {
       return jsonResponse({ ok: true, delivered: false, reason: "host_offline" }, 202);
     }
+    let deliveredCount = 0;
+    const failedSockets: BridgeWebSocket[] = [];
     for (const ws of live) {
-      this.sendFrame(ws, frame);
+      if (this.sendFrame(ws, frame)) {
+        deliveredCount += 1;
+      } else {
+        failedSockets.push(ws);
+      }
     }
-    return jsonResponse({ ok: true, delivered: true, recipients: live.length });
+    for (const ws of failedSockets) {
+      await this.closeSocket(ws, 1011, "send_failed");
+    }
+    if (deliveredCount === 0) {
+      return jsonResponse({ ok: true, delivered: false, reason: "send_failed" }, 202);
+    }
+    return jsonResponse({ ok: true, delivered: true, recipients: deliveredCount });
   }
 
   async alarm(): Promise<void> {

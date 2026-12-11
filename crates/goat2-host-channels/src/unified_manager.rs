@@ -257,7 +257,11 @@ impl UnifiedBotChannelsManager {
         let (Some(s), Some(h)) = (non_empty(Some(state)), non_empty(Some(handoff))) else {
             return Err(UnifiedChannelError::InvalidRequest("state and handoffCode required".into()));
         };
-        let pending = self.pending_oauth.take(s, plat).map_err(map_bridge_err)?;
+        let pending = match plat {
+            ChannelPlatform::Telegram => self.pending_oauth.take_by_state_or_nonce(s, plat),
+            _ => self.pending_oauth.take(s, plat),
+        }
+        .map_err(map_bridge_err)?;
         let (connection, linked_users) = self.complete_pending_oauth(pending, h, ctx).await?;
         Ok(BotChannelResult::Connection { connection, linked_users })
     }
@@ -298,9 +302,15 @@ impl UnifiedBotChannelsManager {
             }
             ChannelPlatform::Telegram => {
                 // Only bridge-verified /start <nonce> webhook bindings can redeem Telegram Managed grants.
+                let bridge_nonce = p
+                    .bridge_nonce
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(UnifiedChannelError::InvalidState)?;
                 let RedeemedOAuthGrant::Telegram {
                     connection_id, chat_id, telegram_user_id, chat_title, bot_id, bot_username, ..
-                } = self.bridge_http.redeem_oauth(&jwt, &nid, ChannelPlatform::Telegram, handoff, &p.state, None).await.map_err(map_bridge_err)? else {
+                } = self.bridge_http.redeem_oauth(&jwt, &nid, ChannelPlatform::Telegram, handoff, bridge_nonce, None).await.map_err(map_bridge_err)? else {
                     return Err(UnifiedChannelError::Upstream("unexpected grant type".into()));
                 };
                 let cid = choose_oauth_conn_id(&p.connection_id, &connection_id, "telegram-managed", &format!("telegram-{chat_id}"));

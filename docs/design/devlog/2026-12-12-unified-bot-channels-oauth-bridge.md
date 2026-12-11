@@ -1,34 +1,63 @@
 # 2026-12-12 — Unified Multi-Platform Bot Channels & 1-Click OAuth Bridge
 
 - **Branch:** `goat/a6ee0864`
-- **Base SHA:** `6a2386c01f9` (`origin/goat2`)
+- **Base SHA:** `6a2386c01f9` (merged latest `origin/goat2` `6f72454b721`)
 - **PRD:** [`docs/design/unified-bot-channels-oauth-bridge.md`](../unified-bot-channels-oauth-bridge.md)
-- **Work Class:** C4 (OAuth/secrets, JWT/PoP auth, webhook signatures, multi-tenant isolation, zero-egress SSRF boundary, shared contracts across Host/Web/Desktop/Mobile/Bridge)
+- **Work Class:** C4 (OAuth/secrets, Ed25519 JWS + revocation sync, webhook signatures, multi-tenant isolation, DNS-pinned zero-egress SSRF boundary, shared contracts across Host/Web/Desktop/Mobile/Bridge)
 - **Merge Policy:** Release freeze active — open Ready PR targeting `goat2`, **DO NOT MERGE**.
 
 ---
 
-## Cycle 1 — Research, Docs-First PRD & A-Gate
+## Cycle 1 — Research, Docs-First PRD & Terra A-Gate
+- Completed 5-way parallel research & audit (clean-room channel architecture synthesis, GOAT 2 host/contracts/layer audit, Web/Desktop/Mobile/9-locale i18n/parity audit, Pen 2/Cloud/OAuth infra audit, and GOAT 1 `916b5ccc1b2` parity baseline).
+- Iterated with Terra A-Gate (`gpt-6.1-terra`, `high`) to lock:
+  - Exact Pen Ed25519 JWS verification (`accountId`/`sub` reconciliation, `nodeId`, `HasUplinkScope()` rejecting client/phone/empty/onboarding/anonymous tokens).
+  - Mandatory fail-closed revocation sync (separate push vs contiguous pull cursors, startup/staleness `503` + live WS `4503`, per-session `session_id` + `jti` tracking, multi-node `4401` fan-out + retryable `pending_terminations`).
+  - Provider-verified scope claims (`team.id` from Slack `oauth.v2.access`, `guild.id` from Discord `oauth2/token`, `chat_id` from verified Telegram `/start <nonce>`) + Discord `channel_id`-to-`guild_id` verification.
+  - Honest per-mode `$0` zero-egress attachment capability matrix (0 B bridge file egress across all platforms/modes).
+  - Strictly downward Rust crate layer graph (`Layer 1 goat2-host-kit` → `Layer 2 goat2-host-channels` → `Layer 4 goat2-host-ports` → `Layer 5 goat2-host-core` / `goat2-host-ws`).
+  - GOAT 1 (`916b5ccc1b2`) multi-connection Slack + `slackBotRouting.ts` parity.
 
-### Research & Audit Summary
-1. **Clean-Room Channel & Gateway Synthesis:** Completed architectural design for positive-list adapter capabilities, two-phase durable ingestion, 3-tier self-echo suppression, `ambiguous` non-retry outbox invariant, 4-layer privilege narrowing, DNS-pinned zero-egress attachment pipeline, and platform-specific chunking/formatting/rate-limiting.
-2. **Host, Layer & Contracts Audit (`crates/goat2-host-channels`, `goat2-contracts`, `goat2-host-core`, `goat2-host-ws`, `goat2-host-kit`, `goat2-host-ports`):**
-   - Confirmed `slack_connections` SQLite schema is already multi-row, while `slack_runtime.rs` currently pins `DEFAULT_CONNECTION_ID = "slack-default"`.
-   - Confirmed `slack_runtime/flow.rs:260` drops inbound Slack attachments (`attachments: Vec::new()`).
-   - Verified crate layer rules (`scripts/check-layers.py`): `goat2-host-kit` is Layer 1, `goat2-host-channels` is Layer 2, `goat2-host-ports` is Layer 4, `goat2-host-core` is Layer 5, and `goat2-host-ws` is also Layer 5. Shared pure SSRF/URL/size validators therefore belong in Layer 1 (`goat2-host-kit/src/channel_ssrf.rs`), re-exported by `goat2-host-ports`, consumed by Layer 2 `goat2-host-channels/src/attachments.rs` via an `AttachmentStageSink` trait implemented in Layer 5 `goat2-host-core`.
-   - Verified `http_guard.rs` (`is_oauth_callback_navigation`), `remote_settings.rs` (`PeerSecretFilter`), `phone_policy.rs` (exhaustive op gating), and `dedupe.rs` (secret bypass).
-3. **GOAT 1 Parity Audit (`916b5ccc1b2`):**
-   - Verified GOAT 1 supported multi-connection manual Socket Mode Slack (`apps/server/src/channels/slack/slackChannelSettingsFile.ts:28-66`, `SlackChannelRuntime.ts:2-4, 158-163`), `userAccess` (`linked` / `workspace`) + `unlinkedRuntimeModeCeiling`, `channelScope` (`all` / `listed`), `botBindings`, `revoked` state, and pinned-conversation + deleted-bot + name-prefix routing (`slackBotRouting.ts:22-110`).
-   - Verified GOAT 1 had zero Discord or Telegram adapters, contracts, or settings.
-4. **Web / Desktop / Mobile / Parity Audit:**
-   - Confirmed `ChannelsSettingsPage.tsx` currently shows Discord and Telegram as read-only placeholder cards (`SIDECAR_CHANNELS`), `apps/desktop/src/app/deepLinks.ts` lacks a `goat2://oauth/callback` handler, and all 9 Web/Mobile i18n catalogs + `scripts/surface-parity.json` + `scripts/ratchets.json` + Mobile React Compiler / color token gates must remain green.
+## Cycles 2–5 — Implementation Across All 4 Layers
+1. **Shared Contracts & Atomic Security Fences (`crates/goat2-contracts`, `packages/contracts-rs`, `packages/contracts`, `crates/goat2-host-kit`, `goat2-host-ws`, `goat2-host-core`, `apps/desktop`):**
+   - Added `crates/goat2-contracts/src/bot_channels.rs`, `InputSource::{Discord, Telegram}`, `ClientFrame::BotChannel`, `CommandValue.bot_channel`, `HostFrame::HostStatus.bot_channels`, and blessed `packages/contracts-rs` (TS + JSON Schemas).
+   - Wired atomic fences: `dedupe.rs` secret bypass, exhaustive non-wildcard `phone_policy.rs` (`ConfigureByob`/`Disconnect`/`RemoveConnection` = `LocalUiOnly`), `remote_settings.rs` `PeerSecretFilter`, generalized `capabilities.rs` `NO_PERSONAL_CAPABILITIES` for unlinked Discord/Telegram/Slack threads, `http_guard.rs` `/api/channels/oauth/callback` navigation guard, `channel_oauth_http.rs` recessed-precision zero-JS CSP callback, and Desktop `goat2://oauth/callback` deep links (`apps/desktop/src/app/deepLinks.ts`).
+2. **Layer-Compliant `$0` Zero-Egress Direct Attachment Pipeline (`goat2-host-kit/src/channel_ssrf.rs`, `goat2-host-channels/src/attachments.rs`, `goat2-host-core/src/channels/attachments.rs`):**
+   - DNS-pinned HTTPS direct CDN downloader rejecting private/loopback/link-local/CGNAT/mapped-v6 IPs on every hop, manual `<= 3` redirect verification stripping `Authorization` on cross-origin redirect, hard streaming 20 MiB byte caps, magic-byte MIME sniffing (rejecting HTML/SVG/ELF/PE/Mach-O), `0o600` blob staging into `<thread_dir>/blobs/` via `AttachmentStageSink`, wired into Slack Socket Mode + Managed Slack + Discord BYOB/Managed + Telegram BYOB inbound paths.
+3. **Zero-Egress Cloudflare Worker Bridge (`packages/channels-bridge/`):**
+   - Implemented Worker + D1 schema (`0001_init.sql`) + Durable Object `HostHub` with zero new npm dependencies (Web Crypto API).
+   - Deployed live to `https://channels.trygoat.ai` (`GET /healthz` → 200 OK), provisioned distributed Slack App (`GOAT Channels`, Public Distribution ON, Events URL verified live by Slack) and Telegram `@trygoat_ai_bot` (webhook verified live).
+   - Stopped cleanly at Discord Developer Portal hCaptcha ("I am human") when creating a new Discord app (owner follow-up item).
+4. **Native Rust Channel Adapters & Supervised Host Runtime (`crates/goat2-host-channels/src/{discord/, telegram/, bridge_client.rs, slack_oauth.rs, unified_manager.rs, unified_runtime.rs}`):**
+   - Multi-workspace Slack OAuth v2 (`SlackOAuthTokenStore` AES-256-GCM sealing + real `auth.test` ping + legacy `ClientFrame::SlackChannel` backward compatibility).
+   - Native Discord Gateway v10 WS + REST v10 + dynamic bucket rate limiter + 2,000-codepoint fence-aware chunker + CJK table-to-bullets + `allowed_mentions` sanitization + 5-attempt link-code lockout + `ambiguous` non-retry outbox.
+   - Native Telegram Bot API `getUpdates` long-polling + HTML/MarkdownV2 escaping with `400` plain-text fallback + 3,900-codepoint fence-aware chunker + forum topic General (`id=1`) omission + verified `/start <nonce>` deep-link redemption.
+   - `UnifiedChannelSupervisor` driving live BYOB Discord Gateway, BYOB Telegram polling, Managed `BridgeWsRunner` (with `delivery_ack`), and outbound reply delivery (preserving `notified_seq` on error).
+5. **Web, Desktop & Mobile Unified UX + 9-Locale i18n + Parity (`apps/web`, `apps/mobile`, `packages/goat2-client`, `packages/client-runtime`, `scripts/surface-parity.json`):**
+   - Live 3-platform `Settings › Bots & Channels` overview (removing read-only sidecar stubs), Slack multi-workspace panel + BYOB disclosure, Discord & Telegram pages, `ConnectHub` / `BotInspector` / `signInReconcile` wiring, and all 9 Web & Mobile i18n locales (`de`, `en`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `ru`, `zh`).
 
-### A-Gate Log
-- **Round 1 (`REQUEST_CHANGES`, 6 P1 blockers):** Caught (1) underspecified bridge JWT/node/ownership verification & D1 conflict handling, (2) contradiction between universal file pipeline goal and Managed Telegram/Discord ambient attachment boundaries, (3) Layer 2 → Layer 4 dependency violation (`goat2-host-channels` → `goat2-host-ports`), (4) unfenced intermediate roadmap cycles before `phone_policy`/`dedupe`/`remote_settings` wiring, (5) inaccurate GOAT 1 Slack single-workspace claim & omitted `slackBotRouting.ts` behaviors, and (6) private portal/workspace inventory details in public repo docs.
-- **Round 2 (`REQUEST_CHANGES`, 3 P1 blockers + 1 P2 layer diagram fix):** Closed attachment capability matrix, GOAT 1 parity, and clean-room hygiene. Caught (1) JWT claim mismatch vs `pen/internal/relayserver/entitlement.go` (`nodeId`, `scopes`, `accountId`/`sub` reconciliation, plus revocation push/staleness/live-WS termination), (2) missing provider-verified scope proof on claim & Discord channel-to-guild verification on managed sends, (3) `HostStatus.bot_channels = false` needing to be a server-enforced admission gate across every WS/HTTP/bridge entry point in Cycles 2–3, and (4) `goat2-host-ws` being Layer 5 rather than Layer 6.
-- **Round 3 (`REQUEST_CHANGES`, 2 P1 blockers):** Closed provider-verified scope proof, Discord channel-to-guild check, server-enforced default-off gate, and Layer 5 diagram. Caught (1) `relayAllowed === true` alone admitting phone/client-only tokens without `HasUplinkScope()` (`entitlement.go:207-211`), and (2) unconfigured revocation feed & account/JTI-only revocation fan-out across multiple live nodes (`revocation.go:29, 66-77`).
-- **Final A-Gate Polish & Lock:** Locked mandatory `REVOCATION_FEED_URL` + `REVOCATION_FEED_TOKEN` cursor-based catch-up/replay alongside `REVOCATION_PUSH_SECRET`, startup fail-closed before first sync (`503`), silent push outage / staleness fail-closed (`503` HTTP + `4503` active WS close), and durable `pending_terminations` retryable multi-node fan-out (`4401`). All Cycle 1 A-Gate P1s are locked in spec; proceeding into Cycle 2 implementation.
+## Cycle 6 — Verification, Visual/Simulator Proof & Terra C-Gate
+- **C-Gate R1 (`REQUEST_CHANGES`, 4 P1s + 1 P2):** Resolved (1) separate push vs contiguous pull revocation cursors, (2) per-session `session_id` + `jti` tracking for overlapping sockets, (3) eliminated caller-supplied Telegram handoff JSON trust in favor of bridge-verified `telegram_bound_handoffs`, (4) real supervised Discord/Telegram/Bridge runtime loops + real Slack `auth.test` ping, and (P2) `pending_webhook_deliveries` offline queue.
+- **V3 Mobile Paired E2E catch (P0):** Caught duplicate Axum route merge for `GET /api/channels/oauth/callback` in `crates/goat2-host/src/server.rs:769`; removed duplicate merge (already mounted via `goat2-host-ws/src/lib.rs:42`).
+- **C-Gate R2 (`REQUEST_CHANGES`, 4 P1s):** Resolved (1) exact Discord (`guildId`) & Telegram (`method` + `payload`) managed outbound envelopes + never advancing `notified_seq` on error, (2) live zero-egress direct attachments wired through `UnifiedInboundMessage` → `HostUnifiedChannelSink` → `download_inbound_attachments_with_text`, (3) `platform` + `bridge_nonce` `hostState` on Telegram `redeem_oauth` + `delivery_ack` in `BridgeWsRunner`, and (4) `webhook_dedup` rollback on D1 enqueue failure (`503`), real `sendFrame` failure propagation (`202`), and explicit `delivery_ack` before deleting queued deliveries.
 
-### Verification Log (Cycle 1)
-- `scripts/disk-preflight.sh`: PASS (`521 GB free`, `kache 2.4.0` ok)
-- `NOT RUN:` Rust/TS build & test suites (Cycle 1 is docs-only roadmap; execution begins in Cycle 2 after A-Gate APPROVE).
+### Verification Proofs
+- `python3 scripts/check-layers.py --manifests`: PASS (`56 crates, 0 violations`)
+- `cargo test -p goat2-contracts --test generated`: PASS (`6/6`)
+- `cargo test -p goat2-host-channels`: PASS (`194/194` unit + `1/1` integration)
+- `cargo test -p goat2-host-core --lib channels::`: PASS (`39/39`)
+- `cargo test -p goat2-host-core --lib bot_channel`: PASS (`3/3`)
+- `cargo test -p goat2-host-ws channel_oauth_http::`: PASS (`3/3`)
+- `cargo check --workspace --tests`: PASS (`0 errors`)
+- `pnpm --filter @goat2/channels-bridge test`: PASS (`22/22`)
+- `pnpm --filter @goat2/web` channel suites: PASS (`30/30`)
+- `pnpm --filter @goat2/client-runtime` channel methods: PASS (`11/11`)
+- `node --test apps/desktop/src/app/deepLinks.test.ts`: PASS (`5/5`)
+- `pnpm --filter @goat/mobile` `reactCompilerCoverage` + `colorClassCoverage` + `catalogs` (9 locales) + channel tests: PASS (`1,903/1,903`)
+- `pnpm check:parity`: PASS (`0 findings`)
+- `pnpm check:i18n`: PASS (`9 languages, 9,739 keys, 0 missing, 0 hardcoded UI strings`)
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (`0 findings`)
+- Web Light & Dark Playwright visual captures: verified 6 screens (`0` errors, AAA contrast, `0` overflow)
+- Mobile iOS Simulator Hermes Paired E2E (`GOAT Dev iPhone`, Hermes bytecode v99, isolated scratch GOAT Dev host, GOAT Phone Use `screen.phone()`): verified live populated `Settings › Channels` screen (`0` JS/LogBox errors, clean `xcrun simctl shutdown all` teardown)
+- `.dSYM` bundles in `target/debug/deps`: `0`
+- `NOT RUN:` Live Discord Managed OAuth2 end-to-end test (blocked on owner completing Discord Developer Portal hCaptcha and binding `DISCORD_*` + `REVOCATION_*` secrets on `goat2-channels-bridge`); full cross-platform `cargo test --workspace` (dispatched post-merge on `goat2` tip per `AGENTS.md`).

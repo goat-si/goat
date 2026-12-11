@@ -240,10 +240,12 @@ export type BridgeHostFrame =
     }
   | {
       readonly type: "inbound_event";
+      readonly deliveryId: string;
       readonly event: NormalizedInboundEvent;
     }
   | {
       readonly type: "telegram_deeplink_bound";
+      readonly deliveryId: string;
       readonly platform: "telegram";
       readonly connectionId: string;
       readonly dedupKey: string;
@@ -266,7 +268,8 @@ export type BridgeHostFrame =
 export type BridgeClientFrame =
   | { readonly type: "ping" }
   | { readonly type: "auth_refresh"; readonly token: string }
-  | { readonly type: "ack"; readonly dedupKey: string };
+  | { readonly type: "ack"; readonly dedupKey: string }
+  | { readonly type: "delivery_ack"; readonly deliveryId: string };
 
 export class BridgeError extends Error {
   readonly status: number;

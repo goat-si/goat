@@ -6,7 +6,39 @@ import {
   createBridgeTestContext,
   signDiscordInteraction,
   signSlackRequest,
+  waitForCondition,
+  type BridgeTestContext,
 } from "./testing/harness.ts";
+
+async function connectHostWs(ctx: BridgeTestContext, token: string): Promise<Response> {
+  return handleFetch(
+    new Request("https://channels.trygoat.ai/v1/host/connect", {
+      method: "GET",
+      headers: { authorization: `Bearer ${token}` },
+    }),
+    ctx.env,
+    ctx.runtime,
+  );
+}
+
+async function postSignedSlackEvent(
+  ctx: BridgeTestContext,
+  body: string,
+): Promise<Response> {
+  const sig = await signSlackRequest(ctx.env.SLACK_SIGNING_SECRET ?? "", ctx.nowSec, body);
+  return handleFetch(
+    new Request("https://channels.trygoat.ai/v1/channels/slack/events", {
+      method: "POST",
+      headers: {
+        "x-slack-request-timestamp": sig.timestamp,
+        "x-slack-signature": sig.signature,
+      },
+      body,
+    }),
+    ctx.env,
+    ctx.runtime,
+  );
+}
 
 describe("Pre-parse webhook cryptographic verification & 0 B egress outbound relay", () => {
   it("verifies Slack HMAC-SHA256, rejects stale/invalid/oversized payloads, dedups, relays metadata only, and auto-unbinds on app_uninstalled", async () => {
@@ -130,6 +162,7 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
     const inboundFrames = ws?.receivedFrames.filter((f) => f.type === "inbound_event") ?? [];
     expect(inboundFrames.length).toBe(1);
     if (inboundFrames[0]?.type === "inbound_event") {
+      expect(inboundFrames[0].deliveryId.length).toBeGreaterThan(0);
       expect(inboundFrames[0].event.attachments[0]?.fileName).toBe("spec.pdf");
     }
 
@@ -624,15 +657,184 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
 
     const drained = (ws?.receivedFrames ?? []).filter((f) => f.type === "inbound_event");
     expect(drained.length).toBe(2);
+    const ackIds: string[] = [];
     if (drained[0]?.type === "inbound_event" && drained[1]?.type === "inbound_event") {
+      expect(drained[0].deliveryId.length).toBeGreaterThan(0);
+      expect(drained[1].deliveryId.length).toBeGreaterThan(0);
       expect(drained[0].event.text).toBe("first offline msg");
       expect(drained[0].event.attachments[0]?.fileName).toBe("offline.txt");
       expect(drained[1].event.text).toBe("second offline msg");
       expect(drained[1].event.platform).toBe("telegram");
+      ackIds.push(drained[0].deliveryId, drained[1].deliveryId);
     }
 
-    // Both delivered rows were deleted from D1 (only the expired row remains until GC).
+    // Rows remain in D1 until the host explicitly sends delivery_ack.
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(3);
+    for (const deliveryId of ackIds) {
+      ws?.send(JSON.stringify({ type: "delivery_ack", deliveryId }));
+    }
+    await waitForCondition(() => ctx.db.pendingWebhookDeliveries.size === 1);
+
+    // Both acknowledged rows were deleted from D1 (only the expired row remains until GC).
     expect(ctx.db.pendingWebhookDeliveries.size).toBe(1);
     expect(ctx.db.pendingWebhookDeliveries.has("expired-delivery")).toBe(true);
+  });
+
+  it("returns 503 delivery_unavailable and releases webhook_dedup when D1 enqueue fails offline so retries succeed after recovery", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({
+      accountId: "acct_d1_fail",
+      sub: "acct_d1_fail",
+      nodeId: "node_d1_fail",
+    });
+    await claimChannelBinding(ctx.db, "slack", "T_D1FAIL", "acct_d1_fail", "node_d1_fail", "conn_d1", ctx.nowSec);
+
+    const body = JSON.stringify({
+      type: "event_callback",
+      team_id: "T_D1FAIL",
+      event_id: "Ev_D1_RETRY_1",
+      event: {
+        type: "message",
+        channel: "C_D1",
+        user: "U_D1",
+        text: "must survive d1 outage",
+        ts: "1700000100.000100",
+      },
+    });
+
+    // Simulate D1 failure on pending_webhook_deliveries insert while host is offline.
+    ctx.db.failQueryPredicate = (sql) => sql.startsWith("INSERT INTO pending_webhook_deliveries ");
+    const failedRes = await postSignedSlackEvent(ctx, body);
+    expect(failedRes.status).toBe(503);
+    expect((await failedRes.json() as { error: string }).error).toBe("delivery_unavailable");
+    expect(ctx.db.webhookDedup.has("slack:event:Ev_D1_RETRY_1")).toBe(false);
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(0);
+
+    // D1 recovers -> Slack retries the exact same event_id -> NOT suppressed as duplicate!
+    ctx.db.failQueryPredicate = undefined;
+    const retryRes = await postSignedSlackEvent(ctx, body);
+    expect(retryRes.status).toBe(200);
+    expect(await retryRes.json()).toEqual({ ok: true, delivered: false, queued: true });
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(1);
+
+    // Host connects and receives the retried event.
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+    const ws = ctx.hubs.clientSockets.get("node_d1_fail")?.[0];
+    const drained = (ws?.receivedFrames ?? []).filter((f) => f.type === "inbound_event");
+    expect(drained.length).toBe(1);
+    if (drained[0]?.type === "inbound_event") {
+      expect(drained[0].event.text).toBe("must survive d1 outage");
+      expect(drained[0].deliveryId.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("returns 202 from /deliver when live ws.send() throws, persists in pending_webhook_deliveries, and delivers on reconnect", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({
+      accountId: "acct_ws_throw",
+      sub: "acct_ws_throw",
+      nodeId: "node_ws_throw",
+    });
+    await claimChannelBinding(ctx.db, "slack", "T_WSTHROW", "acct_ws_throw", "node_ws_throw", "conn_wt", ctx.nowSec);
+
+    // Connect live host WS, then make server-side ws.send() throw on the next frame.
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+    const ws1 = ctx.hubs.clientSockets.get("node_ws_throw")?.[0];
+    expect(ws1?.peer).toBeDefined();
+    if (ws1?.peer !== null && ws1?.peer !== undefined) {
+      ws1.peer.throwOnSend = true;
+    }
+
+    const body = JSON.stringify({
+      type: "event_callback",
+      team_id: "T_WSTHROW",
+      event_id: "Ev_WS_THROW_1",
+      event: {
+        type: "message",
+        channel: "C_WT",
+        user: "U_WT",
+        text: "recover from send throw",
+        ts: "1700000200.000100",
+      },
+    });
+    const webhookRes = await postSignedSlackEvent(ctx, body);
+    expect(webhookRes.status).toBe(200);
+    expect(await webhookRes.json()).toEqual({ ok: true, delivered: false, queued: true });
+    // DO /deliver MUST return 202 (never 200) when ws.send() throws.
+    expect(ctx.hubs.deliverStatuses.at(-1)).toBe(202);
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(1);
+    expect((ws1?.receivedFrames ?? []).filter((f) => f.type === "inbound_event").length).toBe(0);
+
+    // Host reconnects with a healthy socket and receives the persisted event.
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+    const ws2 = ctx.hubs.clientSockets.get("node_ws_throw")?.[1];
+    const drained = (ws2?.receivedFrames ?? []).filter((f) => f.type === "inbound_event");
+    expect(drained.length).toBe(1);
+    if (drained[0]?.type === "inbound_event") {
+      expect(drained[0].event.text).toBe("recover from send throw");
+      expect(drained[0].deliveryId.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("redelivers queued frames on reconnect until host sends explicit delivery_ack, then deletes from D1", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({
+      accountId: "acct_ack",
+      sub: "acct_ack",
+      nodeId: "node_ack",
+    });
+    await claimChannelBinding(ctx.db, "slack", "T_ACK", "acct_ack", "node_ack", "conn_ack", ctx.nowSec);
+
+    // Queue an event while host is offline.
+    const body = JSON.stringify({
+      type: "event_callback",
+      team_id: "T_ACK",
+      event_id: "Ev_ACK_1",
+      event: {
+        type: "message",
+        channel: "C_ACK",
+        user: "U_ACK",
+        text: "at-least-once delivery",
+        ts: "1700000300.000100",
+      },
+    });
+    expect((await postSignedSlackEvent(ctx, body)).status).toBe(200);
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(1);
+
+    // 1st connect: receives frame with deliveryId, then disconnects BEFORE sending delivery_ack.
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+    const ws1 = ctx.hubs.clientSockets.get("node_ack")?.[0];
+    const firstBatch = (ws1?.receivedFrames ?? []).filter((f) => f.type === "inbound_event");
+    expect(firstBatch.length).toBe(1);
+    const firstDeliveryId =
+      firstBatch[0]?.type === "inbound_event" ? firstBatch[0].deliveryId : "";
+    expect(firstDeliveryId.length).toBeGreaterThan(0);
+    expect(ctx.db.pendingWebhookDeliveries.has(firstDeliveryId)).toBe(true);
+
+    // Crash/disconnect before ack -> row MUST remain in D1.
+    ws1?.close(1006, "host_crash_before_ack");
+    expect(ctx.db.pendingWebhookDeliveries.has(firstDeliveryId)).toBe(true);
+
+    // 2nd connect: same deliveryId is redelivered -> host sends delivery_ack -> row deleted!
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+    const ws2 = ctx.hubs.clientSockets.get("node_ack")?.[1];
+    const secondBatch = (ws2?.receivedFrames ?? []).filter((f) => f.type === "inbound_event");
+    expect(secondBatch.length).toBe(1);
+    if (secondBatch[0]?.type === "inbound_event") {
+      expect(secondBatch[0].deliveryId).toBe(firstDeliveryId);
+      expect(secondBatch[0].event.text).toBe("at-least-once delivery");
+    }
+    expect(ctx.db.pendingWebhookDeliveries.has(firstDeliveryId)).toBe(true);
+
+    ws2?.send(JSON.stringify({ type: "delivery_ack", deliveryId: firstDeliveryId }));
+    await waitForCondition(() => ctx.db.pendingWebhookDeliveries.size === 0);
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(0);
+
+    // 3rd connect: acknowledged row is NOT redelivered.
+    ws2?.close(1000, "clean_shutdown");
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+    const ws3 = ctx.hubs.clientSockets.get("node_ack")?.[2];
+    expect(ws3?.receivedFrames[0]?.type).toBe("connected");
+    expect((ws3?.receivedFrames ?? []).filter((f) => f.type === "inbound_event").length).toBe(0);
   });
 });

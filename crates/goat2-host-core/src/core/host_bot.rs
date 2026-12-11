@@ -211,7 +211,11 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
             if let Err(e) = crate::core::commands::create_thread(&h, Some(tid.clone()), nt) && !matches!(e, crate::store::StoreError::ThreadExists(_)) { return Err(e.to_string()); }
         }
         let framed = crate::bot::untrusted::frame_channel_inbound(m.platform_key(), &m.sender_id, m.linked, &m.text);
-        let inp = crate::core::actor::NewInput { caller_run: None, from: m.input_source, created_by: None, sender_thread_id: None, creation_source: None, text: framed, attachments: Vec::new(), context_records: Vec::new(), mode: None, client_request_id: m.client_request_id, kind: None, source: None, request_hash: None, target_boundary: None, model_override: None };
+        let (text, attachments) = if m.attachments.is_empty() { (framed, Vec::new()) } else {
+            let sink = crate::channels::attachments::HostAttachmentStageSink::new(h.clone(), tid.clone(), m.client_request_id.clone());
+            goat2_host_channels::unified_runtime::download_inbound_attachments_with_text(&m.attachments, m.auth_header_value.as_deref(), &crate::channels::attachments::staging_dir_for_host(&h), &sink, framed, goat2_contracts::limits::BLOB_THRESHOLD_BYTES).await
+        };
+        let inp = crate::core::actor::NewInput { caller_run: None, from: m.input_source, created_by: None, sender_thread_id: None, creation_source: None, text, attachments, context_records: Vec::new(), mode: None, client_request_id: m.client_request_id, kind: None, source: None, request_hash: None, target_boundary: None, model_override: None };
         crate::core::commands::ask(&h, &tid, |tx| crate::core::actor::Msg::InputWithCeiling(inp, m.effective_runtime_mode, tx)).await.map_err(|e| e.message)?;
         Ok(tid)
     }
@@ -225,5 +229,41 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         let (st, id) = (self.0.upgrade().ok_or("host closed")?.store.clone(), tid.clone());
         let lines = tokio::task::spawn_blocking(move || st.read_after(&id, after)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         Ok(goat2_host_channels::unified_runtime::extract_reply_texts(&lines, after))
+    }
+}
+
+#[cfg(test)]
+mod bot_channel_sink_tests {
+    use super::*;
+    use goat2_contracts::{ChannelPlatform, InputSource, LogEvent, RuntimeMode};
+    use goat2_host_channels::attachments::ChannelAttachmentRef;
+    use goat2_host_channels::unified_runtime::{UnifiedChannelInboundSink, UnifiedInboundMessage};
+
+    #[tokio::test]
+    async fn host_unified_channel_sink_wires_attachments_and_preserves_text_on_disallowed_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let engine = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
+        let host = Host::open(HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()), Arc::new(store), engine, crate::stall::StallRecorder::open(dir.path()).unwrap()).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
+        let msg = UnifiedInboundMessage {
+            platform: ChannelPlatform::Discord, connection_id: "disc-1".into(), conversation_key: "C1".into(),
+            existing_thread_id: None, suggested_thread_id: "thr_discord_conv_attwire".into(),
+            input_source: InputSource::Discord { connection_id: "disc-1".into(), guild_id: Some("G1".into()), channel_id: "C1".into(), thread_id: None, user_id: "U1".into(), message_id: "M1".into() },
+            sender_id: "U1".into(), linked: true, text: "check attached spec".into(),
+            effective_runtime_mode: RuntimeMode::ApprovalRequired, target_bot_id: None, client_request_id: "discord:disc-1:M1".into(),
+            attachments: vec![ChannelAttachmentRef {
+                channel_kind: "discord".into(), external_id: "att-1".into(), download_url: "https://evil.example.com/spec.png".into(),
+                filename: Some("spec.png".into()), declared_mime_type: Some("image/png".into()), declared_size_bytes: Some(64),
+            }],
+            auth_header_value: None,
+        };
+        let tid = sink.deliver_inbound(msg).await.expect("inbound delivered");
+        let lines = host.inner.store.read_after(&tid, 0).unwrap();
+        let accepted = lines.iter().find_map(|l| match &l.event { LogEvent::InputAccepted(i) => Some(i.text.clone()), _ => None }).expect("input accepted");
+        assert!(accepted.contains("check attached spec") && accepted.contains("Attachment unavailable: spec.png"));
+        host.shutdown().await;
     }
 }

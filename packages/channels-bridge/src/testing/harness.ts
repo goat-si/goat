@@ -20,12 +20,30 @@ import { MemoryD1Database } from "./memoryD1.ts";
 
 export { MemoryD1Database };
 
+export async function waitForCondition(
+  predicate: () => boolean,
+  maxTicks = 200,
+): Promise<void> {
+  const globalTimers = globalThis as { readonly setImmediate?: (cb: () => void) => unknown };
+  for (let i = 0; i < maxTicks; i += 1) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => {
+      if (typeof globalTimers.setImmediate === "function") {
+        globalTimers.setImmediate(resolve);
+      } else {
+        queueMicrotask(resolve);
+      }
+    });
+  }
+}
+
 export class MockWebSocket implements BridgeWebSocket {
   readyState = 1;
   readonly receivedFrames: BridgeHostFrame[] = [];
   closeCode: number | null = null;
   closeReason: string | null = null;
   peer: MockWebSocket | null = null;
+  throwOnSend = false;
   private readonly listeners = new Map<string, ((ev: BridgeWebSocketEvent) => void)[]>();
 
   accept(): void {
@@ -33,6 +51,9 @@ export class MockWebSocket implements BridgeWebSocket {
   }
 
   send(message: string): void {
+    if (this.throwOnSend) {
+      throw new Error("Simulated WebSocket send failure");
+    }
     if (this.readyState !== 1) {
       throw new Error("Socket is closed");
     }
@@ -114,6 +135,7 @@ export class MockHostHubNamespace implements DurableObjectNamespace {
   readonly hubs = new Map<string, HostHub>();
   readonly clientSockets = new Map<string, MockWebSocket[]>();
   readonly failingTerminateNodes = new Set<string>();
+  readonly deliverStatuses: number[] = [];
   private envRef: Env | null = null;
   private runtimeRef: AuthRuntime | null = null;
 
@@ -158,7 +180,11 @@ export class MockHostHubNamespace implements DurableObjectNamespace {
         if (url.pathname === "/terminate" && this.failingTerminateNodes.has(nodeId)) {
           return new Response(JSON.stringify({ error: "transient_do_error" }), { status: 503 });
         }
-        return targetHub.fetch(req);
+        const resp = await targetHub.fetch(req);
+        if (url.pathname === "/deliver") {
+          this.deliverStatuses.push(resp.status);
+        }
+        return resp;
       },
     };
   }

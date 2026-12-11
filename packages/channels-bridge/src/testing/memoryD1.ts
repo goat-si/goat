@@ -135,6 +135,7 @@ export class MemoryD1Database implements D1Database {
   private deliverySeq = 0;
 
   failNextQuery = false;
+  failQueryPredicate: ((sql: string) => boolean) | undefined = undefined;
   onAfterSessionUpsert: (() => Promise<void>) | undefined = undefined;
 
   prepare(query: string): D1PreparedStatement {
@@ -160,6 +161,9 @@ export class MemoryD1Database implements D1Database {
       throw new Error("Simulated D1 failure");
     }
     const sql = rawSql.replace(/\s+/g, " ").trim();
+    if (this.failQueryPredicate !== undefined && this.failQueryPredicate(sql)) {
+      throw new Error(`Simulated D1 failure for SQL: ${sql}`);
+    }
 
     if (sql.startsWith("SELECT last_synced_at FROM revocation_sync_meta")) {
       return {
@@ -576,6 +580,12 @@ export class MemoryD1Database implements D1Database {
       this.webhookDedup.set(key, { dedup_key: key, platform: String(params[1]), expires_at: Number(params[2]) });
       return { rows: [], changes: 1 };
     }
+    if (sql.startsWith("DELETE FROM webhook_dedup WHERE dedup_key = ?")) {
+      return {
+        rows: [],
+        changes: this.webhookDedup.delete(String(params[0])) ? 1 : 0,
+      };
+    }
     if (sql.startsWith("DELETE FROM webhook_dedup WHERE expires_at <= ?")) {
       return { rows: [], changes: this.pruneByExpiry(this.webhookDedup, Number(params[0])) };
     }
@@ -607,6 +617,16 @@ export class MemoryD1Database implements D1Database {
         })),
         changes: 0,
       };
+    }
+    if (sql.startsWith("DELETE FROM pending_webhook_deliveries WHERE delivery_id = ? AND node_id = ?")) {
+      const deliveryId = String(params[0]);
+      const nodeId = String(params[1]);
+      const rec = this.pendingWebhookDeliveries.get(deliveryId);
+      if (rec !== undefined && rec.node_id === nodeId) {
+        this.pendingWebhookDeliveries.delete(deliveryId);
+        return { rows: [], changes: 1 };
+      }
+      return { rows: [], changes: 0 };
     }
     if (sql.startsWith("DELETE FROM pending_webhook_deliveries WHERE delivery_id = ?")) {
       return {
