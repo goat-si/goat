@@ -670,10 +670,7 @@ impl NativeRustIosBackend {
         point_height: f64,
         options: WaitStableOptions,
     ) -> Result<WaitStableResult, PhysicalIosError> {
-        let is_clear = |detail: &Value| {
-            detail.get("locked").and_then(Value::as_bool) == Some(false)
-                && !goat2_phone::wait_stable_receipt_is_curtained(detail)
-        };
+        let is_clear = goat2_phone::wait_stable_receipt_is_clear;
         let started = Instant::now();
         let deadline = started + Duration::from_millis(options.timeout_ms);
         let first = self.observe_detail(dev_id).await?;

@@ -349,30 +349,37 @@ fn classify_wait_security(detail: &Value) -> WaitSecurityState {
     }
 }
 
-/// Fail-closed check for `phone.waitStable` receipts and observation frames: returns `true` when
-/// the detail reports a privacy curtain, secure screen, locked device, hard security banner or
-/// signal, or malformed security metadata.
-pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
+/// Returns `true` ONLY when a `phone.waitStable` receipt or observation frame provides explicit,
+/// well-formed evidence that the device is unlocked and free of any privacy curtain, secure
+/// screen, hard security banner, or hard security signal. Missing, `null`, or malformed security
+/// flags fail closed (`false`).
+pub fn wait_stable_receipt_is_clear(detail: &Value) -> bool {
     let Ok(curtain_flag) = optional_bool_strict(detail, "privacyCurtainActive") else {
-        return true;
+        return false;
     };
     let Ok(secure_flag) = optional_bool_strict(detail, "secureScreenDetected") else {
-        return true;
+        return false;
     };
     let Ok(locked_flag) = optional_bool_strict(detail, "locked") else {
-        return true;
+        return false;
     };
     let Ok(hard_banner) = has_hard_security_banner_strict(detail) else {
-        return true;
+        return false;
     };
     let Ok((hard_signal, _)) = inspect_curtain_signals_strict(detail) else {
-        return true;
+        return false;
     };
-    curtain_flag == Some(true)
-        || secure_flag == Some(true)
-        || locked_flag == Some(true)
-        || hard_banner
-        || hard_signal
+    locked_flag == Some(false)
+        && secure_flag == Some(false)
+        && curtain_flag == Some(false)
+        && !hard_banner
+        && !hard_signal
+}
+
+/// Fail-closed predicate for `phone.waitStable` receipts and observation frames: returns `true`
+/// unless the detail carries explicit clear security evidence (`!wait_stable_receipt_is_clear`).
+pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
+    !wait_stable_receipt_is_clear(detail)
 }
 
 /// True when the observation can prove absence: a real, non-empty elements array and an explicit

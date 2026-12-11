@@ -346,6 +346,10 @@ async fn sidecar_wait_stable_fails_closed_on_curtained_receipt_or_host_curtain()
                     "secureScreenDetected": false,
                     "privacyCurtainActive": false
                 }),
+                "flagless" => json!({
+                    "method": "phone.waitStable",
+                    "settled": true
+                }),
                 _ => json!({
                     "method": "phone.waitStable",
                     "settled": true,
@@ -391,6 +395,18 @@ async fn sidecar_wait_stable_fails_closed_on_curtained_receipt_or_host_curtain()
     assert_eq!(r_locked.verdict, CommandVerdict::Refused, "{r_locked:?}");
     assert_eq!(
         r_locked.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+
+    *detail_mode.lock().unwrap() = "flagless";
+    let r_flagless = adapter.act(target(), cmd()).await;
+    assert_eq!(
+        r_flagless.verdict,
+        CommandVerdict::Refused,
+        "flagless waitStable receipt without explicit clear evidence must fail closed: {r_flagless:?}"
+    );
+    assert_eq!(
+        r_flagless.error_code.as_deref(),
         Some("privacy_curtain_active")
     );
 

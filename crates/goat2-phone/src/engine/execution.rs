@@ -75,6 +75,14 @@ impl CommandEngine {
             timeout_ms,
         } = &command
         {
+            let before = self.privacy_curtain.snapshot(device_id);
+            if before.active {
+                return refused(
+                    None,
+                    "privacy_curtain_active",
+                    json!({ "method": method, "reason": "privacy curtain is active" }),
+                );
+            }
             let driver = {
                 let state = self.state.lock().await;
                 let Some(session) = state.sessions.get(device_id) else {
@@ -93,14 +101,47 @@ impl CommandEngine {
                 )
                 .await;
             return match res {
-                Ok(ActionEffect::Done) => CommandReceipt {
-                    verdict: CommandVerdict::Confirmed,
-                    effect: ActionEffect::Done,
-                    snapshot_id: None,
-                    error_code: None,
-                    nothing_sent: false,
-                    detail: json!({ "method": method, "stableMs": stable_ms }),
-                },
+                Ok(ActionEffect::Done) => {
+                    let obs = match driver.observe(device_id).await {
+                        Ok(obs) => obs,
+                        Err(err) => {
+                            return refused(
+                                None,
+                                error_code_for(&err),
+                                json!({ "method": method, "reason": err.to_string() }),
+                            );
+                        }
+                    };
+                    let after = self.privacy_curtain.snapshot(device_id);
+                    if after.active
+                        || after != before
+                        || obs.locked != Some(false)
+                        || obs.secure_screen_detected
+                    {
+                        return refused(
+                            None,
+                            "privacy_curtain_active",
+                            json!({
+                                "method": method,
+                                "reason": "privacy curtain, lock screen, or secure screen active during waitStable",
+                            }),
+                        );
+                    }
+                    CommandReceipt {
+                        verdict: CommandVerdict::Confirmed,
+                        effect: ActionEffect::Done,
+                        snapshot_id: Some(obs.snapshot_id),
+                        error_code: None,
+                        nothing_sent: false,
+                        detail: json!({
+                            "method": method,
+                            "stableMs": stable_ms,
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                        }),
+                    }
+                }
                 Ok(ActionEffect::NotSent) => {
                     refused(None, "wait_stable_not_sent", json!({ "method": method }))
                 }
