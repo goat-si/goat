@@ -7,6 +7,7 @@ import {
 } from "@goat/client-runtime/thread-reference";
 import {
   createContext,
+  createElement,
   use,
   useCallback,
   useEffect,
@@ -18,7 +19,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { copyThreadReference } from "../../lib/copyThreadReference";
 import {
   firstWorkspaceDetailOpen,
   workspaceHasColumns,
@@ -28,8 +28,6 @@ import { useThreadShell } from "../../state/entities";
 import { useThreadProjection } from "../../state/use-thread-detail";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
-import { GitActionProgressOverlay } from "../threads/GitActionProgressOverlay";
-import { CommandPalette } from "./CommandPalette";
 import {
   dispatchHardwareKeyboardCommand,
   getHardwareKeyboardCommandRegistrationVersion,
@@ -46,6 +44,29 @@ const EMPTY_COPY_FEEDBACK: GitActionProgress = {
   description: null,
 };
 const COPY_FEEDBACK_DISMISS_MS = 3_000;
+
+type CommandPaletteModule = typeof import("./CommandPalette");
+type GitActionProgressOverlayModule = typeof import("../threads/GitActionProgressOverlay");
+type CopyThreadReferenceModule = typeof import("../../lib/copyThreadReference");
+
+// The palette, the copy toast and the clipboard writer load the first time a shortcut needs them.
+let commandPaletteModule: CommandPaletteModule | undefined;
+function loadCommandPalette() {
+  commandPaletteModule ??= require("./CommandPalette") as CommandPaletteModule;
+  return commandPaletteModule.CommandPalette;
+}
+let gitActionProgressOverlayModule: GitActionProgressOverlayModule | undefined;
+function loadGitActionProgressOverlay() {
+  gitActionProgressOverlayModule ??=
+    require("../threads/GitActionProgressOverlay") as GitActionProgressOverlayModule;
+  return gitActionProgressOverlayModule.GitActionProgressOverlay;
+}
+let copyThreadReferenceModule: CopyThreadReferenceModule | undefined;
+function loadCopyThreadReference() {
+  copyThreadReferenceModule ??=
+    require("../../lib/copyThreadReference") as CopyThreadReferenceModule;
+  return copyThreadReferenceModule.copyThreadReference;
+}
 
 const CommandPaletteContext = createContext<ReactNode>(null);
 
@@ -156,7 +177,7 @@ export function HardwareKeyboardCommandProvider({
           copyTarget.kind === "thread" && activeThreadRef !== null
             ? threadChipCopyTarget(activeThreadRef, activeThread?.title ?? "Thread")
             : copyTarget;
-        void copyThreadReference(target).then((didCopy) => {
+        void loadCopyThreadReference()(target).then((didCopy) => {
           if (requestId !== copyRequestIdRef.current) return;
           showCopyFeedback(
             didCopy
@@ -216,9 +237,9 @@ export function HardwareKeyboardCommandProvider({
 
   const palette = useMemo(
     () =>
-      paletteOpen ? (
-        <CommandPalette pathname={pathname} onClose={closePalette} onCommand={onCommand} />
-      ) : null,
+      paletteOpen
+        ? createElement(loadCommandPalette(), { pathname, onClose: closePalette, onCommand })
+        : null,
     [closePalette, onCommand, paletteOpen, pathname],
   );
 
@@ -227,7 +248,12 @@ export function HardwareKeyboardCommandProvider({
       <GoatKeyboardCommands enabledCommands={enabledCommands} onCommand={onCommand}>
         {children}
       </GoatKeyboardCommands>
-      <GitActionProgressOverlay progress={copyFeedback} onDismiss={dismissCopyFeedback} />
+      {copyFeedback.phase === "idle"
+        ? null
+        : createElement(loadGitActionProgressOverlay(), {
+            progress: copyFeedback,
+            onDismiss: dismissCopyFeedback,
+          })}
     </CommandPaletteContext>
   );
 }
