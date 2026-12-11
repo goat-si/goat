@@ -2,9 +2,9 @@
 //!
 //! Strict input guards refuse paste because a paste inserts whatever the person last copied. A
 //! cell may still paste what it copied itself: a copy or cut it sent (from either `screen.app()`
-//! or `screen.tab()`), which moved the system clipboard's change counter forward by 1..=4
-//! (`MAX_COPY_CHANGE_DELTA`, accommodating multi-representation HTML/RTF/plain-text copies),
-//! makes the cell the owner of that settled counter value. A paste is admitted only while the
+//! or `screen.tab()`), which moved the system clipboard's change counter forward by at most
+//! `MAX_COPY_CHANGE_DELTA` (1 on macOS, 4 on Windows and Linux; see `ClipboardPlatform`), makes
+//! the cell the owner of that settled counter value. A paste is admitted only while the
 //! counter still equals the owned value, checked when the guard admits the paste and again right
 //! before the paste is sent to the driver. Any other write to the clipboard (the person copying,
 //! another app, a later copy by another cell) moves the counter and revokes ownership for good.
@@ -22,10 +22,47 @@
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod linux;
 
-/// Maximum forward clipboard sequence delta accepted for a single guarded copy/cut action
-/// (multi-representation writes in browsers, Electron, and office apps can advance the sequence
-/// counter up to 4 times during one copy).
-pub const MAX_COPY_CHANGE_DELTA: i64 = 4;
+/// The clipboard counter a host reads, which decides how far one copy may move it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardPlatform {
+    /// `NSPasteboard.changeCount`: one copy is one `clearContents` followed by one write of every
+    /// representation, so the counter moves by exactly 1 however many formats the app puts up.
+    MacOs,
+    /// `GetClipboardSequenceNumber()`: every `SetClipboardData` format of one copy can bump it.
+    Windows,
+    /// Wayland data-control / X11 `XFixes` selection counters: a toolkit may re-announce the
+    /// selection once per offered format group during one copy.
+    Linux,
+    /// No counter is read here (`None`), so paste is refused anyway; the strictest bound applies.
+    Other,
+}
+
+impl ClipboardPlatform {
+    /// The platform this binary was built for.
+    pub const HOST: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
+    } else if cfg!(target_os = "linux") {
+        Self::Linux
+    } else {
+        Self::Other
+    };
+
+    /// Largest forward counter move one guarded copy or cut may make and still be the cell's own.
+    /// Windows and Linux multi-format writes (HTML, RTF, plain text, image) can move the counter up
+    /// to 4 times for one copy; on macOS a second move can only be another writer.
+    pub const fn max_copy_change_delta(self) -> i64 {
+        match self {
+            Self::Windows | Self::Linux => 4,
+            Self::MacOs | Self::Other => 1,
+        }
+    }
+}
+
+/// Maximum forward clipboard counter delta accepted for a single guarded copy/cut action on this
+/// host (1 on macOS, 4 on Windows and Linux).
+pub const MAX_COPY_CHANGE_DELTA: i64 = ClipboardPlatform::HOST.max_copy_change_delta();
 
 /// Reads the system clipboard's change counter.
 pub trait PasteboardChangeCount: Send + Sync {
@@ -142,11 +179,16 @@ impl CellClipboard {
     /// Settles a sent copy: ownership only when the counter moved forward by 1..=MAX_COPY_CHANGE_DELTA
     /// from the read taken right before the copy was sent.
     pub fn finish_copy(&mut self, before: Option<i64>, after: Option<i64>) {
+        self.finish_copy_within(before, after, MAX_COPY_CHANGE_DELTA);
+    }
+
+    /// `finish_copy` with an explicit bound (`ClipboardPlatform::max_copy_change_delta`).
+    pub fn finish_copy_within(&mut self, before: Option<i64>, after: Option<i64>, max_delta: i64) {
         self.owned = match (before, after) {
             (Some(before), Some(after))
                 if after > before
                     && before
-                        .checked_add(MAX_COPY_CHANGE_DELTA)
+                        .checked_add(max_delta)
                         .is_some_and(|max| after <= max) =>
             {
                 Some(after)
@@ -185,6 +227,15 @@ pub const COPY_BURST_WINDOW_MS: u64 = 100;
 /// if the counter overflows `MAX_COPY_CHANGE_DELTA`, moves backwards, or is still changing when the
 /// burst window or settle deadline expires.
 pub async fn settle_copy(counter: &dyn PasteboardChangeCount, before: Option<i64>) -> Option<i64> {
+    settle_copy_within(counter, before, MAX_COPY_CHANGE_DELTA).await
+}
+
+/// `settle_copy` with an explicit bound (`ClipboardPlatform::max_copy_change_delta`).
+pub async fn settle_copy_within(
+    counter: &dyn PasteboardChangeCount,
+    before: Option<i64>,
+    max_delta: i64,
+) -> Option<i64> {
     let before = before?;
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_millis(COPY_SETTLE_TIMEOUT_MS);
@@ -194,7 +245,7 @@ pub async fn settle_copy(counter: &dyn PasteboardChangeCount, before: Option<i64
         if now < before {
             return None;
         }
-        if now.saturating_sub(before) > MAX_COPY_CHANGE_DELTA {
+        if now.saturating_sub(before) > max_delta {
             return None;
         }
         let t = tokio::time::Instant::now();
@@ -272,8 +323,76 @@ mod tests {
     }
 
     #[test]
-    fn multi_representation_copy_delta_within_four_grants_paste() {
-        for delta in 1..=4 {
+    fn copy_delta_bound_is_one_on_macos_and_four_on_windows_and_linux() {
+        assert_eq!(ClipboardPlatform::MacOs.max_copy_change_delta(), 1);
+        assert_eq!(ClipboardPlatform::Windows.max_copy_change_delta(), 4);
+        assert_eq!(ClipboardPlatform::Linux.max_copy_change_delta(), 4);
+        assert_eq!(ClipboardPlatform::Other.max_copy_change_delta(), 1);
+        assert_eq!(
+            MAX_COPY_CHANGE_DELTA,
+            ClipboardPlatform::HOST.max_copy_change_delta()
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(MAX_COPY_CHANGE_DELTA, 1);
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        assert_eq!(MAX_COPY_CHANGE_DELTA, 4);
+    }
+
+    #[test]
+    fn macos_copy_that_moved_the_counter_twice_grants_nothing() {
+        let mac = ClipboardPlatform::MacOs.max_copy_change_delta();
+        let mut cell = CellClipboard::default();
+        cell.finish_copy_within(Some(10), Some(11), mac);
+        cell.observe(Some(11));
+        assert!(cell.grants_paste(), "a single changeCount move is the copy");
+        for delta in 2..=4 {
+            let mut cell = CellClipboard::default();
+            cell.finish_copy_within(Some(10), Some(10 + delta), mac);
+            cell.observe(Some(10 + delta));
+            assert!(
+                !cell.grants_paste(),
+                "macOS copy delta +{delta} means another writer raced the copy"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn macos_settle_fails_closed_on_a_second_change_count_move() {
+        let mac = ClipboardPlatform::MacOs.max_copy_change_delta();
+        let counter = Scripted(std::sync::Mutex::new(vec![
+            Some(10),
+            Some(11),
+            Some(12),
+            Some(12),
+        ]));
+        assert_eq!(settle_copy_within(&counter, Some(10), mac).await, None);
+        let single = Scripted(std::sync::Mutex::new(vec![Some(10), Some(11), Some(11)]));
+        assert_eq!(settle_copy_within(&single, Some(10), mac).await, Some(11));
+    }
+
+    #[test]
+    fn multi_representation_copy_delta_within_four_grants_paste_on_windows_and_linux() {
+        for platform in [ClipboardPlatform::Windows, ClipboardPlatform::Linux] {
+            for delta in 1..=4 {
+                let mut cell = CellClipboard::default();
+                cell.finish_copy_within(
+                    Some(10),
+                    Some(10 + delta),
+                    platform.max_copy_change_delta(),
+                );
+                cell.observe(Some(10 + delta));
+                assert!(
+                    cell.grants_paste(),
+                    "{platform:?} copy delta +{delta} must grant paste ownership"
+                );
+                assert_eq!(cell.owned(), Some(10 + delta));
+            }
+        }
+    }
+
+    #[test]
+    fn host_copy_delta_within_its_bound_grants_paste() {
+        for delta in 1..=MAX_COPY_CHANGE_DELTA {
             let mut cell = CellClipboard::default();
             cell.finish_copy(Some(10), Some(10 + delta));
             cell.observe(Some(10 + delta));
@@ -287,13 +406,17 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn settle_copy_waits_for_multi_representation_writes_to_stabilize() {
+        let linux = ClipboardPlatform::Linux.max_copy_change_delta();
         let counter = Scripted(std::sync::Mutex::new(vec![
             Some(10),
             Some(11),
             Some(12),
             Some(12),
         ]));
-        assert_eq!(settle_copy(&counter, Some(10)).await, Some(12));
+        assert_eq!(
+            settle_copy_within(&counter, Some(10), linux).await,
+            Some(12)
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -310,7 +433,8 @@ mod tests {
             Some(14),
             Some(15),
         ]));
-        assert_eq!(settle_copy(&racing, Some(10)).await, None);
+        let windows = ClipboardPlatform::Windows.max_copy_change_delta();
+        assert_eq!(settle_copy_within(&racing, Some(10), windows).await, None);
     }
 
     #[test]

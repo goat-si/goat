@@ -6,10 +6,13 @@
 // interpolations, reflection, prototype lookup, and destructuring.
 
 import {
+  buildSensitiveTargetPrefix,
   classifyHostExpr,
   collectSensitiveAliases,
+  endsValue,
   findExprEnd,
   findMatchingBracketEnd,
+  findMatchingDelimEnd,
   findMatchingParenEnd,
   GET_PROTOTYPE_OF_METHODS,
   isDot,
@@ -20,6 +23,7 @@ import {
   skipOptDot,
   sliceMentionsSensitiveTarget,
   splitTopLevelArgs,
+  walkHostChain,
   type HostKind,
 } from "./evaluateGuardAliases.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
@@ -67,17 +71,19 @@ const REFLECT_METHODS: ReadonlySet<string> = new Set(["get", "set", "getOwnPrope
 const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptor"]);
 const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptors"]);
 
-function sliceContainsAnyStr(
-  tokens: ReadonlyArray<EvalTok>,
-  start: number,
-  end: number,
-  targets: ReadonlySet<string>,
-): boolean {
-  for (let i = start; i < end; i += 1) {
+/** Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest. */
+function buildStrPrefix(tokens: ReadonlyArray<EvalTok>, targets: ReadonlySet<string>): Int32Array {
+  const prefix = new Int32Array(tokens.length + 1);
+  for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    if (tok?.kind === "str" && targets.has(tok.value)) return true;
+    prefix[i + 1] = (prefix[i] as number) + (tok?.kind === "str" && targets.has(tok.value) ? 1 : 0);
   }
-  return false;
+  return prefix;
+}
+
+function sliceContainsAnyStr(prefix: Int32Array, start: number, end: number): boolean {
+  const hi = Math.min(end, prefix.length - 1);
+  return hi > start && (prefix[hi] as number) - (prefix[start] as number) > 0;
 }
 
 function isSafeConstStringSlice(
@@ -165,10 +171,25 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
   }
   const tokens = tokenizeJsForCookieGuard(expression);
   const aliases = collectSensitiveAliases(tokens);
+  const sensitive = buildSensitiveTargetPrefix(tokens, aliases);
+  const reflectStrs = buildStrPrefix(tokens, BLOCKED_REFLECT_PROPS);
+  const chainHooks = {
+    isBlockedAt: (pos: number, kind: HostKind) => isSensitiveHostMemberBlocked(tokens, pos, kind),
+  };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;
     const precededByDot = i > 0 && isDot(tokens[i - 1]);
+
+    // 0. Container flow: walk the member/call/index chain from every expression start and check each step
+    // (`[document].at(0).cookie`, `arr.slice(0, 1)[0].cookie`, `[window].pop().localStorage`).
+    if (
+      !precededByDot &&
+      (tok.kind === "ident" || ((tok.kind === "lBracket" || tok.kind === "lParen") && !endsValue(tokens, i))) &&
+      walkHostChain(tokens, i, tokens.length, aliases, chainHooks).blocked
+    ) {
+      return { blocked: true, reason: COOKIE_BLOCK_REASON };
+    }
 
     // 1. Standalone blocked globals (not local object properties like `cfg.localStorage` or `{ localStorage: false }`).
     if (
@@ -191,7 +212,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
     // 3. `with (...)` statement referencing any sensitive host/alias.
     if (tok.kind === "ident" && tok.value === "with" && !precededByDot && tokens[i + 1]?.kind === "lParen") {
       const wEnd = findMatchingParenEnd(tokens, i + 1);
-      if (wEnd === -1 || sliceMentionsSensitiveTarget(tokens, i + 2, wEnd - 1, aliases)) {
+      if (wEnd === -1 || sliceMentionsSensitiveTarget(sensitive, i + 2, wEnd - 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
@@ -342,7 +363,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
         // `(() => document)().cookie` or `(function(){ return document; })()[k]`
         if (tokens[close]?.kind === "lParen") {
           const callEnd = findMatchingParenEnd(tokens, close);
-          if (callEnd !== -1 && sliceMentionsSensitiveTarget(tokens, i + 1, close - 1, aliases)) {
+          if (callEnd !== -1 && sliceMentionsSensitiveTarget(sensitive, i + 1, close - 1)) {
             if (
               matchesDocumentSensitiveMemberAccess(tokens, callEnd) ||
               matchesMemberInSet(tokens, callEnd, BLOCKED_REFLECT_PROPS, true)
@@ -373,7 +394,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
         const afterParen = findMatchingParenEnd(tokens, protoPos);
         if (
           afterParen !== -1 &&
-          sliceMentionsSensitiveTarget(tokens, protoPos + 1, afterParen - 1, aliases) &&
+          sliceMentionsSensitiveTarget(sensitive, protoPos + 1, afterParen - 1) &&
           (matchesDocumentSensitiveMemberAccess(tokens, afterParen) ||
             matchesMemberInSet(tokens, afterParen, BLOCKED_REFLECT_PROPS, true))
         ) {
@@ -390,12 +411,12 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
         if (!args) return { blocked: true, reason: COOKIE_BLOCK_REASON };
         const targetArg = args[0];
         const keyArg = args[1];
-        if (keyArg && sliceContainsAnyStr(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS)) {
+        if (keyArg && sliceContainsAnyStr(reflectStrs, keyArg.start, keyArg.end)) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
         if (
           targetArg &&
-          sliceMentionsSensitiveTarget(tokens, targetArg.start, targetArg.end, aliases) &&
+          sliceMentionsSensitiveTarget(sensitive, targetArg.start, targetArg.end) &&
           (!keyArg || !isSafeConstStringSlice(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS))
         ) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -409,12 +430,12 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
         if (!args) return { blocked: true, reason: COOKIE_BLOCK_REASON };
         const targetArg = args[0];
         const keyArg = args[1];
-        if (keyArg && sliceContainsAnyStr(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS)) {
+        if (keyArg && sliceContainsAnyStr(reflectStrs, keyArg.start, keyArg.end)) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
         if (
           targetArg &&
-          sliceMentionsSensitiveTarget(tokens, targetArg.start, targetArg.end, aliases) &&
+          sliceMentionsSensitiveTarget(sensitive, targetArg.start, targetArg.end) &&
           (!keyArg || !isSafeConstStringSlice(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS))
         ) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -423,7 +444,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
       const descsPos = matchMethodAfter(tokens, i + 1, GET_OWN_PROP_DESCS_METHODS);
       if (descsPos !== -1) {
         const afterParen = findMatchingParenEnd(tokens, descsPos);
-        if (afterParen === -1 || sliceMentionsSensitiveTarget(tokens, descsPos + 1, afterParen - 1, aliases)) {
+        if (afterParen === -1 || sliceMentionsSensitiveTarget(sensitive, descsPos + 1, afterParen - 1)) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
       }
@@ -441,26 +462,23 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
     }
 
     // 13. Object destructuring: const { cookie } = document/alias, const { localStorage } = window/alias, etc.
-    if (tok.kind === "lBrace") {
-      let depth = 1;
+    // Only a pattern followed by "=" is scanned, so nested object literals are never rescanned.
+    const patternEnd = tok.kind === "lBrace" ? findMatchingDelimEnd(tokens, i, "lBrace", "rBrace") : -1;
+    if (patternEnd !== -1 && tokens[patternEnd]?.kind === "eq") {
       let sawCookie = false;
       let sawGlobalBlocked = false;
       let sawCredentials = false;
       let sawPerf = false;
       let sawDynamicOrRest = false;
-      let j = i + 1;
-      while (j < tokens.length && depth > 0) {
-        const cur = tokens[j] as EvalTok;
-        if (cur.kind === "lBrace") depth += 1;
-        else if (cur.kind === "rBrace") {
-          depth -= 1;
-          if (depth === 0) break;
-        } else if (cur.kind === "lBracket") {
-          const bEnd = findMatchingBracketEnd(tokens, j);
-          if (bEnd === -1 || !(bEnd === j + 3 && tokens[j + 1]?.kind === "str")) {
+      const j = patternEnd - 1;
+      for (let p = i + 1; p < j; p += 1) {
+        const cur = tokens[p] as EvalTok;
+        if (cur.kind === "lBracket") {
+          const bEnd = findMatchingBracketEnd(tokens, p);
+          if (bEnd === -1 || !(bEnd === p + 3 && tokens[p + 1]?.kind === "str")) {
             sawDynamicOrRest = true;
           }
-        } else if (cur.kind === "dot" && tokens[j + 1]?.kind === "dot" && tokens[j + 2]?.kind === "dot") {
+        } else if (cur.kind === "dot" && tokens[p + 1]?.kind === "dot" && tokens[p + 2]?.kind === "dot") {
           sawDynamicOrRest = true;
         } else if (cur.kind === "ident" || cur.kind === "str") {
           if (cur.value === "cookie") sawCookie = true;
@@ -468,25 +486,24 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
           if (cur.value === "credentials") sawCredentials = true;
           if (BLOCKED_PERF_METHODS.has(cur.value)) sawPerf = true;
         }
-        j += 1;
       }
-      if (tokens[j]?.kind === "rBrace" && tokens[j + 1]?.kind === "eq") {
-        const rhsEnd = findExprEnd(tokens, j + 2);
-        const rhsKind = classifyHostExpr(tokens, j + 2, rhsEnd, aliases);
-        if (rhsKind === "doc" && (sawCookie || sawDynamicOrRest)) {
-          return { blocked: true, reason: COOKIE_BLOCK_REASON };
-        }
-        if (rhsKind === "global" && (sawGlobalBlocked || sawDynamicOrRest)) {
-          return { blocked: true, reason: COOKIE_BLOCK_REASON };
-        }
-        if (rhsKind === "nav" && (sawCredentials || sawDynamicOrRest)) {
-          return { blocked: true, reason: COOKIE_BLOCK_REASON };
-        }
-        if (rhsKind === "perf" && (sawPerf || sawDynamicOrRest)) {
-          return { blocked: true, reason: COOKIE_BLOCK_REASON };
-        }
+      const rhsEnd = findExprEnd(tokens, j + 2);
+      const rhsKind = classifyHostExpr(tokens, j + 2, rhsEnd, aliases);
+      if (rhsKind === "doc" && (sawCookie || sawDynamicOrRest)) {
+        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      }
+      if (rhsKind === "global" && (sawGlobalBlocked || sawDynamicOrRest)) {
+        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      }
+      if (rhsKind === "nav" && (sawCredentials || sawDynamicOrRest)) {
+        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      }
+      if (rhsKind === "perf" && (sawPerf || sawDynamicOrRest)) {
+        return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
   }
+  // Nesting deeper than MAX_HOST_NESTING classified groups was not fully analyzed: refuse it.
+  if (aliases.tooDeep) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   return { blocked: false };
 }

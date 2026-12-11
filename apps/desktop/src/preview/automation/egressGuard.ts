@@ -51,6 +51,23 @@ for (const [network, prefix] of [
   BLOCKED_NON_LOOPBACK_IPV6.addSubnet(network, prefix, "ipv6");
 }
 
+// Private LAN ranges a person's own page may reach from its workers once no agent tab is active:
+// RFC 1918 and IPv6 ULA. Link-local, CGNAT and the metadata endpoints stay outside.
+const PRIVATE_LAN_IPV4 = new NodeNet.BlockList();
+for (const [network, prefix] of [
+  ["10.0.0.0", 8],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+] as const) {
+  PRIVATE_LAN_IPV4.addSubnet(network, prefix, "ipv4");
+}
+const PRIVATE_LAN_IPV6 = new NodeNet.BlockList();
+PRIVATE_LAN_IPV6.addSubnet("fc00::", 7, "ipv6");
+/** IMDS addresses inside the LAN ranges (AWS IPv6 IMDS). */
+const LAN_METADATA_IPV6_GROUPS: ReadonlyArray<ReadonlyArray<number>> = [[0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]];
+/** Hostname suffixes that only resolve on the local network. */
+const LAN_HOSTNAME_SUFFIXES: ReadonlyArray<string> = [".local", ".lan", ".home.arpa", ".localdomain"];
+
 const IPV4_MAPPED_V6 = new NodeNet.BlockList();
 IPV4_MAPPED_V6.addSubnet("::ffff:0:0", 96, "ipv6");
 
@@ -73,6 +90,12 @@ export type EgressHostLookupFn = (host: string) => Promise<ReadonlyArray<EgressR
 export type EgressAddressClass = "public" | "loopback" | "blocked";
 
 export interface AgentEgressOptions {
+  /**
+   * Canonical private-network origin (`canonicalPrivateNetworkOrigin`) whose own RFC 1918 / ULA
+   * addresses a target of exactly that origin may use. Only set for workers of a person's open LAN
+   * page while no agent tab is active; null or absent keeps every private address blocked.
+   */
+  readonly allowedPrivateNetworkOrigin?: string | null;
   readonly allowLoopback?: boolean;
   /** When defined (including null), restricts loopback targets to this exact canonical loopback origin. */
   readonly allowedLoopbackOrigin?: string | null;
@@ -178,6 +201,27 @@ export function classifyIpAddress(raw: string): EgressAddressClass {
   return "blocked";
 }
 
+/** True for RFC 1918 / IPv6 ULA addresses (and their IPv4-mapped forms), never for IMDS. */
+export function isPrivateLanAddress(raw: string): boolean {
+  const bare = stripBracketsAndZone(raw);
+  const version = NodeNet.isIP(bare);
+  if (version === 4) return PRIVATE_LAN_IPV4.check(bare, "ipv4");
+  if (version !== 6) return false;
+  const groups = parseIpv6Groups(bare);
+  if (!groups) return false;
+  if (IPV4_MAPPED_V6.check(bare, "ipv6")) {
+    return isPrivateLanAddress(embeddedIpv4FromGroups(groups[6] ?? 0, groups[7] ?? 0));
+  }
+  if (LAN_METADATA_IPV6_GROUPS.some((imds) => imds.every((g, i) => groups[i] === g))) return false;
+  return PRIVATE_LAN_IPV6.check(bare, "ipv6");
+}
+
+function isLanHostname(host: string): boolean {
+  if (NodeNet.isIP(host) !== 0 || host.length === 0) return false;
+  if (!host.includes(".")) return true;
+  return LAN_HOSTNAME_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length);
+}
+
 function isLoopbackHostname(host: string): boolean {
   return host === "localhost" || host.endsWith(".localhost");
 }
@@ -237,6 +281,41 @@ export function canonicalLoopbackOrigin(rawUrl: string): string | null {
   return `${scheme}//${formattedHost}${portSuffix}`;
 }
 
+/**
+ * Returns the canonical origin (`http://192.168.1.50:8080`, `https://nas.local`, `http://[fd12::7]`, ...)
+ * of an `http:`/`https:`/`ws:`/`wss:` URL on the local network: an RFC 1918 / ULA IP literal, or a
+ * hostname that only resolves locally (`*.local`, `*.lan`, `*.home.arpa`, `*.localdomain`, one label).
+ * `ws:` maps to `http:` and `wss:` to `https:`. Returns `null` for loopback, link-local, metadata,
+ * public, non-network, or malformed URLs.
+ */
+export function canonicalPrivateNetworkOrigin(rawUrl: string): string | null {
+  if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > MAX_URL_CHARS || CONTROL_CHAR_RE.test(rawUrl)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  let scheme: "http:" | "https:";
+  if (parsed.protocol === "http:" || parsed.protocol === "ws:") scheme = "http:";
+  else if (parsed.protocol === "https:" || parsed.protocol === "wss:") scheme = "https:";
+  else return null;
+  const host = normalizeHost(parsed.hostname);
+  if (isLoopbackHostname(host) || isBlockedHostname(host)) return null;
+  const version = NodeNet.isIP(host);
+  if (version === 0 ? !isLanHostname(host) : !isPrivateLanAddress(host)) return null;
+  const formattedHost = version === 6 ? `[${host}]` : host;
+  const defaultPort = scheme === "https:" ? "443" : "80";
+  const portSuffix = parsed.port && parsed.port !== defaultPort ? `:${parsed.port}` : "";
+  return `${scheme}//${formattedHost}${portSuffix}`;
+}
+
+function sameAllowedPrivateNetworkOrigin(rawUrl: string, allowed: string | null | undefined): boolean {
+  return typeof allowed === "string" && canonicalPrivateNetworkOrigin(rawUrl) === allowed;
+}
+
 function isSafeNonNetworkSubresourceScheme(protocol: string): boolean {
   return protocol === "data:" || protocol === "blob:" || protocol === "about:";
 }
@@ -246,7 +325,11 @@ export function checkAgentEgressUrl(
   rawUrl: string,
   options?: Pick<
     AgentEgressOptions,
-    "allowLoopback" | "allowedLoopbackOrigin" | "allowWebSocket" | "allowSafeSubresourceSchemes"
+    | "allowLoopback"
+    | "allowedLoopbackOrigin"
+    | "allowWebSocket"
+    | "allowSafeSubresourceSchemes"
+    | "allowedPrivateNetworkOrigin"
   >,
 ): AgentEgressVerdict {
   const allowLoopback = options?.allowLoopback ?? true;
@@ -302,6 +385,9 @@ export function checkAgentEgressUrl(
       return checkLoopbackTarget("Loopback IP");
     }
     if (cls === "blocked") {
+      if (isPrivateLanAddress(host) && sameAllowedPrivateNetworkOrigin(rawUrl, options?.allowedPrivateNetworkOrigin)) {
+        return { allowed: true };
+      }
       return { allowed: false, reason: `IP address ${host} is in a blocked private or metadata range.` };
     }
     return { allowed: true };
@@ -349,8 +435,10 @@ export async function checkAgentEgressUrlWithDns(
       ? { allowed: false, reason: `DNS resolution returned no addresses for ${host}.` }
       : { allowed: true };
   }
+  const lanOrigin = sameAllowedPrivateNetworkOrigin(rawUrl, options?.allowedPrivateNetworkOrigin);
   for (const record of records) {
     const cls = classifyIpAddress(record.address);
+    if (cls === "blocked" && lanOrigin && isPrivateLanAddress(record.address)) continue;
     if (cls === "blocked") {
       return {
         allowed: false,
@@ -405,25 +493,35 @@ export interface AgentWebRequestPolicy {
   readonly isExplicitMainFrameNav?: boolean;
   readonly lookup?: EgressHostLookupFn | undefined;
   readonly failClosedOnDnsError?: boolean;
+  /** Worker requests only: the person's open LAN page origin (see `AgentEgressOptions`). */
+  readonly allowedPrivateNetworkOrigin?: string | null;
+}
+
+function resolveSubrequestInitiatorOrigin(
+  details: AgentWebRequestDetails,
+  currentUrl: string,
+  canonical: (rawUrl: string) => string | null,
+): string | null {
+  if (details.initiatorOrigin !== undefined) {
+    if (details.initiatorOrigin === "" || details.initiatorOrigin === "null") return null;
+    return canonical(details.initiatorOrigin);
+  }
+  if (details.frame !== undefined) {
+    const frameUrl = details.frame?.url ?? "";
+    if (!frameUrl || frameUrl === "about:blank" || frameUrl === "about:srcdoc") return null;
+    return canonical(frameUrl);
+  }
+  if (details.referrer) {
+    return canonical(details.referrer);
+  }
+  return canonical(currentUrl);
 }
 
 function resolveSubrequestInitiatorLoopback(
   details: AgentWebRequestDetails,
   currentUrl: string,
 ): string | null {
-  if (details.initiatorOrigin !== undefined) {
-    if (details.initiatorOrigin === "" || details.initiatorOrigin === "null") return null;
-    return canonicalLoopbackOrigin(details.initiatorOrigin);
-  }
-  if (details.frame !== undefined) {
-    const frameUrl = details.frame?.url ?? "";
-    if (!frameUrl || frameUrl === "about:blank" || frameUrl === "about:srcdoc") return null;
-    return canonicalLoopbackOrigin(frameUrl);
-  }
-  if (details.referrer) {
-    return canonicalLoopbackOrigin(details.referrer);
-  }
-  return canonicalLoopbackOrigin(currentUrl);
+  return resolveSubrequestInitiatorOrigin(details, currentUrl, canonicalLoopbackOrigin);
 }
 
 /** Evaluates any Chromium WebRequest (mainFrame, subFrame, XHR/fetch, image, script, WebSocket, redirects) for an agent WebContents. */
@@ -455,9 +553,21 @@ export async function evaluateAgentWebRequest(
     }
   }
 
+  // A private-network origin only ever covers a worker subrequest its own page started, never a
+  // main frame, and a redirect only when the previous hop was already that origin.
+  const allowedLan = policy.allowedPrivateNetworkOrigin ?? null;
+  let effectiveLan: string | null = null;
+  if (allowedLan !== null && !isMainFrame) {
+    const source = isRedirect
+      ? canonicalPrivateNetworkOrigin(policy.prevHopUrl ?? "")
+      : resolveSubrequestInitiatorOrigin(details, policy.currentUrl, canonicalPrivateNetworkOrigin);
+    effectiveLan = source === allowedLan ? allowedLan : null;
+  }
+
   return checkAgentEgressUrlWithDns(details.url, {
     allowLoopback: effectiveLoopback !== null,
     allowedLoopbackOrigin: effectiveLoopback,
+    allowedPrivateNetworkOrigin: effectiveLan,
     allowWebSocket: !isMainFrame,
     allowSafeSubresourceSchemes: !isMainFrame,
     ...(policy.lookup ? { lookup: policy.lookup } : {}),
@@ -661,6 +771,23 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
           allowedLoopbackOrigin = initiatorLoopback;
         }
       }
+      // Wave 19: with no agent tab active, a worker of a page the person has open on a LAN origin
+      // reaches that same origin's private address. While any agent tab is active this stays off.
+      let allowedPrivateNetworkOrigin: string | null = null;
+      if (agents.length === 0) {
+        const initiatorLan = resolveSubrequestInitiatorOrigin(details, "", canonicalPrivateNetworkOrigin);
+        if (
+          initiatorLan !== null &&
+          [...entries.values()].some(
+            (personEntry) =>
+              !personEntry.options.isAgent() &&
+              canonicalPrivateNetworkOrigin(safeGetUrl(personEntry.wc, personEntry.options.fallbackOriginUrl)) ===
+                initiatorLan,
+          )
+        ) {
+          allowedPrivateNetworkOrigin = initiatorLan;
+        }
+      }
       const prevHopUrl = redirectFrom.get(details.id);
       const workerDetails: AgentWebRequestDetails = {
         ...details,
@@ -673,6 +800,7 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
         currentUrl: "",
         prevHopUrl,
         isExplicitMainFrameNav: false,
+        allowedPrivateNetworkOrigin,
         lookup: refOptions?.lookup ?? sessionLookup,
         failClosedOnDnsError: refOptions?.failClosedOnDnsError ?? true,
       })

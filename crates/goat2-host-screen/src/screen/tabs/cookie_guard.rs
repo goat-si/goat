@@ -5,12 +5,15 @@
 //! obfuscation, reflection, and dynamic eval).
 
 mod aliases;
+#[cfg(test)]
+mod tests;
 mod tokenizer;
 
 use self::aliases::{
-    HostKind, classify_host_expr, collect_sensitive_aliases, find_expr_end,
-    find_matching_bracket_end, find_matching_paren_end, is_dot, match_method_after,
-    match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target, split_top_level_args,
+    HostKind, Toks, build_sensitive_target_prefix, classify_host_expr, collect_sensitive_aliases,
+    ends_value, find_expr_end, find_matching_brace_end, find_matching_bracket_end,
+    find_matching_paren_end, is_dot, match_method_after, match_simple_member_name, skip_opt_dot,
+    slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
 };
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
 
@@ -42,25 +45,27 @@ const BLOCKED_REFLECT_PROPS: &[&str] = &[
     "getEntriesByName",
 ];
 
-fn slice_contains_any_str(tokens: &[EvalTok], start: usize, end: usize, targets: &[&str]) -> bool {
-    tokens
-        .get(start..end)
-        .unwrap_or(&[])
-        .iter()
-        .any(|tok| matches!(tok, EvalTok::Str(s) if targets.contains(&s.as_str())))
+/// Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest.
+fn build_str_prefix(tokens: &Toks, targets: &[&str]) -> Vec<u32> {
+    let mut prefix = vec![0u32; tokens.len() + 1];
+    for (i, tok) in tokens.iter().enumerate() {
+        let hit = matches!(tok, EvalTok::Str(s) if targets.contains(&s.as_str()));
+        prefix[i + 1] = prefix[i] + u32::from(hit);
+    }
+    prefix
 }
 
-fn is_safe_const_string_slice(
-    tokens: &[EvalTok],
-    start: usize,
-    end: usize,
-    blocked: &[&str],
-) -> bool {
+fn slice_contains_any_str(prefix: &[u32], start: usize, end: usize) -> bool {
+    let hi = end.min(prefix.len().saturating_sub(1));
+    hi > start && prefix[hi] > prefix[start]
+}
+
+fn is_safe_const_string_slice(tokens: &Toks, start: usize, end: usize, blocked: &[&str]) -> bool {
     end == start + 1
         && matches!(tokens.get(start), Some(EvalTok::Str(s)) if !blocked.contains(&s.as_str()))
 }
 
-fn matches_cookie_member_access(tokens: &[EvalTok], pos: usize) -> bool {
+fn matches_cookie_member_access(tokens: &Toks, pos: usize) -> bool {
     if is_dot(tokens.get(pos))
         && matches!(tokens.get(pos + 1), Some(EvalTok::Ident(id)) if id == "cookie")
     {
@@ -83,7 +88,7 @@ fn matches_cookie_member_access(tokens: &[EvalTok], pos: usize) -> bool {
 }
 
 fn matches_member_in_set(
-    tokens: &[EvalTok],
+    tokens: &Toks,
     pos: usize,
     names: &[&str],
     block_dynamic: bool,
@@ -110,7 +115,7 @@ fn matches_member_in_set(
     block_dynamic
 }
 
-fn matches_global_sensitive_chain(tokens: &[EvalTok], pos: usize) -> bool {
+fn matches_global_sensitive_chain(tokens: &Toks, pos: usize) -> bool {
     if matches_member_in_set(tokens, pos, BLOCKED_GLOBAL_PROPS, true, true) {
         return true;
     }
@@ -125,7 +130,7 @@ fn matches_global_sensitive_chain(tokens: &[EvalTok], pos: usize) -> bool {
     }
 }
 
-fn is_sensitive_host_member_blocked(tokens: &[EvalTok], pos: usize, kind: HostKind) -> bool {
+fn is_sensitive_host_member_blocked(tokens: &Toks, pos: usize, kind: HostKind) -> bool {
     match kind {
         HostKind::Doc => matches_cookie_member_access(tokens, pos),
         HostKind::Global => matches_global_sensitive_chain(tokens, pos),
@@ -138,11 +143,36 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
     if expression.is_empty() {
         return false;
     }
-    let tokens = tokenize_js_for_cookie_guard(expression);
+    let tokens = Toks::new(tokenize_js_for_cookie_guard(expression));
     let aliases = collect_sensitive_aliases(&tokens);
+    let sensitive = build_sensitive_target_prefix(&tokens, &aliases);
+    let reflect_strs = build_str_prefix(&tokens, BLOCKED_REFLECT_PROPS);
+    let is_blocked_at =
+        |pos: usize, kind: HostKind| is_sensitive_host_member_blocked(&tokens, pos, kind);
 
     for i in 0..tokens.len() {
         let preceded_by_dot = i > 0 && is_dot(tokens.get(i - 1));
+        // Container flow: walk the member/call/index chain from every expression start and check
+        // each step (`[document].at(0).cookie`, `arr.slice(0, 1)[0].cookie`, `[window].pop().localStorage`).
+        let chain_start = match tokens.get(i) {
+            Some(EvalTok::Ident(_)) => true,
+            Some(EvalTok::LBracket | EvalTok::LParen) => !ends_value(&tokens, i),
+            _ => false,
+        };
+        if !preceded_by_dot
+            && chain_start
+            && walk_host_chain(
+                &tokens,
+                i,
+                tokens.len(),
+                &aliases,
+                Some(&is_blocked_at),
+                None,
+            )
+            .blocked
+        {
+            return true;
+        }
         match &tokens[i] {
             EvalTok::Ident(id)
                 if BLOCKED_GLOBALS.contains(&id.as_str())
@@ -173,7 +203,7 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                 match find_matching_paren_end(&tokens, i + 1) {
                     None => return true,
                     Some(w_end)
-                        if slice_mentions_sensitive_target(&tokens, i + 2, w_end - 1, &aliases) =>
+                        if slice_mentions_sensitive_target(&sensitive, i + 2, w_end - 1) =>
                     {
                         return true;
                     }
@@ -310,7 +340,7 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                     }
                     if tokens.get(close) == Some(&EvalTok::LParen)
                         && let Some(call_end) = find_matching_paren_end(&tokens, close)
-                        && slice_mentions_sensitive_target(&tokens, i + 1, close - 1, &aliases)
+                        && slice_mentions_sensitive_target(&sensitive, i + 1, close - 1)
                         && (matches_cookie_member_access(&tokens, call_end)
                             || matches_member_in_set(
                                 &tokens,
@@ -327,12 +357,7 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
             EvalTok::Ident(id) if id == "Reflect" => {
                 if let Some(proto_paren) = match_method_after(&tokens, i + 1, &["getPrototypeOf"])
                     && let Some(after_paren) = find_matching_paren_end(&tokens, proto_paren)
-                    && slice_mentions_sensitive_target(
-                        &tokens,
-                        proto_paren + 1,
-                        after_paren - 1,
-                        &aliases,
-                    )
+                    && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
                     && (matches_cookie_member_access(&tokens, after_paren)
                         || matches_member_in_set(
                             &tokens,
@@ -351,12 +376,12 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                         return true;
                     };
                     if let Some(&(k_s, k_e)) = args.get(1)
-                        && slice_contains_any_str(&tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                        && slice_contains_any_str(&reflect_strs, k_s, k_e)
                     {
                         return true;
                     }
                     if let Some(&(t_s, t_e)) = args.first()
-                        && slice_mentions_sensitive_target(&tokens, t_s, t_e, &aliases)
+                        && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
                     {
                         let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
                             is_safe_const_string_slice(&tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
@@ -370,12 +395,7 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
             EvalTok::Ident(id) if id == "Object" => {
                 if let Some(proto_paren) = match_method_after(&tokens, i + 1, &["getPrototypeOf"])
                     && let Some(after_paren) = find_matching_paren_end(&tokens, proto_paren)
-                    && slice_mentions_sensitive_target(
-                        &tokens,
-                        proto_paren + 1,
-                        after_paren - 1,
-                        &aliases,
-                    )
+                    && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
                     && (matches_cookie_member_access(&tokens, after_paren)
                         || matches_member_in_set(
                             &tokens,
@@ -394,12 +414,12 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                         return true;
                     };
                     if let Some(&(k_s, k_e)) = args.get(1)
-                        && slice_contains_any_str(&tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                        && slice_contains_any_str(&reflect_strs, k_s, k_e)
                     {
                         return true;
                     }
                     if let Some(&(t_s, t_e)) = args.first()
-                        && slice_mentions_sensitive_target(&tokens, t_s, t_e, &aliases)
+                        && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
                     {
                         let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
                             is_safe_const_string_slice(&tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
@@ -416,10 +436,9 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                         None => return true,
                         Some(after)
                             if slice_mentions_sensitive_target(
-                                &tokens,
+                                &sensitive,
                                 open_paren + 1,
                                 after - 1,
-                                &aliases,
                             ) =>
                         {
                             return true;
@@ -442,36 +461,33 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                     return true;
                 }
             }
-            EvalTok::LBrace => {
-                let mut depth = 1usize;
+            // Object destructuring: only a pattern followed by "=" is scanned, so nested object
+            // literals are never rescanned.
+            EvalTok::LBrace
+                if let Some(pattern_end) = find_matching_brace_end(&tokens, i)
+                    && tokens.get(pattern_end) == Some(&EvalTok::Eq) =>
+            {
                 let mut saw_cookie = false;
                 let mut saw_global_blocked = false;
                 let mut saw_credentials = false;
                 let mut saw_perf = false;
                 let mut saw_dynamic_or_rest = false;
-                let mut j = i + 1;
-                while j < tokens.len() && depth > 0 {
-                    match &tokens[j] {
-                        EvalTok::LBrace => depth += 1,
-                        EvalTok::RBrace => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
+                let j = pattern_end - 1;
+                for p in (i + 1)..j {
+                    match &tokens[p] {
                         EvalTok::LBracket => {
                             let is_const_str =
-                                find_matching_bracket_end(&tokens, j).is_some_and(|b_end| {
-                                    b_end == j + 3
-                                        && matches!(tokens.get(j + 1), Some(EvalTok::Str(_)))
+                                find_matching_bracket_end(&tokens, p).is_some_and(|b_end| {
+                                    b_end == p + 3
+                                        && matches!(tokens.get(p + 1), Some(EvalTok::Str(_)))
                                 });
                             if !is_const_str {
                                 saw_dynamic_or_rest = true;
                             }
                         }
                         EvalTok::Dot
-                            if tokens.get(j + 1) == Some(&EvalTok::Dot)
-                                && tokens.get(j + 2) == Some(&EvalTok::Dot) =>
+                            if tokens.get(p + 1) == Some(&EvalTok::Dot)
+                                && tokens.get(p + 2) == Some(&EvalTok::Dot) =>
                         {
                             saw_dynamic_or_rest = true;
                         }
@@ -491,28 +507,24 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                         }
                         _ => {}
                     }
-                    j += 1;
                 }
-                if tokens.get(j) == Some(&EvalTok::RBrace)
-                    && tokens.get(j + 1) == Some(&EvalTok::Eq)
-                {
-                    let rhs_end = find_expr_end(&tokens, j + 2);
-                    let rhs_kind = classify_host_expr(&tokens, j + 2, rhs_end, &aliases);
-                    match rhs_kind {
-                        Some(HostKind::Doc) if saw_cookie || saw_dynamic_or_rest => return true,
-                        Some(HostKind::Global) if saw_global_blocked || saw_dynamic_or_rest => {
-                            return true;
-                        }
-                        Some(HostKind::Nav) if saw_credentials || saw_dynamic_or_rest => {
-                            return true;
-                        }
-                        Some(HostKind::Perf) if saw_perf || saw_dynamic_or_rest => return true,
-                        _ => {}
+                let rhs_end = find_expr_end(&tokens, j + 2);
+                let rhs_kind = classify_host_expr(&tokens, j + 2, rhs_end, &aliases);
+                match rhs_kind {
+                    Some(HostKind::Doc) if saw_cookie || saw_dynamic_or_rest => return true,
+                    Some(HostKind::Global) if saw_global_blocked || saw_dynamic_or_rest => {
+                        return true;
                     }
+                    Some(HostKind::Nav) if saw_credentials || saw_dynamic_or_rest => {
+                        return true;
+                    }
+                    Some(HostKind::Perf) if saw_perf || saw_dynamic_or_rest => return true,
+                    _ => {}
                 }
             }
             _ => {}
         }
     }
-    false
+    // Nesting deeper than MAX_HOST_NESTING classified groups was not fully analyzed: refuse it.
+    aliases.too_deep()
 }
