@@ -32,7 +32,6 @@ function receiveSharingEnabled(): boolean {
   return Constants.expoConfig?.extra?.iosPersonalTeamBuild !== true;
 }
 
-
 type IncomingShareRuntimeModule = typeof import("./incomingShareRuntime");
 
 // expo-sharing, expo-crypto, the inbox and its storage load one tick after the provider mounts.

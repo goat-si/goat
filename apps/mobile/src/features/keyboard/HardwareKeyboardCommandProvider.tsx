@@ -7,7 +7,6 @@ import {
 } from "@goat/client-runtime/thread-reference";
 import {
   createContext,
-  createElement,
   use,
   useCallback,
   useEffect,
@@ -37,6 +36,7 @@ import {
   type HardwareKeyboardCommand,
 } from "./hardwareKeyboardCommands";
 import { selectWorkspaceDetail } from "../workspace/workspace-detail-selection";
+import { deferredScreen } from "../layout/deferredRouteScreen";
 
 const EMPTY_COPY_FEEDBACK: GitActionProgress = {
   phase: "idle",
@@ -61,6 +61,8 @@ function loadGitActionProgressOverlay() {
     require("../threads/GitActionProgressOverlay") as GitActionProgressOverlayModule;
   return gitActionProgressOverlayModule.GitActionProgressOverlay;
 }
+const DeferredCommandPalette = deferredScreen(loadCommandPalette);
+const DeferredGitActionProgressOverlay = deferredScreen(loadGitActionProgressOverlay);
 let copyThreadReferenceModule: CopyThreadReferenceModule | undefined;
 function loadCopyThreadReference() {
   copyThreadReferenceModule ??=
@@ -238,7 +240,7 @@ export function HardwareKeyboardCommandProvider({
   const palette = useMemo(
     () =>
       paletteOpen
-        ? createElement(loadCommandPalette(), { pathname, onClose: closePalette, onCommand })
+        ? <DeferredCommandPalette pathname={pathname} onClose={closePalette} onCommand={onCommand} />
         : null,
     [closePalette, onCommand, paletteOpen, pathname],
   );
@@ -248,12 +250,9 @@ export function HardwareKeyboardCommandProvider({
       <GoatKeyboardCommands enabledCommands={enabledCommands} onCommand={onCommand}>
         {children}
       </GoatKeyboardCommands>
-      {copyFeedback.phase === "idle"
-        ? null
-        : createElement(loadGitActionProgressOverlay(), {
-            progress: copyFeedback,
-            onDismiss: dismissCopyFeedback,
-          })}
+      {copyFeedback.phase === "idle" ? null : (
+        <DeferredGitActionProgressOverlay progress={copyFeedback} onDismiss={dismissCopyFeedback} />
+      )}
     </CommandPaletteContext>
   );
 }
