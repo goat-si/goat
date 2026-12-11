@@ -13,7 +13,7 @@ import type {
 } from "../../../host/wire.ts";
 import { webT } from "../../../i18n/index.ts";
 import { toastManager } from "../../components/ui/toast.tsx";
-import { backgroundDiff } from "../goat2/timeline/backgroundDiff.ts";
+import { backgroundDiff, isBusyDiffError } from "../goat2/timeline/backgroundDiff.ts";
 import {
   applyRevertedCheckpoint,
   computeCheckpointRevertTransition,
@@ -706,6 +706,12 @@ function subscribeWindowReturns(listener: () => void): () => void {
   };
 }
 const noConnection = () => () => {};
+/**
+ * A checkpoint list read the host refused as busy (its own 4 reads, or the owning machine's 4 peer reads for a remote
+ * thread, are taken) is asked again after these waits, past the queue's three quick attempts, before the timeline says
+ * "Checkpoints didn't load". About 15 s in all; the controls read as checking meanwhile.
+ */
+export const CHECKPOINT_BUSY_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 export function useThreadCheckpoints(input: {
   readonly client: HostClient | null;
   readonly threadId: string;
@@ -765,6 +771,7 @@ export function useThreadCheckpoints(input: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let refresh = !freshLoad;
     let waiting = false;
+    let busyRetries = 0;
     const controller = new AbortController();
     const read = () => {
       timer = undefined;
@@ -778,6 +785,7 @@ export function useThreadCheckpoints(input: {
           if (cancelled) return;
           applyDiffListCheckpoints(client, threadId, list, completedRunCount);
           refresh = true;
+          busyRetries = 0;
           waiting = list.state === "waiting_for_checkpoint";
           // The ended turn's checkpoint is still being sealed: read again until it lands (turnDiffFromHost.ts).
           if (waiting && !running) timer = setTimeout(read, 2000);
@@ -786,6 +794,9 @@ export function useThreadCheckpoints(input: {
           if (cancelled) return;
           // A busy or timed-out read while the seal runs keeps polling; the list shown stays.
           if (waiting && !running) { timer = setTimeout(read, 2000); return; }
+          // A busy host answers once its other diff reads end: ask again (bounded) before calling the list unloaded.
+          const busyDelay = isBusyDiffError(err) ? CHECKPOINT_BUSY_RETRY_DELAYS_MS[busyRetries] : undefined;
+          if (busyDelay !== undefined) { busyRetries += 1; timer = setTimeout(read, busyDelay); return; }
           // A refresh (reconnect, window back) that fails keeps the list already shown.
           const shown = useCheckpointRollbackStore.getState().checkpointsByThread[threadId];
           if (refresh && shown?.loaded === true && !shown.error) return;
