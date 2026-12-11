@@ -1,6 +1,7 @@
 // Layers 1 and 4 of appearance recovery on Web and Desktop: the review bar for an agent theme change (Keep,
 // Save preset, Undo, with the host's deadline counting down) and the safe mode bar. It renders in a closed shadow
-// root on its own element under <html>, outside <body> and the app tree, with `all: initial` and a stylesheet
+// root on its own element under <html>, outside <body> and the app tree, just below the top bar so it never covers
+// the composer's Send or Stop, with `all: initial` and a stylesheet
 // that reads no custom property: theme CSS selectors cannot cross the shadow boundary, inherited theme variables are
 // never read, and the host sanitizer refuses every property that could hide, move, clip or filter the element. The
 // colors here are fixed literals on purpose: a themeable token would let the theme it guards against restyle it.
@@ -15,7 +16,7 @@ import { useWebT } from "../i18n/index.ts";
 export const APPEARANCE_GUARD_TAG = "goat2-appearance-guard";
 
 const GUARD_CSS = `
-:host { all: initial; display: block; position: fixed; inset-inline: 0; bottom: 16px; z-index: 2147483647;
+:host { all: initial; display: block; position: fixed; inset-inline: 0; top: 52px; z-index: 2147483647;
   pointer-events: none; contain: layout style; }
 .bar { pointer-events: auto; box-sizing: border-box; margin: 0 auto; width: min(560px, calc(100vw - 32px));
   display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px;
@@ -146,9 +147,11 @@ export function mountAppearanceGuard(options: { readonly onMount?: (shadow: Shad
   options.onMount?.(shadow);
   return () => {
     if (!mounted || mounted.element !== element) return;
-    mounted.root.unmount();
+    const { root: guardRoot } = mounted;
     mounted.element.remove();
     mounted = null;
+    // Unmounting a root inside another root's commit (this runs from an effect cleanup) must wait for it to finish.
+    queueMicrotask(() => guardRoot.unmount());
   };
 }
 
