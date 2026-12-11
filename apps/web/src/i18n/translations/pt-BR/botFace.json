@@ -28,6 +28,7 @@
   "botFace.crop.label": "Moldura",
   "botFace.crop.rounded": "Arredondado",
   "botFace.crop.square": "Quadrado",
+  "botFace.remoteImagesUnavailable": "Imagens personalizadas e geradas por IA só podem ser alteradas na máquina própria deste bot. Formas e cores do rosto animado são sincronizadas em todos os dispositivos.",
   "botFace.reset": "Redefinir",
   "botFace.saveFailed": "Não foi possível atualizar o rosto do bot.",
   "botFace.state.finished": "Feliz",

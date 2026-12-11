@@ -28,6 +28,7 @@
   "botFace.crop.label": "Frame",
   "botFace.crop.rounded": "Rounded",
   "botFace.crop.square": "Square",
+  "botFace.remoteImagesUnavailable": "Custom and AI-generated images can only be changed on this bot’s own machine. Animated face shapes and colors sync everywhere.",
   "botFace.reset": "Reset",
   "botFace.saveFailed": "Could not update the bot face.",
   "botFace.state.finished": "Happy",

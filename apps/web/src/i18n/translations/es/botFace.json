@@ -28,6 +28,7 @@
   "botFace.crop.label": "Marco",
   "botFace.crop.rounded": "Redondeado",
   "botFace.crop.square": "Cuadrado",
+  "botFace.remoteImagesUnavailable": "Las imágenes personalizadas y generadas por IA solo se pueden cambiar en la máquina propia de este bot. Las formas y colores de la cara animada se sincronizan en todas partes.",
   "botFace.reset": "Restablecer",
   "botFace.saveFailed": "No se pudo actualizar la cara del bot.",
   "botFace.state.finished": "Contento",

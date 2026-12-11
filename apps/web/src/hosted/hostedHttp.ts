@@ -155,10 +155,14 @@ export function isHostedWeb(): boolean {
   return source !== null;
 }
 
-/** Host-minted capability routes a hosted blob may come from: asset URLs and Media Studio library files. */
-const HOSTED_ASSET_PREFIXES: ReadonlyArray<string> = ["/api/assets/", "/api/media-gen/file/"];
+/** Host-minted capability routes a hosted blob may come from: asset URLs, Media Studio library files, and durable bot avatars. */
+const HOSTED_ASSET_PREFIXES: ReadonlyArray<string> = [
+  "/api/assets/",
+  "/api/media-gen/file/",
+  "/api/bots/avatars/",
+];
 
-/** Normalizes and validates a host-relative `/api/assets/...` or `/api/media-gen/file/...` path (rejecting traversal, schemes, or non-asset routes). */
+/** Normalizes and validates a host-relative `/api/assets/...`, `/api/media-gen/file/...`, or `/api/bots/avatars/...` path (rejecting traversal, schemes, or non-asset routes). */
 export function normalizeHostedAssetPath(rawPath: string): string | null {
   if (typeof rawPath !== "string") return null;
   const trimmed = rawPath.trim();

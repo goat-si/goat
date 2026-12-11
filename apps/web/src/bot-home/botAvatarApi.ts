@@ -1,8 +1,15 @@
 // Host HTTP client for durable custom bot avatars (`/api/bots/avatars/*`): direct image uploads,
-// adopting generated Media Studio images durably, and resolving host-relative avatar URLs.
+// adopting generated Media Studio images durably, and resolving host-relative avatar URLs (using
+// same-origin Pen-tunneled blob URLs on hosted web).
+import { useEffect, useState } from "react";
 import { sanitizeBotAvatarPath } from "@goat2/bot-face";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
-import { hostedHttp } from "../hosted/hostedHttp.ts";
+import {
+  fetchHostedAssetBlobUrl,
+  hostedHttp,
+  isHostedWeb,
+  onClearHostedAssetBlobs,
+} from "../hosted/hostedHttp.ts";
 
 export interface BotAvatarUploadResult {
   readonly avatarPath: string;
@@ -39,12 +46,49 @@ export function isBotAvatarApiAvailable(): boolean {
   return resolveEndpoint() !== null;
 }
 
-/** Resolves a validated host-relative bot avatar path (`/api/bots/avatars/av_<hex>.<ext>`) to an img src URL. */
+/**
+ * Resolves a validated host-relative bot avatar path (`/api/bots/avatars/av_<hex>.<ext>`) to a direct
+ * desktop/local HTTP img src URL. On hosted web (`http://goat2.pen` is a virtual Pen fetch origin that
+ * browser `<img>` tags cannot reach directly), this returns `null` — use `useBotAvatarSrc` instead.
+ */
 export function resolveBotAvatarUrl(path: string | null | undefined): string | null {
   const safe = sanitizeBotAvatarPath(path);
-  if (!safe) return null;
-  const endpoint = resolveEndpoint();
-  return endpoint ? `${endpoint.base}${safe}` : safe;
+  if (!safe || isHostedWeb()) return null;
+  const base = hostHttpBase();
+  return base ? `${base}${safe}` : safe;
+}
+
+/**
+ * Resolves a validated bot avatar path to a browser-renderable `<img src>`: direct host HTTP URL on
+ * desktop/local web, or a same-origin `blob:` URL fetched through the E2EE Pen tunnel on hosted web.
+ */
+export function useBotAvatarSrc(path: string | null | undefined): string | null {
+  const safe = sanitizeBotAvatarPath(path);
+  const hosted = isHostedWeb();
+  const direct = hosted ? null : resolveBotAvatarUrl(safe);
+  const [blob, setBlob] = useState<{ readonly key: string; readonly url: string | null } | null>(null);
+  // ratchet-allow react-effect-hooks -- fetches validated bot avatars over the hosted Pen tunnel into same-origin blob URLs.
+  useEffect(() => {
+    if (!hosted || !safe) return;
+    let alive = true;
+    const load = () => {
+      void fetchHostedAssetBlobUrl(safe).then((url) => {
+        if (alive) setBlob({ key: safe, url });
+      });
+    };
+    load();
+    const unsubscribe = onClearHostedAssetBlobs(() => {
+      if (!alive) return;
+      setBlob(null);
+      load();
+    });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [hosted, safe]);
+  if (!hosted) return direct;
+  return safe && blob && blob.key === safe ? blob.url : null;
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {

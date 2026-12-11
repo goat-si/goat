@@ -20,7 +20,7 @@ import {
 } from "@goat2/client/bot-face-head";
 import { normalizeBotAvatarCrop, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import { memo, useState } from "react";
-import { resolveBotAvatarUrl } from "../bot-home/botAvatarApi.ts";
+import { useBotAvatarSrc } from "../bot-home/botAvatarApi.ts";
 import { GoatBotFace } from "../components/goatBot/GoatBotFace";
 import { cn } from "../lib/utils";
 import { faceArt } from "./faceArt.ts";
@@ -162,7 +162,7 @@ export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; 
 export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceState; readonly since?: number | null }) {
   const { state } = props;
   const seed = props.seed ?? `${props.shape}:${props.color}`;
-  const resolvedImage = resolveBotAvatarUrl(props.imageUrl);
+  const resolvedImage = useBotAvatarSrc(props.imageUrl);
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const showCustomImage = resolvedImage !== null && failedImage !== resolvedImage;
   const { watch, motion } = useGoatBotFaceMotion(

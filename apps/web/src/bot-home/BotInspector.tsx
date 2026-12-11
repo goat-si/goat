@@ -34,6 +34,7 @@ import { useSlackHubState } from "./connectStatus.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
 import { BotFacePicker } from "./BotFacePicker.tsx";
+import { openMediaStudio } from "../media-gen/studio.ts";
 import { faceFromId } from "@goat2/bot-face";
 import type { BotFace } from "@goat2/contracts-rs";
 import { ResetBotMemoryDialog } from "../settings/bot/ResetBotMemoryDialog.tsx";
@@ -58,6 +59,8 @@ export interface BotInspectorProps {
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
+  readonly onOpenMediaStudio?: (() => void) | undefined;
+  readonly onTabChange?: ((tab: InspectorTab) => void) | undefined;
   readonly focusWorkNonce?: number | undefined;
   /** "Open Work" for this bot, still waiting for its Tasks section to scroll into view (null when none is pending). The
    * panel can mount frames after the click (Workspace renders it in a deferred render), so the request waits here. */
@@ -134,6 +137,8 @@ export function BotInspector({
   onOpenMachines,
   onOpenRoutines,
   onOpenChannels,
+  onOpenMediaStudio,
+  onTabChange,
   focusWorkNonce = 0,
   focusWorkRequest = null,
   onFocusWorkHandled,
@@ -215,6 +220,10 @@ export function BotInspector({
   };
   const role = bot.purpose.trim() || (bot.role === "main" ? copy.roleMain : copy.roleMember);
 
+  const selectTab = (next: InspectorTab) => {
+    setTab(next);
+    onTabChange?.(next);
+  };
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
@@ -227,7 +236,7 @@ export function BotInspector({
           : e.key === "ArrowRight"
             ? (TAB_ORDER[(index + 1) % TAB_ORDER.length] ?? "activity")
             : (TAB_ORDER[(index - 1 + TAB_ORDER.length) % TAB_ORDER.length] ?? "activity");
-    setTab(next);
+    selectTab(next);
     tabRefs.current[next]?.focus();
   };
 
@@ -237,11 +246,14 @@ export function BotInspector({
     if (faceSaving) return;
     setFaceSaving(true);
     setFaceSaveError(null);
+    const sanitizedFace: BotFace = remoteMachine
+      ? { shape: nextFace.shape, color: nextFace.color, goat: false }
+      : { ...nextFace, goat: false };
     void client
       .command({
         type: "update_bot",
         botId: bot.botId,
-        face: { ...nextFace, goat: false },
+        face: sanitizedFace,
         ...(remoteMachine ? { machine: remoteMachine } : {}),
       })
       .then(
@@ -300,8 +312,12 @@ export function BotInspector({
                 botName={bot.name}
                 disabled={faceSaving}
                 compact
+                remoteBot={Boolean(remoteMachine)}
                 onChange={saveQuickFace}
-                onOpenMediaSettings={onEdit}
+                onOpenMediaSettings={() => {
+                  setFaceEditorOpen(false);
+                  (onOpenMediaStudio ?? openMediaStudio)();
+                }}
               />
               {faceSaveError ? (
                 <div role="alert" className="bh-face-picker-error">
@@ -323,7 +339,7 @@ export function BotInspector({
               aria-controls={ids + "panel-activity"}
               tabIndex={tab === "activity" ? 0 : -1}
               data-inspector-tab="activity"
-              onClick={() => setTab("activity")}
+              onClick={() => selectTab("activity")}
               onKeyDown={onTabKey}
             >
               <span>{copy.tabActivity}</span>
@@ -347,7 +363,7 @@ export function BotInspector({
               aria-controls={ids + "panel-library"}
               tabIndex={tab === "library" ? 0 : -1}
               data-inspector-tab="library"
-              onClick={() => setTab("library")}
+              onClick={() => selectTab("library")}
               onKeyDown={onTabKey}
             >
               {copy.tabLibrary}
@@ -365,7 +381,7 @@ export function BotInspector({
                 aria-controls={ids + "panel-settings"}
                 tabIndex={tab === "settings" ? 0 : -1}
                 data-inspector-tab="settings"
-                onClick={() => setTab("settings")}
+                onClick={() => selectTab("settings")}
                 onKeyDown={onTabKey}
               >
                 <SettingsGearIcon size={14} />

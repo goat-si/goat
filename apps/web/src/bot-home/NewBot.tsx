@@ -14,6 +14,7 @@ import { useWebT, webT } from "../i18n/index.ts";
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { BotFacePicker } from "./BotFacePicker.tsx";
+import { openMediaStudio } from "../media-gen/studio.ts";
 
 const FONT = '"Inter", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #111113)", MUTED = "var(--goat2-muted, #5E5E64)", BORDER = "var(--goat2-border, #ECECEE)";
@@ -90,6 +91,10 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
               botName={name}
               disabled={busy}
               onChange={(next) => setFace({ ...next, goat: false })}
+              onOpenMediaSettings={() => {
+                onClose();
+                openMediaStudio();
+              }}
             />
           </div>
           <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexDirection: "column", gap: 12, paddingBlock: 12, paddingInline: 24 }}>

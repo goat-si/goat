@@ -6,6 +6,8 @@ import { useId } from "react";
 import type { BotFace, BotProfile } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../../surfaces.ts";
 import { BotFacePicker } from "../../bot-home/BotFacePicker.tsx";
+import { openMediaStudio } from "../../media-gen/studio.ts";
+import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { Button, MUTED, text } from "../../providers/ui.tsx";
 import { characterCount, editIdentity, formatCount, identityChanges, identityValue, INSTRUCTIONS_MAX, instructionsProblem, liveInstructions, rebaseRefusedIdentity, rebaseRefusedInstructions, sentIdentityEdits, settleIdentityEdits, type FieldEdit, type IdentityDraft, type IdentityEdits } from "./botSettingsModel.ts";
 import { BORDER, BotCard, FieldLabel, fieldStyle, InlineError, Note, SUBTLE, useCardCommand } from "./ui.tsx";
@@ -24,6 +26,7 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
   const dirty = Object.keys(changes).length > 0;
   const nameMissing = value.name.trim() === "";
   const isMain = bot.role === "main";
+  const isRemoteBot = useRemoteBots() !== null;
   const edit = (patch: Partial<IdentityDraft>) => { setDraft((d) => editIdentity(bot, d, patch, sent)); cmd.setError(null); };
   const save = async () => {
     if (!dirty || nameMissing || !editable || cmd.busy) return;
@@ -42,7 +45,7 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
       </>}>
       <div style={{ alignItems: "flex-start", display: "flex", gap: 16 }}>
         <div aria-hidden="true" style={{ alignItems: "center", backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 14, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 64, justifyContent: "center", width: 64 }}>
-          <V1BotFaceAt shape={value.face.shape} color={value.face.color} imageUrl={value.face.imageUrl} imageCrop={value.face.imageCrop} main={isMain} size={48} place="header" state="idle" seed={bot.botId} />
+          <V1BotFaceAt shape={value.face.shape} color={value.face.color} imageUrl={isRemoteBot ? null : value.face.imageUrl} imageCrop={value.face.imageCrop} main={isMain} size={48} place="header" state="idle" seed={bot.botId} />
         </div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 10, minWidth: 0 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -62,7 +65,9 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
         isMain={isMain}
         botName={value.name}
         disabled={!editable || cmd.busy}
+        remoteBot={isRemoteBot}
         onChange={(face) => edit({ face: { ...face, goat: false } })}
+        onOpenMediaSettings={() => openMediaStudio()}
       />
     </BotCard>
   );

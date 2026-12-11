@@ -17,9 +17,18 @@ const avatarApi = vi.hoisted(() => ({
   isBotAvatarApiAvailable: vi.fn(() => true),
   uploadBotAvatarImage: vi.fn(),
   resolveBotAvatarUrl: vi.fn((path: string | null | undefined) => (path ? `http://localhost:4242${path}` : null)),
+  useBotAvatarSrc: vi.fn((path: string | null | undefined) => (path ? `http://localhost:4242${path}` : null)),
+}));
+
+const studioApi = vi.hoisted(() => ({
+  openMediaStudio: vi.fn(),
 }));
 
 vi.mock("../media-gen/api.ts", () => mediaApi);
+vi.mock("../media-gen/studio.ts", () => studioApi);
+vi.mock("../media-gen/useMediaFileSrc.ts", () => ({
+  useMediaFileSrc: (relative: string | null | undefined) => (relative ? `http://localhost:4242${relative}` : null),
+}));
 vi.mock("./botAvatarApi.ts", () => ({
   ...avatarApi,
   BOT_AVATAR_MAX_BYTES: 5 * 1024 * 1024,
@@ -42,6 +51,7 @@ beforeEach(() => {
   mediaApi.generateImageViaApi.mockReset();
   avatarApi.adoptMediaItemAsBotAvatar.mockReset();
   avatarApi.uploadBotAvatarImage.mockReset();
+  studioApi.openMediaStudio.mockReset();
 });
 
 afterEach(() => {
@@ -172,6 +182,7 @@ describe("BotFacePicker", () => {
         provider: "local_cli",
         model: "nano-banana",
       }),
+      expect.any(AbortSignal),
     );
     expect(host.querySelector<HTMLImageElement>("[data-face-ai-preview] img")?.src).toContain(
       "/api/media-gen/files/gen_item_42.png",
@@ -181,7 +192,7 @@ describe("BotFacePicker", () => {
     await act(async () => {
       host.querySelector<HTMLButtonElement>("[data-face-ai-apply]")!.click();
     });
-    expect(avatarApi.adoptMediaItemAsBotAvatar).toHaveBeenCalledWith("gen_item_42");
+    expect(avatarApi.adoptMediaItemAsBotAvatar).toHaveBeenCalledWith("gen_item_42", expect.any(AbortSignal));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
         imageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png",
@@ -255,5 +266,96 @@ describe("BotFacePicker", () => {
       }),
     );
     expect(onChange.mock.calls.at(-1)?.[0]?.imageUrl).toBeUndefined();
+  });
+
+  it("opens Media Studio by default when no image model is configured and no custom handler is passed", async () => {
+    mediaApi.fetchMediaCapabilities.mockResolvedValue({
+      models: [],
+    } as unknown as MediaCapabilitiesResponse);
+    const host = render(
+      <BotFacePicker face={DEFAULT_FACE} isMain={false} botName="Scout" onChange={vi.fn()} />,
+    );
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const setupBtn = host.querySelector<HTMLButtonElement>("[data-face-ai-open-settings]");
+    expect(setupBtn).not.toBeNull();
+    act(() => setupBtn!.click());
+    expect(studioApi.openMediaStudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables custom upload and AI generation for remote machine bots while allowing vector shapes", () => {
+    const onChange = vi.fn();
+    const host = render(
+      <BotFacePicker
+        face={{ ...DEFAULT_FACE, imageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png" }}
+        isMain={false}
+        botName="RemoteScout"
+        remoteBot
+        onChange={onChange}
+      />,
+    );
+    // Opens on animated face tab even if remote bot carries a remote-local imageUrl
+    expect(host.querySelector<HTMLButtonElement>('button[data-face-tab="face"]')?.getAttribute("aria-selected")).toBe("true");
+    // Vector shape edits still work
+    act(() => host.querySelector<HTMLButtonElement>('button[data-shape="cat"]')!.click());
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ shape: "cat", goat: false }));
+
+    // Generate & Upload tabs show remote-unavailable notice and never query local host
+    act(() => host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click());
+    expect(host.querySelector("[data-face-remote-unavailable]")).not.toBeNull();
+    expect(mediaApi.fetchMediaCapabilities).not.toHaveBeenCalled();
+
+    act(() => host.querySelector<HTMLButtonElement>('button[data-face-tab="upload"]')!.click());
+    expect(host.querySelector("[data-face-remote-unavailable]")).not.toBeNull();
+    expect(host.querySelector("[data-face-upload-drop]")).toBeNull();
+  });
+
+  it("aborts in-flight upload and does not call onChange if the picker unmounts before completion", async () => {
+    let resolveUpload: ((value: { avatarPath: string; mimeType: string; sizeBytes: number }) => void) | null = null;
+    let capturedSignal: AbortSignal | undefined;
+    avatarApi.uploadBotAvatarImage.mockImplementation((_file: Blob, signal?: AbortSignal) => {
+      capturedSignal = signal;
+      return new Promise((resolve) => {
+        resolveUpload = resolve;
+      });
+    });
+
+    const onChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => root.render(<BotFacePicker face={DEFAULT_FACE} isMain={false} botName="Scout" onChange={onChange} />));
+    act(() => host.querySelector<HTMLButtonElement>('button[data-face-tab="upload"]')!.click());
+
+    const input = host.querySelector<HTMLInputElement>("[data-face-upload-input]")!;
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "face.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    act(() => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(avatarApi.uploadBotAvatarImage).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Close / unmount picker while upload is still in flight
+    act(() => root.unmount());
+    host.remove();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Late resolution must not mutate the bot
+    await act(async () => {
+      resolveUpload?.({
+        avatarPath: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png",
+        mimeType: "image/png",
+        sizeBytes: 128,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

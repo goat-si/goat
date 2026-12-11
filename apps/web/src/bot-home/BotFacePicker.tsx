@@ -19,8 +19,9 @@ import {
   fetchMediaLibraryViaApi,
   generateImageViaApi,
   isMediaGenApiAvailable,
-  resolveMediaFileUrl,
 } from "../media-gen/api.ts";
+import { openMediaStudio } from "../media-gen/studio.ts";
+import { useMediaFileSrc } from "../media-gen/useMediaFileSrc.ts";
 import {
   adoptMediaItemAsBotAvatar,
   BOT_AVATAR_ALLOWED_TYPES,
@@ -54,13 +55,15 @@ export interface BotFacePickerProps {
   readonly botName: string;
   readonly disabled?: boolean | undefined;
   readonly compact?: boolean | undefined;
+  /** True when editing a bot owned by another machine in the fleet (custom image upload/AI stay local-only until proxied). */
+  readonly remoteBot?: boolean | undefined;
   readonly onChange: (next: BotFace) => void;
   readonly onOpenMediaSettings?: (() => void) | undefined;
 }
 
 interface GeneratedCandidate {
   readonly libraryItemId: string;
-  readonly previewUrl: string;
+  readonly previewPath: string;
   readonly provider: string;
   readonly model: string;
 }
@@ -83,12 +86,13 @@ export function BotFacePicker({
   botName,
   disabled = false,
   compact = false,
+  remoteBot = false,
   onChange,
   onOpenMediaSettings,
 }: BotFacePickerProps) {
   const tr = useWebT();
   const ids = useId();
-  const hasImage = sanitizeBotAvatarPath(face.imageUrl) !== null;
+  const hasImage = !remoteBot && sanitizeBotAvatarPath(face.imageUrl) !== null;
   const [tab, setTab] = useState<BotFacePickerTab>(hasImage ? "upload" : "face");
   const [previewState, setPreviewState] = useState<PreviewState>("idle");
   const [uploading, setUploading] = useState(false);
@@ -102,17 +106,38 @@ export function BotFacePicker({
   const capsRequestedRef = useRef(false);
   const [selectedModelKey, setSelectedModelKey] = useState<string>("");
   const [candidate, setCandidate] = useState<GeneratedCandidate | null>(null);
+  const candidatePreviewSrc = useMediaFileSrc(candidate?.previewPath);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const actionAbortRef = useRef<AbortController | null>(null);
+
+  // ratchet-allow react-effect-hooks -- aborts any in-flight avatar upload/generation when the picker closes or unmounts.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionAbortRef.current?.abort();
+      actionAbortRef.current = null;
+    };
+  }, []);
+
+  const beginActionAbort = (): AbortController => {
+    actionAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    actionAbortRef.current = ctrl;
+    return ctrl;
+  };
 
   const busy = disabled || uploading || generating || applying;
   const selectedColor = resolveFaceColorKey(face.color);
   const crop = normalizeBotAvatarCrop(face.imageCrop);
   const shapeChoices: readonly string[] = isMain ? ["goat", ...SHAPE_IDS] : SHAPE_IDS;
+  const openMediaSetup = onOpenMediaSettings ?? (() => openMediaStudio());
 
   // Fetch media-gen capabilities lazily when Generate tab opens (supports both BYOS CLI & BYOK).
   // ratchet-allow react-effect-hooks -- loads media generation capabilities once when the Generate tab is opened
   useEffect(() => {
-    if (tab !== "generate" || capsRequestedRef.current || !isMediaGenApiAvailable()) return;
+    if (remoteBot || tab !== "generate" || capsRequestedRef.current || !isMediaGenApiAvailable()) return;
     capsRequestedRef.current = true;
     let settled = false;
     const ctrl = new AbortController();
@@ -139,7 +164,7 @@ export function BotFacePicker({
       ctrl.abort();
       if (!settled) capsRequestedRef.current = false;
     };
-  }, [tab]);
+  }, [remoteBot, tab]);
 
   const availableImageModels = (caps?.models ?? []).filter(
     (m) => m.kind === "image" && m.configured && m.operations.includes("generate_image"),
@@ -177,7 +202,7 @@ export function BotFacePicker({
   };
 
   const handleFile = async (file: File | undefined) => {
-    if (!file || busy) return;
+    if (!file || busy || remoteBot) return;
     setError(null);
     if (!BOT_AVATAR_ALLOWED_TYPES.includes(file.type as (typeof BOT_AVATAR_ALLOWED_TYPES)[number])) {
       setError(tr("botFace.upload.unsupportedType"));
@@ -191,9 +216,11 @@ export function BotFacePicker({
       setError(tr("botFace.upload.noHost"));
       return;
     }
+    const ctrl = beginActionAbort();
     setUploading(true);
     try {
-      const uploaded = await uploadBotAvatarImage(file);
+      const uploaded = await uploadBotAvatarImage(file, ctrl.signal);
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       onChange({
         shape: face.shape,
         color: face.color,
@@ -202,61 +229,74 @@ export function BotFacePicker({
         imageCrop: crop,
       });
     } catch (err) {
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
         ? (err as { message: string }).message
         : tr("botFace.upload.failed");
       setError(message);
     }
+    if (!mountedRef.current || ctrl.signal.aborted) return;
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const handleGenerate = async () => {
-    if (busy || !activeModel) return;
+    if (busy || remoteBot || !activeModel) return;
+    const ctrl = beginActionAbort();
     setError(null);
     setGenerating(true);
     try {
       const composedPrompt = buildAvatarPrompt(botName, styleChip, prompt);
-      const res = await generateImageViaApi(null, {
-        prompt: composedPrompt,
-        provider: activeModel.provider as "auto" | "openai" | "google" | "xai" | "local_cli",
-        model: activeModel.modelId,
-        aspectRatio: "1:1",
-        referenceImages: [],
-      });
+      const res = await generateImageViaApi(
+        null,
+        {
+          prompt: composedPrompt,
+          provider: activeModel.provider as "auto" | "openai" | "google" | "xai" | "local_cli",
+          model: activeModel.modelId,
+          aspectRatio: "1:1",
+          referenceImages: [],
+        },
+        ctrl.signal,
+      );
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       if (!res.libraryItemId) {
         setError(tr("botFace.ai.failed"));
       } else {
         // Look up short-lived preview URL from the media library.
-        const page = await fetchMediaLibraryViaApi("?kind=image&limit=10");
+        const page = await fetchMediaLibraryViaApi("?kind=image&limit=10", ctrl.signal);
+        if (!mountedRef.current || ctrl.signal.aborted) return;
         const item = page.items.find((entry) => entry.id === res.libraryItemId);
-        const previewUrl = resolveMediaFileUrl(item?.thumbUrl ?? item?.url);
-        if (!previewUrl) {
+        const previewPath = item?.thumbUrl ?? item?.url ?? null;
+        if (!previewPath) {
           setError(tr("botFace.ai.failed"));
         } else {
           setCandidate({
             libraryItemId: res.libraryItemId,
-            previewUrl,
+            previewPath,
             provider: res.provider,
             model: res.model,
           });
         }
       }
     } catch (err) {
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
         ? (err as { message: string }).message
         : tr("botFace.ai.failed");
       setError(message);
     }
+    if (!mountedRef.current || ctrl.signal.aborted) return;
     setGenerating(false);
   };
 
   const handleApplyCandidate = async () => {
-    if (!candidate || busy) return;
+    if (!candidate || busy || remoteBot) return;
+    const ctrl = beginActionAbort();
     setError(null);
     setApplying(true);
     try {
-      const adopted = await adoptMediaItemAsBotAvatar(candidate.libraryItemId);
+      const adopted = await adoptMediaItemAsBotAvatar(candidate.libraryItemId, ctrl.signal);
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       onChange({
         shape: face.shape,
         color: face.color,
@@ -266,11 +306,13 @@ export function BotFacePicker({
       });
       setCandidate(null);
     } catch (err) {
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
         ? (err as { message: string }).message
         : tr("botFace.upload.failed");
       setError(message);
     }
+    if (!mountedRef.current || ctrl.signal.aborted) return;
     setApplying(false);
   };
 
@@ -435,7 +477,11 @@ export function BotFacePicker({
 
       {tab === "generate" ? (
         <div className="bh-face-picker-body" role="tabpanel" aria-labelledby={`${ids}-tab-generate`} data-face-panel="generate">
-          {!mediaHostAvailable ? (
+          {remoteBot ? (
+            <div className="bh-face-ai-empty" data-face-remote-unavailable="">
+              <p>{tr("botFace.remoteImagesUnavailable")}</p>
+            </div>
+          ) : !mediaHostAvailable ? (
             <div className="bh-face-ai-empty" data-face-ai-unavailable="">
               <p>{tr("botFace.ai.noHost")}</p>
             </div>
@@ -446,17 +492,15 @@ export function BotFacePicker({
           ) : availableImageModels.length === 0 ? (
             <div className="bh-face-ai-empty" data-face-ai-setup="">
               <p>{tr("botFace.ai.noModel")}</p>
-              {onOpenMediaSettings ? (
-                <button
-                  type="button"
-                  className="bh-button"
-                  data-variant="outline"
-                  data-face-ai-open-settings=""
-                  onClick={onOpenMediaSettings}
-                >
-                  {tr("botFace.ai.openSetup")}
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className="bh-button"
+                data-variant="outline"
+                data-face-ai-open-settings=""
+                onClick={openMediaSetup}
+              >
+                {tr("botFace.ai.openSetup")}
+              </button>
             </div>
           ) : (
             <>
@@ -530,15 +574,17 @@ export function BotFacePicker({
 
               {candidate ? (
                 <div className="bh-face-ai-preview-card" data-face-ai-preview="">
-                  <img
-                    src={candidate.previewUrl}
-                    alt={tr("botFace.ai.previewAlt")}
-                    referrerPolicy="no-referrer"
-                    className="bh-face-ai-preview-img"
-                    style={{
-                      borderRadius: crop === "circle" ? "9999px" : crop === "rounded" ? "20%" : "8%",
-                    }}
-                  />
+                  {candidatePreviewSrc ? (
+                    <img
+                      src={candidatePreviewSrc}
+                      alt={tr("botFace.ai.previewAlt")}
+                      referrerPolicy="no-referrer"
+                      className="bh-face-ai-preview-img"
+                      style={{
+                        borderRadius: crop === "circle" ? "9999px" : crop === "rounded" ? "20%" : "8%",
+                      }}
+                    />
+                  ) : null}
                   <div className="bh-face-ai-preview-actions">
                     <button
                       type="button"
@@ -594,77 +640,85 @@ export function BotFacePicker({
 
       {tab === "upload" ? (
         <div className="bh-face-picker-body" role="tabpanel" aria-labelledby={`${ids}-tab-upload`} data-face-panel="upload">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            className="bh-sr-only"
-            data-face-upload-input=""
-            onChange={(e) => void handleFile(e.target.files?.[0])}
-          />
-          {hasImage ? (
-            <div className="bh-face-upload-current">
-              <V1BotFaceAt
-                shape={face.shape}
-                color={face.color}
-                imageUrl={face.imageUrl}
-                imageCrop={crop}
-                main={isMain}
-                size={64}
-                place="header"
-                state="idle"
-              />
-              <div className="bh-face-upload-controls">
-                <div className="bh-face-section-label">{tr("botFace.crop.label")}</div>
-                <div className="bh-face-style-row" role="group" aria-label={tr("botFace.crop.label")}>
-                  {BOT_AVATAR_CROPS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      data-face-crop={c}
-                      aria-pressed={crop === c}
-                      disabled={busy}
-                      className="bh-face-state-chip"
-                      onClick={() => setCrop(c)}
-                    >
-                      {cropLabel(c)}
-                    </button>
-                  ))}
-                </div>
-              </div>
+          {remoteBot ? (
+            <div className="bh-face-ai-empty" data-face-remote-unavailable="">
+              <p>{tr("botFace.remoteImagesUnavailable")}</p>
             </div>
-          ) : null}
+          ) : (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="bh-sr-only"
+                data-face-upload-input=""
+                onChange={(e) => void handleFile(e.target.files?.[0])}
+              />
+              {hasImage ? (
+                <div className="bh-face-upload-current">
+                  <V1BotFaceAt
+                    shape={face.shape}
+                    color={face.color}
+                    imageUrl={face.imageUrl}
+                    imageCrop={crop}
+                    main={isMain}
+                    size={64}
+                    place="header"
+                    state="idle"
+                  />
+                  <div className="bh-face-upload-controls">
+                    <div className="bh-face-section-label">{tr("botFace.crop.label")}</div>
+                    <div className="bh-face-style-row" role="group" aria-label={tr("botFace.crop.label")}>
+                      {BOT_AVATAR_CROPS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          data-face-crop={c}
+                          aria-pressed={crop === c}
+                          disabled={busy}
+                          className="bh-face-state-chip"
+                          onClick={() => setCrop(c)}
+                        >
+                          {cropLabel(c)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
 
-          <button
-            type="button"
-            data-face-upload-drop=""
-            disabled={busy}
-            className="bh-face-upload-drop"
-            onClick={() => fileInputRef.current?.click()}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              void handleFile(e.dataTransfer.files?.[0]);
-            }}
-          >
-            <span className="bh-face-upload-title">
-              {uploading ? tr("botFace.upload.uploading") : tr("botFace.upload.drop")}
-            </span>
-            <span className="bh-face-upload-sub">{tr("botFace.upload.types")}</span>
-          </button>
+              <button
+                type="button"
+                data-face-upload-drop=""
+                disabled={busy}
+                className="bh-face-upload-drop"
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void handleFile(e.dataTransfer.files?.[0]);
+                }}
+              >
+                <span className="bh-face-upload-title">
+                  {uploading ? tr("botFace.upload.uploading") : tr("botFace.upload.drop")}
+                </span>
+                <span className="bh-face-upload-sub">{tr("botFace.upload.types")}</span>
+              </button>
 
-          {hasImage ? (
-            <button
-              type="button"
-              data-face-reset-animated=""
-              disabled={busy}
-              className="bh-button"
-              data-variant="quiet"
-              onClick={resetToDefaultFace}
-            >
-              {tr("botFace.upload.resetToFace")}
-            </button>
-          ) : null}
+              {hasImage ? (
+                <button
+                  type="button"
+                  data-face-reset-animated=""
+                  disabled={busy}
+                  className="bh-button"
+                  data-variant="quiet"
+                  onClick={resetToDefaultFace}
+                >
+                  {tr("botFace.upload.resetToFace")}
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
       ) : null}
 

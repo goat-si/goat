@@ -29,7 +29,9 @@ export function Face({ bot, size, live = false, place, reading = false }: {
   const ownerKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
   const localNodeId = useLocalNodeId(ownerKey !== null);
   const workers = useHostSelector((s) => (ownerKey === null ? NO_WORKERS : workerThreads(s.state, ownerKey, localNodeId)));
-  const face = bot.face ?? faceFromId(bot.botId);
+  const rawFace = bot.face ?? faceFromId(bot.botId);
+  // A remote machine's bot stores custom avatars on its own host; do not query this host for them until proxied.
+  const face = bot.card?.machine && rawFace.imageUrl ? { ...rawFace, imageUrl: null } : rawFace;
   const waitingCount = bot.card ? cardNeedsYouCount(bot.card) : bot.state === "needs-you" ? 1 : 0;
   return (
     <V1BotFace face={face} main={bot.role === "main"} size={size} place={place ?? (live ? "header" : "list")}
