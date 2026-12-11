@@ -229,8 +229,29 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
             call_id: 0,
             reason: err.message,
         },
-        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference"
-        | "STALE_OBSERVATION" | "stale_observation" => PhoneError::StaleSnapshot {
+        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => {
+            PhoneError::StaleSnapshot {
+                expected: "fresh".to_owned(),
+                got: err.message,
+            }
+        }
+        "secret_not_found" => PhoneError::SecretNotFound(err.message),
+        "secret_unavailable" => PhoneError::SecretUnavailable(err.message),
+        _ => PhoneError::Transport(format!("{}: {}", err.code, err.message)),
+    }
+}
+
+/// [map_uds_error] for the secret-fill RPCs (prepare_fill_secret, commit_fill_secret and an act
+/// carrying a fill_secret command), which also answer the fill's own refusals: a secure-target
+/// refusal keeps its code, a stale observation is a stale snapshot, and a secret bound elsewhere is
+/// a scope mismatch. Other RPCs keep the generic mapping, so a batch or tap error the host does not
+/// know stays a transport error (unknown effect, tainted).
+pub(super) fn map_fill_uds_error(err: Option<super::UdsError>) -> PhoneError {
+    let Some(err) = err else {
+        return map_uds_error(None);
+    };
+    match err.code.as_str() {
+        "STALE_OBSERVATION" | "stale_observation" => PhoneError::StaleSnapshot {
             expected: "fresh".to_owned(),
             got: err.message,
         },
@@ -245,9 +266,7 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
                 reason: err.message,
             }
         }
-        "secret_not_found" => PhoneError::SecretNotFound(err.message),
-        "secret_unavailable" => PhoneError::SecretUnavailable(err.message),
-        _ => PhoneError::Transport(format!("{}: {}", err.code, err.message)),
+        _ => map_uds_error(Some(err)),
     }
 }
 

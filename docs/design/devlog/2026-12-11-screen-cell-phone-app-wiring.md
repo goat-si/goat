@@ -8,8 +8,9 @@ read refusals they can act on:
   fill on an unlocked phone is no longer refused for lack of a target.
 - The phone sidecar's secret-fill refusals (`secure_target_required`, `target_not_secure_field`,
   `keypad_target_required`, `no_secure_target_detected`, `STALE_OBSERVATION`, `secret_scope_mismatch`)
-  reach the cell as their own codes with nothing sent, instead of `transport_error` /
-  `unknown_outcome` plus taint.
+  on prepare and on an act fill reach the cell as their own codes with nothing sent, instead of
+  `transport_error` / `unknown_outcome` plus taint. On commit they keep their code but stay unknown
+  and tainted.
 - `app.fillSecret(target, secretRef)` and `app.fillLogin(secretRef, usernameTarget?, passwordTarget?)`
   are exported by the prelude (the host side already existed).
 - `app.hover` receipts keep the hovered element's AXHelp text as `helpText`.
@@ -62,8 +63,14 @@ changed here.
   `crates/goat2-phone/src/refusal.rs`), so the public `PhoneError` enum and its serde shape stay
   unchanged. `STALE_OBSERVATION` maps to `StaleSnapshot` (cell code `stale_reference`) and
   `secret_scope_mismatch` to `SecretScopeMismatch`.
-- A commit error is "nothing sent" only for those pre-send refusals (`is_pre_send_fill_refusal`);
-  any other commit error still counts as possibly typed: unknown and tainted.
+- The fill mapping (`map_fill_uds_error` in `sidecar/uds.rs`) applies only to `prepare_fill_secret`,
+  `commit_fill_secret` and an `act` carrying a `fill_secret` command. Batches, taps and other RPCs keep
+  the generic `map_uds_error`, so an unknown error there stays a transport error, unknown and tainted
+  (review round 1, P1: a batch may have run earlier steps before a later error).
+- Every `commit_fill_secret` error stays unknown and tainted, with the sidecar's code kept as the raw
+  code: the commit carries the secret and nothing in this repository proves the sidecar refuses before
+  the first keystroke (review round 1). Target checks belong to prepare, which never carries the
+  secret.
 - `app.fillSecret` / `app.fillLogin` take observed elements only (number, name, role/id, `obs.ref(n)`);
   points are refused in the cell, because the host types a secret only into an element it can
   resolve. The low-level `screen.app_fill_secret` / `screen.app_fill_login` refuse element keys and

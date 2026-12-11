@@ -1,5 +1,7 @@
-//! Structured refusals of the sidecar's secret fill (prepare, commit and act): every documented
-//! refusal code reaches the receipt as itself, says nothing was sent, and never taints the session.
+//! Structured refusals of the sidecar's secret fill: on prepare and act every documented refusal
+//! code reaches the receipt as itself, says nothing was sent and leaves the session clean; on commit
+//! (the secret was sent) the code is kept but the effect stays unknown and taints. Other RPCs keep
+//! the generic mapping.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -213,29 +215,35 @@ async fn prepare_refusals_keep_their_code_resolve_nothing_and_leave_the_session_
 }
 
 #[tokio::test]
-async fn commit_refusals_before_typing_are_not_sent_and_unknown_commit_errors_still_taint() {
-    for &(sidecar_code, expected) in PRE_SEND_REFUSALS {
+async fn commit_errors_keep_their_code_but_stay_unknown_and_taint() {
+    for &(sidecar_code, expected) in PRE_SEND_REFUSALS
+        .iter()
+        .chain([("keyboard_lost", "transport_error")].iter())
+    {
         let daemon = spawn_daemon(RefuseAt::Commit, sidecar_code);
         let (adapter, target) = observed(&daemon).await;
-        let resolves = Arc::new(AtomicUsize::new(0));
         let receipt = adapter
             .act_with_secret_provider(
                 target,
                 fill(FillSecretMode::Text, HOST_REF),
-                Arc::new(CountingProvider(Arc::clone(&resolves))),
+                Arc::new(CountingProvider(Arc::new(AtomicUsize::new(0)))),
             )
             .await;
-        assert_eq!(receipt.verdict, CommandVerdict::Refused, "{sidecar_code}");
-        assert_eq!(receipt.effect, ActionEffect::NotSent, "{sidecar_code}");
-        assert!(receipt.nothing_sent, "{sidecar_code}");
+        assert_eq!(
+            receipt.verdict,
+            CommandVerdict::Unverifiable,
+            "{sidecar_code}"
+        );
+        assert_eq!(receipt.effect, ActionEffect::Unknown, "{sidecar_code}");
+        assert!(!receipt.nothing_sent, "{sidecar_code}");
         assert_eq!(
             receipt.error_code.as_deref(),
             Some(expected),
             "{sidecar_code}"
         );
         assert!(
-            !adapter.is_tainted(DEVICE).await.unwrap(),
-            "{sidecar_code} must not taint the session"
+            adapter.is_tainted(DEVICE).await.unwrap(),
+            "{sidecar_code}: a commit error may have typed"
         );
         assert!(
             !serde_json::to_string(&receipt.detail)
@@ -243,20 +251,39 @@ async fn commit_refusals_before_typing_are_not_sent_and_unknown_commit_errors_st
                 .contains(CANARY)
         );
     }
-    // An error the host does not know as a pre-send refusal may have typed: unknown, tainted.
-    let daemon = spawn_daemon(RefuseAt::Commit, "keyboard_lost");
-    let (adapter, target) = observed(&daemon).await;
-    let receipt = adapter
-        .act_with_secret_provider(
-            target,
-            fill(FillSecretMode::Text, HOST_REF),
-            Arc::new(CountingProvider(Arc::new(AtomicUsize::new(0)))),
-        )
-        .await;
-    assert_eq!(receipt.verdict, CommandVerdict::Unverifiable);
-    assert_eq!(receipt.effect, ActionEffect::Unknown);
-    assert!(!receipt.nothing_sent);
-    assert!(adapter.is_tainted(DEVICE).await.unwrap());
+}
+
+#[tokio::test]
+async fn other_mutating_rpcs_keep_the_generic_mapping() {
+    for sidecar_code in [
+        "STALE_OBSERVATION",
+        "secure_target_required",
+        "secret_scope_mismatch",
+    ] {
+        let daemon = spawn_daemon(RefuseAt::Act, sidecar_code);
+        let (adapter, target) = observed(&daemon).await;
+        let receipt = adapter
+            .act(
+                target,
+                PhoneCommand::Tap {
+                    ref_id: "@e2".to_owned(),
+                    snapshot_id: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            receipt.verdict,
+            CommandVerdict::Unverifiable,
+            "{sidecar_code}"
+        );
+        assert_eq!(receipt.effect, ActionEffect::Unknown, "{sidecar_code}");
+        assert_eq!(
+            receipt.error_code.as_deref(),
+            Some("transport_error"),
+            "{sidecar_code}"
+        );
+        assert!(adapter.is_tainted(DEVICE).await.unwrap(), "{sidecar_code}");
+    }
 }
 
 #[tokio::test]
