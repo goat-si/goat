@@ -27,6 +27,9 @@ const NEXT_STEP: &str = "Observe the window and act on the hover-only control's 
      (app.observe() lists controls that exist without hover); for a web page use \
      screen.tab().hover().";
 
+/// The most characters of an element's help text (AXHelp) a hover receipt carries.
+pub(super) const HELP_TEXT_MAX_CHARS: usize = 512;
+
 /// Whether the pinned driver has any pointer-free hover route on this OS.
 pub(super) fn hover_route_exists(os: &str) -> bool {
     matches!(os, "macos" | "linux")
@@ -105,11 +108,32 @@ pub(super) fn hover_reply(mut reply: AppReply) -> AppReply {
 }
 
 fn with_hover(mut result: Map<String, Value>, hovered: Value, route: Option<String>) -> Value {
+    // The hovered element's AXHelp text, if the driver read one: app text like an observation's,
+    // on one line and bounded, under the one key the cell reads.
+    let help = [result.remove("help_text"), result.remove("helpText")]
+        .into_iter()
+        .flatten()
+        .find_map(|value| value.as_str().and_then(help_text));
+    if let Some(help) = help {
+        result.insert("helpText".into(), json!(help));
+    }
     result.insert("hovered".into(), hovered);
     if let Some(route) = route {
         result.insert("hoverRoute".into(), json!(route));
     }
     Value::Object(result)
+}
+
+/// One line of at most [HELP_TEXT_MAX_CHARS] characters with control characters and runs of
+/// whitespace folded to single spaces; None when nothing readable is left.
+fn help_text(raw: &str) -> Option<String> {
+    let folded: String = raw
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let bounded: String = folded.chars().take(HELP_TEXT_MAX_CHARS).collect();
+    (!bounded.is_empty()).then_some(bounded)
 }
 
 /// A route is a short snake_case driver token; anything else never crosses to the cell.
@@ -148,6 +172,38 @@ mod tests {
         assert_eq!(out.value["result"]["hovered"], true);
         assert_eq!(out.value["result"]["hoverRoute"], "ax_alternate_ui");
         assert!(out.value.get("refusal").is_none());
+    }
+
+    #[test]
+    fn the_element_help_text_reaches_the_cell_as_help_text() {
+        for (category, delivered) in [("confirmed", json!(true)), ("confirmed", json!("unknown"))] {
+            let out = hover_reply(input(
+                category,
+                json!({"hover_delivered": delivered, "hover_route": "ax_alternate_ui", "help_text": "  Saves the\ndraft\u{7}  "}),
+            ));
+            assert_eq!(
+                out.value["result"]["helpText"], "Saves the draft",
+                "{delivered}"
+            );
+            assert!(
+                out.value["result"].get("help_text").is_none(),
+                "{delivered}"
+            );
+        }
+        let out = hover_reply(input(
+            "confirmed",
+            json!({"hover_delivered": true, "helpText": "x".repeat(2000)}),
+        ));
+        let help = out.value["result"]["helpText"].as_str().unwrap();
+        assert_eq!(help.chars().count(), HELP_TEXT_MAX_CHARS);
+        for unusable in [json!(""), json!("\n\t"), json!(42), Value::Null] {
+            let out = hover_reply(input(
+                "confirmed",
+                json!({"hover_delivered": true, "help_text": unusable}),
+            ));
+            assert!(out.value["result"].get("helpText").is_none(), "{unusable}");
+            assert!(out.value["result"].get("help_text").is_none(), "{unusable}");
+        }
     }
 
     #[test]

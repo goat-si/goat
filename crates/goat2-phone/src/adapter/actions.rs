@@ -203,6 +203,15 @@ impl Goat2PhoneAdapter {
                         }
                         r
                     }
+                    // A refusal the sidecar gave while checking the commit typed nothing.
+                    Err(err) if crate::refusal::is_pre_send_fill_refusal(&err) => CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some(swipe_error_code(&err).to_owned()),
+                        nothing_sent: true,
+                        detail: json!({ "method": method }),
+                    },
                     Err(err) => {
                         self.mark_adapter_tainted(&device_id);
                         CommandReceipt {

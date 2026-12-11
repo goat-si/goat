@@ -409,9 +409,28 @@ const __routeAction = (spec) => {
   const contentType = opts.contentType ?? (opts.json !== undefined ? 'application/json' : undefined);
   return { action: { kind, status: opts.status ?? 200, ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }), ...(contentType === undefined ? {} : { contentType }) } };
 };
+// An app secret fill types into an observed element the host resolves for the bound window;
+// points are refused because the host types secrets only into an element it can check.
+const __appFillTarget = (aim, target) => {
+  if (Array.isArray(target) || __winPt(target))
+    throw new ScreenError('invalid_argument', 'An app secret fill needs an observed element (number, name, role/id or obs.ref(n)), not a point; nothing was sent.', true);
+  const aimed = aim(target);
+  if (!aimed || aimed.elementRef === undefined)
+    throw new ScreenError('invalid_argument', 'An app secret fill needs an observed element (number, name, role/id or obs.ref(n)); nothing was sent.', true);
+  return { elementRef: aimed.elementRef };
+};
 const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
-  fillLogin: async (secretRef, target) => {
-    if (!tab) throw new ScreenError('unsupported', 'Login fill is only available on tabs.', true);
+  fillLogin: async (secretRef, target, passwordTarget) => {
+    if (!tab) {
+      __secretRef(secretRef);
+      return call('app_fill_login', {
+        secretRef,
+        ...(target === undefined ? {} : { usernameTarget: __appFillTarget(aim, target) }),
+        ...(passwordTarget === undefined ? {} : { passwordTarget: __appFillTarget(aim, passwordTarget) }),
+      });
+    }
+    if (passwordTarget !== undefined)
+      throw new ScreenError('invalid_argument', 'tab.fillLogin(secretRef, target?) fills the whole login from the username field; it takes no password target. Nothing was sent.', true);
     __secretRef(secretRef);
     if (target !== undefined) {
       preflight({ secretRef });
@@ -444,7 +463,12 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
     return call('tab_fill_card', { secretRef });
   },
   fillSecret: async (target, secretRef) => {
-    if (!tab) throw new ScreenError('unsupported', 'Secret fill is only available on tabs.', true);
+    if (!tab) {
+      __secretRef(secretRef);
+      if (target === undefined || target === null)
+        throw new ScreenError('invalid_argument', 'app.fillSecret(target, secretRef) needs the observed field to fill; nothing was sent.', true);
+      return call('app_fill_secret', { secretRef, target: __appFillTarget(aim, target) });
+    }
     __secretRef(secretRef);
     if (target && typeof target.selector === 'string') {
       __only('A target', target, ['selector']);
@@ -797,7 +821,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       return value;
     });
-    if (method === 'tab_fill_secret' || method === 'tab_fill_login' || method === 'tab_fill_card' || method === 'tab_fill_one_time_code')
+    if (method === 'tab_fill_secret' || method === 'tab_fill_login' || method === 'tab_fill_card' || method === 'tab_fill_one_time_code' ||
+        method === 'app_fill_secret' || method === 'app_fill_login')
       return __checked(method, args).then((reply) => {
         __remember({ call: method, filled: reply.v?.filled === true });
         return reply.v;
@@ -878,7 +903,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const note = [unchanged, opened.length ? 'windows opened [' + opened.slice(0, 4).join(', ') + ']' : '', closed.length ? 'closed [' + closed.join(', ') + ']' : ''].filter(Boolean).join(' / ');
     // An app hover says whether the app saw it (true or 'unknown') and how (engine/hover.rs).
     const hover = !tab && isObj && (value.hovered === true || value.hovered === 'unknown')
-      ? { hovered: value.hovered, ...(typeof value.hoverRoute === 'string' ? { hoverRoute: value.hoverRoute } : {}) }
+      ? {
+          hovered: value.hovered,
+          ...(typeof value.hoverRoute === 'string' ? { hoverRoute: value.hoverRoute } : {}),
+          ...(typeof value.helpText === 'string' && value.helpText.length > 0 ? { helpText: value.helpText } : {}),
+        }
       : {};
     return { ok: true, verdict, ...hover, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
@@ -1937,7 +1966,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     endForeground: () => call('end_foreground'),
   };
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
-  const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], select: [0], fillSecret: [0], fillLogin: [1], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
+  const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {
     const method = surface[key];
     if (typeof method !== 'function') continue;
@@ -2248,14 +2277,26 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.waitAuth timeoutMs must be an integer from 1000 to 120000; nothing was sent.', true);
       return phoneCall('phone_wait_auth', { reason: reason.trim(), ...checked });
     },
-    fillSecret: (handle, mode = 'keypad') => {
+    // The optional target names the secure field (or keypad) to fill: a text fill on an unlocked
+    // screen is refused without one (secure_target_required).
+    fillSecret: (handle, mode = 'keypad', target, ...extra) => {
       __secretRef(handle);
       if (mode !== 'keypad' && mode !== 'ax_press' && mode !== 'text')
-        throw new ScreenError('invalid_argument', 'phone.fillSecret mode must be "keypad", "ax_press", or "text"; nothing was sent.', true);
+        throw new ScreenError('invalid_argument', 'phone.fillSecret(handle, mode?, target?) mode must be "keypad", "ax_press", or "text"; nothing was sent.', true);
+      if (extra.length > 0)
+        throw new ScreenError('invalid_argument', 'phone.fillSecret(handle, mode?, target?) takes at most three arguments; nothing was sent.', true);
+      if (target === undefined)
+        return phoneCall('phone_fill_secret', {
+          handle,
+          mode,
+          ...(currentSnapshotId ? { snapshotId: currentSnapshotId } : {}),
+        });
+      const aimed = resolvePhoneTarget(target, false);
       return phoneCall('phone_fill_secret', {
         handle,
         mode,
-        ...(currentSnapshotId ? { snapshotId: currentSnapshotId } : {}),
+        refId: aimed.ref,
+        ...(aimed.snapshotId !== undefined ? { snapshotId: aimed.snapshotId } : {}),
       });
     },
     claimControl: (...extra) => {
@@ -2284,7 +2325,7 @@ const __phone = (bound) => {
       return phoneCall('phone_emergency_stop', checked.all === true ? { all: true } : {});
     },
   };
-  const phoneTargetSlots = { tap: [0], type: [0] };
+  const phoneTargetSlots = { tap: [0], type: [0], fillSecret: [2] };
   for (const key of Object.keys(surface)) {
     const method = surface[key];
     if (typeof method !== 'function') continue;
@@ -2578,7 +2619,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
     'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
-    'tab_clear_storage', 'read_site_note', 'write_site_note',
+    'tab_clear_storage', 'read_site_note', 'write_site_note', 'app_fill_secret', 'app_fill_login',
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
@@ -2611,6 +2652,16 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
         const resolve = __lowInputResolvers.get(args[0].targetRef);
         if (resolve) return resolve.targetless(method, args[0]);
       }
+    }
+    // Raw element references never reach an app secret fill: only app.fillSecret / app.fillLogin
+    // resolve observed elements; the low-level form fills the focused field.
+    if (method === 'app_fill_secret' || method === 'app_fill_login') {
+      __checkArgs(args);
+      if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) ||
+          __referenceKeys.get(args[0].targetRef) === undefined)
+        throw new ScreenError('invalid_argument', 'App secret fill needs one object with a bound app targetRef; nothing was sent.', true);
+      if (['target', 'usernameTarget', 'username_target', 'passwordTarget', 'password_target', 'elementRef', 'x', 'y'].some((key) => key in args[0]))
+        throw new ScreenError('invalid_argument', 'Name the field with app.fillSecret(target, secretRef) or app.fillLogin(secretRef, usernameTarget?, passwordTarget?); nothing was sent.', true);
     }
     if (method.startsWith('phone_') && method !== 'phone_bind') {
       __checkArgs(args);

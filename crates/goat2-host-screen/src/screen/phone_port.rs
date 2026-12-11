@@ -441,6 +441,10 @@ mod tests;
 #[path = "phone_fill_secret_tests.rs"]
 mod fill_secret_tests;
 
+#[cfg(all(test, unix))]
+#[path = "phone_fill_target_tests.rs"]
+mod fill_target_tests;
+
 #[cfg(test)]
 #[path = "phone_collab_tests.rs"]
 mod collab_tests;

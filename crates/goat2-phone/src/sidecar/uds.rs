@@ -229,10 +229,20 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
             call_id: 0,
             reason: err.message,
         },
-        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => {
-            PhoneError::StaleSnapshot {
-                expected: "fresh".to_owned(),
-                got: err.message,
+        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference"
+        | "STALE_OBSERVATION" | "stale_observation" => PhoneError::StaleSnapshot {
+            expected: "fresh".to_owned(),
+            got: err.message,
+        },
+        // The sidecar names neither the handle nor the bundle; the code is what the cell sees.
+        "secret_scope_mismatch" => PhoneError::SecretScopeMismatch {
+            handle: String::new(),
+            bundle: String::new(),
+        },
+        code if crate::refusal::secure_fill_refusal_code(code).is_some() => {
+            PhoneError::PolicyDenied {
+                code: err.code,
+                reason: err.message,
             }
         }
         "secret_not_found" => PhoneError::SecretNotFound(err.message),

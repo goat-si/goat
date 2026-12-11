@@ -286,8 +286,23 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "no_secure_target_detected" => (
             "no_secure_target_detected",
-            "No secure field or keypad detected for secret fill.",
-            "Observe a secure field or lockscreen keypad first.",
+            "No secure field or keypad detected for secret fill; nothing was sent.",
+            "Call phone.observe() on the screen with the secure field or keypad, then phone.fillSecret(handle, mode, obs.ref(n)).",
+        ),
+        "secure_target_required" => (
+            "secure_target_required",
+            "A text secret fill on an unlocked screen needs the secure field as its target; nothing was sent.",
+            "Call phone.observe(), then phone.fillSecret(handle, 'text', obs.ref(n)) with the password field's ref.",
+        ),
+        "target_not_secure_field" => (
+            "target_not_secure_field",
+            "The target of this secret fill is not a secure (password) field; nothing was sent.",
+            "Call phone.observe() and pass the secure field's ref: phone.fillSecret(handle, mode, obs.ref(n)).",
+        ),
+        "keypad_target_required" => (
+            "keypad_target_required",
+            "A keypad secret fill needs the passcode keypad on screen as its target; nothing was sent.",
+            "Call phone.observe() on the keypad screen, then phone.fillSecret(handle, 'keypad', obs.ref(n)) or use 'text' with the secure field.",
         ),
         "phone_unavailable" => (
             "phone_unavailable",
@@ -516,7 +531,10 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
         AdapterError::TaintedSession { .. } => "tainted_session",
         AdapterError::StaleSnapshot { .. } => "stale_snapshot",
         AdapterError::PolicyDenied { code, .. } if code == "launch_rejected" => "launch_rejected",
-        AdapterError::PolicyDenied { .. } => "policy_denied",
+        AdapterError::PolicyDenied { code, .. } => {
+            goat2_phone::secure_fill_refusal_code(code).unwrap_or("policy_denied")
+        }
+        AdapterError::SecretScopeMismatch { .. } => "secret_scope_mismatch",
         AdapterError::DeviceNotFound(_) => "device_not_found",
         AdapterError::InvalidArgument(_) => "invalid_argument",
         AdapterError::Unimplemented(_) => "phone_unavailable",

@@ -33,9 +33,8 @@ fn methods_match_the_prelude_export_list() {
         .expect("prelude export list");
     let end = start + prelude[start..].find("].map(").expect("end of export list");
     let exported: BTreeSet<&str> = prelude[start..end].split('\'').skip(1).step_by(2).collect();
-    // Wave 1C (Lane G2-2): host-side secret-fill methods wired in Rust; prelude.js exposure is
-    // deferred to Lane G2-4 to stay disjoint from Lane G2-1's prelude.js edits.
-    let host_only_pending_prelude = ["app_fill_secret", "app_fill_login", "phone_fill_login"];
+    // phone_fill_login is checked on the host but has no phone method in the prelude yet.
+    let host_only_pending_prelude = ["phone_fill_login"];
     for method in AppMethod::ALL {
         assert!(
             exported.contains(method.wire_name())
