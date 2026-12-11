@@ -82,5 +82,11 @@ fn slack_stays_native_with_the_retired_switch_unset_or_off() {
             "retired switch value {value:?} spawned Node"
         );
     }
+    // No helper entry is needed even with the retired switch set to 0.
+    unsafe { set("GOAT2_ENGINE_HELPER_ENTRY", None) };
+    let (events, _rx) = mpsc::unbounded_channel();
+    let transport = slack_factory()(events).expect("native Slack needs no helper entry");
+    runtime.block_on(transport.close());
+    assert_eq!(spawns(&record), 0);
     unsafe { set("GOAT2_SLACK_NATIVE", None) };
 }
