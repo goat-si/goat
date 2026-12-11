@@ -21,6 +21,7 @@ import * as Dialog from "./components/ui/Dialog";
 import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { HostAppearanceBridge } from "./features/settings/appearance/HostAppearanceBridge";
 import { AppProviders } from "./AppProviders";
 import { RootStack } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
@@ -291,6 +292,7 @@ function AppContent() {
                   <Dialog.Host />
                   <ThreadArrangementHost />
                   <ProjectChipIconRasterizer />
+                  <HostAppearanceBridge />
                 </NativeLayoutMetricsProvider>
               </GlobalVoiceInputControl>
               <OverlayPortalHost />

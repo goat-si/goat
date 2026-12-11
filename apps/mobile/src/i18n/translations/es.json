@@ -3308,5 +3308,12 @@
   "288fec09f90f552f": "No se pudo copiar el texto.",
   "a5898433f9ec13ae": "No se pudo guardar el archivo.",
   "d8b0c1af2cbad0b4": "Artefacto eliminado",
-  "33eef0a69af81792": "Artefacto"
+  "33eef0a69af81792": "Artefacto",
+  "bf3edc4e0b201311": "El cambio de diseño",
+  "ee11ef69ceeea254": "¿Mantener este aspecto?",
+  "8d6aae4e824007ef": "{name} se revierte en {seconds} s si no lo mantienes.",
+  "65ca6ca43f7d2d66": "Mantener",
+  "dd1a4f937fbfc58e": "Tema del agente",
+  "a2af8b308068156a": "Restablecer valores predeterminados",
+  "f8f5c250ccb8d943": "Quita el tema y el diseño que un agente configuró en esta máquina."
 }

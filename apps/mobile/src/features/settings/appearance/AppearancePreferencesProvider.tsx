@@ -39,6 +39,12 @@ import {
   type MobileThemeMode,
 } from "../../../lib/mobileTheme";
 import {
+  resolveHostThemeVariables,
+  resolveMobileLayoutTokens,
+  type MobileHostAppearance as ClientAppearanceSettings,
+  type MobileThemeAction as AppearanceThemeAction,
+} from "../../../lib/hostAppearance";
+import {
   createMobileThemeRuntimeOperations,
   getMobileUniwindThemeName,
   type MobileThemeRuntimeState,
@@ -70,7 +76,19 @@ interface AppearancePreferencesContextValue {
   readonly setCodeWordBreak: (value: boolean) => void;
   readonly mathRenderingEnabled: boolean;
   readonly setMathRenderingEnabled: (value: boolean) => void;
+  /** The focused machine's appearance (HostAppearanceBridge), or null. */
+  readonly hostAppearance: ClientAppearanceSettings | null;
+  /** Layout slots an agent set on the focused machine, as mobile tokens. */
+  readonly layoutTokens: ReturnType<typeof resolveMobileLayoutTokens>;
+  /** Keep / Undo / Restore / Reset on the focused machine; false when it is not reachable. */
+  readonly hostAppearanceAction: (action: AppearanceThemeAction) => Promise<boolean>;
+  readonly setHostAppearance: (
+    value: ClientAppearanceSettings | null,
+    act: (action: AppearanceThemeAction) => Promise<boolean>,
+  ) => void;
 }
+
+const NO_HOST_ACTION = async () => false;
 
 const AppearancePreferencesContext = createContext<AppearancePreferencesContextValue | null>(null);
 
@@ -95,6 +113,22 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const themeId = themeIds[themeAppearance];
   const systemColorsActive = themeId === "material-you" && isSystemColorsAvailable;
   const [systemColorPalettes, setSystemColorPalettes] = useState(readSystemColorPalettes);
+  const [host, setHost] = useState<{
+    readonly settings: ClientAppearanceSettings | null;
+    readonly act: (action: AppearanceThemeAction) => Promise<boolean>;
+  }>({ settings: null, act: NO_HOST_ACTION });
+  const setHostAppearance = useCallback(
+    (settings: ClientAppearanceSettings | null, act: (action: AppearanceThemeAction) => Promise<boolean>) =>
+      setHost((previous) =>
+        previous.settings === settings && previous.act === act ? previous : { settings, act },
+      ),
+    [],
+  );
+  const hostSettings = host.settings;
+  const layoutTokens = useMemo(
+    () => resolveMobileLayoutTokens(hostSettings?.layout),
+    [hostSettings],
+  );
   useEffect(() => {
     if (!isSystemColorsAvailable) return;
     const refresh = () => {
@@ -114,6 +148,9 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   }, []);
   const themeVariablesByAppearance = useMemo(() => {
     const resolve = (appearance: MobileThemeAppearance) => {
+      // An agent theme the focused machine shows (appearance.theme_set) wins while its themeId names it.
+      const hostVariables = resolveHostThemeVariables(hostSettings, appearance);
+      if (hostVariables) return hostVariables;
       const base = getMobileThemeRuntimeVariables(themeIds[appearance], appearance, Platform.OS);
       return themeIds[appearance] === "material-you" && systemColorPalettes
         ? materialYouPaletteToMobileThemeVariables(
@@ -124,7 +161,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
         : base;
     };
     return { light: resolve("light"), dark: resolve("dark") };
-  }, [themeIds, systemColorPalettes]);
+  }, [themeIds, systemColorPalettes, hostSettings]);
   const themeVariables = themeVariablesByAppearance[themeAppearance];
   const activeThemeName = getMobileUniwindThemeName(themeId, themeAppearance);
   const { baseFontSize, codeFontSize, codeWordBreak, terminalFontSize } = preferences;
@@ -291,8 +328,16 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setCodeWordBreak,
       mathRenderingEnabled,
       setMathRenderingEnabled,
+      hostAppearance: hostSettings,
+      layoutTokens,
+      hostAppearanceAction: host.act,
+      setHostAppearance,
     }),
     [
+      hostSettings,
+      layoutTokens,
+      host.act,
+      setHostAppearance,
       appearance,
       themeId,
       themeIds,
@@ -322,6 +367,13 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       </ScopedTheme>
     </AppearancePreferencesContext.Provider>
   );
+}
+
+const DEFAULT_LAYOUT_TOKENS = resolveMobileLayoutTokens(undefined);
+
+/** The layout slot tokens, or the defaults outside the provider (surfaces rendered alone in tests or previews). */
+export function useAppearanceLayoutTokens(): ReturnType<typeof resolveMobileLayoutTokens> {
+  return use(AppearancePreferencesContext)?.layoutTokens ?? DEFAULT_LAYOUT_TOKENS;
 }
 
 export function useAppearancePreferences(): AppearancePreferencesContextValue {

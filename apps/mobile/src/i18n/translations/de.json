@@ -3308,5 +3308,12 @@
   "288fec09f90f552f": "Text konnte nicht kopiert werden.",
   "a5898433f9ec13ae": "Datei konnte nicht gespeichert werden.",
   "d8b0c1af2cbad0b4": "Artefakt gelöscht",
-  "33eef0a69af81792": "Artefakt"
+  "33eef0a69af81792": "Artefakt",
+  "bf3edc4e0b201311": "Die Layoutänderung",
+  "ee11ef69ceeea254": "Dieses Aussehen behalten?",
+  "8d6aae4e824007ef": "{name} wird in {seconds} s zurückgesetzt, wenn Sie es nicht behalten.",
+  "65ca6ca43f7d2d66": "Behalten",
+  "dd1a4f937fbfc58e": "Agent-Design",
+  "a2af8b308068156a": "Auf Standard zurücksetzen",
+  "f8f5c250ccb8d943": "Entfernt das Design und Layout, das ein Agent auf diesem Gerät gesetzt hat."
 }
