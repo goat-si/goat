@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 47] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 48] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -575,7 +575,16 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 47] = [
     SettingSchemaSpec {
         key: "mcpLazyStartServers",
         value_type: "string[]",
-        description: "Names of stdio MCP servers started on first use and stopped after two idle minutes; applies to new sessions.",
+        description: "Names of stdio MCP servers started on first use and stopped after two idle minutes when the host's lazy default is off (GOAT2_MCP_LAZY_DEFAULT=0); applies to new sessions.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "mcpEagerServers",
+        value_type: "string[]",
+        description: "Names of stdio MCP servers that start with every session and stay up; every other stdio server starts on first use and stops after two idle minutes; applies to new sessions.",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,

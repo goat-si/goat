@@ -317,6 +317,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
         if (frame.mcpLazyStartServers !== undefined) this.settings = { ...this.settings, mcpLazyStartServers: frame.mcpLazyStartServers };
+        if (frame.mcpEagerServers !== undefined) this.settings = { ...this.settings, mcpEagerServers: frame.mcpEagerServers };
         if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
         if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
         if (frame.storageCleanup !== undefined) this.settings = { ...this.settings, storageCleanup: { ...this.settings.storageCleanup, ...frame.storageCleanup } };

@@ -8049,6 +8049,7 @@ export const host_frame__settings = {
     "githubAccountChoices": {},
     "goatBotAlerts": "needs_you",
     "keepAwakeWhileAgentsWork": true,
+    "mcpEagerServers": [],
     "mcpLazyStartServers": [],
     "mcpServers": {},
     "memoryDreamEnabled": true,
@@ -8730,6 +8731,7 @@ export const host_settings_file__example = {
     "githubAccountChoices": {},
     "goatBotAlerts": "off",
     "keepAwakeWhileAgentsWork": true,
+    "mcpEagerServers": [],
     "mcpLazyStartServers": [],
     "mcpServers": {},
     "memoryDreamEnabled": true,
@@ -8840,6 +8842,7 @@ export const host_settings_file__future_values = {
     "githubAccountChoices": {},
     "goatBotAlerts": "digest_only",
     "keepAwakeWhileAgentsWork": true,
+    "mcpEagerServers": [],
     "mcpLazyStartServers": [],
     "mcpServers": {
       "linear": {

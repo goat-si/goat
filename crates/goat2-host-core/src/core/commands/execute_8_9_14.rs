@@ -183,6 +183,7 @@ pub(super) async fn execute_9(
             agent_tool_listing,
             enable_agent_theme_writes,
             mcp_lazy_start_servers,
+            mcp_eager_servers,
             disabled_built_in_skills,
             storage_cleanup,
             worktree_cleanup,
@@ -337,6 +338,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(on) = mcp_lazy_start_servers {
                         s.mcp_lazy_start_servers = on;
+                    }
+                    if let Some(eager) = mcp_eager_servers {
+                        s.mcp_eager_servers = eager;
                     }
                     if let Some(on) = enable_agent_theme_writes {
                         s.enable_agent_theme_writes = on;

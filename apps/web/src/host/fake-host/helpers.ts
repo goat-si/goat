@@ -158,6 +158,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     agentToolListing: "core",
     enableAgentThemeWrites: false,
     mcpLazyStartServers: [],
+    mcpEagerServers: [],
     disabledBuiltInSkills: [],
     mcpServers: {},
     storageCleanup: { worktreeKeepWhen: "uncommitted-changes", worktreeAfterDays: 7, worktreeSettledAfterDays: null, worktreeOnMerge: true, worktreeOnDelete: true, worktreeUnchanged: false, worktreeOnArchive: true, worktreeSnapshotChanges: true, worktreeKeepRecent: 15, worktreeCleanupPreview: true, worktreeSnapshotDays: 30 },

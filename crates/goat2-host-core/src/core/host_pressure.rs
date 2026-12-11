@@ -605,18 +605,37 @@ impl Host {
     }
 
     /// Provider route health (P1 backlog 2026-12-03): host status subscribers wake when a route's
-    /// state changes, and every known route is checked again each minute, so a model proxy that
-    /// comes back after this host started shows as reachable without a provider refresh.
+    /// state changes. Routes are checked after 60 seconds and then every 60 seconds while busy,
+    /// or every five minutes after two idle passes; a newly active run wakes the idle monitor.
     pub(super) fn spawn_route_monitor(&self) {
         let host = self.clone();
         let task = tokio::spawn(async move {
             let mut changed = host.inner.providers.watch_routes();
-            let mut tick = tokio::time::interval(Duration::from_secs(60));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            tick.tick().await;
+            let active_interval = Duration::from_secs(60);
+            let wake = Arc::new(tokio::sync::Notify::new());
+            let mut scan = goat2_host_kit::scan_loop::AdaptiveScanLoop::new(
+                goat2_host_kit::scan_loop::ScanCadence {
+                    active: active_interval,
+                    idle: Duration::from_secs(5 * 60),
+                    idle_streak: 2,
+                },
+                wake.clone(),
+            )
+            .with_first_pass_after(active_interval);
+            let mut active = host.inner.sched.watch_active();
+            let mut was_active = *active.borrow_and_update() > 0;
             loop {
                 tokio::select! {
-                    _ = tick.tick() => host.route_monitor_tick().await,
+                    _ = scan.next_pass() => {
+                        host.route_monitor_tick().await;
+                        scan.record(*active.borrow() > 0);
+                    },
+                    res = active.changed() => {
+                        if res.is_err() { return; }
+                        let is_active = *active.borrow_and_update() > 0;
+                        if is_active && !was_active { wake.notify_one(); }
+                        was_active = is_active;
+                    }
                     res = changed.changed() => {
                         if res.is_err() {
                             return;

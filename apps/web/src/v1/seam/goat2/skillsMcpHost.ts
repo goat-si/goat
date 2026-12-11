@@ -32,13 +32,14 @@ import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 export type SkillsMcpSettingsField =
   | "agentToolListing"
   | "enableAgentThemeWrites"
-  | "mcpLazyStartServers"
+  | "mcpEagerServers"
   | "disabledBuiltInSkills"
   | "disabledGlobalSkills";
 
 export interface SkillsMcpSettingsPatch {
   readonly agentToolListing?: AgentToolListing;
   readonly enableAgentThemeWrites?: boolean;
+  readonly mcpEagerServers?: string[];
   readonly mcpLazyStartServers?: string[];
   readonly disabledBuiltInSkills?: ReadonlyArray<string>;
   readonly disabledGlobalSkills?: ReadonlyArray<string>;
@@ -223,6 +224,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
       ...(patch.agentToolListing !== undefined
         ? { agentToolListing: patch.agentToolListing }
         : {}),
+      ...(patch.mcpEagerServers !== undefined ? { mcpEagerServers: patch.mcpEagerServers } : {}),
       ...(patch.mcpLazyStartServers !== undefined ? { mcpLazyStartServers: patch.mcpLazyStartServers } : {}),
       ...(patch.enableAgentThemeWrites !== undefined
         ? { enableAgentThemeWrites: patch.enableAgentThemeWrites }
@@ -256,6 +258,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
         ...(patch.agentToolListing !== undefined
           ? { agentToolListing: patch.agentToolListing }
           : {}),
+        ...(patch.mcpEagerServers !== undefined ? { mcpEagerServers: patch.mcpEagerServers } : {}),
         ...(patch.mcpLazyStartServers !== undefined ? { mcpLazyStartServers: patch.mcpLazyStartServers } : {}),
       ...(patch.enableAgentThemeWrites !== undefined
           ? { enableAgentThemeWrites: patch.enableAgentThemeWrites }

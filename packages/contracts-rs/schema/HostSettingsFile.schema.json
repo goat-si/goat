@@ -223,9 +223,17 @@
           "description": "Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener\nand LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);\na person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.",
           "type": "boolean"
         },
+        "mcpEagerServers": {
+          "default": [],
+          "description": "Names of user-configured stdio MCP servers that start with every new session and stay up (Perf-R5).\nEvery other stdio server starts on its first call and stops after two idle minutes. Wins over\n[Self::mcp_lazy_start_servers].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "mcpLazyStartServers": {
           "default": [],
-          "description": "Names of user-configured stdio MCP servers started on demand in new sessions.\nListed servers stop after two idle minutes and restart on the next call.",
+          "description": "Names of user-configured stdio MCP servers started on demand in new sessions (PERF-P0-09 opt-in).\nOn Unix every stdio server is on demand by default (Perf-R5), so this list only matters when the host runs\nwith `GOAT2_MCP_LAZY_DEFAULT=0`; it is kept so older settings files and clients keep working.",
           "items": {
             "type": "string"
           },
