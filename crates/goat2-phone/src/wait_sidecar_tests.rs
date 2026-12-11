@@ -170,8 +170,10 @@ async fn sidecar_batch_with_a_wait_runs_steps_through_the_adapter_in_order() {
     let seen = daemon.seen.lock().unwrap().clone();
     assert_eq!(
         seen,
-        vec!["observe", "observe", "observe", "observe", "act:home"],
-        "3 wait polls + 1 pre-mutation foreground check; the daemon never gets a batch call"
+        vec![
+            "observe", "observe", "observe", "status", "ping", "observe", "act:home"
+        ],
+        "3 wait polls + 1 cached capability probe (status/ping) + 1 pre-mutation foreground check; the daemon never gets a batch call"
     );
 }
 

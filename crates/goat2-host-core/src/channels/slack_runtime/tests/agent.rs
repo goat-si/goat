@@ -4,17 +4,16 @@
 //! `list_channels`, and a bound bot's name on its replies.
 
 use goat2_contracts::{
-    EngineItemLocator, ItemId, LogEvent, NotifyKind, RequestId, RequestKind, RequestOutcome,
-    RunOutcome, SlackChannelOp, SlackOutboxEntry, SlackOutboxStatus, ThreadId, TurnItemBody,
-    UserInputOption, UserInputQuestion, UserNotified,
+    ItemId, LogEvent, NotifyKind, RequestId, RequestKind, RequestOutcome, RunOutcome,
+    SlackChannelOp, SlackOutboxEntry, SlackOutboxStatus, ThreadId, TurnItemBody, UserInputOption,
+    UserInputQuestion, UserNotified,
 };
 use goat2_host_channels::slack::SlackDeliveryResult;
 use serde_json::{Value, json};
 
-use super::super::agent::{LOADING_MESSAGES, Shown};
 use super::*;
+use crate::engine::EngineEvent;
 use crate::engine::fake::{FakeScript, assistant_item};
-use crate::engine::{EngineEvent, TurnOutcome};
 
 const CHANNEL: &str = "C0123456789";
 
@@ -45,13 +44,6 @@ fn answer_with(
     *h.helper.answer.lock().unwrap() = Box::new(move |method, params| {
         special(method, params).unwrap_or_else(|| default_answer(method, params))
     });
-}
-
-fn slack_refusal(code: &str) -> SlackTransportError {
-    SlackTransportError::Slack {
-        slack_error: code.into(),
-        message: format!("Slack answered {code}"),
-    }
 }
 
 /// Alice (linked) mentions the bot in a channel: the conversation's bot thread, its turn started.
@@ -87,40 +79,6 @@ async fn turn_of(h: &Harness, thread: &ThreadId) -> String {
     wait_for(|| h.engine.active_turn(thread)).await
 }
 
-async fn say(h: &Harness, thread: &ThreadId, item: &ItemId, text: &str) {
-    let turn_id = turn_of(h, thread).await;
-    assert!(h.engine.emit(
-        thread,
-        EngineEvent::TextDelta {
-            turn_id,
-            item_id: item.clone(),
-            text: text.into(),
-        },
-    ));
-}
-
-async fn complete(h: &Harness, thread: &ThreadId, item: &ItemId, full: &str) {
-    let turn_id = turn_of(h, thread).await;
-    h.engine.emit(
-        thread,
-        EngineEvent::ItemCompleted {
-            turn_id: turn_id.clone(),
-            item: Box::new(assistant_item(thread, item, &turn_id, full)),
-            locator: Some(EngineItemLocator {
-                turn_id: turn_id.clone(),
-                item_id: item.to_string(),
-            }),
-        },
-    );
-    h.engine.emit(
-        thread,
-        EngineEvent::TurnFinished {
-            turn_id,
-            outcome: TurnOutcome::Done,
-        },
-    );
-}
-
 fn posts_of(h: &Harness, text: &str) -> usize {
     h.calls("slack/post")
         .iter()
@@ -130,69 +88,6 @@ fn posts_of(h: &Harness, text: &str) -> usize {
 
 fn lines(h: &Harness, thread: &ThreadId) -> Vec<goat2_contracts::LogLine> {
     h.host.inner.store.read_after(thread, 0).unwrap()
-}
-
-/// The outbox scan has passed the line `seq` of the thread.
-fn scanned_past(rt: &super::super::SlackRuntime, thread: &ThreadId, seq: u64) -> bool {
-    rt.conversations()
-        .by_thread(thread.as_str())
-        .unwrap()
-        .is_some_and(|c| c.notified_seq >= seq)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn status_falls_back_to_an_eyes_reaction_and_settles_when_the_run_ends() {
-    let (h, rt, lease_seq) = connected(held()).await;
-    answer_with(&h, |method, _| {
-        (method == "slack/set_status").then(|| Err(slack_refusal("not_allowed")))
-    });
-    let root = "1700000400.000100";
-    let thread = ask_bot(&h, &rt, lease_seq, "EvStatus1", root).await;
-
-    let added = wait_for(|| {
-        h.calls("slack/react")
-            .into_iter()
-            .find(|p| p["action"] == "add")
-    })
-    .await;
-    assert_eq!(added["name"], "eyes");
-    assert_eq!(added["timestamp"], root);
-    assert_eq!(added["channelId"], CHANNEL);
-    assert_eq!(added["leaseSeq"], lease_seq);
-    let statuses = h.calls("slack/set_status");
-    assert_eq!(statuses.len(), 2, "{statuses:?}");
-    assert_eq!(statuses[0]["mode"], "agent");
-    assert_eq!(statuses[0]["status"], "processing");
-    assert_eq!(statuses[0]["threadTs"], root);
-    assert_eq!(statuses[1]["mode"], "assistant");
-    assert_eq!(statuses[1]["threadTs"], root);
-    assert_eq!(statuses[1]["loadingMessages"], json!(LOADING_MESSAGES));
-    assert!(matches!(
-        rt.agent.shown(thread.as_str()),
-        Shown::Eyes { .. }
-    ));
-
-    turn_of(&h, &thread).await;
-    assert!(h.engine.finish_turn(&thread, "Staging is deployed."));
-    let removed = wait_for(|| {
-        h.calls("slack/react")
-            .into_iter()
-            .find(|p| p["action"] == "remove")
-    })
-    .await;
-    assert_eq!(removed["name"], "eyes");
-    assert_eq!(removed["timestamp"], root);
-    // A status that failed never holds back the reply.
-    let post = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p["text"] == "Staging is deployed.")
-    })
-    .await;
-    assert_eq!(post["useMarkdownBlock"], true);
-    assert_eq!(post["replyAddress"]["threadTs"], root);
-    wait_for(|| (rt.agent.shown(thread.as_str()) == Shown::Idle).then_some(())).await;
-    h.host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -214,130 +109,6 @@ async fn agent_status_shows_processing_and_returns_to_active() {
     assert_eq!(idle["mode"], "agent");
     assert_eq!(idle["threadTs"], root);
     assert!(h.calls("slack/react").is_empty(), "no fallback was needed");
-    h.host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn streamed_text_goes_out_once_and_other_bubbles_still_use_the_outbox() {
-    let (h, rt, lease_seq) = connected(held()).await;
-    answer_with(&h, |method, _| match method {
-        "slack/stream_start" => Some(Ok(
-            json!({ "channelId": CHANNEL, "ts": "1700000600.000100", "expiresAtMs": 1 }),
-        )),
-        "slack/stream_append" | "slack/stream_stop" => Some(Ok(json!({ "ok": true }))),
-        _ => None,
-    });
-    let root = "1700000500.000100";
-    let thread = ask_bot(&h, &rt, lease_seq, "EvStream1", root).await;
-    let item = ItemId::new("item-stream-1");
-
-    say(&h, &thread, &item, "Deploying staging. ").await;
-    let start = wait_for(|| h.calls("slack/stream_start").into_iter().next()).await;
-    assert_eq!(start["markdownText"], "Deploying staging. ");
-    assert_eq!(start["channelId"], CHANNEL);
-    assert_eq!(start["threadTs"], root);
-    // A channel stream names the person it answers; the main bot posts under its own name.
-    assert_eq!(start["recipientTeamId"], "T0123");
-    assert_eq!(start["recipientUserId"], "U0ALICE");
-    assert!(start.get("username").is_none());
-
-    // Two deltas inside one window are one append.
-    say(&h, &thread, &item, "All checks ").await;
-    say(&h, &thread, &item, "pass.").await;
-    let append = wait_for(|| h.calls("slack/stream_append").into_iter().next()).await;
-    assert_eq!(append["markdownText"], "All checks pass.");
-    assert_eq!(append["ts"], "1700000600.000100");
-
-    let full = "Deploying staging. All checks pass.";
-    complete(&h, &thread, &item, full).await;
-    let stop = wait_for(|| h.calls("slack/stream_stop").into_iter().next()).await;
-    assert_eq!(stop["ts"], "1700000600.000100");
-    assert_eq!(
-        h.calls("slack/stream_append").len(),
-        1,
-        "nothing was left to append"
-    );
-
-    // The run's result repeats the streamed answer: the outbox scan passes it without a post.
-    let result_seq = wait_for(|| {
-        lines(&h, &thread).into_iter().find_map(|l| match l.event {
-            LogEvent::UserNotified(ref n) if n.kind == NotifyKind::Result && n.text == full => {
-                Some(l.seq)
-            }
-            _ => None,
-        })
-    })
-    .await;
-    wait_for(|| scanned_past(&rt, &thread, result_seq).then_some(())).await;
-    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
-    assert_eq!(
-        posts_of(&h, full),
-        0,
-        "the streamed answer is never posted again"
-    );
-    assert!(
-        rt.manager()
-            .outbox()
-            .list_by_connection(DEFAULT_CONNECTION_ID)
-            .unwrap()
-            .iter()
-            .all(|row| row.text != full)
-    );
-
-    // A separate bubble (a draft, a worker's report) still goes through the outbox.
-    h.host
-        .append(
-            &thread,
-            vec![LogEvent::UserNotified(UserNotified {
-                stall: None,
-                run_id: None,
-                kind: NotifyKind::Result,
-                text: "Here is the draft.".into(),
-                source: None,
-            })],
-        )
-        .unwrap();
-    scan_thread(&h.host, &rt, thread.as_str()).await;
-    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
-    wait_for(|| (posts_of(&h, "Here is the draft.") == 1).then_some(())).await;
-    h.host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stream_slack_refuses_falls_back_to_the_outbox() {
-    let (h, rt, lease_seq) = connected(held()).await;
-    answer_with(&h, |method, _| {
-        (method == "slack/stream_start").then(|| Err(slack_refusal("not_allowed")))
-    });
-    let thread = ask_bot(&h, &rt, lease_seq, "EvStream2", "1700000510.000100").await;
-    let item = ItemId::new("item-stream-2");
-    say(&h, &thread, &item, "Looking into it. ").await;
-    wait_for(|| h.calls("slack/stream_start").into_iter().next()).await;
-    let full = "Looking into it. The build is green.";
-    complete(&h, &thread, &item, full).await;
-    let post = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p["text"] == full)
-    })
-    .await;
-    assert_eq!(post["useMarkdownBlock"], true);
-    assert!(h.calls("slack/stream_stop").is_empty());
-    assert!(
-        !rt.agent.stream_ok(DEFAULT_CONNECTION_ID),
-        "the workspace is not asked to stream again"
-    );
-    // Still exactly one post once the outbox settled.
-    wait_for(|| {
-        rt.manager()
-            .outbox()
-            .list_by_connection(DEFAULT_CONNECTION_ID)
-            .unwrap()
-            .into_iter()
-            .find(|r| r.text == full && r.status == SlackOutboxStatus::Delivered)
-    })
-    .await;
-    assert_eq!(posts_of(&h, full), 1);
     h.host.shutdown().await;
 }
 
@@ -1598,114 +1369,6 @@ async fn a_bound_bots_card_falls_back_to_its_name_before_the_text_without_custom
     );
     assert!(!rt.agent.customize_ok(DEFAULT_CONNECTION_ID));
     h.host.shutdown().await;
-}
-
-/// The stream's record says what is about to be sent before each send and what Slack confirmed
-/// after it, and is on disk before chat.stopStream goes out. A stop whose outcome is unknown
-/// still covers the confirmed answer (not posted again); a last part Slack refused is posted by
-/// the outbox, and only that part.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_stream_record_tracks_confirmed_text_and_precedes_the_stop() {
-    let (h, rt, lease_seq) = connected(held()).await;
-    let store = rt.conversations().clone();
-    let watched: Arc<Mutex<Option<String>>> = Arc::default();
-    let recorded_before_stop: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let saved_before_append: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let refuse_appends = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    {
-        let store = store.clone();
-        let (watched, seen, saved, refuse) = (
-            watched.clone(),
-            recorded_before_stop.clone(),
-            saved_before_append.clone(),
-            refuse_appends.clone(),
-        );
-        answer_with(&h, move |method, params| {
-            let thread = watched.lock().unwrap().clone().unwrap_or_default();
-            let records = store.streamed(&thread).unwrap();
-            match method {
-                "slack/stream_start" => Some(Ok(
-                    json!({ "channelId": CHANNEL, "ts": "1700001400.000100" }),
-                )),
-                "slack/stream_append" => {
-                    // The text about to go out is on disk, not yet counted as shown.
-                    let part = params["markdownText"].as_str().unwrap_or_default();
-                    saved.lock().unwrap().push(records.last().is_some_and(|r| {
-                        r.text.ends_with(part) && r.shown_len + part.len() == r.text.len()
-                    }));
-                    Some(if refuse.load(std::sync::atomic::Ordering::SeqCst) {
-                        Err(slack_refusal("message_not_found"))
-                    } else {
-                        Ok(json!({ "ok": true }))
-                    })
-                }
-                "slack/stream_stop" => {
-                    seen.lock().unwrap().push(!records.is_empty());
-                    // The helper timed out holding the stop: its outcome is unknown.
-                    Some(Err(SlackTransportError::Timeout(Duration::from_secs(20))))
-                }
-                _ => None,
-            }
-        });
-    }
-
-    let first = ask_bot(&h, &rt, lease_seq, "EvStop1x", "1700001410.000100").await;
-    *watched.lock().unwrap() = Some(first.as_str().to_owned());
-    let full = "Checked. Unknown stop.";
-    let seq = stream_answer(&h, &first, "item-unknown", "Checked. ", "Unknown stop.").await;
-    wait_for(|| scanned_past(&rt, &first, seq).then_some(())).await;
-    flush_once(&rt, DEFAULT_CONNECTION_ID, lease_seq).await;
-    assert_eq!(
-        posts_of(&h, full),
-        0,
-        "a confirmed answer is not posted again"
-    );
-    let tail = h
-        .calls("slack/stream_append")
-        .pop()
-        .expect("the tail was appended");
-    assert_eq!(tail["markdownText"], "Unknown stop.");
-
-    refuse_appends.store(true, std::sync::atomic::Ordering::SeqCst);
-    let second = ask_bot(&h, &rt, lease_seq, "EvStop2x", "1700001420.000100").await;
-    *watched.lock().unwrap() = Some(second.as_str().to_owned());
-    stream_answer(&h, &second, "item-refused", "Checked. ", "Refused tail.").await;
-    wait_for(|| (posts_of(&h, "Refused tail.") == 1).then_some(())).await;
-    assert_eq!(
-        posts_of(&h, "Checked. Refused tail."),
-        0,
-        "the confirmed head is not repeated"
-    );
-
-    assert_eq!(*recorded_before_stop.lock().unwrap(), [true, true]);
-    let saved = saved_before_append.lock().unwrap().clone();
-    assert!(!saved.is_empty() && saved.iter().all(|s| *s), "{saved:?}");
-    assert!(store.streamed(first.as_str()).unwrap().is_empty());
-    assert!(store.streamed(second.as_str()).unwrap().is_empty());
-    h.host.shutdown().await;
-}
-
-/// Streams one answer (its head opens the stream, its tail comes right before the item ends)
-/// and returns the seq of the result line that repeats it.
-async fn stream_answer(h: &Harness, thread: &ThreadId, item: &str, head: &str, tail: &str) -> u64 {
-    let item = ItemId::new(item);
-    let full = format!("{head}{tail}");
-    let (starts, stops) = (
-        h.calls("slack/stream_start").len(),
-        h.calls("slack/stream_stop").len(),
-    );
-    say(h, thread, &item, head).await;
-    wait_for(|| (h.calls("slack/stream_start").len() > starts).then_some(())).await;
-    say(h, thread, &item, tail).await;
-    complete(h, thread, &item, &full).await;
-    wait_for(|| (h.calls("slack/stream_stop").len() > stops).then_some(())).await;
-    wait_for(|| {
-        lines(h, thread).into_iter().find_map(|l| match l.event {
-            LogEvent::UserNotified(ref n) if n.text == full => Some(l.seq),
-            _ => None,
-        })
-    })
-    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

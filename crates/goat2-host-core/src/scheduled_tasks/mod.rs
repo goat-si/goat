@@ -9,7 +9,7 @@
 //! the MCP router and the runner all use it. The runner and its gate stay here.
 
 pub mod gate;
-pub(crate) mod quiet;
+pub mod quiet;
 pub mod runner;
 
 #[cfg(test)]

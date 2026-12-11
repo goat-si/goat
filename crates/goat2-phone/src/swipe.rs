@@ -13,6 +13,7 @@ use crate::SwipeRequest;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CachedObservationGuard {
+    pub generation: u64,
     pub snapshot_id: Option<SnapshotId>,
     pub platform: Option<Platform>,
     pub foreground_bundle: Option<String>,
@@ -26,13 +27,41 @@ pub(crate) struct CachedObservationGuard {
     pub cover_elements: Option<Arc<Vec<CoverElement>>>,
 }
 
-pub(crate) fn point_in_box(x: f64, y: f64, b: &BoundingBox) -> bool {
-    b.width > 0.0
-        && b.height > 0.0
-        && x >= b.x
-        && x <= b.x + b.width
-        && y >= b.y
-        && y <= b.y + b.height
+/// Returns `true` when the closed line segment `(x0, y0) -> (x1, y1)` intersects `b`
+/// (covering both endpoints and any interior crossing via Liang-Barsky slab clipping).
+pub(crate) fn segment_intersects_box(x0: f64, y0: f64, x1: f64, y1: f64, b: &BoundingBox) -> bool {
+    if ![x0, y0, x1, y1, b.x, b.y, b.width, b.height]
+        .iter()
+        .all(|v| v.is_finite())
+        || b.width <= 0.0
+        || b.height <= 0.0
+    {
+        return false;
+    }
+    let min_x = b.x;
+    let max_x = b.x + b.width;
+    let min_y = b.y;
+    let max_y = b.y + b.height;
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    for (start, delta, min_v, max_v) in [(x0, dx, min_x, max_x), (y0, dy, min_y, max_y)] {
+        if delta == 0.0 {
+            if start < min_v || start > max_v {
+                return false;
+            }
+        } else {
+            let a = (min_v - start) / delta;
+            let c = (max_v - start) / delta;
+            t0 = t0.max(a.min(c));
+            t1 = t1.min(a.max(c));
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObservationGuard {
@@ -83,6 +112,7 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         .and_then(|v| serde_json::from_value::<Platform>(v.clone()).ok());
     let os_version = extract_reported_os_version(&receipt.detail);
     CachedObservationGuard {
+        generation: 0,
         snapshot_id: receipt.snapshot_id.clone(),
         platform,
         foreground_bundle,

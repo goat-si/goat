@@ -156,7 +156,7 @@ export type DragInterceptState = {
     to: { readonly x: number; readonly y: number },
     fallbackText: string,
     requestId: string,
-  ) => Promise<{ readonly result: Record<string, never>; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
+  ) => Promise<{ readonly result: { readonly dropped?: boolean }; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
 };
 
 const MAX_SYNTHETIC_DRAG_TEXT_CHARS = 256;
@@ -343,9 +343,12 @@ export async function runWithDragIntercept<T>(input: {
               silent: true,
               userGesture: true,
             });
-          await (input.withPointerInjection ? input.withPointerInjection(send) : send());
+          const evaluated = (await (input.withPointerInjection ? input.withPointerInjection(send) : send())) as { readonly result?: { readonly value?: unknown } } | undefined;
+          const value = evaluated?.result?.value;
+          // { ok: false }: the page found no draggable source or no drop target at those points, so no drag event ran.
+          const dropped = !(typeof value === "object" && value !== null && (value as { readonly ok?: unknown }).ok === false);
           return {
-            result: {},
+            result: { dropped },
             receipt: input.settle(requestId, { kind: "dispatched", requestId, ref: input.ref, at: input.now() }),
           };
         } catch {

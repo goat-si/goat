@@ -16,6 +16,25 @@ use crate::protocol::{
     PhoneCommand, PhoneError,
 };
 
+/// Capability flags advertised by the attached `agent-iphone` sidecar's `status` endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SidecarCapabilities {
+    /// Sidecar enforces `expectedForegroundBundle` atomically on-device before HID dispatch.
+    pub foreground_binding: bool,
+    /// Sidecar enforces foreground, lock state, secure-screen, and privacy curtain checks
+    /// atomically on-device right before HID dispatch, allowing the host to skip a separate
+    /// pre-mutation `observe` roundtrip when a valid unlocked non-secure observation is cached.
+    pub dispatch_security_guard: bool,
+    /// Sidecar accepts `motion` and `edge` directly on atomic `PhoneCommand::Swipe` RPCs.
+    pub atomic_swipe_motion_edge: bool,
+    /// Sidecar atomically screens swipe trajectories against live secure elements on-device
+    /// right before dispatch.
+    pub atomic_swipe_secure_screening: bool,
+    /// Sidecar supports `observe { background: true }` without advancing or evicting its
+    /// interactive snapshot ring.
+    pub background_observe: bool,
+}
+
 /// Result of `prepare_fill_secret` confirming the device is ready to accept a host-resolved secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +68,26 @@ impl SidecarTransport {
         expected_foreground_bundle: Option<&str>,
         mode: FillSecretMode,
     ) -> Result<PrepareFillSecretResult, PhoneError> {
+        self.prepare_fill_secret_bound(
+            target,
+            observed_snapshot_id,
+            ref_id,
+            expected_foreground_bundle,
+            mode,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn prepare_fill_secret_bound(
+        &self,
+        target: &CommandTarget,
+        observed_snapshot_id: &str,
+        ref_id: Option<&str>,
+        expected_foreground_bundle: Option<&str>,
+        mode: FillSecretMode,
+        expected_peer: Option<super::UdsPeerIdentity>,
+    ) -> Result<PrepareFillSecretResult, PhoneError> {
         let mut params = target_params(target);
         if let Some(map) = params.as_object_mut() {
             map.insert(
@@ -69,7 +108,9 @@ impl SidecarTransport {
                 );
             }
         }
-        let val = self.call_fill_result("prepare_fill_secret", params).await?;
+        let val = self
+            .call_fill_result_bound("prepare_fill_secret", params, expected_peer)
+            .await?;
         serde_json::from_value(val).map_err(|e| {
             PhoneError::Transport(format!("invalid prepare_fill_secret response: {e}"))
         })
@@ -84,6 +125,18 @@ impl SidecarTransport {
         text: &str,
         mode: FillSecretMode,
     ) -> Result<CommandReceipt, PhoneError> {
+        self.commit_fill_secret_bound(target, prepare_token, text, mode, None)
+            .await
+    }
+
+    pub(crate) async fn commit_fill_secret_bound(
+        &self,
+        target: &CommandTarget,
+        prepare_token: &str,
+        text: &str,
+        mode: FillSecretMode,
+        expected_peer: Option<super::UdsPeerIdentity>,
+    ) -> Result<CommandReceipt, PhoneError> {
         let mut params = target_params(target);
         if let Some(map) = params.as_object_mut() {
             map.insert(
@@ -96,7 +149,9 @@ impl SidecarTransport {
                 Value::String(fill_secret_mode_str(mode).to_owned()),
             );
         }
-        let val = self.call_fill_result("commit_fill_secret", params).await?;
+        let val = self
+            .call_fill_result_bound("commit_fill_secret", params, expected_peer)
+            .await?;
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid commit_fill_secret receipt: {e}")))
     }
@@ -108,6 +163,17 @@ impl SidecarTransport {
         target: &CommandTarget,
         command: &PhoneCommand,
         expected_foreground_bundle: Option<&str>,
+    ) -> Result<CommandReceipt, PhoneError> {
+        self.act_with_foreground_bound(target, command, expected_foreground_bundle, None)
+            .await
+    }
+
+    pub(crate) async fn act_with_foreground_bound(
+        &self,
+        target: &CommandTarget,
+        command: &PhoneCommand,
+        expected_foreground_bundle: Option<&str>,
+        expected_peer: Option<super::UdsPeerIdentity>,
     ) -> Result<CommandReceipt, PhoneError> {
         let mut params = target_params(target);
         if let Some(map) = params.as_object_mut() {
@@ -125,9 +191,10 @@ impl SidecarTransport {
             }
         }
         let val = if matches!(command, PhoneCommand::FillSecret { .. }) {
-            self.call_fill_result("act", params).await?
+            self.call_fill_result_bound("act", params, expected_peer)
+                .await?
         } else {
-            self.call_result("act", params).await?
+            self.call_result_bound("act", params, expected_peer).await?
         };
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid act receipt: {e}")))
@@ -139,6 +206,17 @@ impl SidecarTransport {
         target: &CommandTarget,
         batch: &BatchActionRequest,
         expected_foreground_bundle: Option<&str>,
+    ) -> Result<BatchActionReceipt, PhoneError> {
+        self.batch_with_foreground_bound(target, batch, expected_foreground_bundle, None)
+            .await
+    }
+
+    pub(crate) async fn batch_with_foreground_bound(
+        &self,
+        target: &CommandTarget,
+        batch: &BatchActionRequest,
+        expected_foreground_bundle: Option<&str>,
+        expected_peer: Option<super::UdsPeerIdentity>,
     ) -> Result<BatchActionReceipt, PhoneError> {
         let mut params = target_params(target);
         if let Some(map) = params.as_object_mut() {
@@ -155,7 +233,9 @@ impl SidecarTransport {
                 );
             }
         }
-        let val = self.call_result("batch", params).await?;
+        let val = self
+            .call_result_bound("batch", params, expected_peer)
+            .await?;
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid batch receipt: {e}")))
     }
@@ -168,6 +248,24 @@ impl SidecarTransport {
         control_epoch: u64,
         event: &crate::protocol::LiveInputEvent,
         expected_foreground_bundle: Option<&str>,
+    ) -> Result<crate::protocol::ActionEffect, PhoneError> {
+        self.live_input_with_foreground_bound(
+            device_id,
+            control_epoch,
+            event,
+            expected_foreground_bundle,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn live_input_with_foreground_bound(
+        &self,
+        device_id: &str,
+        control_epoch: u64,
+        event: &crate::protocol::LiveInputEvent,
+        expected_foreground_bundle: Option<&str>,
+        expected_peer: Option<super::UdsPeerIdentity>,
     ) -> Result<crate::protocol::ActionEffect, PhoneError> {
         let mut params = json!({
             "deviceId": device_id,
@@ -182,7 +280,9 @@ impl SidecarTransport {
                 Value::String(fg.to_owned()),
             );
         }
-        let val = self.call_result("live_input", params).await?;
+        let val = self
+            .call_result_bound("live_input", params, expected_peer)
+            .await?;
         if let Some(eff) = val.get("effect") {
             serde_json::from_value(eff.clone())
                 .map_err(|e| PhoneError::Transport(format!("invalid live_input effect: {e}")))
@@ -192,18 +292,83 @@ impl SidecarTransport {
         }
     }
 
+    /// Probes the sidecar's `status` endpoint (falling back to `ping`) and returns both the
+    /// advertised capabilities and the exact peer socket identity that answered the probe.
+    pub(crate) async fn probe_capabilities_with_identity(
+        &self,
+    ) -> Result<(SidecarCapabilities, super::uds::UdsPeerIdentity), PhoneError> {
+        let (resp, mut peer_id) = self.call_raw_with_identity("status", json!({})).await?;
+        let val = if resp.ok {
+            resp.result.unwrap_or(Value::Null)
+        } else if resp
+            .error
+            .as_ref()
+            .is_some_and(|e| e.code == "method_not_found")
+        {
+            let (ping_resp, ping_peer) = self.call_raw_with_identity("ping", json!({})).await?;
+            if ping_peer != peer_id {
+                return Err(PhoneError::Transport(
+                    "sidecar identity changed between status and ping probe".to_owned(),
+                ));
+            }
+            peer_id = ping_peer;
+            if ping_resp.ok {
+                ping_resp.result.unwrap_or(Value::Null)
+            } else {
+                return Err(super::uds::map_uds_error(ping_resp.error));
+            }
+        } else {
+            return Err(super::uds::map_uds_error(resp.error));
+        };
+        let caps = val.get("capabilities");
+        let fg_cap = caps
+            .and_then(|c| c.get("foregroundBinding"))
+            .and_then(Value::as_bool);
+        let fg_top = val
+            .get("foregroundBindingSupported")
+            .and_then(Value::as_bool);
+        let dispatch_security_guard = caps
+            .and_then(|c| {
+                c.get("dispatchSecurityGuard")
+                    .or_else(|| c.get("atomicDispatchGuard"))
+            })
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let atomic_swipe = caps
+            .and_then(|c| c.get("atomicSwipeMotionEdge"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let atomic_swipe_secure_screening = caps
+            .and_then(|c| c.get("atomicSwipeSecureScreening"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let background_observe = caps
+            .and_then(|c| c.get("backgroundObserve"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok((
+            SidecarCapabilities {
+                foreground_binding: fg_cap.or(fg_top).unwrap_or(false),
+                dispatch_security_guard,
+                atomic_swipe_motion_edge: atomic_swipe,
+                atomic_swipe_secure_screening,
+                background_observe,
+            },
+            peer_id,
+        ))
+    }
+
+    /// Probes the sidecar's `status` endpoint for advertised capability flags
+    /// (`capabilities.foregroundBinding`, `capabilities.dispatchSecurityGuard`,
+    /// `capabilities.atomicSwipeMotionEdge`, `capabilities.backgroundObserve`).
+    pub async fn probe_capabilities(&self) -> Result<SidecarCapabilities, PhoneError> {
+        Ok(self.probe_capabilities_with_identity().await?.0)
+    }
+
     /// Probes the sidecar's `status` endpoint for explicit `capabilities.foregroundBinding: true`
     /// support so the host knows whether on-device `expectedForegroundBundle` enforcement is active.
     pub async fn supports_foreground_binding(&self) -> Result<bool, PhoneError> {
-        let val = self.status().await?;
-        let cap_flag = val
-            .get("capabilities")
-            .and_then(|c| c.get("foregroundBinding"))
-            .and_then(Value::as_bool);
-        let top_flag = val
-            .get("foregroundBindingSupported")
-            .and_then(Value::as_bool);
-        Ok(cap_flag.or(top_flag).unwrap_or(false))
+        Ok(self.probe_capabilities().await?.foreground_binding)
     }
 }
 

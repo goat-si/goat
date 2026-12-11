@@ -296,6 +296,9 @@ async fn handle_uds(
 ) -> Result<Value, (&'static str, String)> {
     let not_found = || ("method_not_found", "unknown UDS method".to_owned());
     match method {
+        "status" => Ok(json!({
+            "capabilities": { "backgroundObserve": true }
+        })),
         "refresh_devices" | "list_devices" => Ok(json!({"devices": [{
             "deviceId": NATIVE_UDID, "hostId": "local-usbmuxd", "platform": "physical_ios",
             "name": "iPhone", "osVersion": "27.3", "transport": "usb", "locked": null,

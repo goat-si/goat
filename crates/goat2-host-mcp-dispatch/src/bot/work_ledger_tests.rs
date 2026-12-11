@@ -1,6 +1,7 @@
 //! Fake-clock tests of the bot work ledger and its watchdog (Wave 3 S3b).
 
 use crate::HostMcp as _;
+use goat2_host_bot::bot::HostBots as _;
 use std::sync::Arc;
 
 use goat2_contracts::{
@@ -10,12 +11,12 @@ use goat2_contracts::{
     RequestOrigin, RunId, RuntimeMode, ThreadCard, ThreadCursor, ThreadId, ThreadKind,
 };
 
-use super::watchdog::{self, Notice, WatchdogAlert, scan};
-use super::work_ledger::{
+use crate::core::{Host, HostOptions};
+use goat2_host_bot::bot::watchdog::{self, Notice, WatchdogAlert, scan};
+use goat2_host_bot::bot::work_ledger::{
     self, Admission, Observed, Promotion, RemoteSettled, WorkConfig, WorkLedger, WorkOrigin,
     WorkRequest, WorkState,
 };
-use crate::core::{Host, HostOptions};
 
 const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
@@ -618,6 +619,7 @@ async fn test_host_with_fake(
         },
     ));
     let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+    opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     // These tests drive the watchdog by hand with a fake clock: no supervisor of their own, and
     // a bot's delegation goes through the ledger only where a test turns it on (ADMISSION_ON).
     opts.bot_watchdog = false;
@@ -2702,13 +2704,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
     let mut hold = admit("Orphan start", "k4").unwrap().expect("a lane");
     hold.bind(&orphan.id);
     std::mem::forget(hold);
-    host.bot_state()
-        .state()
-        .work
-        .lock()
-        .unwrap()
-        .starting
-        .clear();
+    host.bot_services().work.lock().unwrap().starting.clear();
     let later = watchdog::now_ms();
     watchdog::tick(&host, later + MIN);
     assert_eq!(

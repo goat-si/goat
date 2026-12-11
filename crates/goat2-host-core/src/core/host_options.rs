@@ -148,6 +148,9 @@ pub struct HostOptions {
     pub restart_stale_deadline: Duration,
     /// Receipt guard timers for a person's messages to a bot (v1 20 s / 55 s).
     pub bot_guards: crate::bot::guards::GuardOptions,
+    /// The bot services (goat2-host-bot), built once per host; the facade sets it. Without it a test
+    /// host runs with no bot services ([crate::bot::runtime]) and a production host refuses to open.
+    pub bot_runtime: Option<crate::bot::runtime::BotRuntimeFactory>,
     /// Optional override for the password-manager reference reader used by external MCP server
     /// `SecretReference` entries and `AnswerSecretRequest` reference answers; `None` wires
     /// [crate::secrets::OnePasswordReader::from_data_dir] at host open.
@@ -331,6 +334,7 @@ impl std::fmt::Debug for HostOptions {
             .field("pressure_interval", &self.pressure_interval)
             .field("restart_stale_deadline", &self.restart_stale_deadline)
             .field("bot_guards", &self.bot_guards)
+            .field("bot_runtime", &self.bot_runtime.is_some())
             .field("secret_reader", &reader)
             .field(
                 "secret_clock",
@@ -412,6 +416,7 @@ impl HostOptions {
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
+            bot_runtime: None,
             proposal_clock: Arc::new(chrono::Utc::now),
             secret_reader: None,
             passkey_backend: None,

@@ -4,6 +4,13 @@
 use super::*;
 
 impl Host {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_lock_bots(
+        &self,
+    ) -> std::sync::LockResult<std::sync::MutexGuard<'_, Vec<goat2_contracts::BotProfile>>> {
+        self.inner.bot.lock_bots()
+    }
+
     pub fn fence_lock(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
         self.inner
             .fences

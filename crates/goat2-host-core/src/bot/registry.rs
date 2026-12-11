@@ -324,6 +324,26 @@ pub fn create_bot(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_create_bot(
+    host: &Host,
+    name: String,
+    purpose: String,
+    face: BotFace,
+    model_selection: ModelSelection,
+    role: BotRole,
+) -> Result<BotProfile, StoreError> {
+    create_bot_chosen_by(
+        host,
+        name,
+        purpose,
+        face,
+        model_selection,
+        role,
+        ModelChooser::Person,
+    )
+}
+
 /// [create_bot] recording who chose `model_selection`.
 fn create_bot_chosen_by(
     host: &Host,
@@ -355,7 +375,7 @@ fn create_bot_chosen_by(
 
 /// A proposal uses a durable ID so a retry after a partially completed create reuses its bot.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn create_bot_with_id(
+pub fn create_bot_with_id(
     host: &Host,
     bot_id: BotId,
     name: String,
@@ -527,7 +547,7 @@ pub(crate) fn update_bot_selecting(
 /// [update_bot] when `change` returns true on the current profile (decided under the write
 /// lock); false leaves the profile as it is (returned unchanged). A changed default model counts
 /// as picked by a person.
-pub(crate) fn update_bot_if(
+pub fn update_bot_if(
     host: &Host,
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile) -> bool,
@@ -642,7 +662,7 @@ fn update_bot_record_if(
 
 /// Permanently remove an archived member bot's profile file, data directory, and in-memory
 /// entry under the profile write lock, then broadcast `bot_removed`.
-pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfile>, StoreError> {
+pub fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfile>, StoreError> {
     if !is_safe_bot_id(bot_id) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -711,6 +731,14 @@ pub fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<
 }
 
 /// The bot whose own session thread (its first tab) this is; None for a chat tab.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_primary_bot_of_thread(
+    host: &Host,
+    thread: &goat2_contracts::ThreadId,
+) -> Option<BotProfile> {
+    primary_bot_of_thread(host, thread)
+}
+
 pub(crate) fn primary_bot_of_thread(
     host: &Host,
     thread: &goat2_contracts::ThreadId,
@@ -726,7 +754,7 @@ pub(crate) fn primary_bot_of_thread(
 
 /// Whether `thread` is one of a bot's chats, its session thread or a chat tab (memory only,
 /// nothing cloned: called for every append in Host::publish).
-pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> bool {
+pub fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> bool {
     host.inner
         .bot
         .lock_bots()

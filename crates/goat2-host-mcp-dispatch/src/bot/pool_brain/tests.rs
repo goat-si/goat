@@ -3,6 +3,7 @@
 //! gates nothing, routing and the failover notice, and the live path on a real control node.
 
 use crate::HostMcp as _;
+use goat2_host_bot::bot::HostBots as _;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,11 +12,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{BotRole, ClientFrame, NotifyKind, ThreadKind};
 use goat2_control::state::{Command, ControlEntry, ControlState, MAX_BRAIN_SKEW_MS, Response};
 
-use super::*;
 use crate::api::WsHost;
-use crate::bot::pool::LocalMain;
-use crate::bot::pool::PoolRole;
-use crate::bot::pool::{self, JoinJournal, MainRef, write_journal};
 use crate::core::Host;
 use crate::core::HostOptions;
 use crate::stall::StallRecorder;
@@ -23,6 +20,10 @@ use goat2_contracts::ThreadId;
 use goat2_control::node::BrainFence;
 use goat2_control::node::FenceCheckError;
 use goat2_control::state::PoolBrainLease;
+use goat2_host_bot::bot::pool::LocalMain;
+use goat2_host_bot::bot::pool::PoolRole;
+use goat2_host_bot::bot::pool::{self, JoinJournal, MainRef, write_journal};
+use goat2_host_bot::bot::pool_brain::*;
 use goat2_host_peer::rpc::PeerBrainFence;
 
 const T0: u64 = 1_000_000;
@@ -121,10 +122,7 @@ async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequ
         },
     )
     .unwrap();
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     set_permit(
         &host,
         &thread,
@@ -193,6 +191,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let mut options = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+    options.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     options.bot_guards.child_result_fallback_after = Duration::from_millis(100);
     options.bot_guards.check_every = Duration::from_millis(20);
     let host = Host::open(
@@ -210,11 +209,11 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
         .find(|b| b.role == BotRole::Main)
         .unwrap()
         .session_thread_id;
-    crate::bot::guards::watch(
+    goat2_host_bot::bot::guards::watch(
         &host,
         &thread,
         &goat2_contracts::InputId::new("human"),
-        crate::bot::receipt_lang::ReceiptLang::En,
+        goat2_host_bot::bot::receipt_lang::ReceiptLang::En,
     );
     let run = goat2_contracts::RunId::new("test-run");
     host.append(
@@ -260,7 +259,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
         ],
     )
     .unwrap();
-    crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
+    goat2_host_bot::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
     tokio::time::timeout(Duration::from_secs(10), async {
         while !host.store().read_after(&thread, 0).unwrap().iter().any(|line| {
             matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == "guard:fake-async-promise:test-run")
@@ -277,11 +276,8 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
         },
     )
     .unwrap();
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
-    crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
+    goat2_host_bot::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
     let outcome = crate::core::ChildOutcome {
         child_thread_id: ThreadId::new("child"),
         child_run_id: None,
@@ -292,7 +288,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
             seq: 0,
         },
     };
-    crate::bot::guards::watch_child_report(
+    goat2_host_bot::bot::guards::watch_child_report(
         &host,
         &thread,
         &outcome,
@@ -440,7 +436,11 @@ async fn open_host(dir: &std::path::Path) -> Host {
 async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::FakeScript) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(script)),
         StallRecorder::open(dir).unwrap(),
@@ -674,15 +674,12 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
         },
     )
     .unwrap();
-    assert!(!host.bot_state().state().pool_on.load(Ordering::Relaxed));
+    assert!(!host.bot_services().pool_on.load(Ordering::Relaxed));
     assert_eq!(output_allowed(&host, &thread).await, Ok(()));
     assert_eq!(crate::bot::output_allowed(&host, &thread).await, Ok(()));
     assert_eq!(output_still_valid(&host, &thread), Ok(()));
 
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     assert!(matches!(
         output_allowed(&host, &thread).await,
         Err(BrainRefusal::Unconfirmed(_))
@@ -783,7 +780,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         checked_at_ms: 10_000,
     };
     let sent = Instant::now();
-    let p = BrainPermit::of(&answer, sent, 1_000_000).unwrap();
+    let p = permit_of(&answer, sent, 1_000_000).unwrap();
     // 20_000 - 10_000 - margin.
     let left = 10_000 - BRAIN_CHECK_MARGIN_MS;
     assert_eq!(p.until, sent + Duration::from_millis(left));
@@ -795,7 +792,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
     assert!(!p.valid_at(sent + Duration::from_millis(left), 0));
     // A dead answer, or one with no time past the margin, gives no permit.
     assert_eq!(
-        BrainPermit::of(
+        permit_of(
             &BrainFence {
                 live: false,
                 ..answer.clone()
@@ -806,7 +803,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         None
     );
     assert_eq!(
-        BrainPermit::of(
+        permit_of(
             &BrainFence {
                 checked_at_ms: 16_000,
                 ..answer.clone()
@@ -820,10 +817,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
     // On the host: the write is refused once the permit its fence check gave has ended.
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     let main = host
         .bots_snapshot()
         .into_iter()
@@ -1027,10 +1021,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
     .unwrap();
     assert!(host.mesh_state().control_plane().set(cp.clone()).is_ok());
     // The Pool on, the join run here (no background keeper races the test's own ticks).
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     let node = cp.node().unwrap();
     let join = pool::JoinCtx {
         machine: "m-solo".into(),
@@ -1214,10 +1205,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
 async fn a_lost_journal_with_a_record_that_is_not_running_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     let thread = host
         .bots_snapshot()
         .into_iter()
@@ -1298,7 +1286,11 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     let fake = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         fake.clone(),
         StallRecorder::open(dir.path()).unwrap(),
@@ -1356,10 +1348,7 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     .await
     .unwrap();
     assert!(host.mesh_state().control_plane().set(cp.clone()).is_ok());
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     let node = cp.node().unwrap();
     let join = pool::JoinCtx {
         machine: "m-solo".into(),
@@ -1535,10 +1524,7 @@ async fn the_main_bots_channel_conversations_are_gated_like_its_session_thread()
                 .is_ok()
         );
     }
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     for thread in [&main.session_thread_id, &slack] {
         assert!(matches!(
             output_allowed(&host, thread).await,
@@ -1602,10 +1588,7 @@ async fn a_dispatch_carries_the_held_fence_only_while_its_permit_is_good() {
     // The Pool off: no fence, whatever is held.
     assert_eq!(dispatch_fence(&host, &thread), Ok(None));
 
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     assert_eq!(
         dispatch_fence(&host, &thread),
         Ok(Some(PeerBrainFence {
@@ -1819,10 +1802,7 @@ async fn a_gated_write_gets_the_permit_its_gate_confirmed_as_its_deadline() {
     set_permit(&host, &thread, Some(Some(permit)));
     // The Pool off: not gated.
     assert_eq!(output_permit(&host, &thread), Ok(None));
-    host.bot_state()
-        .state()
-        .pool_on
-        .store(true, Ordering::Relaxed);
+    host.bot_services().pool_on.store(true, Ordering::Relaxed);
     assert_eq!(output_permit(&host, &thread), Ok(Some(permit)));
     set_permit(&host, &thread, Some(None));
     assert_eq!(output_permit(&host, &thread), Ok(None));

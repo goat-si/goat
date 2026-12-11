@@ -12,7 +12,7 @@ use goat2_contracts::{
 use crate::store::{Appended, CardsAfter, LaneAStore, StoreCardUpdate, StoreResult, ThreadStore};
 
 /// A plain person thread.
-pub(crate) fn created() -> ThreadCreated {
+pub fn created() -> ThreadCreated {
     let card: ThreadCard = serde_json::from_str(include_str!(
         "../../goat2-contracts/tests/fixtures/thread_card/example.json"
     ))
@@ -38,7 +38,7 @@ pub(crate) fn created() -> ThreadCreated {
 }
 
 /// `n` log lines of about 250 bytes that no reader under test looks at.
-pub(crate) fn filler(n: usize) -> Vec<LogEvent> {
+pub fn filler(n: usize) -> Vec<LogEvent> {
     (0..n)
         .map(|i| {
             LogEvent::ThreadChanged(Box::new(ThreadChanged {
@@ -49,7 +49,7 @@ pub(crate) fn filler(n: usize) -> Vec<LogEvent> {
         .collect()
 }
 
-pub(crate) struct Counting {
+pub struct Counting {
     pub inner: LaneAStore,
     pub lines_read: AtomicUsize,
     pub fail_fallback_appends: AtomicUsize,

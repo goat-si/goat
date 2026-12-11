@@ -7,6 +7,8 @@
 
 mod adapter;
 mod adapter_helpers;
+#[cfg(all(test, unix))]
+mod adapter_input_tests;
 mod batch;
 mod cover;
 mod engine;
@@ -69,7 +71,7 @@ pub use provision::{
 };
 pub use refusal::secure_fill_refusal_code;
 pub use sidecar::{
-    MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider,
-    SidecarTransport, UdsError, UdsRequest, UdsResponse,
+    MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarCapabilities, SidecarConfig,
+    SidecarDaemonProvider, SidecarTransport, UdsError, UdsRequest, UdsResponse,
 };
 pub use wait::{wait_stable_receipt_is_clear, wait_stable_receipt_is_curtained};

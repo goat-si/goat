@@ -79,6 +79,8 @@ const LABEL_NAMED_ROLES: ReadonlySet<string> = new Set(["textbox", "searchbox", 
 const SKIPPED_TAGS: ReadonlySet<string> = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "TITLE", "META", "LINK"]);
 const BUTTON_INPUTS: ReadonlySet<string> = new Set(["submit", "button", "reset", "image"]);
 const NOT_TYPED_INPUTS: ReadonlySet<string> = new Set(["checkbox", "radio", "submit", "button", "reset", "image", "hidden", "file", "color", "range"]);
+/** Field kinds whose placeholder is a visible prompt while they are empty (observe() shows it beside the name). */
+const PLACEHOLDER_KINDS: ReadonlySet<FieldState["kind"]> = new Set(["text", "email", "number", "tel", "url", "search", "textarea"]);
 const INPUT_KINDS: Readonly<Record<string, FieldState["kind"]>> = {
   text: "text", password: "password", email: "email", number: "number", tel: "tel", url: "url", search: "search",
   date: "date", "datetime-local": "date", month: "date", week: "date", time: "date", checkbox: "checkbox",
@@ -526,17 +528,25 @@ export function buildObservationDraft(input: {
         const value = valueOf.get(node) ?? "";
         const sensitive = sensitiveField[node] === 1;
         const selected = selectedOf.get(node) ?? [];
+        const filled = kind === "select" ? selected.length > 0 : kind === "checkbox" || kind === "radio" ? checked.has(node) : value !== "";
+        const name =
+          kind === "file"
+            ? safeName(node, role, filled ? "" : axName) || a["placeholder"]?.trim() || "Choose File"
+            : safeName(node, role, axName);
+        // An empty text field's placeholder, when it adds to the name; never one that echoes a typed value.
+        const hint = collapse(a["placeholder"] ?? "");
+        const placeholder =
+          !filled && !sensitive && !typedTooMany && PLACEHOLDER_KINDS.has(kind) && hint !== "" && hint !== collapse(name) && !(typedMatcher && typedMatcher.test(hint))
+            ? maskPasswordGlyphRuns(hint)
+            : "";
         const field: FieldState = {
           kind,
-          filled: kind === "select" ? selected.length > 0 : kind === "checkbox" || kind === "radio" ? checked.has(node) : value !== "",
+          filled,
           ...(a["required"] !== undefined ? { required: true } : {}),
           ...(kind === "checkbox" || kind === "radio" ? { checked: checked.has(node) } : {}),
           ...(selected.length > 0 ? { selected } : {}),
+          ...(placeholder ? { placeholder } : {}),
         };
-        const name =
-          kind === "file"
-            ? safeName(node, role, field.filled ? "" : axName) || a["placeholder"]?.trim() || "Choose File"
-            : safeName(node, role, axName);
         const states = [...(a["disabled"] !== undefined ? ["disabled" as const] : []), ...(checked.has(node) ? ["checked" as const] : [])];
         push({
           frameId, backendNodeId, parentBackendNodeId, role, field,

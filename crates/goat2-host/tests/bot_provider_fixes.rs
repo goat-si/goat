@@ -137,12 +137,15 @@ async fn setup_multi_provider_host(
 
     let (store, _) = LaneAStore::open(dir).unwrap();
     let host = Host::open_with_factories(
-        HostOptions::new(
-            dir.to_path_buf(),
-            1,
-            "tok".into(),
-            dir.display().to_string(),
-        ),
+        HostOptions {
+            bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
+            ..HostOptions::new(
+                dir.to_path_buf(),
+                1,
+                "tok".into(),
+                dir.display().to_string(),
+            )
+        },
         Arc::new(store),
         BTreeMap::from([
             ("codex".to_owned(), Arc::new(codex.clone()) as _),
