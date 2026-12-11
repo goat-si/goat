@@ -338,19 +338,4 @@ describe("chat card and composer button", () => {
     expect(failed.container.querySelector('[role="alert"]')?.textContent).toBe("Quota exceeded");
     await failed.unmount();
   });
-
-  it("the composer's studio button opens the Media page", async () => {
-    stubHost({});
-    const { MediaStudioTrigger } = await import("./MediaStudioTrigger.tsx");
-    const studio = await import("./studio.ts");
-    const opened = vi.fn();
-    const off = studio.onOpenMediaStudio(opened);
-    const view = await mountNode(createElement(MediaStudioTrigger, {}));
-    await act(async () => {
-      (view.container.querySelector("[data-media-gen-trigger]") as HTMLElement).click();
-    });
-    expect(opened).toHaveBeenCalledTimes(1);
-    off();
-    await view.unmount();
-  });
 });

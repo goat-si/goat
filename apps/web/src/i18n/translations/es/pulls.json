@@ -98,5 +98,6 @@
   "pulls.sortAria": "Ordenar solicitudes de incorporación",
   "pulls.stateFilterAria": "Filtrar por estado",
   "pulls.unavailableDescription": "La integración con el forge no está activada en este host.",
-  "pulls.unavailableTitle": "Solicitudes de incorporación no disponibles"
+  "pulls.unavailableTitle": "Solicitudes de incorporación no disponibles",
+  "pulls.viewAria": "Solicitudes de incorporación o incidencias"
 }

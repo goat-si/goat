@@ -98,5 +98,6 @@
   "pulls.sortAria": "Ordenar pull requests",
   "pulls.stateFilterAria": "Filtrar por estado",
   "pulls.unavailableDescription": "A integração com o forge não está ativada neste host.",
-  "pulls.unavailableTitle": "Pull requests indisponíveis"
+  "pulls.unavailableTitle": "Pull requests indisponíveis",
+  "pulls.viewAria": "Pull requests ou issues"
 }

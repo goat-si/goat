@@ -1254,6 +1254,10 @@ importers:
         version: 8.22.0
 
   packages/provider-icons:
+    dependencies:
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../goat2-client
     devDependencies:
       '@types/react':
         specifier: 'catalog:'

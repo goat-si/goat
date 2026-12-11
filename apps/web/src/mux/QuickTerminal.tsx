@@ -27,7 +27,7 @@ export function QuickTerminalButton({ shortcut, disabledReason, hint, onOpen }: 
         aria-disabled={disabledReason !== null ? "true" : undefined}
         onClick={() => { if (disabledReason === null) onOpen(); }}
       >
-        <TerminalGlyph />
+        <TerminalGlyph size={14} />
       </button>
     </HintTooltip>
   );

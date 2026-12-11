@@ -29,6 +29,8 @@ it("creates an issue from the issue list and refreshes the list", async () => {
   await page.getByRole("checkbox", { name: "bug" }).click();
   await page.getByRole("button", { name: "Create issue" }).click();
   await expect.element(page.getByRole("link", { name: "Open issue" })).toHaveAttribute("href", "https://github.com/goat-si/goat/issues/24");
+  // The notice sits below the toolbar so the top row keeps one line.
+  expect(document.querySelector("[data-issues-toolbar-top] [role=status]")).toBeNull();
   await expect.poll(() => searches).toBeGreaterThan(1);
   expect(calls.find((call) => call.input.kind === "create")).toMatchObject({ cwd: "/repo", expectedAccountId: "viewer-1", input: { kind: "create", title: "New issue title", labels: ["bug"] } });
 });

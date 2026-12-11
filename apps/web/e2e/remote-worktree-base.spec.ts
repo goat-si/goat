@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("remote machine New worktree draft fetches remote refs, defaults per v1, and sends chosen baseRef", async ({ page }) => {
   await page.goto("/?fake=1NEM-1");
   await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
-  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
   await page.waitForFunction(() => {
     const fake = (window as unknown as { __goat2Fake?: { fleetSubs?: Set<string> } }).__goat2Fake;
     return Boolean(fake?.fleetSubs && fake.fleetSubs.size > 0);
@@ -143,7 +143,7 @@ test("remote machine New worktree draft fetches remote refs, defaults per v1, an
 test("remote machine New worktree draft falls back to From current branch and HEAD when remote refs are empty", async ({ page }) => {
   await page.goto("/?fake=1NEM-1");
   await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
-  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
   await page.waitForFunction(() => {
     const fake = (window as unknown as { __goat2Fake?: { fleetSubs?: Set<string> } }).__goat2Fake;
     return Boolean(fake?.fleetSubs && fake.fleetSubs.size > 0);

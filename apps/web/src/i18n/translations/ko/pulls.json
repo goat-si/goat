@@ -98,5 +98,6 @@
   "pulls.sortAria": "풀 리퀘스트 정렬",
   "pulls.stateFilterAria": "상태로 필터",
   "pulls.unavailableDescription": "이 호스트에서 Forge 연동이 활성화되어 있지 않아요.",
-  "pulls.unavailableTitle": "풀 리퀘스트를 사용할 수 없어요"
+  "pulls.unavailableTitle": "풀 리퀘스트를 사용할 수 없어요",
+  "pulls.viewAria": "풀 리퀘스트 또는 이슈"
 }
