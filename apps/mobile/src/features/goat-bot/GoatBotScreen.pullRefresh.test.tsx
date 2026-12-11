@@ -123,3 +123,14 @@ it("offers no pull before the chat has a conversation", async () => {
   }
 });
 
+it("offers no pull while the conversation's history is still loading", async () => {
+  screenSession.historyLoading = true;
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(list.props?.onRefresh).toBeUndefined();
+  } finally {
+    await view.unmount();
+    screenSession.historyLoading = false;
+  }
+});
+

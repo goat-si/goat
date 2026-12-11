@@ -163,8 +163,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   useEffect(() => {
     chatTabRun.current = onChatTab;
   }, [onChatTab]);
-  // A pull on the chat checks its machine, then catches this conversation up.
-  const pullRefresh = useThreadPullRefresh(session.historyEnvironmentId, session.threadId);
+  // A pull on the chat checks its machine, then catches this conversation up; none while the
+  // history itself is still arriving (the chat already says it is loading).
+  const pullRefresh = useThreadPullRefresh(
+    session.historyEnvironmentId,
+    session.historyLoading ? null : session.threadId,
+  );
   const title = goatBotName(member ?? props.main ?? null);
   const gt = useSafeGT();
   const editing = useMobileBotEditing(member, mainName);
