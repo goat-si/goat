@@ -57,3 +57,34 @@ impl AuditDirLock {
         }
     }
 }
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// ci:full 48882281747 (macOS, audit_log_tests.rs:159): a child forked while the lock was held
+    /// keeps a copy of its open file description, so closing ours left the lock held after the
+    /// log was dropped. A dup stands in for that copy: dropping the lock must still release it.
+    #[test]
+    fn dropping_the_lock_releases_it_while_a_forked_copy_of_its_file_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("computer-audit.lock");
+        let mut held = None;
+        AuditDirLock::keep_or_acquire(&mut held, &path, |p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(p)
+        })
+        .unwrap();
+        let forked_copy = held.as_ref().unwrap().0.try_clone().unwrap();
+        drop(held);
+        let other = File::open(&path).unwrap();
+        assert!(
+            other.try_lock().is_ok(),
+            "the audit lock outlived its owner in a forked copy"
+        );
+        drop(forked_copy);
+    }
+}
