@@ -83,7 +83,7 @@ changed here.
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_p1-screen-cell-phone-app-wiring | P1 screen-cell wiring lane | this entry | see the bundle report (2026-12-11) |
+| goat2_p1-screen-cell-phone-app-wiring | P1 screen-cell wiring lane | this entry | 2240d81441, 669157d894 + this devlog commit on d6eb089514 (2026-12-11, bundle, not pushed) |
 
 ## Verification Proofs
 Failing-first, observed on this branch before each fix:
@@ -92,7 +92,25 @@ Failing-first, observed on this branch before each fix:
 handle in slot 2), `cargo test -p goat2-screen-cell --test app_secret_fill` (2 failed),
 `cargo test -p goat2-host-cua --lib hover` (1 failed: `helpText` null).
 
-After the fixes: see the PR body for the full gate list and results.
+After the fixes (Linux lane machine; branch rebased onto origin/goat2 d6eb089514, commits 2240d81441 and 669157d894, all suites re-run there):
+
+- `cargo test -p goat2-phone --lib` -> 86 passed.
+- `cargo test --no-fail-fast -p goat2-host-screen -p goat2-host-cua` -> host-screen lib 560 passed
+  (1 ignored), host-cua lib 799 passed (10 ignored), every other test binary ok.
+- `cargo test --no-fail-fast -p goat2-screen-cell -p goat2-host-skills -p goat2-contracts
+  -p goat2-host-mcp-catalog` -> all ok except `tests/isolation.rs`
+  `isolation_filters_threads_started_before_apply`, which also fails 4 of 6 runs on the baseline with
+  this branch stashed (pre-existing flake, unrelated to the prelude); after the tab.fillLogin change
+  `--test review_regressions --test app_secret_fill` -> 53 + 2 passed.
+- `cargo clippy` on the seven touched crates `--all-targets -- -D warnings` -> clean;
+  `cargo fmt --all --check` -> clean; `pnpm check:ratchets` -> exit 0;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- Independent review (gpt-6.1-terra, high): round 1 found one P1 (fill-code mapping applied to batch
+  and tap RPCs; commit errors reported as nothing sent), fixed in 669157d894; round 2: no P0/P1.
+
+NOT RUN: macOS and Windows builds and tests; a real phone sidecar or device; the act-path fill
+refusals depend on the sidecar refusing before typing (it is outside this repository; production host
+fills use the two-phase prepare/commit path); full `cargo test --workspace`.
 
 ## Open Gaps
 - `device.screenshot` does not refuse while the computer-use emergency stop is active (P3, read only);
