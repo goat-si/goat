@@ -231,7 +231,7 @@
 }
 
 [data-v1]:is([data-toolbar-hidden~="attach"] *) [data-composer-attach],
-[data-v1]:is([data-toolbar-hidden~="voice"] *) [data-composer-voice],
+[data-v1]:is([data-toolbar-hidden~="voice"] *) [data-composer-voice-control],
 [data-v1]:is([data-toolbar-hidden~="contextStrip"] *) [data-slot="composer-context-strip"] {
   display: none;
 }
