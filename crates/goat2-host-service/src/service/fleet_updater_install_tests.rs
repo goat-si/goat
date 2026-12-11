@@ -322,6 +322,7 @@ async fn backend(m: &Machine) -> LiveFleetBackend {
         .with_data_dir(Some(m.data.clone()))
         .with_runtime_home(m.home.clone())
         .with_runtime_app_dirs(vec![m.root.join("Applications")])
+        .without_updater_fence()
 }
 
 #[cfg(unix)]
@@ -436,7 +437,8 @@ async fn this_windows_machine_checks_and_updates_npm_and_native_runtimes_without
         .with_ssh_config_path(None)
         .with_npm_registry_base_url(format!("http://{addr}/npm"))
         .with_data_dir(Some(data))
-        .with_windows_runtimes(path, Some(".COM;.EXE;.BAT;.CMD".into()));
+        .with_windows_runtimes(path, Some(".COM;.EXE;.BAT;.CMD".into()))
+        .without_updater_fence();
     let target = local();
     let rows: Vec<_> = live
         .probe_runtimes(&target)
