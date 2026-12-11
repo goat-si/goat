@@ -172,17 +172,27 @@ pub(super) async fn reset_bot_memory(host: &Host, bot_id: &BotId) -> CommandRepl
         return Err(command_error(Reason::BotNotFound, "bot not found"));
     };
 
+    // An earlier reset of this bot that never finished (startup recovery failed after the memory
+    // store may have replayed part of its wipe) keeps its fence even if this attempt is refused:
+    // only a reset that starts from a lifted fence may lift it again on a refusal. Read under the
+    // per-bot lock, which startup recovery also takes.
+    let lift_on_refusal = !goat2_host_ports::core::bot_reset_fence::is_in_progress(
+        &host.options().data_dir,
+        bot_id.as_str(),
+    );
+
     // Step 1: Persist durable fence & synchronously withdraw/stop live sessions BEFORE deleting memory.
     let (reset_epoch, sessions_invalidated) = host
-        .begin_bot_memory_reset_fence(bot_id)
+        .begin_bot_memory_reset_fence(bot_id, lift_on_refusal)
         .await
         .map_err(|err| command_error(Reason::Internal, err.to_string()))?;
 
     // Steps 2 & 3: Complete wipe + cleanup + epoch-bound clear of `in_progress` (also replayed on
     // host startup if the process crashes anywhere between Step 1 and Step 3).
-    let mut result = complete_bot_memory_wipe(host, bot_id, Some(&bot), reset_epoch, true)
-        .await
-        .map_err(|err| command_error(Reason::Internal, err))?;
+    let mut result =
+        complete_bot_memory_wipe(host, bot_id, Some(&bot), reset_epoch, lift_on_refusal)
+            .await
+            .map_err(|err| command_error(Reason::Internal, err))?;
     result.sessions_invalidated = sessions_invalidated;
 
     Ok(CommandValue {

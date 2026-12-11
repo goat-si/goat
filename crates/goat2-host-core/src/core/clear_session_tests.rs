@@ -918,5 +918,24 @@ async fn startup_recovery_keeps_the_fence_when_the_interrupted_wipe_is_refused()
         .await,
         "a fenced bot must not start provider sessions after startup recovery"
     );
+
+    // A live retry refused the same way must not lift the fence the unfinished reset left: its
+    // missing journal does not prove the earlier wipe left memory untouched.
+    let retry = host
+        .command(ClientFrame::ResetBotMemory {
+            req_id: "r-mem-reset-retry".into(),
+            client_request_id: "c-mem-reset-retry".into(),
+            bot_id: BotId::new("goat"),
+            machine: None,
+        })
+        .await;
+    assert!(
+        retry.is_err(),
+        "the retry must be refused by the same conflict"
+    );
+    assert!(
+        goat2_host_ports::core::bot_reset_fence::is_in_progress(dir.path(), "goat"),
+        "a refused retry must keep the fence of an unfinished earlier reset"
+    );
     host.shutdown().await;
 }

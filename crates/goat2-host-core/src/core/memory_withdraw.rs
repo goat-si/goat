@@ -135,10 +135,13 @@ impl Host {
 
     /// Persists the durable `begin_reset` fence under the memory send pause (blocking concurrent
     /// session admissions), then synchronously withdraws/stops every active or starting actor
-    /// owned by `bot_id`. Returns `(reset_epoch, sessions_invalidated)`.
+    /// owned by `bot_id`. Returns `(reset_epoch, sessions_invalidated)`. `lift_on_failure`: a
+    /// withdrawal failure lifts the new fence (no memory changed yet), unless an earlier unfinished
+    /// reset's fence was already up.
     pub(crate) async fn begin_bot_memory_reset_fence(
         &self,
         bot_id: &goat2_contracts::BotId,
+        lift_on_failure: bool,
     ) -> Result<(u64, u32), std::io::Error> {
         let Some(send_pause) = self.inner.secrets.memory().send_fence_pause().await else {
             return Err(std::io::Error::new(
@@ -182,6 +185,9 @@ impl Host {
         // A withdrawal failure below happens before any memory changes: lift this reset's fence
         // with the error, so the refused reset does not leave the bot fenced.
         let abort = |err: std::io::Error| -> std::io::Error {
+            if !lift_on_failure {
+                return err;
+            }
             match goat2_host_ports::core::bot_reset_fence::abort_reset(
                 &self.options().data_dir,
                 bot_id.as_str(),

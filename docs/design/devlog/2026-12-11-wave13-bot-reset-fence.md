@@ -35,6 +35,9 @@ fence was written left it up the same way.
   journal), and only the live command lifts the fence. Startup recovery keeps it on any failure, because
   `MemoryStore::open` may already have replayed a partial wipe and removed its journal; the permit gate below keeps
   that fenced bot waiting without starting engines.
+- Review round 2 (one P1, fixed): a live retry after failed startup recovery could lift the earlier reset's fence. The
+  live command now reads `is_in_progress` under the per-bot reset lock before it begins; when an earlier unfinished
+  reset's fence is up, neither a refusal nor a withdrawal failure lifts it.
 - `begin_bot_memory_reset_fence`: a withdrawal failure lifts the fence; an actor that ended before answering counts
   as withdrawn when no session is registered for its thread.
 - `on_checked_permit`: a bot whose reset is in progress starts no engine; the start waits (1 s `not_before`, the
@@ -48,8 +51,9 @@ RED on the unfixed tree, GREEN with the fix (`crates/goat2-host-core/src/core/cl
 RED against round 1, GREEN after it: `startup_recovery_keeps_the_fence_when_the_interrupted_wipe_is_refused`
 (host) and `journal_pending_fails_closed_when_the_lookup_errors` (`crates/goat2-memory/src/bot_reset.rs`; it skips
 its assertion where permissions do not deny, e.g. as root).
+The startup-recovery test also retries the reset live after the failed recovery: RED against round 2, GREEN after.
 
-Floor on `3b6d7f55dd` (Linux): `cargo test -p goat2-memory -p goat2-host-ports -p goat2-host-core` all green
+Floor on the final head (Linux): `cargo test -p goat2-memory -p goat2-host-ports -p goat2-host-core` all green
 (host-core lib 942 passed, 2 ignored); `cargo clippy` on the three crates `--all-targets -D warnings` clean;
 `cargo fmt --all --check` clean; `pnpm check:ratchets` pass (`rust-production-unwrap-expect` 2080 / 2113, no new
 production unwrap/expect); `node scripts/check-discipline.ts f1fd78a2ce HEAD` 0 findings.
