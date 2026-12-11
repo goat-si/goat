@@ -3220,5 +3220,10 @@
   "ffc4eae02b2cdf59": "También tras cerrar la aplicación",
   "ffd49822d34cbd30": "Permitir ediciones de los mantenedores",
   "fffc443072c8d72e": "No hay rutinas en este proyecto en {machine}.",
-  "fffe4b4a5ee40c3a": "Todos los estados"
+  "fffe4b4a5ee40c3a": "Todos los estados",
+  "8ee1c3cf1d0b5692": "HTML",
+  "122398bf85e299f5": "Markdown",
+  "020b89ddd68e2b83": "SVG",
+  "8aa92bd08b757f56": "Mermaid",
+  "2f5774fb9b8d2708": "Gráfico"
 }

@@ -110,12 +110,12 @@ const v = (n: number, pinned = false, id = "art_a") => ({
   createdAtMs: n,
 });
 
-async function render(connected: boolean) {
+async function render(connected: boolean, searchQuery = "") {
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(async () => {
     root.render(
-      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected={connected} searchQuery="" onSelectThread={() => undefined} />,
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected={connected} searchQuery={searchQuery} onSelectThread={() => undefined} />,
     );
   });
   return { host, unmount: () => act(() => root.unmount()) };
@@ -134,6 +134,18 @@ describe("ArtifactsBrowser", () => {
   beforeEach(() => {
     mocks.kv.clear();
     for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin]) fn.mockReset();
+  });
+
+  it("combines kind selection with the library search", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A, B], complete: true }));
+    const { host, unmount } = await render(true, "board");
+    expect(q(host, "artifact-row-art_b")).not.toBeNull();
+    await click(q(host, "artifact-filter-markdown"));
+    expect(q(host, "artifact-row-art_b")).toBeNull();
+    await click(q(host, "artifact-filter-html"));
+    expect(q(host, "artifact-row-art_b")).not.toBeNull();
+    expect(q(host, "artifact-row-art_a")).toBeNull();
+    unmount();
   });
 
   it("lists live artifacts, opens one, switches versions and caches what it read", async () => {

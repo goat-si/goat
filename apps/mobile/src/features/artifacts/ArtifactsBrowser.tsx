@@ -148,6 +148,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   );
   const [list, setList] = useState<ListState>({ phase: "loading" });
   const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const [kind, setKind] = useState("all");
   // Artifacts known to have a pinned version: from the cache when the list loads, then from every
   // version list read or pin change, so the Pinned group follows a pin made here.
   const [pinnedIds, setPinnedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -302,8 +303,8 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   );
 
   const groups = useMemo(
-    () => (list.phase === "ready" ? groupArtifacts(list.records, pinnedIds, props.searchQuery) : null),
-    [list, pinnedIds, props.searchQuery],
+    () => (list.phase === "ready" ? groupArtifacts(list.records, pinnedIds, props.searchQuery, kind) : null),
+    [list, pinnedIds, props.searchQuery, kind],
   );
 
   if (viewer !== null) {
@@ -489,10 +490,22 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   return (
     <View testID="artifacts-browser" className="gap-3">
       <SourceBadge source={list.source} gt={gt} />
+      <View className="flex-row flex-wrap gap-2">
+        {([
+          ["all", gt("All")], ["html", gt("HTML")], ["markdown", gt("Markdown")],
+          ["svg", gt("SVG")], ["mermaid", gt("Mermaid")], ["chart_json", gt("Chart")], ["code", gt("Code")],
+        ] as const).map(([value, label]) => (
+          <Pressable key={value} testID={"artifact-filter-" + value} accessibilityRole="button"
+            accessibilityState={{ selected: kind === value }} onPress={() => setKind(value)}
+            className={kind === value ? "rounded-full bg-primary px-3 py-2" : "rounded-full border border-border bg-card px-3 py-2"}>
+            <Text className={kind === value ? "text-sm text-primary-foreground" : "text-sm text-foreground"}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
       {groups !== null && groups.pinned.length + groups.recent.length === 0 ? (
         <View testID="artifacts-empty" className="gap-2 rounded-[20px] border border-border bg-card p-5">
           <Text className="font-goat-semibold text-[15px] text-foreground">
-            {props.searchQuery.trim().length > 0 ? gt("No matching artifacts") : gt("No artifacts yet")}
+            {props.searchQuery.trim().length > 0 || kind !== "all" ? gt("No matching artifacts") : gt("No artifacts yet")}
           </Text>
           <Text className="text-sm text-foreground-muted">
             {gt("Pages, diagrams and reports your agents save on {machine} show up here.", {

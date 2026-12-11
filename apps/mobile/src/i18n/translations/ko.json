@@ -3220,5 +3220,10 @@
   "ffc4eae02b2cdf59": "앱 종료 후에도 유지",
   "ffd49822d34cbd30": "유지관리자의 수정 허용",
   "fffc443072c8d72e": "{machine}의 이 프로젝트에 루틴이 없어요.",
-  "fffe4b4a5ee40c3a": "모든 상태"
+  "fffe4b4a5ee40c3a": "모든 상태",
+  "8ee1c3cf1d0b5692": "HTML",
+  "122398bf85e299f5": "Markdown",
+  "020b89ddd68e2b83": "SVG",
+  "8aa92bd08b757f56": "Mermaid",
+  "2f5774fb9b8d2708": "차트"
 }
