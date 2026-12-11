@@ -101,6 +101,7 @@ async function clickChecked(port: ReturnType<ReturnType<typeof createAutomationP
   });
   // Far below the 30 s cell deadline: a checked click must answer within its own verify budget.
   const limit = CHECKED_CLICK_VERIFY_MS + 2_000;
+  // discipline-allow: test-fixed-sleep a watchdog that bounds the hang under test, never a wait for a child to start
   const answer = await Promise.race([pending, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), limit).unref())]);
   assert.notEqual(answer, "hung", `checked click still pending after ${limit} ms`);
   return { outcome: answer as Exclude<typeof answer, "hung">, elapsedMs: Date.now() - started };

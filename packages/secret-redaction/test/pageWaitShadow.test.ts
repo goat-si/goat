@@ -8,7 +8,10 @@ class FakeText {
   readonly nodeType = 3;
   parentNode: FakeElement | FakeShadow | null = null;
   assignedSlot: object | null = null;
-  constructor(readonly nodeValue: string) {}
+  readonly nodeValue: string;
+  constructor(nodeValue: string) {
+    this.nodeValue = nodeValue;
+  }
   get parentElement() {
     return this.parentNode instanceof FakeElement ? this.parentNode : null;
   }
@@ -16,7 +19,10 @@ class FakeText {
 class FakeShadow {
   readonly nodeType = 11;
   readonly childNodes: FakeNode[] = [];
-  constructor(readonly host: FakeElement) {}
+  readonly host: FakeElement;
+  constructor(host: FakeElement) {
+    this.host = host;
+  }
   querySelectorAll(selector: string) {
     return lightDescendants(this).filter((el) => matches(el, selector));
   }
@@ -30,7 +36,12 @@ class FakeElement {
   readonly isConnected = true;
   readonly isContentEditable = false;
   readonly value = "";
-  constructor(readonly tagName: string, readonly attrs: Record<string, string> = {}) {}
+  readonly tagName: string;
+  readonly attrs: Record<string, string>;
+  constructor(tagName: string, attrs: Record<string, string> = {}) {
+    this.tagName = tagName;
+    this.attrs = attrs;
+  }
   get parentElement() {
     return this.parentNode instanceof FakeElement ? this.parentNode : null;
   }
@@ -64,9 +75,10 @@ function lightTexts(root: FakeElement | FakeShadow): string[] {
   }
   return out;
 }
-function el(tag: string, attrs: Record<string, string>, children: Array<FakeNode | string>, shadow?: Array<FakeNode | string>) {
+type Child = FakeElement | FakeText;
+function el(tag: string, attrs: Record<string, string>, children: Array<Child | string>, shadow?: Array<Child | string>) {
   const node = new FakeElement(tag, attrs);
-  const adopt = (parent: FakeElement | FakeShadow, items: Array<FakeNode | string>) => {
+  const adopt = (parent: FakeElement | FakeShadow, items: Array<Child | string>) => {
     for (const item of items) {
       const child = typeof item === "string" ? new FakeText(item) : item;
       child.parentNode = parent;
@@ -80,7 +92,10 @@ function el(tag: string, attrs: Record<string, string>, children: Array<FakeNode
   }
   return node;
 }
-const slotted = <T extends FakeNode>(node: T): T => ((node.assignedSlot = {}), node);
+const slotted = <T extends Child>(node: T): T => {
+  node.assignedSlot = {};
+  return node;
+};
 
 function runWait(body: FakeElement, text: string) {
   const document = {
