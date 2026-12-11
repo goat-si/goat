@@ -104,3 +104,11 @@ runs, so no simulator screenshot for the PR Evidence check; device energy and te
 2. Chunked streaming layout: spacing between a settled chunk and the tail comes from separate native views. Next: boot
    `GOAT Dev iPhone` with a long streaming reply and check there is no jump when a chunk settles or when streaming ends.
 3. The wakeup and connectivity stream sharing is assumed from #5186 (reported, not checked here).
+4. Final review (Terra, high; no P0/P1), P2: the background cache flush wakes the persistence fibers but does not
+   wait for them. They run within the 5 s background grace, but a kill inside that window can lose up to 30 s of
+   cache updates (caches are rebuilt from the host). Next: an awaitable flush inside the grace task.
+5. Final review, P2: when a chunk settles, its text moves from the tail view to a new chunk view, and at the end of
+   streaming the chunks fold back into the tail. Interactive state inside that text (a `<details>` fold toggled while
+   streaming) resets at those two moments. Next: key blocks by source offset across settle and finish.
+6. Final review, P3: a memory warning keeps the most recently updated review thread, which may not be the one on
+   screen if it was only opened. Next: touch the entry when the review sheet mounts.
