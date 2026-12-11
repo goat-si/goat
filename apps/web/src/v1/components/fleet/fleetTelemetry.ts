@@ -1,7 +1,7 @@
 import { gtFallback, type useGT } from "gt-react";
-import { presentChildSetup } from "@goat/client-runtime/hub-devices";
-import type { FleetMachine, FleetSnapshot } from "@goat/client-runtime/state/fleet";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { presentChildSetup } from "@goat2/client-runtime/hub-devices";
+import type { FleetMachine, FleetSnapshot } from "@goat2/client-runtime/state/fleet";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import {
   FLEET_HEAT_LABEL,
   FLEET_HEAT_THRESHOLDS,
@@ -9,8 +9,8 @@ import {
   matchFleetHostEntries,
   type FleetHeatTier,
   type FleetMachineHeat,
-} from "@goat/client-runtime/state/fleet-heat";
-import { cpuPercent, loadPerCore } from "@goat/client-runtime/state/host-metrics";
+} from "@goat2/client-runtime/state/fleet-heat";
+import { cpuPercent, loadPerCore } from "@goat2/client-runtime/state/host-metrics";
 import {
   formatHealthDuration,
   plainHostFailure,
@@ -18,14 +18,14 @@ import {
   presentHostResponsiveness,
   presentHostStorage,
   presentHostStrays,
-} from "@goat/client-runtime/state/fleet-host-health";
+} from "@goat2/client-runtime/state/fleet-host-health";
 import type {
   EnvironmentId,
   HostStatusEntry,
   HostStatusQuota,
   OpenCodexChildBootstrapStatus,
   ServerEventLoopStall,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { formatElapsedDurationLabel } from "~/timestampFormat";
 

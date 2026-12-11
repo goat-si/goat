@@ -6,7 +6,7 @@ import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsTogg
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
 import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { providerUsageToV1Limits } from "@goat2/usage-model";
 import * as Cause from "effect/Cause";
@@ -58,7 +58,7 @@ import { useNavigate } from "../../npm/tanstack-react-router";
 
 const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
-const EMPTY_USAGE_SOURCES: import("@goat/contracts").UsageLimitSourceSnapshots = [];
+const EMPTY_USAGE_SOURCES: import("@goat2/contracts").UsageLimitSourceSnapshots = [];
 
 interface StartedThreadDetailsContextValue {
   readonly anchor: RefObject<Element | null>;

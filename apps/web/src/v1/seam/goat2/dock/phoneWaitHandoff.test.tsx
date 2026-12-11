@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { HandoffCard } from "../../components/chat/HandoffCard.tsx";
 import { toDockHandoff } from "./dockItems.ts";
 import type { Goat2DockHandoffEntry, Goat2OpenRequest } from "./requests.ts";

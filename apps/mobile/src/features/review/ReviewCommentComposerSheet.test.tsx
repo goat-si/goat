@@ -77,7 +77,7 @@ vi.mock("./highlightReviewSelectedLines", () => ({ highlightReviewSelectedLines:
 
 import { ReviewCommentComposerSheet } from "./ReviewCommentComposerSheet";
 import { isComposerAttachmentFileRetained } from "../../lib/composerAttachmentFiles";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 
 it.each(["picker", "paste"] as const)(
   "releases a review comment %s result after unmount",

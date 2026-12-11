@@ -4,27 +4,27 @@ import {
   normalizeSelectedOptionValues,
   resolvePendingUserInputAnswer,
   type PendingUserInputDraftAnswer,
-} from "@goat/client-runtime/state/user-input-draft";
+} from "@goat2/client-runtime/state/user-input-draft";
 import type {
   PreviewAnnotationContextRecord,
   PreviewAnnotationPayload,
   ReviewCommentContextRecord,
   ThreadContextRecord,
   UserInputQuestion as ProviderUserInputQuestion,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   projectComposerContextForProvider,
   replaceComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
-import { formatThreadLink } from "@goat/shared/threadLinks";
+} from "@goat2/shared/composerContextReferences";
+import { formatThreadLink } from "@goat2/shared/threadLinks";
 
 export {
   buildPendingUserInputAnswers,
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
-} from "@goat/client-runtime/state/user-input-draft";
-export type { PendingUserInputDraftAnswer } from "@goat/client-runtime/state/user-input-draft";
+} from "@goat2/client-runtime/state/user-input-draft";
+export type { PendingUserInputDraftAnswer } from "@goat2/client-runtime/state/user-input-draft";
 
 import { collectInlineContextIds } from "./lib/composerContextReferences";
 import {

@@ -1,4 +1,4 @@
-import type { PullRequestReviewThread } from "@goat/contracts";
+import type { PullRequestReviewThread } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { ChevronRightIcon } from "~/components/solar";
 import { cn } from "~/lib/utils";

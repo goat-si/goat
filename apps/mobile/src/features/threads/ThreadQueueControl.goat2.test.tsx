@@ -2,8 +2,8 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   deriveThreadQueueWorkflowState,
   getUserQueuedThreadRuns,
-} from "@goat/client-runtime/state/thread-workflows";
-import { EnvironmentId, ThreadId, type OrchestrationV2ThreadProjection } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-workflows";
+import { EnvironmentId, ThreadId, type OrchestrationV2ThreadProjection } from "@goat2/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -14,7 +14,7 @@ import {
   applyThreadEvents,
   emptyThreadState,
   projectGoat2Thread,
-} from "../../../../../packages/v1/client-runtime/src/goat2/threadProjection";
+} from "../../../../../packages/client-runtime/src/goat2/threadProjection";
 import { buildThreadFeed } from "../../lib/threadActivity";
 
 type LogLine = Parameters<typeof applyThreadEvents>[2][number];

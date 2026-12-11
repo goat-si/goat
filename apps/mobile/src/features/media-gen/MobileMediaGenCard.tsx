@@ -1,7 +1,7 @@
 import { type ComponentProps } from "react";
 import { ActivityIndicator, Pressable, View } from "react-native";
-import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import {
   formatMediaDimensions,
   formatMediaDuration,

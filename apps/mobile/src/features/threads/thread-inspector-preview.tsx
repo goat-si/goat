@@ -5,7 +5,7 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { type ReactNode } from "react";
 import { View } from "react-native";
 

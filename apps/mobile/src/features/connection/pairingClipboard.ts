@@ -1,6 +1,6 @@
 import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
 import { MOBILE_PAIRING_URL_PARAM } from "@goat2/client/mobile-pairing-link";
-import { readHostedPairingRequest } from "@goat/shared/remote";
+import { readHostedPairingRequest } from "@goat2/shared/remote";
 
 import { isPenPairingQrPayload, PEN_PAIRING_QR_SCHEMES } from "../../connection/penRelays";
 import { parsePairingUrl } from "./pairing";

@@ -1,11 +1,11 @@
 import type { FleetConnection } from "@goat2/client/fleet-connection";
-import type { FleetCloudRun } from "@goat/client-runtime/state/fleet-cloud-agents";
-import type { FleetMachine, FleetThread } from "@goat/client-runtime/state/fleet";
+import type { FleetCloudRun } from "@goat2/client-runtime/state/fleet-cloud-agents";
+import type { FleetMachine, FleetThread } from "@goat2/client-runtime/state/fleet";
 import {
   fleetMachineSubtitle,
   fleetMachineWork,
 } from "@goat2/client/fleet-machine-description";
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 

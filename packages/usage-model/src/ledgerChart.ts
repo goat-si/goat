@@ -1,5 +1,5 @@
 import type { UsageLedgerBucket } from "@goat2/contracts-rs";
-import type { UsageProviderKind } from "@goat/contracts";
+import type { UsageProviderKind } from "@goat2/contracts";
 import type { DailyTotals } from "./dailyTotals.ts";
 import { PROVIDER_ORDER } from "./drivers.ts";
 

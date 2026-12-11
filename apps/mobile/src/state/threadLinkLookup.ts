@@ -4,9 +4,9 @@ import {
   MAX_LINEAGE_LOOKUP_IDS,
   THREAD_LINK_LOOKUP_CACHE,
   type LineageResolution,
-} from "@goat/client-runtime/state/thread-lineage-lookup";
-import { AuthOrchestrationReadScope, type EnvironmentId } from "@goat/contracts";
-import { threadLinkIds } from "@goat/shared/threadLinks";
+} from "@goat2/client-runtime/state/thread-lineage-lookup";
+import { AuthOrchestrationReadScope, type EnvironmentId } from "@goat2/contracts";
+import { threadLinkIds } from "@goat2/shared/threadLinks";
 import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";

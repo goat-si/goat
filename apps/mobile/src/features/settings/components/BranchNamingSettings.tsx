@@ -1,4 +1,4 @@
-import { BranchNamingMode, type ServerSettingsPatch } from "@goat/contracts";
+import { BranchNamingMode, type ServerSettingsPatch } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { View } from "react-native";
 

@@ -1,5 +1,5 @@
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useCallback } from "react";
 import { View } from "react-native";
 

@@ -1,4 +1,4 @@
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 import { cursorClient as cursorClientMeta, cursorCloudClient as cursorCloudClientMeta } from "@goat2/client/provider-meta";
 import { defineProviderClient } from "@goat/provider-core/client";
 import { CursorSettings, CursorCloudSettings } from "./settings.ts";

@@ -1,7 +1,7 @@
 import { useScheduledTaskBase } from "./useScheduledTaskBase";
 import { useSafeGT } from "../../i18n/safeGT";
 import * as Schema from "effect/Schema";
-import { AuthOrchestrationOperateScope, ScheduledTaskNotificationPolicy } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, ScheduledTaskNotificationPolicy } from "@goat2/contracts";
 import { FormField, SelectRow } from "./ScheduledTaskFormFields";
 import { ScheduledTaskContextSections } from "./ScheduledTaskContextSections";
 import { ScheduledTaskNotificationPolicySection } from "./ScheduledTaskNotificationPolicySection";
@@ -15,22 +15,22 @@ import type {
   ProjectId,
   ScheduledTask,
   ScheduledTaskUpsertInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   resolveEnvironmentMachineKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
-} from "@goat/client-runtime/scheduled-task-webhook";
+} from "@goat2/client-runtime/scheduled-task-webhook";
 import {
   DEFAULT_WEBHOOK_PROMPT,
   emptyWebhookFilterDraft,
@@ -38,7 +38,7 @@ import {
   WEBHOOK_FILTER_OPS,
   type WebhookFilterDraft,
 } from "@goat2/client/scheduled-task-webhook";
-import { scheduleTimeZoneLabel } from "@goat/client-runtime/scheduledTasks";
+import { scheduleTimeZoneLabel } from "@goat2/client-runtime/scheduledTasks";
 import { useRef, useState, type ReactNode } from "react";
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -59,7 +59,7 @@ import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
-import { webhookAddress } from "@goat/client-runtime/webhook-address";
+import { webhookAddress } from "@goat2/client-runtime/webhook-address";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { withImplicitFastModeSelection } from "../../lib/providerOptions";
 import { usePreparedConnection } from "../../state/session";

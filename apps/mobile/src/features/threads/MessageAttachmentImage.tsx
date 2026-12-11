@@ -1,5 +1,5 @@
 import type { SentImageHandoff } from "../../lib/sentImageHandoff";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { Image as ExpoImage } from "expo-image";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";

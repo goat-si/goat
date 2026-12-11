@@ -1,5 +1,5 @@
-import { createEnvironmentRpcQueryAtomFamily } from "@goat/client-runtime/state/runtime";
-import { CHANNEL_GATEWAY_WS_METHODS } from "@goat/contracts";
+import { createEnvironmentRpcQueryAtomFamily } from "@goat2/client-runtime/state/runtime";
+import { CHANNEL_GATEWAY_WS_METHODS } from "@goat2/contracts";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 

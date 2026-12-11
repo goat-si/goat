@@ -1,4 +1,4 @@
-import type { LaunchChildState } from "@goat/client-runtime/state/launch-fold";
+import type { LaunchChildState } from "@goat2/client-runtime/state/launch-fold";
 import { memo, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 

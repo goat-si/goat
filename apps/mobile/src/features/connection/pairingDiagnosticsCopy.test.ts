@@ -2,7 +2,7 @@ import {
   ConnectionBlockedError,
   ConnectionTransientError,
   diagnosePairingFailure,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import { describe, expect, it } from "vite-plus/test";
 import { pairingDiagnosticsCopy, pairingDiagnosticStepTitle } from "./pairingDiagnosticsCopy";
 

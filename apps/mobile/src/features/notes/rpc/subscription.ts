@@ -1,4 +1,4 @@
-import type { NotesEvent } from "@goat/contracts";
+import type { NotesEvent } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { applyNotesEvent, type NotesFeed } from "../notes-model";

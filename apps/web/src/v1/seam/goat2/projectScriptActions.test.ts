@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client.ts";
 import { EMPTY_PROJECT_SCRIPT_INPUT } from "../../components/projectScriptEditor";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { projectScriptActions } from "./projectScriptActions";
 
 const project = { id: "p", scripts: [{ id: "setup", name: "Setup", command: "old", icon: "play", runOnWorktreeCreate: true }] } as Project;

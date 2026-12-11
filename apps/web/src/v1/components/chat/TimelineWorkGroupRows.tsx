@@ -1,18 +1,18 @@
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
 import { isSelectionClick } from "./selectionClick";
-import type { WorktreeSetupSnapshot } from "@goat/contracts";
+import type { WorktreeSetupSnapshot } from "@goat2/contracts";
 import {
   getQuestionAnswerPreview,
   getQuestionTextPreview,
   hasQuestionAnswer,
-} from "@goat/client-runtime/work-log/user-input";
-import { type ToolActivityIcon } from "@goat/contracts";
+} from "@goat2/client-runtime/work-log/user-input";
+import { type ToolActivityIcon } from "@goat2/contracts";
 import {
   liveThoughtLine,
   resolveViewedImageAsset,
   workEntriesViewedImagePaths,
-} from "@goat/client-runtime/work-log/presentation";
-import { resolveWorkGroupScrollAnchor } from "@goat/client-runtime/work-log/scroll-anchor";
+} from "@goat2/client-runtime/work-log/presentation";
+import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
@@ -38,7 +38,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { cn } from "~/lib/utils";
-import { type TimestampFormat } from "@goat/contracts/settings";
+import { type TimestampFormat } from "@goat2/contracts/settings";
 import {
   TimelineRowCtx,
   TimelineRowActivityCtx,
@@ -71,7 +71,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
-import type { WorkLogLineCounts } from "@goat/client-runtime/work-log/line-counts";
+import type { WorkLogLineCounts } from "@goat2/client-runtime/work-log/line-counts";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,

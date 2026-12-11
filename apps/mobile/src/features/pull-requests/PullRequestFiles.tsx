@@ -1,5 +1,5 @@
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import {
   StackActions,
@@ -7,7 +7,7 @@ import {
   useRoute,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import type { PullRequestChangeBreakdown } from "@goat/contracts";
+import type { PullRequestChangeBreakdown } from "@goat2/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useState } from "react";
 import { Platform, View } from "react-native";

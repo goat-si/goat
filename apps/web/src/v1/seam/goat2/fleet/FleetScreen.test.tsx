@@ -3,7 +3,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { ProvidersProvider } from "../../../../providers/context.tsx";
 import type { HostProviderPort } from "../../../../providers/hostProviderPort.ts";

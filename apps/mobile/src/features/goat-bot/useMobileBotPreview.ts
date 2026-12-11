@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   buildGoatBotTimeline,
   goatBotConversationPreview,
   goatBotItemReaders,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { channelEnvironment } from "../../state/channels";
 import { useThreadShell } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";

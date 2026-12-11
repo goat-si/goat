@@ -2,8 +2,8 @@
 // from the fleet feed's live heads, so an unlinked busy machine's work shows without opening its link. A tap opens the
 // remote thread as its loaded shell's row would; once that shell loads, the thread is listed by its own row only.
 import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat2/client/fleet-interest";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId } from "@goat2/contracts";
 import { memo, useMemo, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 

@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { pdfActionsSource } from "./filePreviewGallery";
 
 it("keeps the unresolved resource for refreshing PDF shares", () => {

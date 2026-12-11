@@ -1,21 +1,21 @@
 import { webT } from "~/seam/goat2/composer/webI18n";
-import { deriveProviderExtensionStatuses } from "@goat/client-runtime/state/thread-execution";
-import type { ThreadStructure } from "@goat/client-runtime/state/shell";
+import { deriveProviderExtensionStatuses } from "@goat2/client-runtime/state/thread-execution";
+import type { ThreadStructure } from "@goat2/client-runtime/state/shell";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+} from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   HELD_TURN_STOP_NOTE,
   presentPendingBackgroundWork,
   presentProviderGoal,
   type RunStartHoldPresentation,
   type RunStopPresentation,
-} from "@goat/client-runtime/state/thread-execution";
-import { childThreadInputsTitle } from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/thread-execution";
+import { childThreadInputsTitle } from "@goat2/client-runtime/state/threads";
 import {
   ClockIcon,
   GitBranchIcon,

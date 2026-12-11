@@ -1,6 +1,6 @@
 // Turns a file path link (relative, ~/ or absolute, with an optional :line:column suffix) into the absolute path the
 // right panel, the git action controls and the Markdown file view open. Same rules and output as GOAT 1's
-// resolvePathLinkTarget in packages/v1/shared/src/fileLinks.ts. The path checks come from @goat2/client (shared/path.ts),
+// resolvePathLinkTarget in packages/shared/src/fileLinks.ts. The path checks come from @goat2/client (shared/path.ts),
 // the one rule every surface uses. Exports resolvePathLinkTarget and isWindowsAbsolutePath (also used by
 // rightPanel/clipboardPath.ts and workspaceRelativePath.ts).
 import { isAbsolutePath, isWindowsAbsolutePath } from "@goat2/client/path";

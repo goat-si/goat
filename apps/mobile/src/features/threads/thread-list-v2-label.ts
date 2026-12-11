@@ -1,4 +1,4 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 
 export function folderName(path: string | null | undefined): string | null {
   if (!path?.trim()) return null;

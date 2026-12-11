@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
-import { parseDelimitedPreview } from "@goat/shared/delimitedPreview";
-import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
+import { parseDelimitedPreview } from "@goat2/shared/delimitedPreview";
+import { formatAttachmentSize } from "@goat2/client-runtime/state/attachments";
 import { useClientSettings } from "~/hooks/useSettings";
 import { FileSurfaceFailure, FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
 import {

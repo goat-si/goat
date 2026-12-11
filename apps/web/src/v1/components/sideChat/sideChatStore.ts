@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ThreadId } from "@goat/contracts";
+import type { ThreadId } from "@goat2/contracts";
 
 interface SideChatStore {
   /** Questions from `/side <question>`, keyed by the parent thread's scoped key. */

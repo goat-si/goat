@@ -1,9 +1,9 @@
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
-import { deriveCloudTaskState } from "@goat/client-runtime/state/cloud-task";
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { deriveCloudTaskState } from "@goat2/client-runtime/state/cloud-task";
+import { formatDiffCount } from "@goat2/client-runtime/diff-count";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { LegendList } from "@legendapp/list/react-native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";

@@ -1,6 +1,6 @@
-import type { CommandOutputView } from "@goat/client-runtime/state/command-output";
-import type { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
-import { TERMINAL_PALETTES, terminalOutputSpans } from "@goat/shared/terminalOutput";
+import type { CommandOutputView } from "@goat2/client-runtime/state/command-output";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
+import { TERMINAL_PALETTES, terminalOutputSpans } from "@goat2/shared/terminalOutput";
 import { useLayoutEffect, useRef } from "react";
 
 import { useTheme } from "../../hooks/useTheme";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { QUIET_RESUME_MS as RUNTIME_QUIET_RESUME_MS } from "@goat/client-runtime/connection";
+import { QUIET_RESUME_MS as RUNTIME_QUIET_RESUME_MS } from "@goat2/client-runtime/connection";
 
 import {
   FOREGROUND_CLOCK_JUMP_THRESHOLD_MS,
@@ -14,7 +14,7 @@ import {
 } from "./app-state-wakeups";
 
 describe("mobileApplicationActiveWakeup", () => {
-  it("re-exports QUIET_RESUME_MS = 5_000 from @goat/client-runtime/connection", () => {
+  it("re-exports QUIET_RESUME_MS = 5_000 from @goat2/client-runtime/connection", () => {
     expect(QUIET_RESUME_MS).toBe(5_000);
     expect(QUIET_RESUME_MS).toBe(RUNTIME_QUIET_RESUME_MS);
     expect(MOBILE_LONG_BACKGROUND_AFTER_MS).toBe(10_000);

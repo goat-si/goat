@@ -3,7 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstanceConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 // The production component exports these decisions; native view modules are not needed here.

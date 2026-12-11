@@ -2,8 +2,8 @@
 // Opens recognized change-request URLs in the active thread's right panel when in-app PR links and host forge capability are active;
 // returns false otherwise (no active thread, non-PR URL, forge disabled, or modified click) so external fallback runs.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import type { MouseEvent } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { useWebT } from "../../../i18n/index.ts";

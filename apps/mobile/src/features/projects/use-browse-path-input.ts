@@ -2,13 +2,13 @@ import {
   getAddProjectInitialQuery,
   getCloneDestinationBrowsePath,
   getCloneDestinationPath,
-} from "@goat/client-runtime/operations/projects";
+} from "@goat2/client-runtime/operations/projects";
 import {
   canPreloadBrowsePath,
   createBrowseNavigationCoordinator,
-} from "@goat/client-runtime/state/filesystem";
-import { appendBrowsePathSegment, isWindowsPlatform } from "@goat/client-runtime/state/projects";
-import { AuthFilesystemReadScope, type EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/filesystem";
+import { appendBrowsePathSegment, isWindowsPlatform } from "@goat2/client-runtime/state/projects";
+import { AuthFilesystemReadScope, type EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useState } from "react";
 

@@ -3,8 +3,8 @@
 // real host up to 8 MiB). Coming back to a drawer that stayed mounted (hidden, then shown) writes only what arrived
 // while it was hidden; coming back after eviction (unmounted, mounted again) replays the whole retained history into a
 // new surface on the main thread.
-import { ThreadId } from "@goat/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { ThreadId } from "@goat2/contracts";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import { createRoot } from "react-dom/client";
 import { afterAll, expect, it, vi } from "vitest";
 import { HostClient } from "../../../../host/client.ts";

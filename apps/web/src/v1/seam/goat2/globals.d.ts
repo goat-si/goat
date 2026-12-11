@@ -5,7 +5,7 @@
 // The Navigation API (window.navigation) the lifted navigationHistory.ts reads: v1's compiler ships it in lib.dom, stock
 // TypeScript 5.9 does not; Chromium (the Dev app's Electron, Playwright) has it.
 /// <reference types="mdast-util-math" />
-import type { DesktopBridge, DesktopWslState } from "@goat/contracts";
+import type { DesktopBridge, DesktopWslState } from "@goat2/contracts";
 
 declare module "../../../env" {
   interface Goat2DesktopBridge {

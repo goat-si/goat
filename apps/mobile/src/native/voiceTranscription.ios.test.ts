@@ -1,7 +1,7 @@
 import type { TranscriptionResult } from "@react-native-ai/apple/src/NativeAppleTranscription";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { VoiceTranscriptionError } from "@goat/client-runtime/voice-input";
+import { VoiceTranscriptionError } from "@goat2/client-runtime/voice-input";
 
 const mocks = vi.hoisted(() => ({
   isAvailable: vi.fn<(locale: string) => boolean>(),
@@ -27,7 +27,7 @@ vi.mock("expo-file-system", () => ({
   },
 }));
 
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { getLocalVoiceTranscriber, getVoiceTranscriber } from "./voiceTranscription.ios";
 
 const audio = new ArrayBuffer(4);

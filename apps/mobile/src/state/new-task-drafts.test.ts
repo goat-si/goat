@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId } from "@goat/contracts";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("expo-file-system", () => ({
@@ -14,7 +14,7 @@ vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "0000" })
 vi.mock("./assets", () => ({ assetEnvironment: {} }));
 vi.mock("./attachments", () => ({ attachmentEnvironment: {} }));
 vi.mock("./session", () => ({ environmentSession: {} }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentRpcCommand: () => Symbol("rpc-command"),
   executeAtomQuery: () => {
     throw new Error("unexpected query");

@@ -5,17 +5,17 @@ import { useWebT } from "../../../i18n/index";
 // lifted modules. docs/PROVENANCE.md bridge table.
 import { ArtifactsIcon } from "../../../artifacts/ArtifactIcons.tsx";
 import { GalleryIcon } from "../../../media-gen/icons.tsx";
-import type { SourceControlProviderKind } from "@goat/contracts";
+import type { SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "../../components/pullRequestTabReference";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
 import { visibleThreadPullRequests } from "../goat2/forge/visibleThreadPullRequests";
-import { threadPullRequestKeysEqual } from "@goat/client-runtime/thread-pull-requests";
+import { threadPullRequestKeysEqual } from "@goat2/client-runtime/thread-pull-requests";
 import type {
   EnvironmentId,
   PreviewSessionSnapshot,
   PullRequestState,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   closestCenter,
   DndContext,

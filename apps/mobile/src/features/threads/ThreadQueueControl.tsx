@@ -1,14 +1,14 @@
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import { queuedRunEditBlockedReason } from "@goat2/client/queued-run-edit";
-import { makeQueuedRunsAtom } from "@goat/client-runtime/queued-run-edit";
+import { makeQueuedRunsAtom } from "@goat2/client-runtime/queued-run-edit";
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import { resolveUserMessagePresentation } from "@goat/client-runtime/user-message";
-import type { ChatAttachment, EnvironmentId, RunId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
+import type { ChatAttachment, EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { Image } from "expo-image";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/FilePreviewModal";

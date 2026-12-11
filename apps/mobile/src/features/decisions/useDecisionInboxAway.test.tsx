@@ -1,7 +1,7 @@
 import "../../testing/decisionNativeHarness";
 import { RegistryContext } from "@effect/atom-react";
-import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";

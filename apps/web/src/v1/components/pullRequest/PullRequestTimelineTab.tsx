@@ -1,7 +1,7 @@
 // Lifted from GOAT 1 PullRequestTimelineTab.tsx @ 916b5ccc1b2, with GOAT 2 discussion callbacks.
-import { capitalizeTerm } from "@goat/client-runtime/source-control-clients";
+import { capitalizeTerm } from "@goat2/client-runtime/source-control-clients";
 import { useContext, useState, type ReactNode, Children, isValidElement } from "react";
-import type { PullRequestActivity, PullRequestActor, PullRequestReaction } from "@goat/contracts";
+import type { PullRequestActivity, PullRequestActor, PullRequestReaction } from "@goat2/contracts";
 import { LegendList } from "@legendapp/list/react";
 import { ChevronDownIcon, CircleCheckIcon, CircleXIcon, CircleDashedIcon, FileCodeIcon as FileCode2Icon, GitCommitIcon as GitCommitHorizontalIcon, MessageSquareIcon } from "../solar";
 import { cn } from "../../lib/utils";
@@ -9,7 +9,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { suggestionOriginal } from "../../seam/goat2/forge/suggestionOriginal";
-import type { PullRequestThreadComment } from "@goat/contracts";
+import type { PullRequestThreadComment } from "@goat2/contracts";
 import { RelativeTime } from "../RelativeTime";
 import { GOAT2_ENVIRONMENT_ID } from "../../seam/goat2/environment";
 import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";

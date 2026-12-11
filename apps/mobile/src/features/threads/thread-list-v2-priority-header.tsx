@@ -1,10 +1,10 @@
-import { isAtomCommandInterrupted } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { isAtomCommandInterrupted } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   markPriorityRead,
   type ThreadPriorityReadPlan,
-} from "@goat/client-runtime/state/thread-list-priority";
-import { AuthOrchestrationOperateScope } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-list-priority";
+import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useMemo } from "react";
 import { Pressable } from "react-native";

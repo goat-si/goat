@@ -97,7 +97,7 @@ vi.mock("../lib/runtime", async () => {
   return { layer: Layer.empty };
 });
 
-import { Connectivity, Wakeups } from "@goat/client-runtime/connection";
+import { Connectivity, Wakeups } from "@goat2/client-runtime/connection";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";

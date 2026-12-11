@@ -13,7 +13,7 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
 import { ScrollArea } from "../../../components/ui/scroll-area";
 import type { DraftId } from "../../../composerDraftStore";

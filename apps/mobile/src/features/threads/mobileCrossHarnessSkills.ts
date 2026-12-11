@@ -3,8 +3,8 @@ import {
   isProviderSkillUserInvocable,
   resolveProviderSkillSourceKind,
 } from "@goat2/client/provider-skills";
-import { resolveProviderSkillsForCwd } from "@goat/client-runtime/providerSkills";
-import type { ServerProvider, ServerProviderSkill } from "@goat/contracts";
+import { resolveProviderSkillsForCwd } from "@goat2/client-runtime/providerSkills";
+import type { ServerProvider, ServerProviderSkill } from "@goat2/contracts";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
 import {
   computeMobileFrecency,

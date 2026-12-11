@@ -1,5 +1,5 @@
 // The scheduled-task schedules the templates use, a subset of v1's ScheduledTaskUpsertSchedule; the v1 shim
-// (packages/v1/shared/src/goatBotTemplates.ts) checks every template schedule still fits the contract.
+// (packages/shared/src/goatBotTemplates.ts) checks every template schedule still fits the contract.
 export type GoatBotTemplateSchedule =
   | {
       readonly type: "webhook";

@@ -1,7 +1,7 @@
 // The key two project paths are compared by: trimmed, trailing separators dropped (a root keeps its own), and a Windows
 // drive or UNC path lowercased with backslashes. Same rules and output as GOAT 1's normalizeProjectPathForComparison in
-// packages/v1/shared/src/path.ts, with the helpers it uses from that file, kept local so the seam does not reach into
-// packages/v1.
+// packages/shared/src/path.ts, with the helpers it uses from that file, kept local so the seam does not reach into
+// the lifted v1 packages.
 
 function isWindowsDrivePath(value: string): boolean {
   return /^[a-zA-Z]:([/\\]|$)/.test(value);

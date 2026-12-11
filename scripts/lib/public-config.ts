@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-import { withLegacyEnvAliases } from "../../packages/v1/contracts/src/legacyT3Names.ts";
+import { withLegacyEnvAliases } from "../../packages/contracts/src/legacyT3Names.ts";
 
 export interface GoatPublicConfig {
   readonly hostedAppUrl: string | undefined;

@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
 import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index";
 import ko from "../../../../i18n/translations/ko.ts";
 import { LinkPullRequestDialogHost, openLinkPullRequestDialog } from "../../components/pullRequest/LinkPullRequestDialog";

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useFocusEffect } from "@react-navigation/native";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
 import { useFocusedForegroundInterval } from "../../../lib/useForegroundInterval";

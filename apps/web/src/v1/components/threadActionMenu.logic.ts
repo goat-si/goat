@@ -1,6 +1,6 @@
-import type { ContextMenuItem } from "@goat/contracts";
-import { threadRuntimeCanArchive } from "@goat/client-runtime/state/models";
-import type { SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import type { ContextMenuItem } from "@goat2/contracts";
+import { threadRuntimeCanArchive } from "@goat2/client-runtime/state/models";
+import type { SnoozePreset } from "@goat2/client-runtime/state/thread-settled";
 
 export type ThreadActionMenuId =
   | "bot-follow"

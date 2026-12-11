@@ -1,6 +1,6 @@
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
-import type { VcsRef } from "@goat/client-runtime/state/vcs";
-import { EnvironmentId } from "@goat/contracts";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
+import type { VcsRef } from "@goat2/client-runtime/state/vcs";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";

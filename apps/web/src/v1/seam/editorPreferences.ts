@@ -7,11 +7,11 @@ import {
   EditorId,
   EnvironmentAuthorizationError,
   EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   mapAtomCommandResult,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";

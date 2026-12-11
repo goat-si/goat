@@ -14,7 +14,7 @@ import {
   type ProjectSearchEntriesResult,
   ProjectWriteFileError,
   type ProjectWriteFileResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
@@ -27,7 +27,7 @@ import {
   WORKSPACE_MUTATION_DEBOUNCE_MS,
 } from "../forge/forgePort.ts";
 import { timelineHostAtom } from "../timeline/hostItems.ts";
-import type { ProjectTextFormat } from "@goat/contracts";
+import type { ProjectTextFormat } from "@goat2/contracts";
 
 export {
   getWorkspaceMutationRevision,

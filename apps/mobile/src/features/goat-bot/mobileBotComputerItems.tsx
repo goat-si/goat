@@ -1,4 +1,4 @@
-import type { BotId, EnvironmentId } from "@goat/contracts";
+import type { BotId, EnvironmentId } from "@goat2/contracts";
 
 import { MobileBotComputer } from "./MobileBotComputer";
 import { MobileBotConnectedComputers } from "./MobileBotConnectedComputers";

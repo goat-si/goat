@@ -109,7 +109,7 @@ Releases, signed desktop/host update feeds (`feeds/nightly.json`, `feeds/host-ni
 | **Web UI** | [`apps/web`](./apps/web) | React UI (`@goat2/web`): Bot Home (Roster, Chat, Overview), Thread view, Pull Requests |
 | **Mobile app** | [`apps/mobile`](./apps/mobile) | Expo mobile companion app (iOS & Android) |
 | **Rust workspace** | [`crates/`](./crates) | `goat2-host` facade + layered `goat2-host-*` crates, engine drivers, thread store, Markdown memory, Computer Use, mesh, fleet, OpenRaft control, and parity harness |
-| **Shared TS packages** | [`packages/`](./packages) | Effect Schema contracts, generated `ts-rs` bindings ([`contracts-rs`](./packages/contracts-rs)), `RuntimeStamp`, provider/bot UI primitives, secret redaction, and v1 mobile/provider lift closure ([`packages/v1`](./packages/v1)) |
+| **Shared TS packages** | [`packages/`](./packages) | Effect Schema contracts, generated `ts-rs` bindings ([`contracts-rs`](./packages/contracts-rs)), `RuntimeStamp`, provider/bot UI primitives, secret redaction, and the lifted v1 client closure ([`contracts`](./packages/contracts), [`shared`](./packages/shared), [`client-runtime`](./packages/client-runtime), [`pen-protocol`](./packages/pen-protocol)) |
 | **Pen 2 mesh** | [`pen/`](./pen) | Zero-hub E2E encrypted mesh daemon (`goat2-pen`, Go) and mobile gomobile bindings |
 | **Native & tooling** | [`native/`](./native) · [`scripts/`](./scripts) · [`docs/`](./docs) | Native VT terminal integration (`libghostty-vt`), build/release/ratchet scripts, and architecture/parity docs |
 
@@ -150,7 +150,10 @@ Releases, signed desktop/host update feeds (`feeds/nightly.json`, `feeds/host-ni
 | [`packages/agent-cursor`](./packages/agent-cursor) | Agent cursor state and overlay primitives |
 | [`packages/secret-redaction`](./packages/secret-redaction) | Shared secret redaction ruleset (`rules.json`) |
 | [`packages/usage-model`](./packages/usage-model) | Token and cost usage models |
-| [`packages/v1`](./packages/v1) | Shared client runtime, provider adapters, Pen protocol, and source-control closure |
+| [`packages/contracts`](./packages/contracts) | `@goat2/contracts`: lifted v1 Effect Schema contracts |
+| [`packages/shared`](./packages/shared) | `@goat2/shared`: lifted v1 shared helpers (Markdown pipeline, themes, relay auth, usage) |
+| [`packages/client-runtime`](./packages/client-runtime) | `@goat2/client-runtime`: lifted v1 client runtime the mobile app runs (connections, state, GOAT 2 session) |
+| [`packages/pen-protocol`](./packages/pen-protocol) | `@goat2/pen-protocol`: Pen wire and client (Noise, relay, tunnel) |
 
 </details>
 

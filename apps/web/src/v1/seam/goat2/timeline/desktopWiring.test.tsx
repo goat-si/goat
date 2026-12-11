@@ -2,8 +2,8 @@
 import { act, createElement, memo } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { publishMainComposer } from "../../../../threads/mainComposer.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";

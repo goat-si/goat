@@ -3,7 +3,7 @@
 // picked file as `[App.tsx](apps/web/src/App.tsx)` (serializeComposerFileLink); a mention typed or relayed as
 // `@apps/web/src/App.tsx` gets that link here, so ChatMarkdown draws it as a file chip (MarkdownFileLink) that opens
 // the file. Whether the word is a file is parseMarkdownFileLink's decision, the one ChatMarkdown makes for any link:
-// `@jun`, `@goat/shared` and an email stay text. Code is never touched (it is not a text node), nor are existing links.
+// `@jun`, `@goat2/shared` and an email stay text. Code is never touched (it is not a text node), nor are existing links.
 import type { Link, PhrasingContent, Root, RootContent, Text } from "mdast";
 import type { Transformer } from "unified";
 import { serializeComposerFileLink } from "@goat2/client/composer-trigger";

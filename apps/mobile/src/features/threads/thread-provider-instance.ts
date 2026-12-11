@@ -1,12 +1,12 @@
 import { useMemo } from "react";
 
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
-} from "@goat/client-runtime/state/provider-instance-display";
-import type { EnvironmentId, ProviderDriverKind } from "@goat/contracts";
+} from "@goat2/client-runtime/state/provider-instance-display";
+import type { EnvironmentId, ProviderDriverKind } from "@goat2/contracts";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 export interface ThreadRowProviderInstance {

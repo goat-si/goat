@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS, type TimestampFormat } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS, type TimestampFormat } from "@goat2/contracts";
 import { __setClientSettingsForTests, updateClientSettings } from "../../hooks/useSettings.ts";
 
 const capturedTimestampFormats: Array<TimestampFormat | undefined> = [];

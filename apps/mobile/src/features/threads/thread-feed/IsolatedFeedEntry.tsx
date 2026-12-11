@@ -1,6 +1,6 @@
-import { resolveUserMessagePresentation } from "@goat/client-runtime/user-message";
-import type { MessageId, RunId } from "@goat/contracts";
-import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";
+import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
+import type { MessageId, RunId } from "@goat2/contracts";
+import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import { memo, type ReactNode } from "react";
 import type { ThreadFeedRow } from "../pending-thread-feed";
 

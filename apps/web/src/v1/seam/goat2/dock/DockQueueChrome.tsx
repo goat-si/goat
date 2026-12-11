@@ -3,7 +3,7 @@
 // 2. Deferred 1-line cap when the user clicks Not now or types in the composer (zero focus steal).
 // 3. Expanded stack container for viewing / jumping across all queued requests without nested cards.
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
-import type { RuntimeRequestId } from "@goat/contracts";
+import type { RuntimeRequestId } from "@goat2/contracts";
 import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,

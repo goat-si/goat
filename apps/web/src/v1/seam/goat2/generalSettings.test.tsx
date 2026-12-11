@@ -3,7 +3,7 @@
 // (GeneralSettingsScreen rendering is in generalSettingsScreen.test.tsx).
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_SNOOZE_PRESETS } from "@goat/contracts";
+import { DEFAULT_SNOOZE_PRESETS } from "@goat2/contracts";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";

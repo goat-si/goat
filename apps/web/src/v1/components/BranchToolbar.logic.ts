@@ -1,21 +1,21 @@
 import { msg } from "gt-react";
-import { workspaceRelativeFilePath } from "@goat/shared/path";
+import { workspaceRelativeFilePath } from "@goat2/shared/path";
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
   VcsRef,
   ProjectId,
   WorktreeSubmodules,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import { sanitizeNewRefName } from "@goat/shared/git";
-import type { ThreadStructureRuntime } from "@goat/client-runtime/state/shell";
+import { sanitizeNewRefName } from "@goat2/shared/git";
+import type { ThreadStructureRuntime } from "@goat2/client-runtime/state/shell";
 import { deriveCanInterruptRunningThread } from "../session-logic";
 export {
   dedupeRemoteBranchesWithLocalMatches,
   deriveLocalBranchNameFromRemoteRef,
   sanitizeNewRefName,
-} from "@goat/shared/git";
+} from "@goat2/shared/git";
 
 export interface EnvironmentOption {
   environmentId: EnvironmentId;

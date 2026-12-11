@@ -1,8 +1,8 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AsyncResult } from "effect/reactivity";
-import { EnvironmentId, ProjectId, ThreadId, AuthSettingsWriteScope } from "@goat/contracts";
-import type { GoatBotEnvironmentInput } from "@goat/client-runtime/goatBot";
+import { EnvironmentId, ProjectId, ThreadId, AuthSettingsWriteScope } from "@goat2/contracts";
+import type { GoatBotEnvironmentInput } from "@goat2/client-runtime/goatBot";
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -19,7 +19,7 @@ vi.mock("@effect/atom-react", () => ({
   useAtomSet: () => harness.savePreferences,
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "claim" }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({ runAtomCommand: harness.run }));
+vi.mock("@goat2/client-runtime/state/runtime", () => ({ runAtomCommand: harness.run }));
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: {},
   updateMobilePreferencesAtom: {},

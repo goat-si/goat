@@ -11,7 +11,7 @@ import { scopeThreadRef, type ScopedThreadRefOf } from "./scopedRefs.ts";
 
 export type CloudAgentProvider = "claudeCloud" | "cursorCloud" | "devinCloud";
 
-/** A cloud run as a host lists it (CloudRunSummary in packages/v1/contracts/src/cloudAgents.ts). */
+/** A cloud run as a host lists it (CloudRunSummary in packages/contracts/src/cloudAgents.ts). */
 export interface CloudRunSummary<T extends string = string> {
   readonly threadId: T;
   readonly provider: CloudAgentProvider;

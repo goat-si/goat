@@ -1,7 +1,7 @@
 import {
   isActiveThreadWork,
   type ActiveThreadWorkInput,
-} from "@goat/client-runtime/state/thread-inbox";
+} from "@goat2/client-runtime/state/thread-inbox";
 
 export type SidebarProjectScopeInput = ActiveThreadWorkInput & {
   readonly environmentId: string;

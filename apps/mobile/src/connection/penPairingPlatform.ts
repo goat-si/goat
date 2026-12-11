@@ -1,5 +1,5 @@
-import { EnvironmentRegistry } from "@goat/client-runtime/connection";
-import { createRuntimeCommand } from "@goat/client-runtime/state/runtime";
+import { EnvironmentRegistry } from "@goat2/client-runtime/connection";
+import { createRuntimeCommand } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Crypto from "expo-crypto";
@@ -14,7 +14,7 @@ import { requestMobilePeerConnection } from "./one-hop-demand-instance";
 import { readPhoneHello } from "@goat2/client/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
 import { PenSocket } from "./penSocket";
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
 const registerPen = createRuntimeCommand(connectionAtomRuntime, {
   label: "mobile:connection:register-pen",

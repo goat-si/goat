@@ -3,7 +3,7 @@ import {
   MemorySuggestionAcceptResult,
   MemorySuggestionDismissResult,
   MemorySuggestionList,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 export const legacyMemoryCapabilities = { protocolVersion: 1 } as const;

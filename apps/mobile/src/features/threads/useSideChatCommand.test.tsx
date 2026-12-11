@@ -4,7 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { clearRemoteSideChatForkCapability, setRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
-import { CommandId, OrchestrationV2DispatchCommandError } from "@goat/contracts";
+import { CommandId, OrchestrationV2DispatchCommandError } from "@goat2/contracts";
 
 const test = vi.hoisted(() => ({
   shells: [] as unknown[],

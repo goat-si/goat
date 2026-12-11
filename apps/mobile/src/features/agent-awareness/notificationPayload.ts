@@ -1,4 +1,4 @@
-import { ChannelAttentionTarget } from "@goat/contracts/channel-bot-attention";
+import { ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 import * as Schema from "effect/Schema";
 
 import { type Doorbell, doorbellFromNotification } from "./doorbell";

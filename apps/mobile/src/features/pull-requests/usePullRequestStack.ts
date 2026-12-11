@@ -1,6 +1,6 @@
-import { threadPullRequestLinkMode } from "@goat/client-runtime/thread-pull-request-compatibility";
-import type { PullRequestDetail } from "@goat/contracts";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
+import type { PullRequestDetail } from "@goat2/contracts";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { useMemo } from "react";
 import { useEnvironmentServerConfig, useNavigationThreadShells } from "../../state/entities";
 import { pullRequestStackAtom } from "../../state/pull-requests";

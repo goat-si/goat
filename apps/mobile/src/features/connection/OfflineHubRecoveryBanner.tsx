@@ -1,5 +1,5 @@
 import { evaluateMobileOfflineHubRecovery, isSleepProneMachine } from "@goat2/client";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 

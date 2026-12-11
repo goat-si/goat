@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
 
 export const HOT_SHELL_SCHEMA_VERSION = 1 as const;

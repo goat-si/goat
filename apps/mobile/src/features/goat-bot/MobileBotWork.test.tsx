@@ -1,4 +1,4 @@
-import type { GoatBotTaskCard } from "@goat/client-runtime/goatBot";
+import type { GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import {
   container,
   nativePlatform,
@@ -9,14 +9,14 @@ import {
   state,
   WorkWithChip,
 } from "./mobileBotWorkTestHarness";
-import { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat/contracts";
+import { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import React, { act } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { GoatBotChipFace } from "./GoatBotFace";
-import { BotId } from "@goat/contracts";
+import { BotId } from "@goat2/contracts";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import {

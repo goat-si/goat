@@ -3,9 +3,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { EnvironmentId, VcsListRefsInput } from "@goat/contracts";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { isolatedGitEnv } from "@goat/shared/testing/gitEnv";
+import { EnvironmentId, VcsListRefsInput } from "@goat2/contracts";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import { isolatedGitEnv } from "@goat2/shared/testing/gitEnv";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 

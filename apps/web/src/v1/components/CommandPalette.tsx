@@ -1,5 +1,5 @@
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
-import { type EnvironmentId } from "@goat/contracts";
+import { type EnvironmentId } from "@goat2/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GoatBotTemplatePicker } from "./goatBot/GoatBotTemplatePicker";

@@ -1,5 +1,5 @@
-// launchLift.ts: exact cases and an exhaustive parity sweep against GOAT 1's packages/v1/shared/src/threadLaunchState.ts.
-import { launchStateOfLift as v1LaunchStateOfLift, ownLaunchLift as v1OwnLaunchLift } from "@goat/shared/threadLaunchState";
+// launchLift.ts: exact cases and an exhaustive parity sweep against GOAT 1's packages/shared/src/threadLaunchState.ts.
+import { launchStateOfLift as v1LaunchStateOfLift, ownLaunchLift as v1OwnLaunchLift } from "@goat2/shared/threadLaunchState";
 import { describe, expect, it } from "vitest";
 import { launchStateOfLift, ownLaunchLift, type LaunchAttention, type LaunchLift } from "./launchLift";
 

@@ -3,7 +3,7 @@
 // backups, and the member bot's pinned machine when the app knows it is away (B3) or still connecting.
 import { useAtomValue } from "@effect/atom-react";
 import type { PolicyModelSelection } from "@goat2/client/bot-model-policy";
-import type { BotProfile, EnvironmentId } from "@goat/contracts";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { useMemo, type ReactNode } from "react";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";

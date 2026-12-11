@@ -1,6 +1,6 @@
 // Terminal tab labels for the GOAT 2 right panel's terminal close. Same rules and output as GOAT 1's
-// packages/v1/shared/src/terminalLabels.ts (getTerminalLabel, resolveTerminalSessionLabel), kept local so the seam
-// does not reach into packages/v1. TerminalLabelSource matches Pick<TerminalSummary, "label"> in @goat/contracts.
+// packages/shared/src/terminalLabels.ts (getTerminalLabel, resolveTerminalSessionLabel), kept local so the seam
+// does not reach into the lifted v1 packages. TerminalLabelSource matches Pick<TerminalSummary, "label"> in @goat2/contracts.
 
 export type TerminalLabelSource = { readonly label: string };
 

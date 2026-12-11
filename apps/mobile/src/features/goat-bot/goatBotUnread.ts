@@ -1,4 +1,4 @@
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import type { GoatBotAwayInterval } from "./useGoatBotVisitSnapshot";
 
 /** When a row last said something the person may not have read: a bot message, a page it made or a kept card. */

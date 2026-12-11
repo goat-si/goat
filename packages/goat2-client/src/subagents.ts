@@ -1,6 +1,6 @@
 // Platform-neutral GOAT 2 subagent projection helpers shared by Web
 // (apps/web/src/v1/seam/goat2/timeline/childSubagentRows.ts, projectThread.ts, apps/web/src/agents/project.ts)
-// and Mobile runtime (packages/v1/client-runtime/src/goat2/threadProjectionSubagents.ts, threadProjection.ts).
+// and Mobile runtime (packages/client-runtime/src/goat2/threadProjectionSubagents.ts, threadProjection.ts).
 // Depends only on @goat2/contracts-rs and ./childSubagents.ts (no React, Effect, or v1 contracts).
 import type { ThreadCard } from "@goat2/contracts-rs";
 import {

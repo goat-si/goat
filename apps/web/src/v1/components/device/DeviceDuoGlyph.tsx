@@ -1,4 +1,4 @@
-import type { DuoPose } from "@goat/client-runtime/device/duo-control";
+import type { DuoPose } from "@goat2/client-runtime/device/duo-control";
 import { cn } from "~/lib/utils";
 
 const stancePaths = {

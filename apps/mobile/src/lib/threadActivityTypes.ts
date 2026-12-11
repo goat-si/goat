@@ -1,4 +1,4 @@
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import type {
   ToolGroupSummaryKind,
   WorkLogLineCounts,
@@ -7,7 +7,7 @@ import type {
 import type {
   ViewedImage,
   WorkLogPresentationEntry,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import type {
   ChatAttachment,
   MessageId,
@@ -22,10 +22,10 @@ import type {
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-} from "@goat/contracts";
-import type { GoatMcpToolLogo } from "@goat/shared/goatMcpToolPresentation";
-import type { HtmlRenderReference } from "@goat/shared/htmlRender";
-import type { McpAppReference } from "@goat/shared/mcpApp";
+} from "@goat2/contracts";
+import type { GoatMcpToolLogo } from "@goat2/shared/goatMcpToolPresentation";
+import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
+import type { McpAppReference } from "@goat2/shared/mcpApp";
 
 import type { MediaGenCardData } from "@goat2/client";
 import type { ThreadActivityIcon } from "./threadActivityIcons";
@@ -65,7 +65,7 @@ export interface ThreadFeedActivity {
 }
 
 export interface ThreadFeedMessage {
-  readonly context?: import("@goat/contracts").OrchestrationMessageContext | undefined;
+  readonly context?: import("@goat2/contracts").OrchestrationMessageContext | undefined;
   readonly id: MessageId;
   readonly role: "user" | "assistant";
   readonly text: string;
@@ -77,7 +77,7 @@ export interface ThreadFeedMessage {
   readonly creationSource?: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
-  readonly idleCompaction?: import("@goat/contracts").OrchestrationV2IdleCompaction;
+  readonly idleCompaction?: import("@goat2/contracts").OrchestrationV2IdleCompaction;
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
   readonly sourceThreadId: ThreadId;
   readonly createdAt: string;

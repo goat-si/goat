@@ -1,6 +1,6 @@
 // Seam for v1 apps/web/src/state/presentation.ts (goat 916b5ccc1b2): single-environment presentation map
 // for lifted UsageLimits / UsageLimitsSection over GOAT 2's live provider list.
-import type { EnvironmentId, ServerProvider, UsageLimitSourceSnapshots } from "@goat/contracts";
+import type { EnvironmentId, ServerProvider, UsageLimitSourceSnapshots } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";

@@ -7,16 +7,16 @@ import {
   secretRequestPrivacyNote,
   secretRequestProviders,
   type SecretRequestItem,
-} from "@goat/client-runtime/secret-request";
+} from "@goat2/client-runtime/secret-request";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   AuthProvidersManageScope,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useRef, useState } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 

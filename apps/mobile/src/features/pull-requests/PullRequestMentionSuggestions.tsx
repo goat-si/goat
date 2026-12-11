@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { PullRequestAvatar } from "./PullRequestPresentation";
-import type { PullRequestActor, PullRequestReferenceCandidate } from "@goat/contracts";
+import type { PullRequestActor, PullRequestReferenceCandidate } from "@goat2/contracts";
 import type { PullRequestCompletion } from "@goat2/client/pull-request-composer-trigger";
 import type { usePullRequestCompletions } from "./usePullRequestMentions";
 

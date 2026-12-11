@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { mediaMimeTypeFromExtension } from "@goat/shared/filePreview";
+import { mediaMimeTypeFromExtension } from "@goat2/shared/filePreview";
 import { RotateCwIcon, TriangleAlertIcon } from "~/components/solar";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";

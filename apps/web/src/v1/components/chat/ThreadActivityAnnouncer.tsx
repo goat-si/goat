@@ -1,4 +1,4 @@
-import type { ScreenReaderAnnouncements } from "@goat/contracts";
+import type { ScreenReaderAnnouncements } from "@goat2/contracts";
 import { memo, useEffect, useRef } from "react";
 
 import { useLiveRegion } from "../../hooks/useLiveRegion";
@@ -8,7 +8,7 @@ import {
   nextThreadAnnouncement,
   type ThreadActivitySnapshot,
   type ThreadAnnouncementMemory,
-} from "@goat/client-runtime/state/thread-activity-announcement";
+} from "@goat2/client-runtime/state/thread-activity-announcement";
 import {
   nextTurnDetailAnnouncement,
   NO_TURN_DETAIL,

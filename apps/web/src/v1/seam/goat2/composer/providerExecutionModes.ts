@@ -2,7 +2,7 @@
 // Filters the runtime mode dropdown to modes actually supported by the active provider driver
 // (or explicit provider/prop capability lists), while remaining forward-compatible with
 // host-advertised `supportedRuntimeModes` fields.
-import type { RuntimeMode } from "@goat/contracts";
+import type { RuntimeMode } from "@goat2/contracts";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 
 const ALL_MODES: ReadonlyArray<RuntimeMode> = [

@@ -11,7 +11,7 @@ import {
   TurnItemId,
   type Handoff,
   type OrchestrationV2ProjectedTurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
 import { extractComputerUseHistory } from "./ComputerUseHistorySection.tsx";

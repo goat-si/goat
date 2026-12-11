@@ -3,7 +3,7 @@ import { useNowMinuteMs } from "../../lib/clock";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { getProviderClient } from "../../lib/providerClients";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import {
   collectExternalUsageLinks,
   cursorUsageWindowDetails,
@@ -12,13 +12,13 @@ import {
   paceRemainingPercent,
   remainingPercent,
   type LimitPoolWindow,
-} from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
 import {
   limitBoard,
   type LimitBoardGroup,
   type LimitBoardRow,
   type LimitBoardSection,
-} from "@goat/shared/usageLimitsBoard";
+} from "@goat2/shared/usageLimitsBoard";
 import { Fragment, type ReactNode, useState } from "react";
 import { Pressable, View } from "react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";

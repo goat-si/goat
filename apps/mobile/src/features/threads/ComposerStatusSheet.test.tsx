@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 
 vi.mock("react-native", () => ({
   View: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) =>

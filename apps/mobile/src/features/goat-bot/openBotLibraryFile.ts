@@ -3,9 +3,9 @@ import {
   botArtifactOpenMessage,
   botArtifactsFailure,
   botFileReads,
-} from "@goat/client-runtime/goatBot";
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { ChannelReadBotArtifactInput, EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { ChannelReadBotArtifactInput, EnvironmentId } from "@goat2/contracts";
 import type { AttachmentPreviewFile } from "../../lib/attachmentDownload";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { channelEnvironment } from "../../state/channels";

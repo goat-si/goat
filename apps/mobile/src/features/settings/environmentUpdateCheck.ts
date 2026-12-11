@@ -1,5 +1,5 @@
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -8,7 +8,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 
 type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined>;
 
-/** packages/v1/client-runtime/src/goat2/serverUpdateMethods.ts GOAT2_SERVER_UPDATE_CHECK_METHOD. */
+/** packages/client-runtime/src/goat2/serverUpdateMethods.ts GOAT2_SERVER_UPDATE_CHECK_METHOD. */
 const SERVER_UPDATE_CHECK_METHOD = "goat2.serverUpdateCheck";
 
 export const SERVER_UPDATE_UNKNOWN_MESSAGE =

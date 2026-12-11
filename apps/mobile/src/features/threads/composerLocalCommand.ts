@@ -1,5 +1,5 @@
-import { hasProviderUsageLimits } from "@goat/shared/usageLimits";
-import { parseCodexFeedbackCommand } from "@goat/client-runtime/state/threads";
+import { hasProviderUsageLimits } from "@goat2/shared/usageLimits";
+import { parseCodexFeedbackCommand } from "@goat2/client-runtime/state/threads";
 import { parseSideChatCommand } from "./sideChatCommand";
 import { resolveComposerSendIntercept } from "./composerSendIntercept";
 

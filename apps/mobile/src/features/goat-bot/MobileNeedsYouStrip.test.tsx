@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { BotProfile, ChannelListOpenAsksResult, EnvironmentId } from "@goat/contracts";
+import { BotProfile, ChannelListOpenAsksResult, EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 type Rect = readonly [number, number, number, number];
@@ -176,7 +176,7 @@ const query = vi.hoisted(() => ({
   state: null as null | Atom.Writable<AsyncResult.AsyncResult<unknown, unknown>>,
   read: null as null | Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>,
 }));
-vi.mock("@goat/client-runtime/state/runtime", async () => {
+vi.mock("@goat2/client-runtime/state/runtime", async () => {
   const { Atom: A, AsyncResult: R } = await import("effect/reactivity");
   // Kept alive: nothing subscribes to it between reads.
   const state = A.keepAlive(A.make<AsyncResult.AsyncResult<unknown, unknown>>(R.initial(true)));

@@ -1,4 +1,4 @@
-import { EnvironmentId, type ThreadPullRequestLink } from "@goat/contracts";
+import { EnvironmentId, type ThreadPullRequestLink } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { panelTabKeyAction, resolvePullRequestTabLink } from "./RightPanelTab";

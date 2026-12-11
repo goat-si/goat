@@ -1,6 +1,6 @@
 // Leaf VCS client/ref state and Git branch command helpers shared by `state/vcs.ts` and UI seams
 // (keeps `state/vcs.ts` <-> `palette/branchDelete.tsx` acyclic).
-import type { EnvironmentId, VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import type { EnvironmentId, VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat2/contracts";
 import type {
   GitCheckoutBranchResult,
   GitCreateBranchResult,

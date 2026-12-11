@@ -4,11 +4,11 @@
 // when GOAT 2's desktop preview bridge is active (Goat2BrowserHost); when unavailable, returns v1's
 // BrowserPreviewUnavailableError so callers fall back cleanly.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import { AsyncResult } from "effect/reactivity";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import { isWebUrl } from "../../browser/webUrl";
 import { randomUUID } from "../../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";

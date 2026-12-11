@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { Image as ExpoImage } from "expo-image";
 import { useState } from "react";
 import type { ColorValue } from "react-native";

@@ -3,8 +3,8 @@ import {
   PREVIEW_VIEWPORT_MAX_DIMENSION,
   PREVIEW_VIEWPORT_MIN_DIMENSION,
   type PreviewViewportSetting,
-} from "@goat/contracts";
-import { PREVIEW_VIEWPORT_PRESETS, resolvePreviewViewport } from "@goat/shared/previewViewport";
+} from "@goat2/contracts";
+import { PREVIEW_VIEWPORT_PRESETS, resolvePreviewViewport } from "@goat2/shared/previewViewport";
 import {
   LinkIcon as Link2,
   ScreenRotationIcon,

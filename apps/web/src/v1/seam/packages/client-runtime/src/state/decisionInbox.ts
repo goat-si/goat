@@ -1,7 +1,7 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's v1 packages/client-runtime/src/state/decisionInbox.ts,
 // GOAT 1's bytes at 916b5ccc1b2 as the deleted web copy held them, with only the imports of modules the web lifts
-// (entities.ts, models.ts) pointed at packages/v1/client-runtime; the rest stay sibling seam modules, as the copy's
-// re-exports made them. packages/v1's GOAT 2 edit (secret items, remote-host decisions) types against packages/v1's
+// (entities.ts, models.ts) pointed at packages/client-runtime; the rest stay sibling seam modules, as the copy's
+// re-exports made them. packages/client-runtime's GOAT 2 edit (secret items, remote-host decisions) types against packages/client-runtime's
 // threadRequests and connection modules, which the web answers from the seam, and the web inbox does not draw secret
 // items; a bridge: line in scripts/v1-lift.d/inbox.txt answers every import of the module with this file.
 import type {
@@ -11,7 +11,7 @@ import type {
   Handoff,
   OrchestrationV2TurnItem,
   ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   BotId,
   ChannelTaskId,
@@ -20,13 +20,13 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
-import { parseThreadKey, threadKey, threadRefsEqual } from "../../../../../../../../../packages/v1/client-runtime/src/state/entities.ts";
-import type { EnvironmentThreadShell } from "../../../../../../../../../packages/v1/client-runtime/src/state/models.ts";
+import { parseThreadKey, threadKey, threadRefsEqual } from "../../../../../../../../../packages/client-runtime/src/state/entities.ts";
+import type { EnvironmentThreadShell } from "../../../../../../../../../packages/client-runtime/src/state/models.ts";
 import type { createEnvironmentThreadDetailAtoms } from "./threadDetail.ts";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "./threadRequests.ts";
 

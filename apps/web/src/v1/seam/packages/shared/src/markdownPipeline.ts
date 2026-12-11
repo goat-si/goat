@@ -1,5 +1,5 @@
 // Seam (lane F, owner 2026-11-30, gaps seen in Dev 9514279 and 52290b4): v1 apps/web/src @916b5ccc imports
-// @goat/shared/markdownPipeline (packages/shared/src/markdownPipeline.ts, lifted byte-identical, used in place at packages/v1/shared). Everything is
+// @goat2/shared/markdownPipeline (packages/shared/src/markdownPipeline.ts, lifted byte-identical, used in place at packages/shared). Everything is
 // v1's except two GOAT 2 deltas for assistant answers:
 // 1. shouldPreserveAssistantLineBreaks is true for every assistant answer, so a single newline renders as a line break
 //    (remarkBreaks, v1's CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS). v1 keeps them only in a '\u2605 Insight' block
@@ -19,7 +19,7 @@
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { Pluggable, PluggableList } from "unified";
-import * as v1 from "../../../../../../../../packages/v1/shared/src/markdownPipeline.ts";
+import * as v1 from "../../../../../../../../packages/shared/src/markdownPipeline.ts";
 import {
   COMPOSER_THREAD_LINK_PREFIX,
   CONVERSATION_LINK_HREF_PREFIX,
@@ -28,7 +28,7 @@ import {
   parseConversationLinkHref,
 } from "./threadLinks.ts";
 
-export * from "../../../../../../../../packages/v1/shared/src/markdownPipeline.ts";
+export * from "../../../../../../../../packages/shared/src/markdownPipeline.ts";
 
 export function shouldPreserveAssistantLineBreaks(_text: string): boolean {
   return true;

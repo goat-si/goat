@@ -973,7 +973,7 @@ jobs:
           docs_only_re='^(docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
           # Paths independent of cargo fmt / cargo check (matches scripts/lane-merge.sh RUST_FREE + docs).
           # crates/ uses include_str! from packages/contracts-rs/, packages/secret-redaction/, apps/server/, pen/, scripts/.
-          rust_free_re='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          rust_free_re='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/(contracts|shared|client-runtime|pen-protocol)/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
           rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml)$'
 
           need_ts="false"

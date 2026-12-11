@@ -1,5 +1,5 @@
-import { scopedThreadKey } from "@goat/client-runtime/environment";
-import type { ScopedThreadRef } from "@goat/contracts";
+import { scopedThreadKey } from "@goat2/client-runtime/environment";
+import type { ScopedThreadRef } from "@goat2/contracts";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";

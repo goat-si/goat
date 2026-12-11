@@ -5,14 +5,14 @@ import {
   type EnvironmentId,
   type UsageSummary,
   type UsageSummaryInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   needsCursorKeychainAccess,
   refreshUsage,
   usageSummaryInput,
-} from "@goat/client-runtime/state/usage";
-import { resolveUsageAccess } from "@goat/client-runtime/state/usage-access";
-import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@goat/shared/usageMerge";
+} from "@goat2/client-runtime/state/usage";
+import { resolveUsageAccess } from "@goat2/client-runtime/state/usage-access";
+import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@goat2/shared/usageMerge";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useCallback, useMemo } from "react";

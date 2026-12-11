@@ -9,20 +9,20 @@ import { itemPreview } from "./threadItemPreview";
 import {
   setPendingUserInputCustomAnswer as setSharedCustomAnswer,
   type PendingUserInputDraftAnswer,
-} from "@goat/client-runtime/state/user-input-draft";
+} from "@goat2/client-runtime/state/user-input-draft";
 import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
-} from "@goat/client-runtime/state/thread-requests";
-import { turnItemIsWorkspacePreparation } from "@goat/client-runtime/state/turn-item-presentation";
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import { formatSubagentDisplayTitle } from "@goat/client-runtime/state/subagent-display";
+} from "@goat2/client-runtime/state/thread-requests";
+import { turnItemIsWorkspacePreparation } from "@goat2/client-runtime/state/turn-item-presentation";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
+import { formatSubagentDisplayTitle } from "@goat2/client-runtime/state/subagent-display";
 import {
   isLiveSubagentTurnItem,
   waitingOnSubagentsLabel,
-} from "@goat/client-runtime/state/subagentRuntime";
-import { extractToolActivityPresentation } from "@goat/client-runtime/work-log/tool-presentation";
+} from "@goat2/client-runtime/state/subagentRuntime";
+import { extractToolActivityPresentation } from "@goat2/client-runtime/work-log/tool-presentation";
 import {
   commandlessCommandLabel,
   fileChangeGroupLineCounts,
@@ -35,7 +35,7 @@ import {
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
   turnItemOutputImages,
-} from "@goat/client-runtime/work-log/item-detail";
+} from "@goat2/client-runtime/work-log/item-detail";
 import {
   contextCompactionLabel,
   formatCommandActionsLabel,
@@ -47,28 +47,28 @@ import {
   toolGroupSummaryKind,
   workEntriesViewedImages,
   type WorkLogPresentationEntry,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import { itemLifecycleStatus, itemWorkLogTone } from "./threadActivityItemStatus.ts";
 import {
   resolveGoatMcpItemCall,
   resolveGoatMcpToolPresentation,
   type GoatMcpToolPresentation,
-} from "@goat/shared/goatMcpToolPresentation";
+} from "@goat2/shared/goatMcpToolPresentation";
 import type {
   OrchestrationV2ExecutionNode,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2RunAttempt,
   OrchestrationV2TurnItem,
   RunAttemptId,
-} from "@goat/contracts";
-import { idleCompactionOf, isCompactionCommandMessage, RunId, ThreadId } from "@goat/contracts";
+} from "@goat2/contracts";
+import { idleCompactionOf, isCompactionCommandMessage, RunId, ThreadId } from "@goat2/contracts";
 import {
   classifyToolActivity,
   collectToolFilePaths,
   dynamicToolTitle,
   formatReadToolLabel,
   formatSearchToolLabel,
-} from "@goat/shared/toolActivity";
+} from "@goat2/shared/toolActivity";
 import { claudeResumeCompactionAge } from "@goat2/client/claude-compaction";
 import { formatDuration } from "@goat2/client/orchestration-timing";
 import { truncate } from "@goat2/client/string";
@@ -82,7 +82,7 @@ import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
-} from "@goat/shared/toolOutput";
+} from "@goat2/shared/toolOutput";
 import {
   setsEqual,
   checkpointSummariesEqual,
@@ -102,15 +102,15 @@ import {
   zenAnswerMessageIds,
 } from "./threadActivity.toolCallVisibility";
 export type { ThreadFeedDisplay } from "./threadActivity.toolCallVisibility";
-import { IDLE_COMPACTION_TITLES, IDLE_COMPACTING_LABELS } from "@goat/client-runtime/user-message";
+import { IDLE_COMPACTION_TITLES, IDLE_COMPACTING_LABELS } from "@goat2/client-runtime/user-message";
 import { isRunningScreenCell } from "../features/threads/screenCellPresentation";
 
-export type { PendingUserInputDraftAnswer } from "@goat/client-runtime/state/user-input-draft";
+export type { PendingUserInputDraftAnswer } from "@goat2/client-runtime/state/user-input-draft";
 export {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
   togglePendingUserInputOptionSelection,
-} from "@goat/client-runtime/state/user-input-draft";
+} from "@goat2/client-runtime/state/user-input-draft";
 
 export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;

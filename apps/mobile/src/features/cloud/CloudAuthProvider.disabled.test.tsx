@@ -1,7 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { managedRelaySessionAtom, setManagedRelaySession } from "@goat/client-runtime/relay";
+import { managedRelaySessionAtom, setManagedRelaySession } from "@goat2/client-runtime/relay";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   releaseAgentAwarenessRelayTokenProvider,

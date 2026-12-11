@@ -1,4 +1,4 @@
-import type { ProviderDriverKind } from "@goat/contracts";
+import type { ProviderDriverKind } from "@goat2/contracts";
 import type * as Schema from "effect/Schema";
 import { makeProviderClientRegistry as makeRegistry } from "@goat2/client/provider-meta";
 import type { ProviderClientMeta } from "@goat2/client/provider-meta";

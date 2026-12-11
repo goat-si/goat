@@ -1,5 +1,5 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
 import { beforeEach, expect, it } from "vitest";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";

@@ -15,7 +15,7 @@
 // The waiting item is the request's own (a runless engine ask carries it on request.opened) or the item.completed line
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
 // dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
-import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat/contracts";
+import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat2/contracts";
 import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type {
   ThreadPendingApproval,

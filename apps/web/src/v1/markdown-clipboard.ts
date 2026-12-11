@@ -1,4 +1,4 @@
-import { UNFINISHED_DRIVE_PATH } from "@goat/shared/markdownWindowsPaths";
+import { UNFINISHED_DRIVE_PATH } from "@goat2/shared/markdownWindowsPaths";
 
 const SKIPPED_TAGS = new Set(["BUTTON", "INPUT", "SCRIPT", "STYLE", "TEMPLATE"]);
 const SKIPPED_CLASS_NAMES = ["select-none", "sr-only"];

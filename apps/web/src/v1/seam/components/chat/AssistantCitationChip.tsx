@@ -5,11 +5,11 @@ import { useWebT } from "../../../../i18n/index.ts";
 // without requiring v1's history-paging or composer comment-editor IPCs.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useRef, useState, type ReactNode } from "react";
-import type { AssistantCitation, ResponseContextRecord } from "@goat/contracts";
+import type { AssistantCitation, ResponseContextRecord } from "@goat2/contracts";
 import {
   assistantCitationLabel,
   serializeAssistantCitation,
-} from "@goat/shared/assistantCitations";
+} from "@goat2/shared/assistantCitations";
 import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, CopyIcon, QuoteIcon } from "../../../components/solar";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../../../components/ContextChip";

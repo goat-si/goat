@@ -1,4 +1,4 @@
-import { clampMcpAppHeight } from "@goat/shared/mcpApp";
+import { clampMcpAppHeight } from "@goat2/shared/mcpApp";
 
 export const MCP_APP_INLINE_MAX_HEIGHT = 420;
 

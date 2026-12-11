@@ -2,9 +2,9 @@ import type { Root, RootContent } from "mdast";
 import { unified, type Processor } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
-import { markdownWithCommonMarkCjkEmphasis } from "@goat/shared/markdownCjkEmphasis";
-import { markdownWithLeadingWhitespace } from "@goat/shared/markdownLeadingWhitespace";
-import { remarkKeepWindowsProsePaths } from "@goat/shared/markdownWindowsPaths";
+import { markdownWithCommonMarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
+import { markdownWithLeadingWhitespace } from "@goat2/shared/markdownLeadingWhitespace";
+import { remarkKeepWindowsProsePaths } from "@goat2/shared/markdownWindowsPaths";
 import { isWindowsAbsolutePath } from "@goat2/client/path";
 import {
   absoluteFilePathMatches,

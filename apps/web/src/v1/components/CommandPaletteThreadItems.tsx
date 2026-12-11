@@ -1,20 +1,20 @@
 import { usePaletteHiddenParentKeys } from "./sidebar/usePaletteVisibility";
-import { paletteListedThreads } from "@goat/client-runtime/state/launch-fold";
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client-runtime/environment";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   claimThreadOpen,
   nextShownOrder,
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
-} from "@goat/client-runtime/state/thread-search";
+} from "@goat2/client-runtime/state/thread-search";
 import {
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,
   pickedQuery,
   rankMessageMatches,
-} from "@goat/shared/paletteSearch";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/shared/paletteSearch";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { MessageSquareIcon } from "~/components/solar";

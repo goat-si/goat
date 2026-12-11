@@ -1,13 +1,13 @@
 import { Fragment, useRef, useState, type ReactNode } from "react";
-import type { BotRosterEntry } from "@goat/client-runtime/goatBot";
+import type { BotRosterEntry } from "@goat2/client-runtime/goatBot";
 import {
   FACE_MOTION_RANK,
   goatBotFaceLabel,
   goatBotFaceSpoken,
   goatBotPreviewText,
   goatBotAccent,
-} from "@goat/client-runtime/goatBot";
-import { BotId, type BotProfile, type ChannelTaskId, type EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import { BotId, type BotProfile, type ChannelTaskId, type EnvironmentId } from "@goat2/contracts";
 import {
   Platform,
   Pressable,

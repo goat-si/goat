@@ -1,16 +1,16 @@
-// Seam: extends @goat/shared/goatMcpToolPresentation (lifted verbatim at
-// packages/v1/shared/src/goatMcpToolPresentation.ts, used in place) with Universal Code Mode
+// Seam: extends @goat2/shared/goatMcpToolPresentation (lifted verbatim at
+// packages/shared/src/goatMcpToolPresentation.ts, used in place) with Universal Code Mode
 // (`goat_run` / `goat_code_run` / `code.run`) tool recognition and presentation while preserving
 // all v1 tool definitions (including `goat_screen_run` as "screen code").
-import { goatCallTarget } from "@goat/contracts/agentSurface/callArguments";
-import * as v1 from "../../../../../../../../packages/v1/shared/src/goatMcpToolPresentation.ts";
+import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
+import * as v1 from "../../../../../../../../packages/shared/src/goatMcpToolPresentation.ts";
 import {
   type GoatMcpToolDefinition,
   tool,
-} from "../../../../../../../../packages/v1/shared/src/goatMcpToolDefinition.ts";
-import { normalizeGoatMcpToolLabel } from "../../../../../../../../packages/v1/shared/src/goatMcpToolLabel.ts";
+} from "../../../../../../../../packages/shared/src/goatMcpToolDefinition.ts";
+import { normalizeGoatMcpToolLabel } from "../../../../../../../../packages/shared/src/goatMcpToolLabel.ts";
 
-export * from "../../../../../../../../packages/v1/shared/src/goatMcpToolPresentation.ts";
+export * from "../../../../../../../../packages/shared/src/goatMcpToolPresentation.ts";
 
 const GOAT_MCP_SERVER_ALIASES = new Set([
   "goat",

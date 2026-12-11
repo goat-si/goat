@@ -2,7 +2,7 @@ import {
   terminalOutputText,
   type TerminalGrid,
   type TerminalOutputState,
-} from "@goat/client-runtime/state/terminal";
+} from "@goat2/client-runtime/state/terminal";
 import {
   memo,
   useCallback,

@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { hubDeviceAccess } from "@goat/client-runtime/hub-nodes";
+import { hubDeviceAccess } from "@goat2/client-runtime/hub-nodes";
 import { hubDeviceAccessNotice, type HubDeviceAccess } from "@goat2/client/hub-nodes";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";

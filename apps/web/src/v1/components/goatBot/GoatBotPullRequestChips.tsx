@@ -1,4 +1,4 @@
-import { goatBotRowPullRequests } from "@goat/client-runtime/goatBot";
+import { goatBotRowPullRequests } from "@goat2/client-runtime/goatBot";
 import { cn } from "~/lib/utils";
 import { PULL_REQUEST_STATE_PRESENTATION, PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 

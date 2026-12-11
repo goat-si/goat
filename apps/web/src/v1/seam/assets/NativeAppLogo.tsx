@@ -1,7 +1,7 @@
 // Seam (lane CM-5): renders a native desktop application icon from either a pre-minted
 // `list_desktop_apps` `iconUrl` or an on-demand `native-app-icon` asset URL, with seamless
 // fallback (e.g. MonitorIcon / BrowserIcon) while loading or when unavailable.
-import type { AssetResource } from "@goat/contracts";
+import type { AssetResource } from "@goat2/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";

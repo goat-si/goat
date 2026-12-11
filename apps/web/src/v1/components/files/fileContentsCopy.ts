@@ -1,4 +1,4 @@
-import { ProjectReadFileError, type ProjectReadFileResult } from "@goat/contracts";
+import { ProjectReadFileError, type ProjectReadFileResult } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import { toastManager } from "~/components/ui/toast";

@@ -6,8 +6,8 @@ import {
   executeAtomQuery,
   settlePromise,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, PullRequestAction } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, PullRequestAction } from "@goat2/contracts";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { use, useRef, useState } from "react";
 import { Platform } from "react-native";
@@ -19,7 +19,7 @@ import {
   openOnProviderLabel,
   pullRequestActionLabel,
 } from "./pullRequestActions";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { scopedPullRequestListKey, type EnvironmentPullRequestListEntry } from "./pullRequestList";
 import { copyPullRequestLink, sharePullRequestLink } from "./pullRequestLink";
 import { pullRequestTarget } from "./usePullRequestDiff";

@@ -4,9 +4,9 @@ import { useWebT } from "../../../../i18n/index.ts";
 // GOAT 2 desktop adapter mounting GOAT 1's verbatim ComposerBannerStack, ThreadActivityBanners,
 // and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
 import { useState, type ReactNode } from "react";
-import { RunId, ThreadId, type OrchestrationV2ProviderGoal } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { RunStartHoldPresentation } from "@goat/client-runtime/state/thread-execution";
+import { RunId, ThreadId, type OrchestrationV2ProviderGoal } from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { RunStartHoldPresentation } from "@goat2/client-runtime/state/thread-execution";
 import type { GoalControlAction, LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
 import { useLocalNodeId } from "../../state/fleetSnapshot.ts";

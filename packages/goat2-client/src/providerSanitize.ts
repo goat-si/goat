@@ -1,6 +1,6 @@
 // Provider entry sanitizing shared by every client that reads a host "providers" frame: the web host feed
 // (apps/web/src/providers/sanitize.ts), the web v1 seam (apps/web/src/v1/seam/goat2/providerPort.ts) and the phone
-// (packages/v1/client-runtime/src/goat2/providersConfig.ts). One malformed entry or blank optional string (such as
+// (packages/client-runtime/src/goat2/providersConfig.ts). One malformed entry or blank optional string (such as
 // probe.version: "") must never drop the other providers. Each helper names every field it drops in `dropped`, so
 // the caller logs one warning per entry (droppedProviderFieldsWarning). Pure: no React, Effect, DOM or console.
 //

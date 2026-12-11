@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { finishHubPairing, resolveConnectHubIntent } from "../features/connection/connectHubIntent";
 

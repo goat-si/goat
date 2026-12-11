@@ -5,7 +5,7 @@ import { AddClaudeAccount } from "./AddClaudeAccount";
 import {
   resolveProviderInstanceDisplayName,
   supportsProviderHome,
-} from "@goat/client-runtime/state/provider-instance-display";
+} from "@goat2/client-runtime/state/provider-instance-display";
 import {
   CodexHomeRouteStatus,
   includesProviderAccount,
@@ -17,12 +17,12 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   AuthProvidersManageScope,
   type ProviderAuthResponse,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";

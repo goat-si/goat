@@ -4,9 +4,9 @@ import {
   BearerConnectionProfile,
   BearerConnectionTarget,
   type ConnectionCredential,
-} from "@goat/client-runtime/connection";
-import { managedRelaySessionAtom } from "@goat/client-runtime/relay";
-import { BotProfile, ChannelListOpenAsksResult, EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
+import { BotProfile, ChannelListOpenAsksResult, EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
@@ -44,7 +44,7 @@ vi.mock("../../lib/runtime", () => ({
   runtime: { runPromise: fixture.runDatabase, runPromiseExit: async () => ({ _tag: "Success" }) },
 }));
 vi.mock("../../connection/runtime", async () => {
-  const { CredentialStore } = await import("@goat/client-runtime/connection");
+  const { CredentialStore } = await import("@goat2/client-runtime/connection");
   const { Atom } = await import("effect/reactivity");
   const Effect = await import("effect/Effect");
   const Layer = await import("effect/Layer");
@@ -287,11 +287,11 @@ import {
   setReadRefresher,
 } from "./keptPerComputerStore";
 import { followKeptPerComputerCatalog } from "./useKeptPerComputer";
-import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
-import * as ConnectionDriver from "@goat/client-runtime/connection/driver";
-import * as ConnectionResolver from "@goat/client-runtime/connection/resolver";
-import { ClientCapabilities } from "@goat/client-runtime/platform";
-import * as RpcSession from "@goat/client-runtime/rpc/session";
+import { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
+import * as ConnectionDriver from "@goat2/client-runtime/connection/driver";
+import * as ConnectionResolver from "@goat2/client-runtime/connection/resolver";
+import { ClientCapabilities } from "@goat2/client-runtime/platform";
+import * as RpcSession from "@goat2/client-runtime/rpc/session";
 import * as HttpClient from "effect/http/HttpClient";
 import { PenSocket } from "../../connection/penSocket";
 import { environmentPresentations } from "../../state/presentation";

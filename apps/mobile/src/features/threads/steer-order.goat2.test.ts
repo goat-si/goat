@@ -1,14 +1,14 @@
-import { ThreadId, type OrchestrationV2ThreadProjection, type OrchestrationV2ThreadStreamItem } from "@goat/contracts";
+import { ThreadId, type OrchestrationV2ThreadProjection, type OrchestrationV2ThreadStreamItem } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyOrchestrationV2ProjectionEvent } from "../../../../../packages/v1/client-runtime/src/state/orchestrationV2Projection";
-import { subscribeGoat2Thread } from "../../../../../packages/v1/client-runtime/src/goat2/threadMethod";
-import { makeHostDouble } from "../../../../../packages/v1/client-runtime/src/goat2/testing/hostDouble";
-import { makeGoat2Wire } from "../../../../../packages/v1/client-runtime/src/goat2/wire";
+import { applyOrchestrationV2ProjectionEvent } from "../../../../../packages/client-runtime/src/state/orchestrationV2Projection";
+import { subscribeGoat2Thread } from "../../../../../packages/client-runtime/src/goat2/threadMethod";
+import { makeHostDouble } from "../../../../../packages/client-runtime/src/goat2/testing/hostDouble";
+import { makeGoat2Wire } from "../../../../../packages/client-runtime/src/goat2/wire";
 import { buildThreadFeed } from "../../lib/threadActivity";
 
 // Owner report 2026-12-07 (lane ST), the phone: a steer sent while a turn runs shows below everything already on screen

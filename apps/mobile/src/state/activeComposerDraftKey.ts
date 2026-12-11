@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { getQueuedRunEdit, queuedEditDraftKey } from "./queued-run-edit";
 

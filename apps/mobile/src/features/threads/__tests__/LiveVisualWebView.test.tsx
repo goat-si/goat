@@ -148,7 +148,7 @@ vi.mock("react-native-webview", () => ({
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => {} }));
 vi.mock("expo-image", () => ({ Image: { clearMemoryCache: async () => true } }));
 vi.mock("expo-video", () => ({}));
-vi.mock("@goat/client-runtime/connection", () => ({
+vi.mock("@goat2/client-runtime/connection", () => ({
   trimDefaultGoat2ThreadCursorStore: () => 0,
 }));
 vi.mock("../../../components/ui/AppActivityIndicator", () => ({

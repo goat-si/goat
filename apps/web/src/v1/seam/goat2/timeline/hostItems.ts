@@ -3,8 +3,8 @@
 // orchestration.getTurnItem (contracts orchestrationV2.ts:4120-4130, state/queries.ts:487-507 @916b5ccc1b2); GOAT 2 has the
 // same command, get_turn_item (goat2-contracts subscribe.rs:199 -> CommandValue.turnItem), answered by the host from the
 // log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
-import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat/contracts";
-import { readToolOutputImage, toolOutputImageBlocks } from "@goat/shared/toolOutput";
+import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat2/contracts";
+import { readToolOutputImage, toolOutputImageBlocks } from "@goat2/shared/toolOutput";
 import { hostItemRef } from "./itemKeys.ts";
 import type { HistoryAddress } from "./projectThread.ts";
 import { OUTPUT_NOT_KEPT } from "../../components/chat/OutputLoadError.tsx";

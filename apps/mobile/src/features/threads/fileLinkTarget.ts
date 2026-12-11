@@ -1,6 +1,6 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { AuthFilesystemReadScope, type EnvironmentId, type ThreadId } from "@goat/contracts";
-import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { AuthFilesystemReadScope, type EnvironmentId, type ThreadId } from "@goat2/contracts";
+import { executeAtomQuery } from "@goat2/client-runtime/state/runtime";
 import {
   needsWorkspaceBasenameLookup,
   pickProjectLinkMatch,

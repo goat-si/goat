@@ -1,4 +1,4 @@
-import type { ChannelOpenAsk, EnvironmentId } from "@goat/contracts";
+import type { ChannelOpenAsk, EnvironmentId } from "@goat2/contracts";
 import { useEffect } from "react";
 
 import { useAppActive } from "../../lib/appState";

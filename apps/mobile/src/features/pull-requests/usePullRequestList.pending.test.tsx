@@ -6,7 +6,7 @@ import {
   SourceControlProviderKind,
   WS_METHODS,
   type AuthSessionState,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -16,14 +16,14 @@ import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
-import type { WsRpcProtocolClient } from "../../../../../packages/v1/client-runtime/src/rpc/protocol";
+import type { WsRpcProtocolClient } from "../../../../../packages/client-runtime/src/rpc/protocol";
 import {
   makeTestRuntime,
   TARGET,
-} from "../../../../../packages/v1/client-runtime/src/state/pullRequests.testkit";
+} from "../../../../../packages/client-runtime/src/state/pullRequests.testkit";
 
 const state = vi.hoisted(() => ({ atoms: null as unknown }));
-vi.mock("../../../../../packages/v1/client-runtime/src/state/session.ts", () => ({
+vi.mock("../../../../../packages/client-runtime/src/state/session.ts", () => ({
   createEnvironmentSessionAtoms: () => ({
     sessionStateAtom: grantedSessions,
     initialConfigValueAtom: initialConfigs,

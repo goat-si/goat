@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -633,7 +633,7 @@ it("asks before removing an old hub that a machine is reached only through, and 
   const { environmentCatalog } = await import("../../connection/catalog");
   const { appAtomRegistry } = await import("../../state/atom-registry");
   const { HubProxyConnectionProfile, HubProxyConnectionTarget, RelayConnectionTarget } = await import(
-    "@goat/client-runtime/connection"
+    "@goat2/client-runtime/connection"
   );
   const Option = await import("effect/Option");
   const oldHub = EnvironmentId.make("old-hub");

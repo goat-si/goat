@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_KEYBINDINGS_COUNT, type KeybindingCommand } from "@goat/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { MAX_KEYBINDINGS_COUNT, type KeybindingCommand } from "@goat2/contracts";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import { resolveDailyShortcut, type DailyShortcutContext, type DailyShortcutLookup } from "../../../ui-state/shortcuts.ts";
 import {
   DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,

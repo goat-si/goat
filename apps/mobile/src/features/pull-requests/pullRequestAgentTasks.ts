@@ -1,9 +1,9 @@
 import {
   sourceControlClients,
   type ChangeRequestTerminology,
-} from "@goat/client-runtime/source-control-clients";
+} from "@goat2/client-runtime/source-control-clients";
 import type { MenuAction } from "@react-native-menu/menu";
-import type { PullRequestDetail, PullRequestLinkedThreadsResult } from "@goat/contracts";
+import type { PullRequestDetail, PullRequestLinkedThreadsResult } from "@goat2/contracts";
 
 export type PullRequestAgentTask = "ask" | "explain" | "feedback" | "conflicts" | "watch";
 

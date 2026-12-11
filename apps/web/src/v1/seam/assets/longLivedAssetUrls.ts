@@ -3,7 +3,7 @@
 // timeline's thread (seam goat2/timeline/assetUrl.ts); only thread attachments (html-render pages) are served, other
 // resources answer Failure. As in v1: a URL with more than 5 minutes left is reused (rows scrolled back into view mint
 // nothing), it stays Loading until the host connection is open, and a null environment keeps the adopted URL.
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { onClearHostedAssetBlobs } from "../../../hosted/hostedHttp.ts";

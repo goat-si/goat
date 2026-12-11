@@ -1,6 +1,6 @@
 // Query normalizing and match scoring for the GOAT 2 palette directory browser and composer trigger search.
-// Same rules and scores as GOAT 1's packages/v1/shared/src/searchRanking.ts, kept local so the seam does not
-// reach into packages/v1. Only the two functions the seam calls are exported; the rest stay private.
+// Same rules and scores as GOAT 1's packages/shared/src/searchRanking.ts, kept local so the seam does not
+// reach into the lifted v1 packages. Only the two functions the seam calls are exported; the rest stay private.
 
 export function normalizeSearchQuery(
   input: string,

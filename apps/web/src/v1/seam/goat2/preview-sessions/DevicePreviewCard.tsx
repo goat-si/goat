@@ -1,7 +1,7 @@
 // Portrait mobile/physical device mini-popup helpers for PreviewSessionStack.
 // Keeps 0 useEffect hooks by using a React 19 ref cleanup callback for the non-passive wheel shield.
 import { useState } from "react";
-import type { DeviceServiceState } from "@goat/contracts";
+import type { DeviceServiceState } from "@goat2/contracts";
 import { PhoneUseIcon } from "../../../../components/icons/SurfaceUseIcons.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";

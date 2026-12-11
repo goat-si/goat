@@ -1,6 +1,6 @@
 import * as Dialog from "../../components/ui/Dialog";
-import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { resolveAssetUrl } from "@goat2/client-runtime/state/assets";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 

@@ -15,7 +15,7 @@ import {
   localSnoozeTime,
   resolveCustomSnooze,
   type CustomSnoozeInput,
-} from "@goat/client-runtime/state/thread-settled";
+} from "@goat2/client-runtime/state/thread-settled";
 import { Button } from "./ui/button";
 import { CalendarIcon, Settings2Icon } from "~/components/solar";
 import { Calendar } from "./ui/calendar";

@@ -1,12 +1,12 @@
 // M6-LIVE Hosted Browser Authentication Store (`nightly.app.trygoat.ai` / `app.trygoat.ai`).
 // Memory-only session store: extracts & immediately scrubs `#web_auth=<webCode>` from the URL fragment,
-// generates ephemeral Ed25519 + X25519 keypairs via `@goat/pen-protocol`, exchanges for an EdDSA relay
+// generates ephemeral Ed25519 + X25519 keypairs via `@goat2/pen-protocol`, exchanges for an EdDSA relay
 // entitlement + same-account `login.Assertion` + host list at `https://auth.trygoat.ai/v1/web/session/exchange`.
 // Zero localStorage/sessionStorage or query-string secret persistence.
 import { useSyncExternalStore } from "react";
-import { fromBase64Url, toBase64Url } from "@goat/pen-protocol/client/bytes";
-import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat/pen-protocol/client/crypto";
-import type { Random } from "@goat/pen-protocol/client/runtime";
+import { fromBase64Url, toBase64Url } from "@goat2/pen-protocol/client/bytes";
+import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
+import type { Random } from "@goat2/pen-protocol/client/runtime";
 import { clearHostedAssetBlobs } from "./hostedHttp.ts";
 import {
   HOSTED_NODE_ID_RE,

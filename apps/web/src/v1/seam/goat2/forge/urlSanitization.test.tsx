@@ -18,7 +18,7 @@ import { PullRequestMoreReplies } from "../../../components/pullRequest/PullRequ
 import { ProviderAuthenticationSection } from "../../../components/settings/ProviderAuthenticationSection.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { installProviderPort, toServerProvider } from "../providerPort.ts";
-import { ProviderInstanceId } from "@goat/contracts";
+import { ProviderInstanceId } from "@goat2/contracts";
 
 const UNSAFE_URLS = [
   "javascript:alert(1)",

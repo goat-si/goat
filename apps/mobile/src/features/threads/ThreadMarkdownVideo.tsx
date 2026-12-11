@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { MediaVideoPlayer } from "../../components/MediaVideoPlayer";
 import { routedActionsSource, useEnvironmentMediaUri } from "../../lib/environmentMediaUri";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";

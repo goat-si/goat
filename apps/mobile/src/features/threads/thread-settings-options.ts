@@ -1,4 +1,4 @@
-import type { RuntimeMode } from "@goat/contracts";
+import type { RuntimeMode } from "@goat2/contracts";
 
 export const RUNTIME_MODE_CHOICES: ReadonlyArray<{
   readonly mode: RuntimeMode;
@@ -44,4 +44,4 @@ export function compatibleRuntimeModeForChoices(
     : (choices[0]?.mode ?? runtimeMode);
 }
 
-export { selectableProviderOptionChoices as selectableChoices } from "@goat/client-runtime/model-traits";
+export { selectableProviderOptionChoices as selectableChoices } from "@goat2/client-runtime/model-traits";

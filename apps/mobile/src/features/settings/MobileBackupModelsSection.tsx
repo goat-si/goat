@@ -12,7 +12,7 @@ import {
   type PolicyApprovedFallback,
   type PolicyModelSelection,
 } from "@goat2/client/bot-model-policy";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { Alert, Text } from "react-native";
 

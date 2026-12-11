@@ -5,7 +5,7 @@
 import { applyFleetSummaryFrame, createFleetSummaryState, type MachineThreadCounts } from "@goat2/client";
 import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";

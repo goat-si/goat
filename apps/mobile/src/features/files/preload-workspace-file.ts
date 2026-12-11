@@ -1,7 +1,7 @@
-import { AuthFilesystemReadScope } from "@goat/contracts";
+import { AuthFilesystemReadScope } from "@goat2/contracts";
 import { readEnvironmentScope } from "../../state/session";
-import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { executeAtomQuery } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import {
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,

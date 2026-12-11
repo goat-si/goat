@@ -1,4 +1,4 @@
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import {
   foldSearchQuery,
   PALETTE_SECONDARY_LIMIT,
@@ -10,7 +10,7 @@ import {
   type SearchRange,
   type SearchTermsMatch,
   type ThreadSearchSubject,
-} from "@goat/shared/paletteSearch";
+} from "@goat2/shared/paletteSearch";
 
 export interface CommandPaletteItem {
   readonly key: string;

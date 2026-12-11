@@ -3,15 +3,15 @@ import { useSelectWorkspaceDetail } from "../../workspace/useSelectWorkspaceDeta
 import * as Dialog from "../../../components/ui/Dialog";
 import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { useOpenPullRequest } from "../../../native/useOpenPullRequest";
-import { deriveCloudTaskState } from "@goat/client-runtime/state/cloud-task";
+import { deriveCloudTaskState } from "@goat2/client-runtime/state/cloud-task";
 import {
   type GitActionRequestInput,
   buildMenuItems,
   getGitActionDisabledReason,
   requiresDefaultBranchConfirmation,
-} from "@goat/client-runtime/state/vcs";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+} from "@goat2/client-runtime/state/vcs";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   CommonActions,
   StackActions,

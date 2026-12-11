@@ -1,8 +1,8 @@
 // @effect-diagnostics globalFetch:off globalTimers:off - This browser and WebView transport runs without an Effect runtime.
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/stream.ts,
 // moved unchanged from the former web copy apps/web/src/v1/packages/client-runtime/src/device/stream.ts except its relative imports,
-// which now name packages/v1/client-runtime (the web uses that package in place) or a sibling seam module.
-// Web only: prefer-hardware decode, GOP replay, iOS text input and WebRTC level raise; the phone's WebView bundles packages/v1's stream.ts, which keeps its own (042f5c42eb) fixes.
+// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
+// Web only: prefer-hardware decode, GOP replay, iOS text input and WebRTC level raise; the phone's WebView bundles packages/client-runtime's stream.ts, which keeps its own (042f5c42eb) fixes.
 // A bridge: line in scripts/v1-lift.d answers every import of the module with this file (workspace-bridges.json).
 
 import {
@@ -10,13 +10,13 @@ import {
   type DuoCommand,
   type DuoControlState,
   type DuoPose,
-} from "../../../../../../../../../packages/v1/client-runtime/src/device/duoControl.ts";
-import { doubleTapHome } from "../../../../../../../../../packages/v1/client-runtime/src/device/homeButton.ts";
+} from "../../../../../../../../../packages/client-runtime/src/device/duoControl.ts";
+import { doubleTapHome } from "../../../../../../../../../packages/client-runtime/src/device/homeButton.ts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
-import { type DeviceHubAccess, withDeviceHubQuery } from "../../../../../../../../../packages/v1/client-runtime/src/device/hubAccess.ts";
-import type { DevicePlatform } from "@goat/contracts";
+import { type DeviceHubAccess, withDeviceHubQuery } from "../../../../../../../../../packages/client-runtime/src/device/hubAccess.ts";
+import type { DevicePlatform } from "@goat2/contracts";
 export type DeviceStreamStatus = "connecting" | "streaming" | "error";
 
 export interface DeviceScreenSize {

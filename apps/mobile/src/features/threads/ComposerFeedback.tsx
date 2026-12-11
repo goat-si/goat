@@ -2,7 +2,7 @@ import { Button } from "../../components/ui/Button";
 import {
   codexFeedbackNotice,
   type CodexFeedbackSubmission,
-} from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/threads";
 import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";

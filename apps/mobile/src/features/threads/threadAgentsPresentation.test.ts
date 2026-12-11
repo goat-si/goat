@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
-} from "@goat/client-runtime/state/subagentRuntime";
+} from "@goat2/client-runtime/state/subagentRuntime";
 import {
   EnvironmentId,
   NodeId,
@@ -10,7 +10,7 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2SubagentWorkflow,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {

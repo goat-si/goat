@@ -1,20 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@goat/contracts";
-import { cursorKeychainAccessEnvironments } from "@goat/client-runtime/state/usage";
+import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@goat2/contracts";
+import { cursorKeychainAccessEnvironments } from "@goat2/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
   usageLoadingState,
   usageProgress,
-} from "@goat/client-runtime/state/usage-progress";
-import { isCompatibleUsageContractVersion, type DailyTotals } from "@goat/shared/usageMerge";
+} from "@goat2/client-runtime/state/usage-progress";
+import { isCompatibleUsageContractVersion, type DailyTotals } from "@goat2/shared/usageMerge";
 import {
   enumerateDays,
   enumerateHourStarts,
   formatUsageContractMismatch,
   makeWindow,
   usageSourceMessages,
-} from "@goat/shared/usageFormat";
+} from "@goat2/shared/usageFormat";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
 import { lazy, Suspense, useRef, useState } from "react";
 import { Platform, Pressable, RefreshControl, View } from "react-native";

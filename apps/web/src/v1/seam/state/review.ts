@@ -8,8 +8,8 @@ import type {
   ReviewDiffPreviewInput,
   ReviewDiffPreviewResult,
   ReviewDiffPreviewSource,
-} from "@goat/contracts";
-import type { AtomCommand, AtomCommandResult } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import type { AtomCommand, AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";

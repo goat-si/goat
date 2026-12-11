@@ -1,7 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
-import { goatBotObservationThreadKeys } from "@goat/client-runtime/state/threads";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { goatBotObservationThreadKeys } from "@goat2/client-runtime/state/threads";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";

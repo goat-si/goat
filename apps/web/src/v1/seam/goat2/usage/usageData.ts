@@ -7,7 +7,7 @@ import {
   ProviderDriverKind,
   type ServerProvider,
   type UsageModelPriceOverride,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   driverToUsageProviderKind,
   parsePriceOverrides,

@@ -1,12 +1,12 @@
-import type { BotWorkTask } from "@goat/client-runtime/goatBot";
-import { isRetryableTaskStatus } from "@goat/client-runtime/goatBot";
+import type { BotWorkTask } from "@goat2/client-runtime/goatBot";
+import { isRetryableTaskStatus } from "@goat2/client-runtime/goatBot";
 import type {
   BotThreadRow,
   BotWorkResult,
   ChannelUpdateTaskViewInput,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Pressable, Text, View } from "react-native";
 
 import { MobileBotRemoteWork } from "./MobileBotRemoteWork";

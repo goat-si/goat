@@ -7,7 +7,7 @@ import {
   buildPendingUserInputAnswers,
   togglePendingUserInputOptionSelection,
   setPendingUserInputCustomAnswer,
-} from "@goat/client-runtime/state/user-input-draft";
+} from "@goat2/client-runtime/state/user-input-draft";
 import {
   dockRequests,
   resolveBody,

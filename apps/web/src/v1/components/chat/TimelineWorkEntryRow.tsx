@@ -12,23 +12,23 @@ import {
   getQuestionAnswerAttribution,
   getQuestionTextPreview,
   hasQuestionAnswer,
-} from "@goat/client-runtime/work-log/user-input";
+} from "@goat2/client-runtime/work-log/user-input";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+} from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { Link } from "@tanstack/react-router";
-import { notificationChildThreadId } from "@goat/client-runtime/state/thread-execution";
+import { notificationChildThreadId } from "@goat2/client-runtime/state/thread-execution";
 import {
   resolveViewedImageAsset,
   workEntryViewedImagePath,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import {
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
-} from "@goat/client-runtime/work-log/item-detail";
+} from "@goat2/client-runtime/work-log/item-detail";
 import {
   computerUseAppName,
   computerUseAppToolIcon,
@@ -36,8 +36,8 @@ import {
   computerUseRun,
   computerUseRunStatus,
   hasComputerUseHistory,
-} from "@goat/client-runtime/work-log/computer-use";
-import { claudeSkillInvocation } from "@goat/shared/toolActivity";
+} from "@goat2/client-runtime/work-log/computer-use";
+import { claudeSkillInvocation } from "@goat2/shared/toolActivity";
 import { memo, use, useState, type KeyboardEvent } from "react";
 import { useNoticeCutOff } from "./useNoticeCutOff";
 
@@ -69,14 +69,14 @@ import { FetchedToolOutput, V2ItemInspector, fileChangeDiffTarget } from "./V2It
 import { FileChangeInlineDiff } from "./FileChangeInlineDiff";
 import { ComputerUseRunCard } from "./ComputerUseRunCard";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection";
-import { fileChangeTargetPaths } from "@goat/client-runtime/work-log/file-change-diff";
+import { fileChangeTargetPaths } from "@goat2/client-runtime/work-log/file-change-diff";
 import { fileChangeRowLabel } from "./fileChangeInlineDiff.logic";
-import { fileChangeLineCounts } from "@goat/client-runtime/work-log/line-counts";
-import { workEntryToolSummary } from "@goat/client-runtime/work-log/tool-presentation";
+import { fileChangeLineCounts } from "@goat2/client-runtime/work-log/line-counts";
+import { workEntryToolSummary } from "@goat2/client-runtime/work-log/tool-presentation";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DiffStatLabel } from "./DiffStatLabel";
-import type { WorkLogLineCounts } from "@goat/client-runtime/work-log/line-counts";
+import type { WorkLogLineCounts } from "@goat2/client-runtime/work-log/line-counts";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
   TimelineRowCtx,
@@ -823,7 +823,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
 function QuestionAnswerHistory({
   answer,
 }: {
-  answer: import("@goat/contracts").UserInputAttachmentAnswerPayload;
+  answer: import("@goat2/contracts").UserInputAttachmentAnswerPayload;
 }) {
   const { activeThreadEnvironmentId } = use(TimelineRowCtx);
   const attachments = Object.values(answer.attachmentsByQuestionId).flat();

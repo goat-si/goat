@@ -8,7 +8,7 @@ import {
   goatBotHeadArt,
   type FaceMotion,
   type GoatBotFaceState,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";

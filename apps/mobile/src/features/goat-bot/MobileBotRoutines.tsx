@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { botRoutineRows, type BotRoutineRow } from "@goat/client-runtime/scheduledTasks";
+import { botRoutineRows, type BotRoutineRow } from "@goat2/client-runtime/scheduledTasks";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, ScheduledTask, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, ScheduledTask, ThreadId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";

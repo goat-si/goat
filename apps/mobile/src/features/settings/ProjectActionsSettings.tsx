@@ -4,17 +4,17 @@ import {
   GOAT_PROJECT_FILE_NAME,
   type GoatProjectFile,
   type ProjectReadFileResult,
-} from "@goat/contracts";
-import { LEGACY_PROJECT_FILE_NAME } from "@goat/contracts/legacyT3Names";
-import { goatProjectFileReadPath } from "@goat/client-runtime/goat-project-file";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import { parseGoatProjectFile } from "@goat/shared/goatProjectFile";
+} from "@goat2/contracts";
+import { LEGACY_PROJECT_FILE_NAME } from "@goat2/contracts/legacyT3Names";
+import { goatProjectFileReadPath } from "@goat2/client-runtime/goat-project-file";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { parseGoatProjectFile } from "@goat2/shared/goatProjectFile";
 import {
   projectScriptMenuLabel,
   projectScriptsInheritDefaults,
   resolveProjectScriptConfiguration,
   resolveProjectSetupScriptConfiguration,
-} from "@goat/shared/projectScripts";
+} from "@goat2/shared/projectScripts";
 import { useRef, useState } from "react";
 import { View } from "react-native";
 

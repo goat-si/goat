@@ -4,8 +4,8 @@ import type {
   EnvironmentId,
   ReviewDiffPreviewInput,
   ReviewDiffPreviewSource,
-} from "@goat/contracts";
-import { reviewFileChangeType } from "@goat/contracts";
+} from "@goat2/contracts";
+import { reviewFileChangeType } from "@goat2/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";

@@ -1,6 +1,6 @@
 // Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/contextMenuSource.ts @916b5cc. GOAT 2 has no native context menu bridge (v1 returns undefined without one); openContextMenuFromKeyboard is v1's (contextMenuSource.ts:31-50).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ContextMenuShow } from "@goat/contracts";
+import type { ContextMenuShow } from "@goat2/contracts";
 
 const keyboardContextMenus = new WeakSet<Event>();
 

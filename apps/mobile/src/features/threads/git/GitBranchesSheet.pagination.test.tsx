@@ -1,4 +1,4 @@
-import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";

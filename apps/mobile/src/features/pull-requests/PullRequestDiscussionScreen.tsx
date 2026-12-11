@@ -2,7 +2,7 @@ import {
   parsePullRequestAnchor,
   pullRequestAnchorMatchesUrl,
   resolvePullRequestReviewAnchor,
-} from "@goat/shared/pullRequestAnchor";
+} from "@goat2/shared/pullRequestAnchor";
 import { Toolbar } from "../../components/ui/Toolbar";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useAtomRefresh } from "@effect/atom-react";
@@ -10,9 +10,9 @@ import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-na
 import {
   type AtomCommandResult,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
-import { pullRequestConversationThreads, type PullRequestThreadComment } from "@goat/contracts";
+import { pullRequestConversationThreads, type PullRequestThreadComment } from "@goat2/contracts";
 import { useRef, useState } from "react";
 import { isUnknownRequestTagError } from "@goat2/client/hub-nodes";
 import { useSafeGT } from "../../i18n/safeGT";

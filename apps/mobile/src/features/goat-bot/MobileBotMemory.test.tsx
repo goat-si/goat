@@ -7,7 +7,7 @@ import {
   EnvironmentId,
   goatBotChangeNoteMessage,
   goatBotForgetNoteMessage,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,

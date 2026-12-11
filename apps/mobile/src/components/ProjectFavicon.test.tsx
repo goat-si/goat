@@ -31,7 +31,7 @@ vi.mock("../state/assets", async () => {
       cwd === "/adaptive" ? adaptive : url,
   };
 });
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { ProjectFavicon } from "./ProjectFavicon";
 
 it("mounts the favicon image in the first commit", async () => {

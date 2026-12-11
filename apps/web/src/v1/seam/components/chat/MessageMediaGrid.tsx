@@ -4,7 +4,7 @@
 // 2/3/4+ multi-media collages, sized shimmer placeholders while minting, clear error+Retry
 // placeholders on failure, MediaActions right-click menus, and rich ExpandedImageDialog galleries.
 import { useState } from "react";
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { RotateCwIcon, TriangleAlertIcon } from "../../../components/solar";
 import { MediaActions, type MediaActionSource } from "../../../components/media/MediaActions.tsx";

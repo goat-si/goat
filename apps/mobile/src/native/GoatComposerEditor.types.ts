@@ -1,4 +1,4 @@
-import type { OrchestrationMessageContext, ServerProviderSkill } from "@goat/contracts";
+import type { OrchestrationMessageContext, ServerProviderSkill } from "@goat2/contracts";
 import type { Ref } from "react";
 import type { StyleProp, TextStyle, ViewStyle } from "react-native";
 

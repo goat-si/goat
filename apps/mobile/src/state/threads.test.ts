@@ -6,16 +6,16 @@ import {
   type ConnectionCatalogEntry,
   type NetworkStatus,
   type PreparedConnection,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import {
   encodeStoredThreadSnapshot,
   Persistence,
-} from "@goat/client-runtime/platform";
-import type { EnvironmentCatalogState } from "@goat/client-runtime/state/connections";
+} from "@goat2/client-runtime/platform";
+import type { EnvironmentCatalogState } from "@goat2/client-runtime/state/connections";
 import {
   ThreadSnapshotLoader,
   type EnvironmentThreadState,
-} from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/threads";
 import {
   CommandId,
   EnvironmentId,
@@ -26,7 +26,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -40,9 +40,9 @@ import { vi } from "vite-plus/test";
 import {
   v2Projection,
   v2ShellSnapshot,
-} from "../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
-import type { WsRpcProtocolClient } from "../../../../packages/v1/client-runtime/src/rpc/protocol";
-import type { RpcSession } from "@goat/client-runtime/rpc/session";
+} from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
+import type { WsRpcProtocolClient } from "../../../../packages/client-runtime/src/rpc/protocol";
+import type { RpcSession } from "@goat2/client-runtime/rpc/session";
 import { threadRouteIsHydrating } from "../features/threads/thread-route-hydration";
 import {
   defaultHotShellKvStore,
@@ -103,14 +103,14 @@ vi.mock("../connection/catalog", async () => {
 vi.mock("./shell", async () => {
   const { Atom } = await import("effect/reactivity");
   const DateTime = await import("effect/DateTime");
-  const { presentThreadShell } = await import("@goat/client-runtime/state/models");
+  const { presentThreadShell } = await import("@goat2/client-runtime/state/models");
   const {
     EnvironmentId,
     MessageId,
     ProjectId,
     ProviderInstanceId,
     ThreadId,
-  } = await import("@goat/contracts");
+  } = await import("@goat2/contracts");
   const ensureHotShellAtom = () => {
     if (!testRuntime.hotShellAtom) {
       testRuntime.hotShellAtom = Atom.make<HotShellSnapshot | null>(null);
@@ -331,7 +331,7 @@ const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
       import("./threads"),
       import("./thread-outbox"),
       import("./pending-thread-creation"),
-      import("@goat/client-runtime/state/threads"),
+      import("@goat2/client-runtime/state/threads"),
     ]),
   );
   const registry = registryModule.appAtomRegistry;

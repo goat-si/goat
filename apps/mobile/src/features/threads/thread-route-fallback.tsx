@@ -1,5 +1,5 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { CommandId, MessageId, type EnvironmentId, type ThreadId } from "@goat/contracts";
+import { CommandId, MessageId, type EnvironmentId, type ThreadId } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { Platform, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

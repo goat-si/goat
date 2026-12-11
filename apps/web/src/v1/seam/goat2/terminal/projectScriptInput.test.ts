@@ -1,5 +1,5 @@
-// projectScriptInput.ts against GOAT 1's projectScriptTerminalInput (packages/v1/shared/src/projectScripts.ts).
-import * as v1 from "@goat/shared/projectScripts";
+// projectScriptInput.ts against GOAT 1's projectScriptTerminalInput (packages/shared/src/projectScripts.ts).
+import * as v1 from "@goat2/shared/projectScripts";
 import { describe, expect, it } from "vitest";
 import { projectScriptTerminalInput } from "./projectScriptInput";
 

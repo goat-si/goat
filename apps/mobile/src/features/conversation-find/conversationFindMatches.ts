@@ -30,7 +30,7 @@ export const plainCache = new BoundedLruCache<string, string>(
 /**
  * What a reader sees of a markdown message, closely enough for find: link and image targets,
  * code fence lines' markers, emphasis, inline code ticks, heading and quote markers go. GOAT 1's
- * find walks the rendered markdown tree (`@goat/shared/threadFindText`); that pipeline is too
+ * find walks the rendered markdown tree (`@goat2/shared/threadFindText`); that pipeline is too
  * heavy to run over a whole conversation on a phone.
  */
 export function plainFindText(markdown: string): string {

@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { BrowserOwnersState } from "@goat2/client/browser-owners";
 
 const mocks = vi.hoisted(() => ({
@@ -41,7 +41,7 @@ vi.mock("./atom-registry", () => ({
   appAtomRegistry: { set: vi.fn() },
 }));
 
-vi.mock("@goat/client-runtime/state/preview", () => ({
+vi.mock("@goat2/client-runtime/state/preview", () => ({
   createPreviewEnvironmentAtoms: () => ({
     list: () => ({}),
     events: () => ({}),

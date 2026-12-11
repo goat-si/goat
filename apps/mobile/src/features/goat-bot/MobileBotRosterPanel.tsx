@@ -25,14 +25,14 @@ import {
   type BotRosterEntry,
   type CreateNewBot,
   type OpenIfStillHere,
-} from "@goat/client-runtime/goatBot";
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/goatBot";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   type BotPackageExportResult,
   type BotProfile,
   type ChannelTaskId,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";

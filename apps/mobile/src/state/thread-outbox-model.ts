@@ -1,10 +1,10 @@
-import { isTransportConnectionErrorMessage } from "@goat/client-runtime/errors";
+import { isTransportConnectionErrorMessage } from "@goat2/client-runtime/errors";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
-} from "@goat/client-runtime/state/attachments";
-import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
-import type { ThreadFamilyRead } from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/attachments";
+import type { EnvironmentShellStatus } from "@goat2/client-runtime/state/shell";
+import type { ThreadFamilyRead } from "@goat2/client-runtime/state/threads";
 import {
   CommandId,
   EnvironmentId,
@@ -22,12 +22,12 @@ import {
   type RuntimeMode as RuntimeModeType,
   type ServerProvider,
   type ServerProviderModel,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import { withImplicitFastModeSelection } from "../lib/providerOptions";
-import type { ComposerDispatchMode } from "@goat/client-runtime/state/composer-dispatch";
+import type { ComposerDispatchMode } from "@goat2/client-runtime/state/composer-dispatch";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { resolveSendInteractionMode } from "./legacy-plan-mode";

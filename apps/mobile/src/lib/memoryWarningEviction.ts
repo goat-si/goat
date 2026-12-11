@@ -1,4 +1,4 @@
-import { trimDefaultGoat2ThreadCursorStore } from "@goat/client-runtime/connection";
+import { trimDefaultGoat2ThreadCursorStore } from "@goat2/client-runtime/connection";
 import { Image } from "expo-image";
 
 import { plainCache } from "../features/conversation-find/conversationFindMatches";

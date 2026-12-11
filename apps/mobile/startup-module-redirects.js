@@ -4,5 +4,5 @@
 module.exports = {
   // remark-math pulls micromark-extension-math, whose HTML half imports KaTeX (about 620 KB); the
   // stand-in loads the parser on the first text that can hold math instead of at app start.
-  "packages/v1/shared/src/markdownMath.ts": "apps/mobile/src/lib/markdownMathDeferred.ts",
+  "packages/shared/src/markdownMath.ts": "apps/mobile/src/lib/markdownMathDeferred.ts",
 };

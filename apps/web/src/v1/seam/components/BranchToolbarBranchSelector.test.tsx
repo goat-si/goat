@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { HostClient } from "../../../host/client";
 import { HostProvider } from "../../../host/HostProvider";
 import { memoryStorage } from "../../../host/outbox";

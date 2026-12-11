@@ -3,7 +3,7 @@ import type {
   OrchestrationV2GetNativeChildWorkResult,
   OrchestrationV2NativeChildWork,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 

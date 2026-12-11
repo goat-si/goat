@@ -24,11 +24,11 @@ import {
   type ThreadContextRecord,
   type ThreadId,
   type ProjectId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { TerminalContextDraft } from "../lib/terminalContext";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import * as Schema from "effect/Schema";
-import type { ScopedProjectRef, ScopedThreadRef } from "@goat/contracts";
+import type { ScopedProjectRef, ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { create } from "zustand";
 import { useSyncExternalStore } from "react";

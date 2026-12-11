@@ -1,5 +1,5 @@
 import { decodeRemoteMachineThreadId } from "@goat2/client";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 
 export function parseSideChatCommand(text: string): { prompt: string } | null {

@@ -10,16 +10,16 @@ import { useWorkspaceBackNavigation } from "../workspace/useAndroidWorkspaceNavi
 import { submittedThreadParams } from "./thread-route-state";
 import { ThreadScreenBinding, ThreadScreenFallback } from "./ThreadScreenHost";
 import { draftThreadShell } from "./draft-thread-shell";
-import { deriveCloudTaskState } from "@goat/client-runtime/state/cloud-task";
+import { deriveCloudTaskState } from "@goat2/client-runtime/state/cloud-task";
 import { connectionTone } from "../connection/connectionTone";
 import { AppBar } from "../../components/ui/AppBar";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   CommonActions,
   StackActions,
@@ -36,7 +36,7 @@ import {
   AuthOrchestrationOperateScope,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   resolveEnvironmentMachineKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
 import { composerContextImportsAtom } from "../../state/use-composer-drafts";
@@ -52,7 +52,7 @@ import {
 
 import { NewTaskWorkspaceIcon } from "./NewTaskWorkspaceIcon";
 import { AppText as Text } from "../../components/ui/AppText";
-import { threadContextsOutsideEnvironment } from "@goat/shared/composerContextReferences";
+import { threadContextsOutsideEnvironment } from "@goat2/shared/composerContextReferences";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -698,7 +698,7 @@ export function NewTaskDraftScreen(props: {
     locked: isComposerInteractionLocked,
   });
 
-  async function handleStart(): Promise<import("@goat/contracts").MessageId | null> {
+  async function handleStart(): Promise<import("@goat2/contracts").MessageId | null> {
     const selectedProject = flow.selectedProject;
     const draftKey = flow.draftKey;
     if (

@@ -1,4 +1,4 @@
-import type { ToolCallVisibility } from "@goat/contracts/settings";
+import type { ToolCallVisibility } from "@goat2/contracts/settings";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { View } from "react-native";

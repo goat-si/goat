@@ -5,7 +5,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // name) whose popover shows its description and opens its instructions. GOAT 2 adaptations: plain English strings
 // in place of gt-react; the timeline passes the thread's composer catalog (seam/goat2/timeline/messageSkills.ts),
 // so an unknown `$word` stays text. Code and links are left as written. Listed in docs/PROVENANCE.md.
-import type { ScopedThreadRef, ServerProviderSkill } from "@goat/contracts";
+import type { ScopedThreadRef, ServerProviderSkill } from "@goat2/contracts";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 
 import { formatProviderSkillDisplayName, matchInlineSkills } from "../../goat2/composer/inlineSkills";

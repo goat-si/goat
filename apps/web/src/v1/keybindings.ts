@@ -8,7 +8,7 @@ import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
   type ModelPickerJumpKeybindingCommand,
   type ThreadJumpKeybindingCommand,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   isMacPlatform,
@@ -20,7 +20,7 @@ import {
   type ShortcutModifierStateLike,
   type ShortcutKeyboardLayoutMap,
   shortcutKeyFromEvent as sharedShortcutKeyFromEvent,
-} from "@goat/shared/keybindings";
+} from "@goat2/shared/keybindings";
 import { isElectron } from "./env";
 import { isFileTreeFocused, isFileViewFocused } from "./lib/fileViewFocus";
 import { isNotesPageOpen } from "./notes/notesPageVisibility";
@@ -28,7 +28,7 @@ import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "./keyboardLayout";
 
-export type { ShortcutModifierStateLike } from "@goat/shared/keybindings";
+export type { ShortcutModifierStateLike } from "@goat2/shared/keybindings";
 export function shortcutKeyFromEvent(
   event: Pick<ShortcutEventLike, "key" | "code" | "shiftKey" | "altKey">,
   platform: string,

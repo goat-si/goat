@@ -1,5 +1,5 @@
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { ScopedProjectRef } from "@goat/contracts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { ScopedProjectRef } from "@goat2/contracts";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import type { HomeProjectScope } from "../home/homeThreadList";

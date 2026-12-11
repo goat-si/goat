@@ -1,4 +1,4 @@
-import type { PullRequestActivity } from "@goat/contracts";
+import type { PullRequestActivity } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_ACTIVITY_FILTER } from "./pullRequestActivityFilter";

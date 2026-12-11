@@ -158,7 +158,7 @@ vi.mock("./MenuPopup", () => ({
 }));
 // The thread inspector's history menu, rendered as a real call site.
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
-vi.mock("@goat/client-runtime/state/computer-use-history", () => ({
+vi.mock("@goat2/client-runtime/state/computer-use-history", () => ({
   createComputerUseHistoryCommand: () => ({ permissionAtom: () => ({}) }),
 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
@@ -185,7 +185,7 @@ vi.mock("../../features/layout/workspace-sidebar-toolbar", () => ({
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
 vi.mock("./AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("./NativeAppBar.android", () => ({ NativeAppBar: () => null }));
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { Pressable } from "react-native";
 import { ThreadInspectorHistory } from "../../features/threads/useThreadHistoryMenu";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu";

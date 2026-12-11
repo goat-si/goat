@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { BotProfile, ChannelTaskId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { BotProfile, ChannelTaskId } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import type { MobileBotApprovalSlot } from "./MobileBotApprovals";
 import type { MobileRestoreMember } from "./MobileDeletedBotBanner";

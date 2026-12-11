@@ -1,4 +1,4 @@
-import { ComposerContextId, OrchestrationMessageContext } from "@goat/contracts";
+import { ComposerContextId, OrchestrationMessageContext } from "@goat2/contracts";
 import { Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { contextChipPresentation } from "../../lib/composerChipPresentation";

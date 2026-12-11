@@ -24,7 +24,7 @@ import { buildNativeAppIconRef } from "../../assets/NativeAppLogo.tsx";
 import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

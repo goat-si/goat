@@ -1,8 +1,8 @@
 // Seam (adapted from GOAT v1 apps/web/src/components/sidebar/SidebarSnoozeMenuButton.tsx @916b5ccc1b2, MIT;
 // docs/PROVENANCE.md bridge table): renders the hover snooze menu button backed by persisted snoozePresets
 // (generalSnoozePrefs.ts) and v1's CustomSnoozeDialog.
-import type { EnvironmentId } from "@goat/contracts";
-import type { TimestampFormat } from "@goat/contracts/settings";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
 
 import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog";

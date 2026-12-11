@@ -1,7 +1,7 @@
-import { settlePromise } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
-import { getBrowseDirectoryPath } from "@goat/client-runtime/state/projects";
+import { getBrowseDirectoryPath } from "@goat2/client-runtime/state/projects";
 import { maskMarkdownFrontmatter } from "@goat2/client/markdown-frontmatter";
 import { useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";

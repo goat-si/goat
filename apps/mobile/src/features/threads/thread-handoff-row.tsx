@@ -1,17 +1,17 @@
-import { resolveModelShortName } from "@goat/client-runtime/model-short-name";
+import { resolveModelShortName } from "@goat2/client-runtime/model-short-name";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   resolveHandoffEndpoints,
   resolveModelSwitchChange,
   type HandoffEndpoints,
-} from "@goat/client-runtime/handoff";
+} from "@goat2/client-runtime/handoff";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
-} from "@goat/client-runtime/state/provider-instance-display";
+} from "@goat2/client-runtime/state/provider-instance-display";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -19,7 +19,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   ProviderInstanceId,
   ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 import { Pressable, View, type ColorValue } from "react-native";

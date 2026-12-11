@@ -6,11 +6,11 @@ import {
   type NavigationProp,
   type ParamListBase,
 } from "@react-navigation/native";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-import { resolveGoatBotHomeSelection } from "@goat/client-runtime/goatBot";
+import { resolveGoatBotHomeSelection } from "@goat2/client-runtime/goatBot";
 import { useOfflineBotSummary } from "./useOfflineBotSummary";
 import { useMobileGoatBotEnvironments } from "./useMobileGoatBotEnvironments";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";

@@ -4,8 +4,8 @@ import {
   worktreeSetupStageLabel,
   type WorktreeSetupSnapshot,
   type WorktreeSetupStage,
-} from "@goat/contracts";
-import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
+} from "@goat2/contracts";
+import { worktreeSetupAgentStarted } from "@goat2/client-runtime/worktree-setup";
 import { formatDuration } from "@goat2/client/orchestration-timing";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";

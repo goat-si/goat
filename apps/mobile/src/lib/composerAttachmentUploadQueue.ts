@@ -1,8 +1,8 @@
-import { EnvironmentId, type ServerConfig } from "@goat/contracts";
+import { EnvironmentId, type ServerConfig } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { createAttachmentUploadRegistry } from "@goat/client-runtime/state/attachmentUploadRegistry";
-import { clampFileAttachmentUploadBytes } from "@goat/client-runtime/state/attachments";
+import { createAttachmentUploadRegistry } from "@goat2/client-runtime/state/attachmentUploadRegistry";
+import { clampFileAttachmentUploadBytes } from "@goat2/client-runtime/state/attachments";
 
 import { parseLegacyNewTaskDraftKey } from "../state/new-task-draft-key";
 import type { DraftComposerAttachment } from "./composerImages";

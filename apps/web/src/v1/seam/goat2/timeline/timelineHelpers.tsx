@@ -1,6 +1,6 @@
 // Module-level helpers of V1ThreadTimeline (split out to keep the timeline under the file-size budget).
 import { use, type ReactNode } from "react";
-import { RunId, type OrchestrationV2RunStatus } from "@goat/contracts";
+import { RunId, type OrchestrationV2RunStatus } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import type { ChatMessage } from "../../../types.ts";
 import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame.tsx";

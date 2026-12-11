@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getFilesystemBrowsePath } from '@goat/client-runtime/state/filesystem';
+import { getFilesystemBrowsePath } from '@goat2/client-runtime/state/filesystem';
 import { browseErrorMessage, browseRequestPath, filterFilesystemBrowseEntries, getFilesystemBrowseTabCompletion } from './browse';
 
 const entries = [

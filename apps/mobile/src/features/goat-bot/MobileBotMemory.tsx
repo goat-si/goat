@@ -11,8 +11,8 @@ import {
   goatBotNotesHeldBack,
   goatBotNotesView,
   noteDateLabel,
-} from "@goat/client-runtime/goatBot";
-import type { BotId, ChannelBotNote, ChannelBotNoteScope, EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { BotId, ChannelBotNote, ChannelBotNoteScope, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { useSafeGT } from "../../i18n/safeGT";

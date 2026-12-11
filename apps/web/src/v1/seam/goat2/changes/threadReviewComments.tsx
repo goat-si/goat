@@ -5,11 +5,11 @@ import { useWebT, webT } from "../../../../i18n/index";
 // legacy send does for a server that drops records (packages/shared/src/composerContextLegacySend.ts, lifted):
 // one <review_comment> block per comment after the typed text.
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 
 import { reviewCommentContextLabel, reviewCommentContextRecord } from "../../../lib/composerContextRecords";
-import { serializeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacySend";
-import { upgradeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacy";
+import { serializeLegacyContextMessage } from "../../../../../../../packages/shared/src/composerContextLegacySend";
+import { upgradeLegacyContextMessage } from "../../../../../../../packages/shared/src/composerContextLegacy";
 import type { ReviewCommentContext } from "../../../reviewCommentContext";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";

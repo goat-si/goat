@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";

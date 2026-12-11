@@ -1,7 +1,7 @@
-import { type ScheduledTaskThreadMode, type ServerConfig } from "@goat/contracts";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import { type ScheduledTaskThreadMode, type ServerConfig } from "@goat2/contracts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { resolvePastedPath } from "@goat2/client/path";
-import { resolveHostProviderEnabledForProject } from "@goat/shared/projectSettings";
+import { resolveHostProviderEnabledForProject } from "@goat2/shared/projectSettings";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";

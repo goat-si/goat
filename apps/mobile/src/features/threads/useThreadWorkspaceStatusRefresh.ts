@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { AppState } from "react-native";
 

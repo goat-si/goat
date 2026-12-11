@@ -1,4 +1,4 @@
-import type { UsageProviderKind } from "@goat/contracts";
+import type { UsageProviderKind } from "@goat2/contracts";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 
 export const PROVIDER_ORDER: readonly UsageProviderKind[] = [

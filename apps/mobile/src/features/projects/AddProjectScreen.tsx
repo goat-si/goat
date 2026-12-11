@@ -22,14 +22,14 @@ import {
   resolveAddProjectPath,
   sortAddProjectProviderSources,
   type AddProjectRemoteSource,
-} from "@goat/client-runtime/operations/projects";
-import { connectionStatusText } from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/operations/projects";
+import { connectionStatusText } from "@goat2/client-runtime/connection";
 import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
   resolveFilesystemReadAccess,
-} from "@goat/client-runtime/state/filesystem";
-import { inferProjectTitleFromPath, isWindowsPlatform } from "@goat/client-runtime/state/projects";
+} from "@goat2/client-runtime/state/filesystem";
+import { inferProjectTitleFromPath, isWindowsPlatform } from "@goat2/client-runtime/state/projects";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
@@ -37,7 +37,7 @@ import {
   ProjectId,
   resolveEnvironmentMachineKind,
   SourceControlProviderKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useEffect, useRef, useState } from "react";
@@ -71,7 +71,7 @@ import {
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { SourceControlIcon } from "./SourceControlIcon";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";

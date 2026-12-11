@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ComposerContextId, EnvironmentId, ThreadId } from "@goat/contracts";
+import { ComposerContextId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { FilePreviewItem } from "../components/FilePreviewModal.types";
 import type { DraftComposerAttachment } from "./composerImages";
 import { contextImageGallery } from "./contextImageGallery";

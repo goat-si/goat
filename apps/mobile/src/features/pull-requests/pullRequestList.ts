@@ -1,5 +1,5 @@
 import { compareTimestamps } from "../../lib/time";
-import { pullRequestFilterProjects } from "@goat/client-runtime/pull-request-project-filter";
+import { pullRequestFilterProjects } from "@goat2/client-runtime/pull-request-project-filter";
 import { parsePullRequestQuery } from "@goat2/client/pull-request-query";
 import {
   ProjectId,
@@ -11,7 +11,7 @@ import {
   type PullRequestListResult,
   type PullRequestListStatsInput,
   type ScopedProjectRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { PullRequestListControls } from "../../persistence/mobile-preferences";
 
 export const PR_LIST_PAGE_SIZE = 30;

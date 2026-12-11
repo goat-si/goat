@@ -1,15 +1,15 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   isActiveSubagentStatus,
   type RuntimeSubagent,
   type SubagentWorkflowGroup,
-} from "@goat/client-runtime/state/subagentRuntime";
+} from "@goat2/client-runtime/state/subagentRuntime";
 import {
   ThreadId,
   type EnvironmentId,
   type OrchestrationV2Subagent,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { deriveSubagentElapsedMs, formatDuration } from "@goat2/client/orchestration-timing";
 import { useState, type ReactNode } from "react";
 import { ScrollView, View } from "react-native";

@@ -3,8 +3,8 @@ import {
   maintainerEditsChoiceInForce,
   type MaintainerEditsChoice,
 } from "@goat2/client/pull-request-editing";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { PullRequestDetail } from "@goat/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { PullRequestDetail } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
 import * as Dialog from "../../components/ui/Dialog";

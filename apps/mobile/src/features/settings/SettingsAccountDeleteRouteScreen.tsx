@@ -1,5 +1,5 @@
 // Settings › Account › Delete Account (GOAT 2 Mobile — Apple App Store 5.1.1(v) & Google Play User Data Policy).
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Switch, TextInput, View } from "react-native";

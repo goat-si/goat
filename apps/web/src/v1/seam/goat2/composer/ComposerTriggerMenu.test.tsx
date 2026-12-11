@@ -20,7 +20,7 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";
 import { readDomShortcutContext, resolveDailyShortcut } from "../../../../ui-state/shortcuts.ts";
 import { ModelChip } from "../../../../providers/ModelChip.tsx";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { __setClientSettingsForTests, updateClientSettings } from "../../hooks/useSettings.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

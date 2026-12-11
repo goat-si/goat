@@ -1,5 +1,5 @@
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
-import { classifyToolActivity, isJavaScriptReplTool } from "@goat/shared/toolActivity";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
+import { classifyToolActivity, isJavaScriptReplTool } from "@goat2/shared/toolActivity";
 
 export type ThreadActivityIcon =
   | "agent"

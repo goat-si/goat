@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { upgradeLegacyContextMessage } from "@goat/shared/composerContextLegacy";
-import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
+import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
+import { formatComposerContextReference } from "@goat2/shared/composerContextReferences";
 
 import { pullRequestComposerContext } from "../../lib/composerContext";
 

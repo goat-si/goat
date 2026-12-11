@@ -1,4 +1,4 @@
-import { goatBotAvatarEmoji } from "@goat/client-runtime/goatBot";
+import { goatBotAvatarEmoji } from "@goat2/client-runtime/goatBot";
 import { SHAPES } from "@goat2/bot-face/shapes";
 
 /**

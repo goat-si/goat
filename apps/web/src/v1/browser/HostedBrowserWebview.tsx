@@ -3,7 +3,7 @@ import {
   type DesktopPreviewColorScheme,
   type PreviewViewportSetting,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { useLatestRef } from "../seam/goat2/latestRef.ts";

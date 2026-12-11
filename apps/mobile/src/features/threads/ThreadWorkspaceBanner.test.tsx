@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ restore: vi.fn() }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => ({ _tag: "Success", value: { state: "cleaned" } }),
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   squashAtomCommandFailure: () => new Error("Snapshot conflict"),
 }));
 vi.mock("react-native", () => ({

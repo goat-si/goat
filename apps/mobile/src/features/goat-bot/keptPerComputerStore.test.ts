@@ -1,4 +1,4 @@
-import { BotProfile, ChannelListOpenAsksResult, EnvironmentId } from "@goat/contracts";
+import { BotProfile, ChannelListOpenAsksResult, EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 

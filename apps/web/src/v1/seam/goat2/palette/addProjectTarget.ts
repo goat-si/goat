@@ -5,7 +5,7 @@
 // the New chat targets while New chat is showing: the palette opens that machine's sources, and browsing, opening and
 // creating a folder go to it (`machine` on browse_directory / open_project_folder / create_project, host capability
 // ui_remote_panels.add_project/1). A machine that cannot take it says so in place.
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { webT } from "../../../../i18n/index.ts";
 import { readNewThreadDraft } from "../newThreadDraft";

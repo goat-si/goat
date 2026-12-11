@@ -23,7 +23,7 @@ import {
   MemoryHistoryPage,
   MemoryRevertResult,
   type MemoryRevertResolutionInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   createNativeMemoryHarness,
   renderNative,

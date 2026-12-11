@@ -1,15 +1,15 @@
 import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { Persistence } from "@goat/client-runtime/platform";
-import { createDecisionInboxAtoms } from "@goat/client-runtime/state/decision-inbox";
-import { createChildThreadApprovalsAtom } from "@goat/client-runtime/state/thread-requests";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { Persistence } from "@goat2/client-runtime/platform";
+import { createDecisionInboxAtoms } from "@goat2/client-runtime/state/decision-inbox";
+import { createChildThreadApprovalsAtom } from "@goat2/client-runtime/state/thread-requests";
 import {
   createEnvironmentCommand,
   createRuntimeCommand,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import { parseThreadKey, threadKey } from "@goat/client-runtime/state/entities";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { parseThreadKey, threadKey } from "@goat2/client-runtime/state/entities";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -21,13 +21,13 @@ import {
   createOlderSettledThreadAtoms,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
-} from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/threads";
 import type {
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";

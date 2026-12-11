@@ -2,7 +2,7 @@ import "./goatBotScreenTestHarness";
 // The chat switcher (#4246) reads chat titles from the thread store.
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 import { act } from "react";
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
@@ -92,7 +92,7 @@ it("marks what the bot said since the last read, and points up to it until the p
 
   // A task's own view keeps no read position.
   screenSession.supportsTaskThreads = true;
-  const task = (await import("@goat/contracts")).ChannelTaskId.make("task-1");
+  const task = (await import("@goat2/contracts")).ChannelTaskId.make("task-1");
   const taskView = await render(<GoatBotScreen visible taskId={task} readSnapshot={snapshot} />);
   expect(ids()).not.toContain("unread-divider");
   await taskView.unmount();
@@ -149,7 +149,7 @@ it("marks what a member bot said since the person last read its chat", async () 
     sessionThreadId: "scout-thread",
     state: "active",
     avatar: null,
-  } as unknown as import("@goat/contracts").BotProfile;
+  } as unknown as import("@goat2/contracts").BotProfile;
   const read = { ...bot, id: "read", createdAt: "2026-11-11T10:00:00Z", tone: "reply" as const };
   const fresh = { ...bot, id: "fresh", createdAt: "2026-11-11T10:05:00Z", tone: "reply" as const };
   const snapshot = {

@@ -1,4 +1,4 @@
-import { getFilesystemBrowsePath } from "@goat/client-runtime/state/filesystem";
+import { getFilesystemBrowsePath } from "@goat2/client-runtime/state/filesystem";
 import type { RefObject } from "react";
 
 export interface PendingInputSelection {

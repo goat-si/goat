@@ -1,4 +1,4 @@
-import { MessageId, RunId } from "@goat/contracts";
+import { MessageId, RunId } from "@goat2/contracts";
 import { expect, it } from "vite-plus/test";
 import type { ThreadFeedLatestRun } from "../../lib/threadActivity";
 import type { ThreadFeedRow } from "./pending-thread-feed";

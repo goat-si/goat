@@ -3,13 +3,13 @@ import { scheduledTaskRunPresentation } from "@goat2/client/scheduled-task-run";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
   type ProjectId,
   type ScheduledTask,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 

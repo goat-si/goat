@@ -1,4 +1,4 @@
-import { renderCodexDirectivesForCopy } from "@goat/shared/codexMarkdownDirectives";
+import { renderCodexDirectivesForCopy } from "@goat2/shared/codexMarkdownDirectives";
 
 export function resolveAssistantMessageCopyState({
   text,

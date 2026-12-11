@@ -1,5 +1,5 @@
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
-import type { PullRequestChangeBreakdown } from "@goat/contracts";
+import { formatDiffCount } from "@goat2/client-runtime/diff-count";
+import type { PullRequestChangeBreakdown } from "@goat2/contracts";
 
 const KIND_LABELS = {
   code: "Code",

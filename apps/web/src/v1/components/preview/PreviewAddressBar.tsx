@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
-import type { ScopedThreadRef } from "@goat/contracts";
-import { resolveAddressBarInput } from "@goat/shared/preview";
+import type { ScopedThreadRef } from "@goat2/contracts";
+import { resolveAddressBarInput } from "@goat2/shared/preview";
 import { type RefObject, useRef, useState } from "react";
 
 import { ExternalLinkIcon } from "~/components/solar";

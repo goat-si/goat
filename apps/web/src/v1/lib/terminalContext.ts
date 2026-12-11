@@ -1,8 +1,8 @@
-import type { ThreadId } from "@goat/contracts";
+import type { ThreadId } from "@goat2/contracts";
 import {
   formatComposerContextReference,
   toKindScopedComposerContextId,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 export interface TerminalContextSelection {
   terminalId: string;

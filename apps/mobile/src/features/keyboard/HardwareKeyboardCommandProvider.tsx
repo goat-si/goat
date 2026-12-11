@@ -1,10 +1,10 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { deriveCloudTaskState } from "@goat/client-runtime/state/cloud-task";
+import { deriveCloudTaskState } from "@goat2/client-runtime/state/cloud-task";
 import { Platform } from "react-native";
 import {
   resolveThreadReferenceCopyTarget,
   threadChipCopyTarget,
-} from "@goat/client-runtime/thread-reference";
+} from "@goat2/client-runtime/thread-reference";
 import {
   createContext,
   use,

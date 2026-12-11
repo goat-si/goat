@@ -107,7 +107,7 @@ vi.mock("../../components/ui/EmptyState", () => ({
 vi.mock("./nativeReviewDiffHighlighter", () => ({
   highlightNativeReviewDiffVisibleRows: mocks.highlight,
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   settlePromise: async (execute: () => Promise<unknown>) => {
     try {
       return AsyncResult.success(await execute());

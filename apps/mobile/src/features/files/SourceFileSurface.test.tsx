@@ -76,7 +76,7 @@ vi.mock("react-native-webview", () => {
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   settlePromise: async (run: () => Promise<unknown>) => run(),
 }));
 vi.mock("@effect/atom-react", async () => {

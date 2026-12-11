@@ -1,4 +1,4 @@
-import { MessageId, RunId, TurnItemId } from "@goat/contracts";
+import { MessageId, RunId, TurnItemId } from "@goat2/contracts";
 import { createRef, type ReactNode } from "react";
 import type { SharedValue } from "react-native-reanimated";
 import type { LegendListRef } from "@legendapp/list/react-native";

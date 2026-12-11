@@ -1,4 +1,4 @@
-import type { ProjectIconOverride } from "@goat/contracts";
+import type { ProjectIconOverride } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { projectAutoMonogram, resolveProjectChipIcon } from "./projectIcon";

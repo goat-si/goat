@@ -11,7 +11,7 @@ import {
   type MemoryMoveInput,
   WS_METHODS,
   type MemoryForgetInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import {

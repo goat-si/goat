@@ -1,6 +1,6 @@
-import { withDeviceHubQuery } from "@goat/client-runtime/state/deviceHubAccess";
-import type { DeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess";
-import type { DevicePlatform } from "@goat/contracts";
+import { withDeviceHubQuery } from "@goat2/client-runtime/state/deviceHubAccess";
+import type { DeviceHubAccess } from "@goat2/client-runtime/state/deviceHubAccess";
+import type { DevicePlatform } from "@goat2/contracts";
 
 export interface DeviceAxElement {
   readonly id: string;

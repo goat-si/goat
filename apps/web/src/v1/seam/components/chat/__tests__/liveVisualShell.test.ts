@@ -7,7 +7,7 @@ import {
   GOAT_VIZ_CSP,
   GOAT_VIZ_HANDSHAKE_TYPE,
   GOAT_VIZ_THEME_TYPE,
-} from "@goat/shared/htmlRender";
+} from "@goat2/shared/htmlRender";
 import {
   GOAT_LIVE_VISUAL_BOOTSTRAP_HTML,
   GOAT_LIVE_VISUAL_KIT_CSS,

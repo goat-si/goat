@@ -90,9 +90,9 @@ describe("cross-language seam contracts", () => {
     const fullPolicy = phone.split("pub fn phone_frame_policy")[1]?.split("pub fn phone_frame_allowed_for_scopes")[0];
     expect(fullPolicy).toBeDefined();
     const classified = new Set([...fullPolicy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
-    const dir = resolve(root, "packages/v1/client-runtime/src/goat2");
+    const dir = resolve(root, "packages/client-runtime/src/goat2");
     const files = readdirSync(dir).filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts"));
-    const frames = files.flatMap(f => [...source(`packages/v1/client-runtime/src/goat2/${f}`).matchAll(/\.(?:subscribe|read|command)\(\s*\{\s*type:\s*"([a-z_]+)"/g)].map(m => `${f}:${m[1]}`));
+    const frames = files.flatMap(f => [...source(`packages/client-runtime/src/goat2/${f}`).matchAll(/\.(?:subscribe|read|command)\(\s*\{\s*type:\s*"([a-z_]+)"/g)].map(m => `${f}:${m[1]}`));
     expect(frames.length).toBeGreaterThan(10);
     expect(frames.filter(frame => !classified.has(frame.split(":")[1]!))).toEqual([]);
     // The runtime is shared by desktop and phone. These are the only frames it may construct

@@ -7,7 +7,7 @@ import {
   WorktreeSetupCard,
   WorktreeSetupDetailsLink,
 } from "../worktree-setup-card";
-import type { RunId } from "@goat/contracts";
+import type { RunId } from "@goat2/contracts";
 import { MessageImageGalleryScope } from "../MessageImageGalleryScope";
 import { TurnThreadTargetsContext } from "../turnThreadCards.logic";
 import type { ThreadFeedRow } from "../pending-thread-feed";

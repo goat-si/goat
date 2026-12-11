@@ -1,4 +1,4 @@
-import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@goat/contracts";
+import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@goat2/contracts";
 import {
   downscalableImageMimeType,
   fitImageAttachmentSize,

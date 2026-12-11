@@ -1,4 +1,4 @@
-import { BUILT_IN_THEMES } from "@goat/shared/themePalettes";
+import { BUILT_IN_THEMES } from "@goat2/shared/themePalettes";
 import { MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from "~/components/solar";
 
 import { useCustomThemes } from "../hooks/useCustomThemes";

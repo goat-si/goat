@@ -17,9 +17,9 @@ import {
   type ReactNode,
 } from "react";
 import type { Element as HastElement } from "hast";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
-import { mediaFileReference, mediaUrlReference } from "../../../../../../../packages/v1/client-runtime/src/mediaReference.ts";
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
+import { mediaFileReference, mediaUrlReference } from "../../../../../../../packages/client-runtime/src/mediaReference.ts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import {
   classifyMarkdownImageSource,
   isAbsoluteMediaPath,

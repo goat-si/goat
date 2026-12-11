@@ -3,7 +3,7 @@
 // (components/chat/TimelineAssistantRows.tsx:95-112 @916b5ccc1b2). When threadId/cwd are supplied
 // (e.g. WorkerPanel), workspace and thread-owned media assets resolve through the host and open in
 // ExpandedImageDialog.
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { shouldPreserveAssistantLineBreaks } from "@goat2/client/assistant-insights";
 import ChatMarkdown from "../../components/ChatMarkdown";

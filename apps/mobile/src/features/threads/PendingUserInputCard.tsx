@@ -1,8 +1,8 @@
 import { PendingUserInputBody } from "./PendingUserInputBody";
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
-import type { ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
+import type { ThreadUserInputQuestion } from "@goat2/client-runtime/state/thread-requests";
 import { useCallback, useRef } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {

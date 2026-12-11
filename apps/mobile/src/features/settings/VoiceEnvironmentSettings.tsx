@@ -8,7 +8,7 @@ import {
   type SpeechConfiguration,
   type SpeechModelList,
   speechBenchmarkTiers,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   configureEnvironmentSpeechEffect,
   downloadEnvironmentSpeechModelEffect,
@@ -16,7 +16,7 @@ import {
   listEnvironmentSpeechModelsEffect,
   linkEnvironmentSpeechModelsEffect,
   removeEnvironmentSpeechModelEffect,
-} from "@goat/client-runtime/voice-input";
+} from "@goat2/client-runtime/voice-input";
 import * as Option from "effect/Option";
 import { recommendSpeechModel } from "@goat2/client/speech-recommendation";
 import { useEffect, useRef, useState } from "react";

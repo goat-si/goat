@@ -1,4 +1,4 @@
-import { presentThreadShell } from "@goat/client-runtime/state/models";
+import { presentThreadShell } from "@goat2/client-runtime/state/models";
 import {
   EnvironmentId,
   ProjectId,
@@ -6,7 +6,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 

@@ -2,10 +2,10 @@ import {
   findReasoningDescriptor,
   getDescriptorStringValue,
   resolveEffortStepIndex,
-} from "@goat/client-runtime/model-traits";
-import { stripModelQualifier } from "@goat/client-runtime/model-short-name";
-import type { ProviderOptionDescriptor } from "@goat/contracts";
-import { getProviderOptionCurrentLabel } from "@goat/shared/model";
+} from "@goat2/client-runtime/model-traits";
+import { stripModelQualifier } from "@goat2/client-runtime/model-short-name";
+import type { ProviderOptionDescriptor } from "@goat2/contracts";
+import { getProviderOptionCurrentLabel } from "@goat2/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

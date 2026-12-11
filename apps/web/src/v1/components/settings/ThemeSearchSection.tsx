@@ -1,7 +1,7 @@
 // GOAT 2 adaptation of GOAT 1's Open VSX theme search (@916b5ccc1b2): installed themes are kept by
 // seam/openVsxThemeLibrary.ts in GOAT 2's appearance store instead of v1's local theme library.
 import { msg, useGT, useLocale, useMessages } from "gt-react";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { ExternalLinkIcon, PackagePlusIcon, PaletteIcon, SearchIcon } from "~/components/solar";
 import { useState, type ReactNode } from "react";

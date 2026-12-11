@@ -1,5 +1,5 @@
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 

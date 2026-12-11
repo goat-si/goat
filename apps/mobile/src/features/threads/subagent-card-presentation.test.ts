@@ -1,6 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
-import { subagentCardDetail } from "@goat/client-runtime/state/subagent-display";
+import { subagentCardDetail } from "@goat2/client-runtime/state/subagent-display";
 import { subagentCardElapsed } from "./subagent-card-presentation";
 
 describe("subagent card", () => {

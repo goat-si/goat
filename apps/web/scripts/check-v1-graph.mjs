@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Structural check of the GOAT 1 tree GOAT 2 now owns (apps/web/src/v1, plus the packages/v1 packages its alias map
+// Structural check of the GOAT 1 tree GOAT 2 now owns (apps/web/src/v1, plus the relocated GOAT 1 packages its alias map
 // targets). It replaced scripts/v1-lift.py --check when Stage 3 graduated the lift lock (docs/PROVENANCE.md "Lift lock
 // graduated"): the lifted files are ordinary GOAT 2 code, and the alias and bridge files are hand-maintained config.
 // What still matters, each rule mutation-tested in check-v1-graph.test.mjs:
@@ -269,7 +269,7 @@ export function checkV1Graph(repoRoot) {
       if (!isFile(path.join(repoRoot, target))) problems.push("alias target missing: " + spec + " -> " + target + " (" + label + ")");
     }
   }
-  const packageRoots = [...new Set(Object.values(lifted).map((t) => /^packages\/v1\/[^/]+\//u.exec(t)?.[0]).filter(Boolean))]
+  const packageRoots = [...new Set(Object.values(lifted).map((t) => /^packages\/(?:contracts|shared|client-runtime|pen-protocol)\//u.exec(t)?.[0]).filter(Boolean))]
     .map((root) => path.join(repoRoot, root));
   const inPackage = (file) => packageRoots.some((root) => file.startsWith(root));
   const workspaceBridges = new Map();

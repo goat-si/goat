@@ -4,8 +4,8 @@ import type {
   ProviderInstanceId,
   ProviderInteractionMode,
   RuntimeMode,
-} from "@goat/contracts";
-import { createModelSelection } from "@goat/shared/model";
+} from "@goat2/contracts";
+import { createModelSelection } from "@goat2/shared/model";
 import { BotIcon, PencilRulerIcon } from "~/components/solar";
 import { type ComponentProps, memo } from "react";
 import { cn } from "~/lib/utils";

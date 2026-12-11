@@ -2,7 +2,7 @@ import {
   GOAT_BOT_HEAD_PATH,
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotHeadArt,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 import { withUniwind } from "uniwind";

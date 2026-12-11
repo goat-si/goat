@@ -7,14 +7,14 @@ import {
   encodeStoredThreadSnapshot,
   Persistence,
   makeStoredShellSnapshotEncoder,
-} from "@goat/client-runtime/platform";
+} from "@goat2/client-runtime/platform";
 import {
   type EnvironmentId,
   type OrchestrationV2ThreadDetailSnapshot,
   ServerConfig,
   type ThreadId,
   VcsListRefsResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

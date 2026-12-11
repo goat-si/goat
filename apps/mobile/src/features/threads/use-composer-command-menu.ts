@@ -1,4 +1,4 @@
-import { threadPullRequestKeyOf } from "@goat/client-runtime/thread-pull-requests";
+import { threadPullRequestKeyOf } from "@goat2/client-runtime/thread-pull-requests";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
   EnvironmentId,
@@ -8,23 +8,23 @@ import type {
   ServerProvider,
   ServerProviderSkill,
   ServerSettings,
-} from "@goat/contracts";
-import { composerThreadSearchEnvironments } from "@goat/client-runtime/composerThreadItems";
+} from "@goat2/contracts";
+import { composerThreadSearchEnvironments } from "@goat2/client-runtime/composerThreadItems";
 import {
   composerThreadMayRunUnattended,
   matchComposerAppItems,
   matchComposerCapabilityItems,
   turnCapabilityAvailability,
-} from "@goat/client-runtime/composerCapabilityItems";
+} from "@goat2/client-runtime/composerCapabilityItems";
 import {
   appCapabilityContextRecord,
   turnCapabilityContextRecord,
-} from "@goat/shared/turnCapabilities";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+} from "@goat2/shared/turnCapabilities";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
-import { COMPOSER_CONTEXT_MAX_RECORDS, ComposerContextId } from "@goat/contracts";
-import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
+import { COMPOSER_CONTEXT_MAX_RECORDS, ComposerContextId } from "@goat2/contracts";
+import { formatComposerContextReference } from "@goat2/shared/composerContextReferences";
 import { pullRequestComposerContext, threadComposerContext } from "../../lib/composerContext";
 import { PLAN_MODE_ENABLED, providerOffersPlan } from "../../state/legacy-plan-mode";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
@@ -34,7 +34,7 @@ import {
   useComposerDraftSelection,
   setComposerDraftContext,
 } from "../../state/use-composer-drafts";
-import { USAGE_LIMITS_COMMAND } from "@goat/shared/usageLimits";
+import { USAGE_LIMITS_COMMAND } from "@goat2/shared/usageLimits";
 import {
   serializeComposerFileLink,
   type ComposerTrigger,
@@ -49,7 +49,7 @@ import {
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
   withBuiltInProviderSkills,
-} from "@goat/client-runtime/providerSkills";
+} from "@goat2/client-runtime/providerSkills";
 import { useAtomRefresh } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useEffect, useState } from "react";

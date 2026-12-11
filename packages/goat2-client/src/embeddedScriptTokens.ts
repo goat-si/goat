@@ -1,6 +1,6 @@
 // Syntax tokens of a command with scripts embedded in it (bash -c '...', python - <<EOF ...), shared by the web
 // timeline (HighlightedTokens) and the phone (lib/highlights.ts). Only the pure token merge lives here: finding the
-// scripts parses the shell (unbash, packages/v1/client-runtime work-log/embeddedScripts.ts), which the web loads lazily
+// scripts parses the shell (unbash, packages/client-runtime work-log/embeddedScripts.ts), which the web loads lazily
 // with the shell command block so the parser stays out of its entry chunk.
 
 /** starts[i]..ends[i] spans the original spelling of text[i], including escapes. */

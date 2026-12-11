@@ -6,7 +6,7 @@
 // (offersWorkspaceModes, BranchToolbar.logic.ts:77); GOAT 2 cannot tell a git folder until the host lists refs
 // (lane C list_refs), so every chosen project offers them and the host's answer says when it cannot.
 import type { ReactNode } from "react";
-import { EnvironmentId, ProjectId } from "@goat/contracts";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { BranchToolbar } from "../../components/BranchToolbar";
 import { BranchToolbarBranchSelector } from "../../components/BranchToolbarBranchSelector";
 import { BranchToolbarEnvModeSelector } from "../../components/BranchToolbarEnvModeSelector";
@@ -15,7 +15,7 @@ import type { EnvironmentOption } from "../../components/BranchToolbar.logic";
 import type { DraftId } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
 import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
-import type { ThreadId } from "@goat/contracts";
+import type { ThreadId } from "@goat2/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { newThreadMachineRows } from "./newThreadMachines";
 import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";

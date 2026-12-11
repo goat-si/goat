@@ -1,5 +1,5 @@
 // Moved from packages/v1 shared (Cut 2B): the built-in theme palettes and their color roles, shared by the web and
-// the phone. The legacy theme-id aliases and the reserved ids built from them stay in packages/v1 with the
+// the phone. The legacy theme-id aliases and the reserved ids built from them stay in @goat2/shared with the
 // contract table that holds them.
 import { mixOklab } from "./oklabMix.ts";
 

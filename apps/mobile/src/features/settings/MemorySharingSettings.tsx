@@ -10,12 +10,12 @@ import {
   type MemoryHubSettingsView,
   type MemoryOwnerSourceReadPolicyView,
   type MemorySyncStatus,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   presentMemoryOwnerPolicy,
   presentMemorySync,
-} from "@goat/client-runtime/memory-presentation";
-import { memoryDeviceFlow } from "@goat/client-runtime/memory-device-flow";
+} from "@goat2/client-runtime/memory-presentation";
+import { memoryDeviceFlow } from "@goat2/client-runtime/memory-device-flow";
 import { useContext, useEffect, useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback } from "react";

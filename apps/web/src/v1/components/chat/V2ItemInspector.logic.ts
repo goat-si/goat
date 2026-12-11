@@ -1,4 +1,4 @@
-import type { OrchestrationV2FileChangeDetail } from "@goat/contracts";
+import type { OrchestrationV2FileChangeDetail } from "@goat2/contracts";
 
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 

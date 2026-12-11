@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";

@@ -16,7 +16,7 @@ vi.mock("expo-secure-store", () => ({
   }),
 }));
 
-import { LEGACY_RELAY_CLIENT_IDS } from "@goat/contracts/legacyT3Names";
+import { LEGACY_RELAY_CLIENT_IDS } from "@goat2/contracts/legacyT3Names";
 
 import { managedRelayAccessTokenStore } from "./managedRelayTokenStore";
 

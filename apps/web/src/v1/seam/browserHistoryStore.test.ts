@@ -1,5 +1,5 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {

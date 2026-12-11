@@ -1,10 +1,10 @@
-import type { CloudRunCard, CloudTaskState } from "@goat/client-runtime/state/cloud-task";
+import type { CloudRunCard, CloudTaskState } from "@goat2/client-runtime/state/cloud-task";
 import type { WorktreeSetupCardProps } from "./worktree-setup-card";
 import type { ComposerTextPaste } from "../../native/GoatComposerEditor.types";
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { HandoffEndpoints } from "@goat/client-runtime/handoff";
-import type { CodexFeedbackSubmission } from "@goat/client-runtime/state/threads";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { HandoffEndpoints } from "@goat2/client-runtime/handoff";
+import type { CodexFeedbackSubmission } from "@goat2/client-runtime/state/threads";
 import type {
   OrchestrationV2ProviderSession,
   EnvironmentId,
@@ -16,15 +16,15 @@ import type {
   ScopedThreadRef,
   ServerConfig as GoatServerConfig,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type {
   ApprovalResponder,
   ThreadUserInputQuestion,
-} from "@goat/client-runtime/state/thread-requests";
-import type { ProviderSubagentStatus } from "@goat/client-runtime/state/thread-execution";
+} from "@goat2/client-runtime/state/thread-requests";
+import type { ProviderSubagentStatus } from "@goat2/client-runtime/state/thread-execution";
 import type { QueuedRunEdit } from "../../state/queued-run-edit";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
-import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
+import type { ActiveTurnComposerAction } from "@goat2/client-runtime/state/composer-dispatch";
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { StatusTone } from "../../components/StatusPill";
 import type { LayoutVariant } from "../../lib/layout";

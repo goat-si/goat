@@ -1,7 +1,7 @@
 import {
   makeThreadTriageOutboxStore,
   ThreadTriageOutboxStorageError,
-} from "@goat/client-runtime/platform";
+} from "@goat2/client-runtime/platform";
 import * as Effect from "effect/Effect";
 
 import { writeFileAtomically } from "../lib/atomic-file";

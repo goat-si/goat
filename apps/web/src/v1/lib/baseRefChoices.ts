@@ -1,4 +1,4 @@
-import type { VcsRef } from "@goat/contracts";
+import type { VcsRef } from "@goat2/contracts";
 
 export interface BaseRefChoice {
   readonly id: string;

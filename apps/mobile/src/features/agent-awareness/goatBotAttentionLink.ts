@@ -3,9 +3,9 @@ import {
   encodeBotAttentionRequest,
   type BotAttentionDecisionResolver,
   readGoatBotAttentionTarget,
-} from "@goat/client-runtime/goatBot";
-import { MAIN_BOT_ID, type ChannelTask } from "@goat/contracts";
-import type { ChannelAttentionTarget } from "@goat/contracts/channel-bot-attention";
+} from "@goat2/client-runtime/goatBot";
+import { MAIN_BOT_ID, type ChannelTask } from "@goat2/contracts";
+import type { ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 
 function botTaskLink(
   target: ChannelAttentionTarget,

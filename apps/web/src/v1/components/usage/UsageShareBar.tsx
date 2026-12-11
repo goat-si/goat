@@ -1,4 +1,4 @@
-import { formatPercent } from "@goat/shared/usageFormat";
+import { formatPercent } from "@goat2/shared/usageFormat";
 import type { ReactNode } from "react";
 
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";

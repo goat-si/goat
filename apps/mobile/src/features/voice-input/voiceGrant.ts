@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Device from "expo-device";

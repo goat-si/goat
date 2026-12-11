@@ -8,15 +8,15 @@ import {
   type ConnectionTarget,
   type NetworkStatus,
   type PreparedConnection,
-} from "@goat/client-runtime/connection";
-import { Persistence } from "@goat/client-runtime/platform";
-import type { RpcSession } from "@goat/client-runtime/rpc/session";
+} from "@goat2/client-runtime/connection";
+import { Persistence } from "@goat2/client-runtime/platform";
+import type { RpcSession } from "@goat2/client-runtime/rpc/session";
 import {
   ThreadHistoryController,
   ThreadSnapshotLoader,
   type ThreadHistoryLoadEarlierResult,
-} from "@goat/client-runtime/state/threads";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/threads";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -25,7 +25,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { vi } from "vite-plus/test";
 
-import type { WsRpcProtocolClient } from "../../../../packages/v1/client-runtime/src/rpc/protocol";
+import type { WsRpcProtocolClient } from "../../../../packages/client-runtime/src/rpc/protocol";
 
 const testRuntime = vi.hoisted(() => ({
   layer: undefined as

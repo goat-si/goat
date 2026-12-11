@@ -1,11 +1,11 @@
-import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { EnvironmentRpcSubscriptionObserver, request } from "@goat/client-runtime/rpc";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { EnvironmentRpcSubscriptionObserver, request } from "@goat2/client-runtime/rpc";
 import {
   type BackgroundScope,
   type ClientActivityReportInput,
   type EnvironmentId,
   WS_METHODS,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

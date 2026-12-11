@@ -6,7 +6,7 @@ import {
   ChannelTaskId,
   EnvironmentId,
   HubNodesSnapshot,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { act } from "react";

@@ -1,5 +1,5 @@
 export { useTurnDiffFromHost } from "../../goat2/timeline/turnDiffFromHost.ts";
-import { type RunId } from "@goat/contracts";
+import { type RunId } from "@goat2/contracts";
 import { type MouseEvent, type ReactNode, memo, useLayoutEffect, useRef, useState } from "react";
 import { type TurnDiffFileChange, type TurnDiffTotals } from "../../../types";
 import { buildTurnDiffTree, type TurnDiffTreeNode } from "./turnDiffTree";

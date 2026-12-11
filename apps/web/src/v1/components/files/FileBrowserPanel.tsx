@@ -10,12 +10,12 @@ import type {
   ContextMenuItem as TreeContextMenuItem,
   ContextMenuOpenContext as TreeContextMenuOpenContext,
 } from "@pierre/trees";
-import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
+import type { EnvironmentId, ProjectEntry } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { FileTree, useFileTree, useFileTreeSearch, useFileTreeSelector } from "@pierre/trees/react";
-import { settlePromise } from "@goat/client-runtime/state/runtime";
-import { serializeComposerFileLink } from "@goat/shared/composerTrigger";
-import { resolveWorkspaceFilePath } from "@goat/shared/path";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
+import { serializeComposerFileLink } from "@goat2/shared/composerTrigger";
+import { resolveWorkspaceFilePath } from "@goat2/shared/path";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";

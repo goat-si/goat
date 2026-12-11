@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { EDITORS } from "./externalLauncher.ts";
 
 it("keeps desktop editor IDs and schemes aligned with the lifted v1 contract", () => {
-  const source = readFileSync(new URL("../../../../packages/v1/contracts/src/editor.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../../../packages/contracts/src/editor.ts", import.meta.url), "utf8");
   const match = source.match(/export const EDITORS = (\[[\s\S]*?\]) as const satisfies ReadonlyArray<EditorDefinition>;/u);
   assert.ok(match, "v1 editor list must be present");
   const contract = runInNewContext(match[1]!) as Array<{ id: string; remoteScheme?: string; jetbrainsProductCode?: string }>;

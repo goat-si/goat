@@ -1,4 +1,4 @@
-import { deadlineStore } from "@goat/client-runtime/clock";
+import { deadlineStore } from "@goat2/client-runtime/clock";
 import { useState, useSyncExternalStore } from "react";
 
 /** Re-renders once when `deadlineMs` (epoch ms) is reached; `null` never passes. */

@@ -1,4 +1,4 @@
-import { imageMimeType } from "@goat/shared/image";
+import { imageMimeType } from "@goat2/shared/image";
 import type {
   ChatFileAttachment as ContractChatFileAttachment,
   ChatImageAttachment as ContractChatImageAttachment,
@@ -15,16 +15,16 @@ import type {
   RuntimeMode,
   ScheduledTaskId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
   ThreadRuntimeSummary,
-} from "@goat/client-runtime/state/shell";
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import { videoMimeType } from "@goat/shared/video";
+} from "@goat2/client-runtime/state/shell";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
+import { videoMimeType } from "@goat2/shared/video";
 
-export { videoMimeType } from "@goat/shared/video";
+export { videoMimeType } from "@goat2/shared/video";
 
 export type SessionPhase = "disconnected" | "connecting" | "ready" | "running";
 export const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
@@ -72,7 +72,7 @@ export function isVideoAttachment(attachment: ChatFileAttachment): boolean {
 }
 
 export interface ChatMessage {
-  readonly context?: import("@goat/contracts").OrchestrationMessageContext | undefined;
+  readonly context?: import("@goat2/contracts").OrchestrationMessageContext | undefined;
   readonly id: MessageId;
   readonly role: "user" | "assistant" | "system";
   readonly text: string;
@@ -83,7 +83,7 @@ export interface ChatMessage {
   readonly creationSource?: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
-  readonly idleCompaction?: import("@goat/contracts").OrchestrationV2IdleCompaction;
+  readonly idleCompaction?: import("@goat2/contracts").OrchestrationV2IdleCompaction;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent | undefined;

@@ -1,12 +1,12 @@
 import * as Dialog from "./ui/Dialog";
-import { ComposerContextId } from "@goat/contracts";
+import { ComposerContextId } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { EnvironmentId } from "@goat/contracts";
-import { encodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
-import { collectComposerContextReferences } from "@goat/shared/composerContextReferences";
+import type { EnvironmentId } from "@goat2/contracts";
+import { encodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
+import { collectComposerContextReferences } from "@goat2/shared/composerContextReferences";
 import { ComposerEditor as NativeComposerEditor } from "../native/GoatComposerEditor";
 import type { ComposerEditorProps as NativeComposerEditorProps } from "../native/GoatComposerEditor";
 import {

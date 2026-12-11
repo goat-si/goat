@@ -10,4 +10,4 @@ export {
   type ProjectGroupingSettings,
   type ProjectGroup,
   type ProjectGroupMember,
-} from "@goat/client-runtime/state/project-grouping";
+} from "@goat2/client-runtime/state/project-grouping";

@@ -5,7 +5,7 @@ import {
   restoreAttachmentOnlyBootstrapPrompt,
   formatComposerContextReference,
   collectComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import {
   ChatAttachmentId,
   ComposerContextId,
@@ -16,7 +16,7 @@ import {
   RunId,
   type ChatAttachment,
   type OrchestrationMessageContext,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { appAtomRegistry } from "./atom-registry";
 import {

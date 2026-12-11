@@ -1,5 +1,5 @@
 // Settings > Channels (Slack) on the phone: the method names, the phone_hello capability and the result shapes the
-// phone and the session share. The session's goat2.slackChannel.* methods are in @goat/client-runtime
+// phone and the session share. The session's goat2.slackChannel.* methods are in @goat2/client-runtime
 // (goat2/slackChannelMethods.ts).
 import type { SlackChannelResult } from "@goat2/contracts-rs";
 

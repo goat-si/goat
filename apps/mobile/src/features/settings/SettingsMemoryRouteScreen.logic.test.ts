@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, type MemoryOwnerSourceReadPolicyView } from "@goat/contracts";
+import { EnvironmentId, type MemoryOwnerSourceReadPolicyView } from "@goat2/contracts";
 import {
   validateMemoryDestination,
   toggleMemoryRequester,

@@ -1,6 +1,6 @@
 import "./goatBotScreenTestHarness";
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
-import type { BotProfile } from "@goat/contracts";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
+import type { BotProfile } from "@goat2/contracts";
 import { act } from "react";
 import { expect, it, vi } from "vite-plus/test";
 

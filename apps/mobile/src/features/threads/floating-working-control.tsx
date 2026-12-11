@@ -1,6 +1,6 @@
 import { toServerClock } from "@goat2/client/clock";
-import type { EnvironmentId } from "@goat/contracts";
-import type { SubagentPillSegment } from "@goat/client-runtime/state/thread-subagents";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { SubagentPillSegment } from "@goat2/client-runtime/state/thread-subagents";
 import { formatDuration } from "@goat2/client/orchestration-timing";
 import { GlassContainer, GlassView } from "expo-glass-effect";
 import { type ReactNode, useEffect, useRef, useState } from "react";

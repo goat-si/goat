@@ -1,4 +1,4 @@
-import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
+import type { ActiveTurnComposerAction } from "@goat2/client-runtime/state/composer-dispatch";
 import { ComposerActionButton } from "../../components/ComposerToolbar";
 import { Menu } from "../../components/ui/Menu";
 import type { ComposerSendPresentation } from "./composerSendPresentation";

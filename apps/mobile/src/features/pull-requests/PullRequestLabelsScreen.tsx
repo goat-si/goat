@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { StaticScreenProps } from "@react-navigation/native";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { PullRequestLabelCandidate } from "@goat/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { PullRequestLabelCandidate } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { memo, useRef, useState } from "react";
 import { Platform, View } from "react-native";

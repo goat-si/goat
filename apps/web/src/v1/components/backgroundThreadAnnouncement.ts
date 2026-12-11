@@ -1,14 +1,14 @@
-import type { OrchestrationV2RunStatus, RunId } from "@goat/contracts";
+import type { OrchestrationV2RunStatus, RunId } from "@goat2/contracts";
 import {
   backgroundWorkHoldsCompletion,
   monitorHoldsWakeCompletion,
-} from "@goat/shared/orchestrationV2PendingBackgroundWork";
+} from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 
 import type { SidebarThreadSummary } from "../types";
 import {
   runOutcomeText,
   THREAD_STATUS_TEXT,
-} from "@goat/client-runtime/state/thread-activity-announcement";
+} from "@goat2/client-runtime/state/thread-activity-announcement";
 
 export interface BackgroundThreadSnapshot {
   readonly key: string;

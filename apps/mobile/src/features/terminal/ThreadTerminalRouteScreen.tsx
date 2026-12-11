@@ -12,7 +12,7 @@ import {
   EnvironmentId,
   ThreadId,
   sessionGrantsScope,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { TerminalHeader } from "./TerminalHeader";
 import { confirmTerminalClose } from "./terminalClose";

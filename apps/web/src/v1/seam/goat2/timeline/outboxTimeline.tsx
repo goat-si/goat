@@ -1,11 +1,11 @@
 // GOAT 2 seam (Finding 30a): immediate pending/failed outbox user bubbles and inline status rows.
-import { MessageId, type OrchestrationMessageContext } from "@goat/contracts";
+import { MessageId, type OrchestrationMessageContext } from "@goat2/contracts";
 import type { ChatAttachment, ChatAttachmentInput } from "@goat2/contracts-rs";
 import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic.ts";
 import type { ChatMessage } from "../../../types.ts";
 import type { OutboxStatus } from "../../../../host/outbox.ts";
 import { webT, type WebLocale } from "../../../../i18n/index.ts";
-import { upgradeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacy.ts";
+import { upgradeLegacyContextMessage } from "../../../../../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 
 import { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest } from "../../../../host/botNotifyDedup.ts";

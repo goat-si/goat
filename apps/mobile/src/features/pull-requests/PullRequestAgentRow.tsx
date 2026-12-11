@@ -1,4 +1,4 @@
-import type { PullRequestDetail } from "@goat/contracts";
+import type { PullRequestDetail } from "@goat2/contracts";
 import { Menu } from "../../components/ui/Menu";
 import { PullRequestCardRow } from "./PullRequestControls";
 import type { PullRequestAgentTask } from "./pullRequestAgentTasks";

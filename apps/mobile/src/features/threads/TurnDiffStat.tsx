@@ -1,5 +1,5 @@
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
+import { formatDiffCount } from "@goat2/client-runtime/diff-count";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import { Pressable } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";

@@ -1,16 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { ComposerThreadHosts } from "@goat/client-runtime/composerThreadItems";
+import { ComposerThreadHosts } from "@goat2/client-runtime/composerThreadItems";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   ComposerContextId,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
-import { encodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
+} from "@goat2/contracts";
+import { encodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -47,7 +47,7 @@ vi.mock("../state/use-composer-drafts", () => ({
   waitForComposerDraftsLoaded: async () => {},
   findLocalComposerClipboardAttachment: mocks.local,
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   executeAtomQuery: mocks.execute,
   squashAtomCommandFailure: () => new Error("offline"),
 }));

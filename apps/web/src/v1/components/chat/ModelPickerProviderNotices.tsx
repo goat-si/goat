@@ -1,4 +1,4 @@
-import type { ProviderInstanceId } from "@goat/contracts";
+import type { ProviderInstanceId } from "@goat2/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { InlineButton } from "../ui/button";

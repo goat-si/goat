@@ -1,9 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
+import { resolveFilesystemReadAccess } from "@goat2/client-runtime/state/filesystem";
 import { Atom } from "effect/reactivity";
 
-import { deriveThreadCheckpointSummaries } from "@goat/client-runtime/state/thread-checkpoints";
-import type { EnvironmentId, ReviewDiffPreviewSource, ThreadId } from "@goat/contracts";
+import { deriveThreadCheckpointSummaries } from "@goat2/client-runtime/state/thread-checkpoints";
+import type { EnvironmentId, ReviewDiffPreviewSource, ThreadId } from "@goat2/contracts";
 
 import { useCheckpointDiff } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";

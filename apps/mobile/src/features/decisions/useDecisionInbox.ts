@@ -7,12 +7,12 @@ import {
   isDecisionItemWaiting,
   matchesDecisionRequest,
   orderDecisionQueue,
-} from "@goat/client-runtime/state/decision-inbox";
+} from "@goat2/client-runtime/state/decision-inbox";
 import {
   seedUserInputDraftAnswers,
   type ThreadUserInputQuestion,
   userInputDraftKey,
-} from "@goat/client-runtime/state/thread-requests";
+} from "@goat2/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
   type DecisionAnswerInput,
@@ -20,7 +20,7 @@ import {
   type ProviderApprovalDecision,
   type RuntimeRequestId,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { constrainApprovalWithFeed } from "./approvalFeedConstraints";

@@ -1,4 +1,4 @@
-import { ProviderInstanceId } from "@goat/contracts";
+import { ProviderInstanceId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

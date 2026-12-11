@@ -4,7 +4,7 @@ import {
   type ProjectEntry,
   type ProjectReadFileResult,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -102,7 +102,7 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/presentation", () => ({
   useEnvironmentPresentation: () => ({ isReady: true, presentation: { connection: { phase: "connected", error: null } } }),
 }));
-vi.mock("@goat/client-runtime/state/filesystem", () => ({
+vi.mock("@goat2/client-runtime/state/filesystem", () => ({
   resolveFilesystemReadAccess: () => ({
     canReadFiles: stateMocks.canReadFiles,
     isPending: false,

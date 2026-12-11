@@ -4,7 +4,7 @@ import {
   goatBotDiagnosticsHome,
   goatBotDiagnosticsHomeId,
   goatBotName,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   AuthSettingsWriteScope,
   BotId,
@@ -13,7 +13,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ServerSettingsPatch,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { Alert } from "react-native";

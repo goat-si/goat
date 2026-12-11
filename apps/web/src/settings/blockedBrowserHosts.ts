@@ -1,5 +1,5 @@
 // Track 6A-2: editing Settings > Computer use > Blocked browser hosts. The rule matches v1 normalizeBlockedBrowserHost
-// (packages/v1/contracts/src/blockedBrowserHosts.ts) and the host's crates/goat2-contracts/src/blocked_browser_hosts.rs: a
+// (packages/contracts/src/blockedBrowserHosts.ts) and the host's crates/goat2-contracts/src/blocked_browser_hosts.rs: a
 // bare host with an optional port, no scheme, path, user info, query or fragment, kept as its WHATWG hostname without a
 // trailing dot. The host checks every entry again and refuses a list it cannot keep whole.
 

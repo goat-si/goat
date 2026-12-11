@@ -7,18 +7,18 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   COMPOSER_CONTEXT_MAX_RECORDS,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   decodeComposerContextClipboardHtml,
   decodeComposerContextFragment,
   encodeComposerContextFragment,
-} from "@goat/shared/composerContextClipboard";
+} from "@goat2/shared/composerContextClipboard";
 import {
   threadContextsOutsideEnvironment,
   type VerifiedThreadHosts,
-} from "@goat/shared/composerContextReferences";
-import { executeAtomQuery, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
+} from "@goat2/shared/composerContextReferences";
+import { executeAtomQuery, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import { resolveAssetUrl } from "@goat2/client-runtime/state/assets";
 import * as Option from "effect/Option";
 import { appAtomRegistry } from "../state/atom-registry";
 import { assetEnvironment } from "../state/assets";

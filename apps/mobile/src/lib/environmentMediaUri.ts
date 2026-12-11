@@ -1,9 +1,9 @@
 import {
   type ConnectionTarget,
   resolveEnvironmentLoopbackUrl,
-} from "@goat/client-runtime/connection";
-import type { ResolveMediaSourceInput } from "@goat/client-runtime/media-source";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { ResolveMediaSourceInput } from "@goat2/client-runtime/media-source";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { useEffect, useState } from "react";
 

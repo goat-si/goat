@@ -1,4 +1,4 @@
-import { Persistence } from "@goat/client-runtime/platform";
+import { Persistence } from "@goat2/client-runtime/platform";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { clearThreadOutboxEnvironment } from "../state/thread-outbox-removal";
@@ -37,7 +37,7 @@ export const layerEnvironmentOwnedDataCleanup = Layer.succeed(
             await disposeMobileGoatBotEnvironment(environmentId);
           }),
           settle("new-bot", async () => {
-            const { forgetNewBotEnvironment } = await import("@goat/client-runtime/goatBot");
+            const { forgetNewBotEnvironment } = await import("@goat2/client-runtime/goatBot");
             forgetNewBotEnvironment(environmentId);
           }),
           settle("composer-errors", () => clearThreadComposerErrorsForEnvironment(environmentId)),

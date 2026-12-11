@@ -1,5 +1,5 @@
-import { DEFAULT_TERMINAL_ID } from "@goat/contracts";
-import type { KnownTerminalSession } from "@goat/client-runtime/state/terminal";
+import { DEFAULT_TERMINAL_ID } from "@goat2/contracts";
+import type { KnownTerminalSession } from "@goat2/client-runtime/state/terminal";
 import type { HostPlatform } from "./terminalInput";
 
 export function firstRouteParam(value: string | string[] | undefined): string | null {

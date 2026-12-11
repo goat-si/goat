@@ -3,7 +3,7 @@ import {
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   EMPTY_TERMINAL_BUFFER_STATE,
   terminalOutputText,
-} from "@goat/client-runtime/state/terminal";
+} from "@goat2/client-runtime/state/terminal";
 import { expect, it, vi } from "vite-plus/test";
 
 import { createTerminalOutputWriter } from "./terminalOutputWriter";

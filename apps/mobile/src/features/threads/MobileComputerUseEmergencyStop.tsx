@@ -1,6 +1,6 @@
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

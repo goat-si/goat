@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import type { FileDiffMetadata } from "@pierre/diffs";
-import type { PullRequestReviewGuideExcerpt } from "@goat/contracts";
+import type { PullRequestReviewGuideExcerpt } from "@goat2/contracts";
 import { excerptRows, fileDiffRows, rowsToPatch } from "@goat2/client/review-guide-tour";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { SymbolView } from "../../../components/ui/AppSymbol";

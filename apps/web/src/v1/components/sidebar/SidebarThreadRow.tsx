@@ -7,8 +7,8 @@ import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
-import { resolveThreadCurrentPullRequestLink } from "@goat/client-runtime/thread-pull-requests";
-import { threadOriginLabel } from "@goat/client-runtime/state/models";
+import { resolveThreadCurrentPullRequestLink } from "@goat2/client-runtime/thread-pull-requests";
+import { threadOriginLabel } from "@goat2/client-runtime/state/models";
 import { useSortable } from "@dnd-kit/sortable";
 import { useGT } from "gt-react";
 import { CSS } from "@dnd-kit/utilities";
@@ -16,20 +16,20 @@ import {
   canSnooze,
   hasQueuedTurnStart,
   QUEUED_TURN_START_GRACE_MS,
-} from "@goat/client-runtime/state/thread-settled";
+} from "@goat2/client-runtime/state/thread-settled";
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
-} from "@goat/client-runtime/state/thread-sort";
-import { type EnvironmentThreadSearchMatch } from "@goat/client-runtime/state/thread-search";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+} from "@goat2/client-runtime/state/thread-sort";
+import { type EnvironmentThreadSearchMatch } from "@goat2/client-runtime/state/thread-search";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
-import type { TimestampFormat } from "@goat/contracts/settings";
+import type { TimestampFormat } from "@goat2/contracts/settings";
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
@@ -69,7 +69,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
 import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import type { SidebarThreadSummary } from "../../types";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -81,7 +81,7 @@ import {
   SidebarEnvironmentConnectionDot,
   SidebarEnvironmentConnectionStatus,
 } from "./SidebarEnvironmentConnection";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import {
   animateSidebarLayoutChanges,
   hasUnseenCompletion,

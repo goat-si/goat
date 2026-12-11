@@ -7,7 +7,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { EnvironmentId, type ScopedThreadRef } from "@goat/contracts";
+import { EnvironmentId, type ScopedThreadRef } from "@goat2/contracts";
 import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { ChatMarkdownVisualScopeContext } from "../../../seam/components/chat/chatMarkdownVisualScope.ts";
 import {

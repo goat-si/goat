@@ -3,8 +3,8 @@ import {
   type ArchivedSnapshotEntry,
   createArchivedThreadSnapshotsAtomFamily,
   makeArchivedThreadsEnvironmentKey,
-} from "@goat/client-runtime/state/threads";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/threads";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useCallback, useMemo } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";

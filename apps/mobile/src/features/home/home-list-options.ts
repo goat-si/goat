@@ -1,5 +1,5 @@
-import type { EnvironmentId, SidebarProjectGroupingMode } from "@goat/contracts";
-import { DEFAULT_SIDEBAR_PROJECT_SORT_ORDER } from "@goat/contracts";
+import type { EnvironmentId, SidebarProjectGroupingMode } from "@goat2/contracts";
+import { DEFAULT_SIDEBAR_PROJECT_SORT_ORDER } from "@goat2/contracts";
 import { useAtomSet } from "@effect/atom-react";
 import {
   createContext,

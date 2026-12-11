@@ -9,10 +9,10 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 // tab (v1 findSideChatThread over selectedSideChats), starting Side 1 when there is none; mod+alt+S starts one and focuses
 // its composer; shift+Esc goes back to the main composer; closing a tab (its x, mod+W, the tab menu) archives the side
 // chat, asking first when it has a conversation, with "Don't ask again". Listed in docs/PROVENANCE.md (P3-T side chat).
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { matchesKeybindingShortcut } from "@goat/shared/keybindings";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { matchesKeybindingShortcut } from "@goat2/shared/keybindings";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
 import { useEffect } from "react";

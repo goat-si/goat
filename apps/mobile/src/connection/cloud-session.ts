@@ -1,6 +1,6 @@
-import { ClientCapabilities } from "@goat/client-runtime/platform";
-import type { ManagedRelaySession } from "@goat/client-runtime/relay";
-import { ConnectionBlockedError, ConnectionTransientError } from "@goat/client-runtime/connection";
+import { ClientCapabilities } from "@goat2/client-runtime/platform";
+import type { ManagedRelaySession } from "@goat2/client-runtime/relay";
+import { ConnectionBlockedError, ConnectionTransientError } from "@goat2/client-runtime/connection";
 import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

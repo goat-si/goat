@@ -1,4 +1,4 @@
-import { goatBotAccent, sameBotColor } from "@goat/client-runtime/goatBot";
+import { goatBotAccent, sameBotColor } from "@goat2/client-runtime/goatBot";
 import { COLORS } from "@goat2/bot-face/shapes";
 import { Pressable, Text, View } from "react-native";
 

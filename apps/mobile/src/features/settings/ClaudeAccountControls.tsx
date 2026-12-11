@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   AuthProvidersManageScope,
   type ProviderInstanceConfig,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";

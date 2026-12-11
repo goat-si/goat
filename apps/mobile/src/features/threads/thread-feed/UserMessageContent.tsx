@@ -4,15 +4,15 @@ import {
   enrichedContextLinkCustomization,
   withChipIcon,
 } from "../../../native/useEnrichedLinkVariants";
-import { GOAT_CONTEXT_LINK_PROTOCOL } from "@goat/contracts/legacyT3Names";
+import { GOAT_CONTEXT_LINK_PROTOCOL } from "@goat2/contracts/legacyT3Names";
 import * as Haptics from "expo-haptics";
-import type { OrchestrationMessageContext, EnvironmentId } from "@goat/contracts";
-import { encodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
+import type { OrchestrationMessageContext, EnvironmentId } from "@goat2/contracts";
+import { encodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
 import {
   parseComposerContextHref,
   replaceComposerContextReferences,
   formatComposerContextReference,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import { ComposerContextSheet } from "../../../components/ComposerContextSheet";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { useNavigation } from "@react-navigation/native";

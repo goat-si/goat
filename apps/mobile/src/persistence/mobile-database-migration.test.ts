@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { LEGACY_MOBILE_DATABASE_NAME } from "@goat/contracts/legacyT3Names";
+import { LEGACY_MOBILE_DATABASE_NAME } from "@goat2/contracts/legacyT3Names";
 
 // Files by decoded absolute path, with their contents. Android's File rejects a path with no
 // scheme ("URI is not absolute") as soon as it touches the disk; moving runs natively after JS

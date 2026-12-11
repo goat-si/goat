@@ -1,4 +1,4 @@
-import type { PullRequestReviewGuideResult } from "@goat/contracts";
+import type { PullRequestReviewGuideResult } from "@goat2/contracts";
 
 export function reviewGuideState(data: PullRequestReviewGuideResult | null) {
   const guide = data?.guide ?? null;

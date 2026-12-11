@@ -151,7 +151,7 @@
     },
     "v1-seam-pkg-v1-imports": {
       "max": 201,
-      "description": "Non-test files under apps/web/src/v1/seam importing @goat/shared or @goat/client-runtime (packages/v1 debt; D-2026-12-10-B freeze)"
+      "description": "Non-test files under apps/web/src/v1/seam importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
       "max": 91,

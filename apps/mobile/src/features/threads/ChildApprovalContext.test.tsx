@@ -1,7 +1,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
-import type { ChildThreadApproval } from "@goat/client-runtime/state/thread-requests";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
+import type { ChildThreadApproval } from "@goat2/client-runtime/state/thread-requests";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({

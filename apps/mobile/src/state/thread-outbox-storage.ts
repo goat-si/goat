@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import { writeFileAtomically } from "../lib/atomic-file";

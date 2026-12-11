@@ -1,4 +1,4 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
 
 export function connectionRetryLabel(input: {
   readonly connectionError: string | null;

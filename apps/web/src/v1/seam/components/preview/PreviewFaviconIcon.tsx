@@ -4,7 +4,7 @@
 // the icon up in browserFaviconStore (favicons captured per project/host, synced over its server). GOAT 2 keeps captured
 // favicons in the thread's Browser tab registry (seam/previewStateStore.ts), so the icon is the one captured for a tab
 // of this thread on the same origin. docs/PROVENANCE.md bridge table.
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { type ReactNode, useState } from "react";
 
 import { BrowserMockup } from "../../../components/preview/BrowserMockup";

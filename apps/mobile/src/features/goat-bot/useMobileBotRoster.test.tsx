@@ -4,7 +4,7 @@ import { AtomRegistry } from "effect/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 
 const answers = vi.hoisted(() => new WeakMap<object, { bots: unknown }>());
 const answerOf = (bots: ReadonlyArray<Record<string, unknown>>) => {

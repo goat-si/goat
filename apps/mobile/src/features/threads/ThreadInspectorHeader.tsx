@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { View } from "react-native";
 import { IconButton } from "../../components/ui/IconButton";
 import { SheetHeader } from "../../components/ui/SheetHeader";

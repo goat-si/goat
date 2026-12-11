@@ -1,4 +1,4 @@
-import { formatDuration } from "@goat/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/shared/orchestrationTiming";
 import { tickTextContent } from "~/lib/tickTextContent";
 
 export function ElapsedDuration({

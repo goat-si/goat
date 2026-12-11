@@ -2,7 +2,7 @@
 // passed its provider skills to the timeline (ChatView.tsx -> MessagesTimeline `skills`) and drew each installed
 // `$name` with SkillInlineText; the phone decides the same way (enrichedSkillLinkRegex over the thread's skills).
 // An unknown `$word` is not in this list and stays plain text.
-import type { ServerProviderSkill } from "@goat/contracts";
+import type { ServerProviderSkill } from "@goat2/contracts";
 import type { SkillSourceKind } from "../../../../composer/composerCatalogTypes.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice.tsx";

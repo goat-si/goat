@@ -1,4 +1,4 @@
-import { ThreadId, type EnvironmentId } from "@goat/contracts";
+import { ThreadId, type EnvironmentId } from "@goat2/contracts";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { createContext, use } from "react";

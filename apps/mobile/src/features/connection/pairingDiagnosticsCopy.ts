@@ -1,4 +1,4 @@
-import type { PairingDiagnosis, PairingDiagnosticStepId } from "@goat/client-runtime/connection";
+import type { PairingDiagnosis, PairingDiagnosticStepId } from "@goat2/client-runtime/connection";
 import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 export function pairingDiagnosticStepTitle(

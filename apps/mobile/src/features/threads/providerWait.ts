@@ -1,7 +1,7 @@
 // P0 "A turn waits forever when the model never answers": the thread's providerWait as one notice
 // above the composer (cause, attempt, next try; Retry and Change model once the host gave up).
 // Same words as desktop (apps/web/src/v1/seam/goat2/composer/providerWait.ts).
-import type { Goat2ProviderWait } from "@goat/contracts";
+import type { Goat2ProviderWait } from "@goat2/contracts";
 
 export interface ProviderWaitPresentation {
   readonly tone: "warning" | "error";

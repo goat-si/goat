@@ -1,7 +1,7 @@
 import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat/contracts";
-import { decodeBotAttentionRequest, goatBotName } from "@goat/client-runtime/goatBot";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat2/contracts";
+import { decodeBotAttentionRequest, goatBotName } from "@goat2/client-runtime/goatBot";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
 import { lazy, Suspense, useEffect } from "react";
 import { Text, View } from "react-native";

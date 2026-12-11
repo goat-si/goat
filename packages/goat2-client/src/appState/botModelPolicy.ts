@@ -1,6 +1,6 @@
 // S5c-C2: the phone's entry to the bot model policy (PRD v3 §2.4 B1-B3): the pure S5c-C1b wire helpers and copy shared
 // with the web (@goat2/contracts-rs botModelPolicy.ts / botModelPolicyCopy.ts) and the goat2.* session methods the
-// inline dock and Settings call (packages/v1/client-runtime goat2/botModelPolicyMethods.ts). Kept free of session code
+// inline dock and Settings call (packages/client-runtime goat2/botModelPolicyMethods.ts). Kept free of session code
 // so screens can import it.
 import type { ModelSelection, PolicyApprovedFallback, PolicyModelUnavailable } from "@goat2/contracts-rs";
 

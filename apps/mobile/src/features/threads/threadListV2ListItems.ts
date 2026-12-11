@@ -1,10 +1,10 @@
-import type { EnvironmentId } from "@goat/contracts";
-import { resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
-import { canSnooze, snoozeWakeLabel } from "@goat/client-runtime/state/thread-settled";
+import type { EnvironmentId } from "@goat2/contracts";
+import { resolveThreadListStatus } from "@goat2/client-runtime/state/thread-list-priority";
+import { canSnooze, snoozeWakeLabel } from "@goat2/client-runtime/state/thread-settled";
 import {
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
-} from "@goat/client-runtime/state/thread-sort";
+} from "@goat2/client-runtime/state/thread-sort";
 
 import { relativeTime } from "../../lib/time";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";

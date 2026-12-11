@@ -3,8 +3,8 @@ import {
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
-} from "@goat/client-runtime/voice-input";
-import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/voice-input";
+import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@goat2/contracts";
 
 export type VoiceInputTarget = {
   readonly ownerKey: string;

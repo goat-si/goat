@@ -1,4 +1,4 @@
-import { NoteOutboxRow, restoreNote } from "@goat/client-runtime/notes";
+import { NoteOutboxRow, restoreNote } from "@goat2/client-runtime/notes";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { runtime } from "../../lib/runtime";

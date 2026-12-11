@@ -1,4 +1,4 @@
-import type { RunId } from "@goat/contracts";
+import type { RunId } from "@goat2/contracts";
 
 export type ThinkingRow = {
   readonly type: "thinking";

@@ -3,7 +3,7 @@ import {
   ThreadId,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));

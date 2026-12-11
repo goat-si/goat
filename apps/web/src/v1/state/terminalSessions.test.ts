@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId, type TerminalSummary } from "@goat/contracts";
-import { selectRunningSubprocessTerminalIds } from "@goat/client-runtime/state/terminal";
+import { EnvironmentId, ThreadId, type TerminalSummary } from "@goat2/contracts";
+import { selectRunningSubprocessTerminalIds } from "@goat2/client-runtime/state/terminal";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";

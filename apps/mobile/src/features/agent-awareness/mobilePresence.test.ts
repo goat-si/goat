@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("../../connection/runtime", () => ({

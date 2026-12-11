@@ -1,5 +1,5 @@
-import { projectTurnItem } from "../../../../../packages/v1/client-runtime/src/goat2/threadProjection";
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
+import { projectTurnItem } from "../../../../../packages/client-runtime/src/goat2/threadProjection";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

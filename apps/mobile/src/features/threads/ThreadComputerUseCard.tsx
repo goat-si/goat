@@ -1,4 +1,4 @@
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import {
   COMPUTER_USE_RUN_STATUS_LABELS,
   computerUseObservedTarget,
@@ -8,8 +8,8 @@ import {
 import {
   computerUseItemResult,
   computerUseNeedsResultDetail,
-} from "@goat/client-runtime/work-log/computer-use";
-import { turnItemNeedsDetailFetch } from "@goat/client-runtime/work-log/item-detail";
+} from "@goat2/client-runtime/work-log/computer-use";
+import { turnItemNeedsDetailFetch } from "@goat2/client-runtime/work-log/item-detail";
 import { useState } from "react";
 import { View } from "react-native";
 

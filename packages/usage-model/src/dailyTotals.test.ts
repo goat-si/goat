@@ -1,5 +1,5 @@
-import type { DailyTotals as V1DailyTotals } from "@goat/shared/usageMerge";
-import { formatDayShort as v1FormatDayShort } from "@goat/shared/usageFormat";
+import type { DailyTotals as V1DailyTotals } from "@goat2/shared/usageMerge";
+import { formatDayShort as v1FormatDayShort } from "@goat2/shared/usageFormat";
 import { describe, expect, it } from "vitest";
 import { formatDayShort, type DailyTotals } from "./index.ts";
 

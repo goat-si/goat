@@ -1,10 +1,10 @@
-import { settlePromise } from "@goat/client-runtime/state/runtime";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { View } from "react-native";
-import type { PullRequestReviewPosition } from "@goat/contracts";
+import type { PullRequestReviewPosition } from "@goat2/contracts";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useSafeGT } from "../../i18n/safeGT";

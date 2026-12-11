@@ -4,7 +4,7 @@
 // commandOutput.ts): running rows (host item_started), their live output (text_append command_output, batched 100 ms),
 // the output on the item.completed line, or get_turn_item when the log omitted it. The seam server config reports
 // commandOutputStreaming (seam state/entities.ts), so v1's inspector mounts the panel for command rows as v1 did.
-import type { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { commandOutputFamily, commandOutputKey } from "../goat2/timeline/commandOutput.ts";
 
 export const orchestrationEnvironment = {

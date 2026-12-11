@@ -27,8 +27,8 @@ vi.mock("@legendapp/list/react", () => ({
     );
   },
 }));
-import { ThreadId } from "@goat/contracts";
-import { canForkProjectedAssistantItem } from "@goat/client-runtime/state/thread-workflows";
+import { ThreadId } from "@goat2/contracts";
+import { canForkProjectedAssistantItem } from "@goat2/client-runtime/state/thread-workflows";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../../host/client.ts";
 import { demoWorld } from "../../../../host/demoWorld.ts";

@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { createComputerUseHistoryCommand } from "@goat/client-runtime/state/computer-use-history";
+import { createComputerUseHistoryCommand } from "@goat2/client-runtime/state/computer-use-history";
 import type {
   ComputerUseHistoryCursor,
   EnvironmentId,
   ThreadId,
   OrchestrationV2TurnItem,
-} from "@goat/contracts";
-import { computerUseRun, hasComputerUseHistory } from "@goat/client-runtime/work-log/computer-use";
+} from "@goat2/contracts";
+import { computerUseRun, hasComputerUseHistory } from "@goat2/client-runtime/work-log/computer-use";
 import { View } from "react-native";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useAtomCommand } from "../../state/use-atom-command";

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { PreviewAnnotationPayload } from "@goat/contracts";
+import type { PreviewAnnotationPayload } from "@goat2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";

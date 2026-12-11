@@ -1,6 +1,6 @@
 import { useTimelineThreadId } from "~/state/queries";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { AuthFilesystemWriteScope, type EnvironmentId, type ScopedThreadRef } from "@goat/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import { AuthFilesystemWriteScope, type EnvironmentId, type ScopedThreadRef } from "@goat2/contracts";
 import { createRef, useEffect, useState, useSyncExternalStore } from "react";
 
 import { projectEnvironment } from "~/state/projects";

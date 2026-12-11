@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 
 type BotThread = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
 

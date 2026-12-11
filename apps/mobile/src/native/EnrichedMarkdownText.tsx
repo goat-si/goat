@@ -1,13 +1,13 @@
 import {
   GOAT_CONTEXT_CLIPBOARD_ATTRIBUTE,
   GOAT_CONTEXT_CLIPBOARD_UTI,
-} from "@goat/contracts/legacyT3Names";
-import { decodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
+} from "@goat2/contracts/legacyT3Names";
+import { decodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
   formatComposerContextHref,
   formatComposerContextReference,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import {
   markdownDocumentImageSources,
   markdownForNativeRendering,

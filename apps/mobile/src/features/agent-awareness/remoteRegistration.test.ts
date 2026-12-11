@@ -11,11 +11,11 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { Cookies, FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { ManagedRelay } from "@goat/client-runtime/relay";
-import { RelayAccountAccessDeniedError } from "@goat/contracts/relay";
+import { ManagedRelay } from "@goat2/client-runtime/relay";
+import { RelayAccountAccessDeniedError } from "@goat2/contracts/relay";
 
-import type { EnvironmentId } from "@goat/contracts";
-import { verifyDpopProof } from "@goat/shared/dpop";
+import type { EnvironmentId } from "@goat2/contracts";
+import { verifyDpopProof } from "@goat2/shared/dpop";
 import type { SavedRemoteConnection } from "../../lib/connection";
 import * as Dpop from "../cloud/dpop";
 import * as ManagedRelayLayer from "../cloud/managedRelayLayer";

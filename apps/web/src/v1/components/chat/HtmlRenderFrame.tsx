@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_WIDE_WIDTH,
@@ -6,7 +6,7 @@ import {
   htmlRenderFrameHeight,
   type GoatVizErrorMessage,
   type HtmlRenderReference,
-} from "@goat/shared/htmlRender";
+} from "@goat2/shared/htmlRender";
 import {
   MaximizeIcon as Maximize2Icon,
   TriangleAlertIcon,

@@ -19,7 +19,7 @@ import {
   ThreadId,
   type KeybindingShortcut,
   type ResolvedKeybindingsConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";

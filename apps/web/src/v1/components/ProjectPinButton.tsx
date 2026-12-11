@@ -1,4 +1,4 @@
-import type { ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { PinIcon, PinOffIcon } from "~/components/solar";
 import type { KeyboardEvent } from "react";
 

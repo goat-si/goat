@@ -2,9 +2,9 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, ProjectId, type ProjectEntry } from "@goat/contracts";
+import { EnvironmentId, ProjectId, type ProjectEntry } from "@goat2/contracts";
 import type { ProjectSearchEntriesInput } from "@goat2/contracts-rs";
-import type { ThreadSearchScope } from "@goat/client-runtime/state/thread-search";
+import type { ThreadSearchScope } from "@goat2/client-runtime/state/thread-search";
 import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";

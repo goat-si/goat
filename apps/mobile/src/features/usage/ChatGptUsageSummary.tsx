@@ -1,7 +1,7 @@
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
-import { CHATGPT_USAGE_URL, collectExternalUsageLinks } from "@goat/shared/usageLimits";
+import type { EnvironmentId } from "@goat2/contracts";
+import { CHATGPT_USAGE_URL, collectExternalUsageLinks } from "@goat2/shared/usageLimits";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";

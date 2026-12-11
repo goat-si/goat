@@ -1,5 +1,5 @@
 import { msg } from "gt-react";
-import type { RuntimeMode } from "@goat/contracts";
+import type { RuntimeMode } from "@goat2/contracts";
 import {
   type IconComponent,
   LockIcon,

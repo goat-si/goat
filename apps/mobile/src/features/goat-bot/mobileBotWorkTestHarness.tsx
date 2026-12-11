@@ -1,5 +1,5 @@
 import "./goatBotNativeModules.testkit";
-import type { GoatBotTaskCard } from "@goat/client-runtime/goatBot";
+import type { GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import { useState, useSyncExternalStore } from "react";
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,7 +8,7 @@ import {
   ChannelTaskId,
   type BotThreadRow,
   type ChannelListBotThreadsResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../../state/atom-registry";
 

@@ -2,7 +2,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { RegistryContext } from "@effect/atom-react";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
-import { BotProfile, EnvironmentId } from "@goat/contracts";
+import { BotProfile, EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
 

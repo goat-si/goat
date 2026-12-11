@@ -8,7 +8,7 @@ import {
   goatBotNotesRefreshKey,
   goatBotRefusedText,
   type GoatBotRow,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   ChannelQuestionId,
   ChannelTaskId,
@@ -19,7 +19,7 @@ import {
   type BotProfile,
   type GoatBotEventSubject,
   type RuntimeMode,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";

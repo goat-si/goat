@@ -6,7 +6,7 @@
 // TerminalMoveAction adds the move button to the lifted drawer's own action group (the floating group, or the terminal
 // sidebar's header once there are two or more terminals) with that group's markup, without editing the lifted file.
 // Listed in docs/PROVENANCE.md (P3-T panel move).
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";

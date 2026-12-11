@@ -1,8 +1,8 @@
 import { webT } from "../../../i18n/index.ts";
 // Seam (G20) for v1 apps/web/src/lib/copyThreadReference.ts @916b5ccc1b2:
 // Copies thread ID or thread reference to the clipboard with v1 toast feedback.
-import type { ThreadReferenceCopyTarget } from "@goat/client-runtime/thread-reference";
-import type { ThreadId } from "@goat/contracts";
+import type { ThreadReferenceCopyTarget } from "@goat2/client-runtime/thread-reference";
+import type { ThreadId } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { toastManager } from "../../components/ui/toast";
 

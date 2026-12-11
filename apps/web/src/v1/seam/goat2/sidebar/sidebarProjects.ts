@@ -4,14 +4,14 @@
 // (crates/goat2-contracts/src/project.rs: script icons, env modes), which wireProject normalizes for v1's schema.
 // Each project is decoded on its own and one v1 cannot read is left out and logged, so one
 // newer project never empties the sidebar.
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import {
   DEFAULT_CLIENT_SETTINGS,
   type SidebarProjectGroupingMode,
   type SidebarProjectSortOrder,
   type SidebarThreadSortOrder,
-} from "@goat/contracts/settings";
-import { OrchestrationProjectShell, repositoryGroupingKeyOf, type ProjectId, type RepositoryIdentity } from "@goat/contracts";
+} from "@goat2/contracts/settings";
+import { OrchestrationProjectShell, repositoryGroupingKeyOf, type ProjectId, type RepositoryIdentity } from "@goat2/contracts";
 import { toSortableTimestamp } from "@goat2/client/thread-sort";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

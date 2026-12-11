@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as ConnectionStorage from "../../connection/storage";
 import { publishStoredHubId, storedHubIdAtom } from "../../state/storedHubId";

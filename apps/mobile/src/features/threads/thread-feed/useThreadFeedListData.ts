@@ -1,7 +1,7 @@
 import type { MarkdownStyleSets } from "../threadMarkdownStyles";
 import { useMarkdownImageSource } from "../../../native/useMarkdownImageSource";
-import type { WorkflowOpening } from "@goat/client-runtime/state/subagentRuntime";
-import type { RunId } from "@goat/contracts";
+import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
+import type { RunId } from "@goat2/contracts";
 import { useMemo } from "react";
 import type { ColorValue } from "react-native";
 import type { ReviewCommentColors } from "../../review/ReviewCommentCard";

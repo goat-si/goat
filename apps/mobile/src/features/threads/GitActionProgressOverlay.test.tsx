@@ -30,7 +30,7 @@ vi.mock("expo-haptics", () => ({
   notificationAsync: () => {},
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
-vi.mock("@goat/client-runtime/source-control-clients", () => ({
+vi.mock("@goat2/client-runtime/source-control-clients", () => ({
   sourceControlClients: { findByChangeRequestUrl: () => undefined, get: () => undefined },
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: () => {} }));

@@ -1,5 +1,5 @@
 // Seam for v1 apps/web/src/state/session.ts (goat 916b5ccc1b2): session grants for the one GOAT 2 environment.
-import { type AuthEnvironmentScope, type EnvironmentId, type SessionGrantInput, sessionGrantsScope } from "@goat/contracts";
+import { type AuthEnvironmentScope, type EnvironmentId, type SessionGrantInput, sessionGrantsScope } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 

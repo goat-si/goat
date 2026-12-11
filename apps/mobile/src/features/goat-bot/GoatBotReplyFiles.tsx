@@ -6,14 +6,14 @@ import {
   botFileReads,
   goatBotReplyFiles,
   goatBotReplyMayNameFile,
-} from "@goat/client-runtime/goatBot";
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/goatBot";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import type {
   ChannelBotArtifact,
   ChannelReadBotArtifactInput,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   createContext,
   memo,

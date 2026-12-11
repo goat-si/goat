@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { act, createRef, Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

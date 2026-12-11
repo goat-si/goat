@@ -1,4 +1,4 @@
-import { summarizeToolGroup } from "@goat/client-runtime/work-log/presentation";
+import { summarizeToolGroup } from "@goat2/client-runtime/work-log/presentation";
 import {
   MessageId,
   CheckpointId,
@@ -17,8 +17,8 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
-} from "@goat/contracts";
-import { deriveThreadCheckpointSummaries } from "@goat/client-runtime/state/thread-checkpoints";
+} from "@goat2/contracts";
+import { deriveThreadCheckpointSummaries } from "@goat2/client-runtime/state/thread-checkpoints";
 import { getReviewSectionIdForCheckpoint } from "../features/review/reviewModel";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";

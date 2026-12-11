@@ -10,9 +10,9 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
-} from "@goat/contracts";
-import type { PendingSubagentRequest } from "@goat/client-runtime/state/models";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+} from "@goat2/contracts";
+import type { PendingSubagentRequest } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type * as Option from "effect/Option";
 
 export type EnvironmentThreadStatus = "empty" | "cached" | "synchronizing" | "live" | "deleted";

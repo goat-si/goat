@@ -16,6 +16,11 @@ import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiff
 const V1_SHA256 = "ce0023ca35ce1f7a93010e895cf8acd673fb44c308d5b5857f545f18d14b2dc6";
 const LIFTED = fileURLToPath(new URL("../../../components/chat/MessagesTimeline.tsx", import.meta.url));
 
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/);
+// map them back before comparing with the GOAT 1 bytes.
+const undoPackageRename = (source: string) =>
+  source.replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
+
 function withoutAdaptation(source: string): string {
   const cut = (s: string, from: string, to: string) => {
     if (!s.includes(from)) throw new Error("adaptation hunk not found: " + from.slice(0, 60));
@@ -221,7 +226,7 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "    setFindListReady(true);\n    setLoadedListIdentity(listIdentityKey);\n", "    setFindListReady(true);\n");
   s = cut(s, "      setLoadedListIdentity(null);\n", "");
   s = cut(s, " &&\n                loadedListIdentity !== listIdentityKey\n", "\n");
-  return s;
+  return undoPackageRename(s);
 }
 
 describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {

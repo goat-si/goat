@@ -4,7 +4,7 @@ import {
   goatBotActivity,
   type GoatBotActivity,
   type GoatBotRow,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
@@ -112,7 +112,7 @@ it("shows a member's initial and accent in the Home hero", async () => {
     environmentId: "env",
     sessionThreadId: "scout-thread",
     state: "active",
-  } as unknown as import("@goat/contracts").BotProfile;
+  } as unknown as import("@goat2/contracts").BotProfile;
   const view = await render(<GoatBotScreen visible member={scout} />);
   const hero = view.container.querySelector('[aria-label="Task header"] [data-avatar]');
   expect(hero?.getAttribute("data-avatar-emoji")).toBe("S");
@@ -246,7 +246,7 @@ it("disables the model control when the bot's model cannot change", async () => 
     sessionThreadId: "scout-thread",
     state: "active",
     avatar: null,
-  } as unknown as import("@goat/contracts").BotProfile;
+  } as unknown as import("@goat2/contracts").BotProfile;
   const member = await render(<GoatBotScreen visible member={scout} />);
   const memberPill = member.container.querySelector('[aria-label="Scout model: claude-opus"]');
   expect(memberPill).not.toBeNull();
@@ -267,7 +267,7 @@ it("opens the bot's home from the header chip, which a task's own screen does no
   await chat.unmount();
 
   screenSession.supportsTaskThreads = true;
-  const task = (await import("@goat/contracts")).ChannelTaskId.make("task-1");
+  const task = (await import("@goat2/contracts")).ChannelTaskId.make("task-1");
   const taskView = await render(<GoatBotScreen visible taskId={task} />);
   expect(taskView.container.querySelector('[aria-label="Chip GOAT Bot"]')).toBeNull();
   await taskView.unmount();
@@ -506,7 +506,7 @@ it("opens the conversation at its newest message and keeps following it", async 
 
 it("ignores an unsupported task screen and uses main-chat filtering", async () => {
   screenSession.supportsTaskThreads = false;
-  const task = (await import("@goat/contracts")).ChannelTaskId.make("task-1");
+  const task = (await import("@goat2/contracts")).ChannelTaskId.make("task-1");
   const view = await render(<GoatBotScreen visible taskId={task} />);
   expect(screenSession.workTaskId).toBeUndefined();
   await view.unmount();
@@ -597,7 +597,7 @@ it("keeps the main chat a conversation: a work card leaves it for Home's list, w
 });
 
 it("shows a task chip in the task header only when one exists, without the status it states", async () => {
-  const task = (await import("@goat/contracts")).ChannelTaskId.make("task-1");
+  const task = (await import("@goat2/contracts")).ChannelTaskId.make("task-1");
   screenSession.supportsTaskThreads = true;
   screenSession.rows = [
     {
@@ -726,7 +726,7 @@ it("keeps the person's messages, Send and a picked answer neutral in a member's 
       state: "active",
       avatar: null,
       ...(color === undefined ? {} : { color }),
-    }) as unknown as import("@goat/contracts").BotProfile;
+    }) as unknown as import("@goat2/contracts").BotProfile;
   const style = (node: Element | null | undefined) =>
     JSON.parse(node?.getAttribute("data-style") ?? "null") as Record<string, unknown> | null;
   for (const color of ["#1d3a8a", "#D9A21B", undefined]) {
@@ -788,7 +788,7 @@ it("redraws messages already shown when the member's color changes", async () =>
       state: "active",
       avatar: null,
       color,
-    }) as unknown as import("@goat/contracts").BotProfile;
+    }) as unknown as import("@goat2/contracts").BotProfile;
   screenSession.rows = [you];
   const view = await render(<GoatBotScreen visible member={member("#1D3A8A")} />);
   try {

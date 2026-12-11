@@ -1,5 +1,5 @@
 // GOAT 2 port of packages/client-runtime/src/state/filesystem.ts @ 916b5ccc1b2.
-import type { FilesystemBrowseEntry } from "@goat/contracts";
+import type { FilesystemBrowseEntry } from "@goat2/contracts";
 import {
   filterFilesystemBrowseEntries as filterEntries,
   getFilesystemBrowseTabCompletion as tabCompletion,

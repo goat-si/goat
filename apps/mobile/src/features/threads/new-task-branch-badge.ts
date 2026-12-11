@@ -1,5 +1,5 @@
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import type { VcsRef } from "@goat/client-runtime/state/vcs";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import type { VcsRef } from "@goat2/client-runtime/state/vcs";
 
 export function branchBadgeLabel(input: {
   readonly branch: VcsRef;

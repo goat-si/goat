@@ -1,5 +1,5 @@
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
-import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
+import { parseThreadLinkHref } from "@goat2/shared/threadLinks";
 
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import { resolveMobileThreadLink } from "../../lib/mobileThreadLinks";

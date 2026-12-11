@@ -3,17 +3,17 @@ import {
   buildProjectCreateCommand,
   canCreateProjectInEnvironment,
   findExistingAddProject,
-} from "@goat/client-runtime/operations/projects";
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { inferProjectTitleFromPath } from "@goat/client-runtime/state/projects";
+} from "@goat2/client-runtime/operations/projects";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { inferProjectTitleFromPath } from "@goat2/client-runtime/state/projects";
 import {
   AuthOrchestrationOperateScope,
   CommandId,
   type EnvironmentId,
   type EnvironmentMachineKind,
   ProjectId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useNavigation, type NavigationState, type ParamListBase } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AsyncResult } from "effect/reactivity";

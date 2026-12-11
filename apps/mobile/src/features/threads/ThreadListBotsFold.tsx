@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { goatBotAccent } from "@goat/client-runtime/goatBot";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { goatBotAccent } from "@goat2/client-runtime/goatBot";
 import { memo, useState } from "react";
 import { Pressable, View } from "react-native";
 

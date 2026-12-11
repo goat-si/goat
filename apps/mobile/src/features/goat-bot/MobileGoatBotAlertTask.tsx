@@ -6,12 +6,12 @@ import {
   isOpenBotAttentionDecision,
   botAttentionDecisionTarget,
   botAttentionRequest,
-} from "@goat/client-runtime/goatBot";
-import type { ChannelTask } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { ChannelTask } from "@goat2/contracts";
 import type {
   ChannelAttentionRequest,
   ChannelAttentionTarget,
-} from "@goat/contracts/channel-bot-attention";
+} from "@goat2/contracts/channel-bot-attention";
 import { useLinkTo } from "@react-navigation/native";
 import { View } from "react-native";
 import { useContext, useState } from "react";

@@ -1,7 +1,7 @@
 import { terminalGridCellAt } from "./terminalGridCellAt";
 import { isTerminalCopyShortcut, isTerminalPasteShortcut } from "./surfaceShortcuts";
 export { isTerminalCopyShortcut } from "./surfaceShortcuts";
-import { resolveEventKeys } from "@goat/shared/keybindings";
+import { resolveEventKeys } from "@goat2/shared/keybindings";
 import { shouldBlinkTerminalCursor, terminalContentOriginY } from "./surfaceGeometry";
 export { terminalContentOriginY } from "./surfaceGeometry";
 import {

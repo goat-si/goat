@@ -5,7 +5,7 @@ import {
   type EnvironmentId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import {
   lazy,

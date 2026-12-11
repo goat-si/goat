@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderCapabilities, ServerProviderEntry } from "@goat2/contracts-rs";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { __setClientSettingsForTests } from "../../../hooks/useSettings.ts";
 import {
   buildFleetAccountQuotaView,

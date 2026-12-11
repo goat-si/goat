@@ -1,4 +1,4 @@
-import type { RunId, ScreenReaderAnnouncements } from "@goat/contracts";
+import type { RunId, ScreenReaderAnnouncements } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import type { TimelineEntry, WorkLogEntry } from "../../session-logic";

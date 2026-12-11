@@ -1,5 +1,5 @@
-import type { EnvironmentId, ServerProvider } from "@goat/contracts";
-import { routedThroughOpenCodex, type LimitPresentations } from "@goat/shared/usageLimits";
+import type { EnvironmentId, ServerProvider } from "@goat2/contracts";
+import { routedThroughOpenCodex, type LimitPresentations } from "@goat2/shared/usageLimits";
 
 interface NormalizedWindow {
   readonly shapeKey: string;

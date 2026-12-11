@@ -7,8 +7,8 @@ import {
   type PreviewStreamInput,
   type PreviewStreamPointer,
   type PreviewStreamViewport,
-} from "@goat/client-runtime/preview/server-browser-stream";
-import type { AgentCursorOwner } from "@goat/contracts";
+} from "@goat2/client-runtime/preview/server-browser-stream";
+import type { AgentCursorOwner } from "@goat2/contracts";
 
 import type { PreviewStreamConfiguration, PreviewStreamMessage } from "./preview-stream-document";
 

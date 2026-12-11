@@ -1,19 +1,19 @@
 import {
   pullRequestLinkProject,
   resolveLinkPullRequestInput,
-} from "@goat/client-runtime/pull-request-link-input";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/pull-request-link-input";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   canStartThreadPullRequestWatch,
   planThreadPullRequestMutation,
-} from "@goat/client-runtime/thread-pull-request-compatibility";
-import { capitalizeTerm, sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { AuthOrchestrationOperateScope, type ThreadPullRequestLink } from "@goat/contracts";
+} from "@goat2/client-runtime/thread-pull-request-compatibility";
+import { capitalizeTerm, sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { AuthOrchestrationOperateScope, type ThreadPullRequestLink } from "@goat2/contracts";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useMemo } from "react";
 

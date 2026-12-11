@@ -1,5 +1,5 @@
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
-import type { ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
+import type { ThreadUserInputQuestion } from "@goat2/client-runtime/state/thread-requests";
 import {
   markdownProseDirection,
   textDirection,

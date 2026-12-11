@@ -1,7 +1,7 @@
-import { RemoteEnvironmentAuthorization } from "@goat/client-runtime/authorization/service";
-import { ManagedRelay } from "@goat/client-runtime/relay";
-import type { EnvironmentId } from "@goat/contracts";
-import type { EnvironmentVoiceRequestContext } from "@goat/client-runtime/voice-input";
+import { RemoteEnvironmentAuthorization } from "@goat2/client-runtime/authorization/service";
+import { ManagedRelay } from "@goat2/client-runtime/relay";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { EnvironmentVoiceRequestContext } from "@goat2/client-runtime/voice-input";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

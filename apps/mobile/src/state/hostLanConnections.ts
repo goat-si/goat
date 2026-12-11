@@ -1,5 +1,5 @@
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
 import type { LanConnectionsStatus } from "@goat2/client";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

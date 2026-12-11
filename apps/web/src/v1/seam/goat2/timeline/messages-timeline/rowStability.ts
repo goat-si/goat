@@ -1,6 +1,6 @@
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
-import type { HandoffTimelineRun } from "@goat/client-runtime/handoff";
+import type { HandoffTimelineRun } from "@goat2/client-runtime/handoff";
 import { htmlRenderReferencesEqual } from "@goat2/client/html-render";
 import { mcpAppReferencesEqual } from "@goat2/client/mcp-app";
 import { turnArtifactTargetsEqual } from "../../../components/chat/turnArtifactTargets";

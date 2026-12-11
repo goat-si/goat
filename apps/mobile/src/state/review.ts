@@ -1,5 +1,5 @@
-import { createReviewEnvironmentAtoms } from "@goat/client-runtime/state/review";
-import type { EnvironmentId, ReviewDiffPreviewSource } from "@goat/contracts";
+import { createReviewEnvironmentAtoms } from "@goat2/client-runtime/state/review";
+import type { EnvironmentId, ReviewDiffPreviewSource } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 

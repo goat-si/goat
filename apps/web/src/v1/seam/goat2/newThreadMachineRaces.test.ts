@@ -2,7 +2,7 @@
 // switches, a late picker answer overwriting a newer one, and the request limit across two openings of the list.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MachineRef, Project } from "@goat2/contracts-rs";
-import { ProjectId } from "@goat/contracts";
+import { ProjectId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { __resetNewThreadDraftForTests, newThreadProject, setGoat2HostProjects, setRemoteNewThreadOptions, targetNewThread, targetNewThreadMachine } from "./newThreadDraft";
 import { __resetMachineProjectsForTests, loadMachineProjects, MACHINE_PROJECTS_CONCURRENCY, readMachineProjects, setMachineProjects } from "./newThreadMachines";

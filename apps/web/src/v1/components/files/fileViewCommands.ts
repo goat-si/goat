@@ -1,4 +1,4 @@
-import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@goat2/contracts";
 
 import { matchesPageCommand, pageCommandShortcutLabel } from "~/keybindings";
 import { isEditableFocused, isTextFieldFocused } from "~/lib/editableFocus";

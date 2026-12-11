@@ -1,8 +1,8 @@
 // Adapted from v1 apps/web/src/components/device/mountDeviceViewer.ts @ 916b5ccc1b2:
 // reads window.goat2Desktop?.onTrackpadScrollEnd (with fallback to window.desktopBridge)
 // so Electron's goat2:trackpad-scroll-end IPC releases 3D trackpad orbit.
-import type { DeviceFrameSink } from "@goat/client-runtime/device/frame";
-import { createPhoneInteraction } from "@goat/client-runtime/device/phone-interaction";
+import type { DeviceFrameSink } from "@goat2/client-runtime/device/frame";
+import { createPhoneInteraction } from "@goat2/client-runtime/device/phone-interaction";
 import { observeResize } from "../../lib/observeResize";
 import { bindPhoneTrackpad } from "./phoneTrackpad";
 

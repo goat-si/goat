@@ -2,7 +2,7 @@
 import { act, createElement, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 
 vi.mock("@legendapp/list/react", () => ({

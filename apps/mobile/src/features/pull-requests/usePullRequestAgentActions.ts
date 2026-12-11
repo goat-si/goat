@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import type { PullRequestDetail } from "@goat/contracts";
+import type { PullRequestDetail } from "@goat2/contracts";
 import {
   pullRequestAgentActions,
   pullRequestAgentThread,

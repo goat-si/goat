@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { deleteMobileMediaItem, fetchMobileMediaLibrary, generateMobileImage, updateMobileMediaItem, uploadMobileMediaInput } from "./api";
 
 const target = { id: "env-1", kind: "goat2-pen" } as unknown as Goat2PenConnectionTarget;

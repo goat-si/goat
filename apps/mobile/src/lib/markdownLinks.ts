@@ -5,7 +5,7 @@ import {
   normalizeMarkdownLinkDestination,
   parseMarkdownFileLink,
 } from "@goat2/client/markdown-links";
-import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import { parseThreadLinkHref } from "@goat2/shared/threadLinks";
 import { videoMimeType } from "@goat2/client/video-mime";
 
 import type { MARKDOWN_FILE_ICON_SOURCES } from "./markdownFileIcons.generated";

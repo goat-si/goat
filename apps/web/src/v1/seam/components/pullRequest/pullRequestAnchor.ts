@@ -1,6 +1,6 @@
 // Pull request link anchors (tab, diff line range, timeline comment) and the commit a link names. Same rules and output as
-// GOAT 1's packages/v1/shared/src/pullRequestAnchor.ts without pullRequestDiffPathMatches (no seam caller; it needs the
-// hash package), kept local so the seam does not reach into packages/v1.
+// GOAT 1's packages/shared/src/pullRequestAnchor.ts without pullRequestDiffPathMatches (no seam caller; it needs the
+// hash package), kept local so the seam does not reach into the lifted v1 packages.
 
 export interface PullRequestAnchorRange {
   readonly start: number;

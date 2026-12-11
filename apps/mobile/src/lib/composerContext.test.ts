@@ -1,4 +1,4 @@
-import { upgradeLegacyContextMessage } from "@goat/shared/composerContextLegacy";
+import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
 import { buildProjectThreadStartTurnInput } from "./projectThreadStartTurn";
 import {
   ProjectId,
@@ -8,18 +8,18 @@ import {
   ThreadId,
   type OrchestrationMessageContext,
   type ServerProviderSkill,
-} from "@goat/contracts";
-import { collectComposerInlineTokens } from "@goat/shared/composerInlineTokens";
+} from "@goat2/contracts";
+import { collectComposerInlineTokens } from "@goat2/shared/composerInlineTokens";
 import {
   appCapabilityContextRecord,
   screenBindingHintsFromOrigin,
-} from "@goat/shared/turnCapabilities";
+} from "@goat2/shared/turnCapabilities";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   collectComposerContextReferences,
   formatComposerContextReference,
   projectComposerContextForProvider,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import { describe, expect, it } from "vite-plus/test";
 import {
   composerContextEditorTokens,

@@ -1,4 +1,4 @@
-import { createOrchestrationEnvironmentAtoms } from "@goat/client-runtime/state/orchestration";
+import { createOrchestrationEnvironmentAtoms } from "@goat2/client-runtime/state/orchestration";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentShell } from "./shell";

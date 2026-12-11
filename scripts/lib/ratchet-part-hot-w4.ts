@@ -1,7 +1,7 @@
 // PART_HOT W4 ratchets (docs/lanes/PART_HOT_W4.md §7): the shared Inner struct of goat2-host-core, its internal
 // dependencies and production lines, the apps/web/src/v1 seam leaks. The rules follow
 // docs/lanes/PART_HOT_W4_measure.py (inner, deps, forge, seam); host-core lines use this repo's Rust test-item rule.
-// v1-seam-pkg-v1-imports (D-2026-12-10-B) freezes the seam's packages/v1 debt alongside them.
+// v1-seam-pkg-v1-imports (D-2026-12-10-B) freezes the seam's debt on the lifted v1 packages alongside them.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -34,7 +34,7 @@ export const PART_HOT_W4_DESCRIPTIONS: Readonly<Record<PartHotW4RatchetId, strin
   "web-v1-lift-outward-imports":
     "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md §6)",
   "v1-seam-pkg-v1-imports":
-    "Non-test files under apps/web/src/v1/seam importing @goat/shared or @goat/client-runtime (packages/v1 debt; D-2026-12-10-B freeze)",
+    "Non-test files under apps/web/src/v1/seam importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)",
 };
 
 const CORE_SRC = "crates/goat2-host-core/src";
@@ -156,7 +156,7 @@ export function v1SeamImports(file: string, text: string): SeamImport[] {
   return out;
 }
 
-const PKG_V1_SPECIFIER = /^@goat\/(?:shared|client-runtime)(?:\/|$)/u;
+const PKG_V1_SPECIFIER = /^@goat2\/(?:shared|client-runtime)(?:\/|$)/u;
 /** Calls whose first string argument names a module: require, and the vi/jest module mocks and actual loaders. */
 const MODULE_CALLS = new Set(["require", "mock", "doMock", "unmock", "importActual", "importMock", "requireActual", "requireMock"]);
 
@@ -166,13 +166,13 @@ export function isV1SeamSource(file: string): boolean {
 }
 
 /**
- * The packages/v1 workspace packages (@goat/shared, @goat/client-runtime and their subpaths) one seam file depends on:
+ * The lifted v1 workspace packages (@goat2/shared, @goat2/client-runtime and their subpaths) one seam file depends on:
  * imports and re-exports (type-only too), import x = require(...), import("..."), typeof import("..."), require(...)
  * and vi/jest module mocks. Parsed with TypeScript, so comments and string contents never count. One finding per file
  * at its first such line, or null (D-2026-12-10-B freeze).
  */
 export function v1SeamPkgV1ImportFinding(file: string, text: string): RatchetFinding | null {
-  if (!isV1SeamSource(file) || !/@goat\/(?:shared|client-runtime)/u.test(text)) return null;
+  if (!isV1SeamSource(file) || !/@goat2\/(?:shared|client-runtime)/u.test(text)) return null;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   let first = Number.POSITIVE_INFINITY;
   const specifiers = new Set<string>();

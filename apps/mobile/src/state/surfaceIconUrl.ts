@@ -1,7 +1,7 @@
 // Mobile hook minting private capability URLs (`/api/assets/{token}/surface-icon.png`) for
 // cached surface tool icons (site favicons & desktop app icons) over direct HTTP or Pen 2 tunnel.
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import {

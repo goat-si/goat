@@ -1,4 +1,4 @@
-import type { ContextMenuItem } from "@goat/contracts";
+import type { ContextMenuItem } from "@goat2/contracts";
 
 export type ExternalLinkContextMenuAction =
   | "open-in-preview"

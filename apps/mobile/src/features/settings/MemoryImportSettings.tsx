@@ -9,7 +9,7 @@ import {
   type MemoryImportProviderResult,
   type MemoryScope,
   type MemorySpaceId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   type MemoryUpdateItem,
   type CodexComparison,
@@ -20,7 +20,7 @@ import {
   memoryImportFormats,
   memoryImportIssueReason,
   memoryImportResultLines,
-} from "@goat/client-runtime/memory-import-workflow";
+} from "@goat2/client-runtime/memory-import-workflow";
 import {
   Fragment,
   useCallback,
@@ -34,7 +34,7 @@ import { AppState } from "react-native";
 import * as Crypto from "expo-crypto";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { memoryImportRequestFailureMessage } from "@goat/client-runtime/memory-import-workflow";
+import { memoryImportRequestFailureMessage } from "@goat2/client-runtime/memory-import-workflow";
 import { mobileMemoryImportRecovery } from "../../persistence/memory-import-recovery";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { memoryEnvironment as memory } from "../../state/memory";
@@ -45,7 +45,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import type { MemoryScreenParams } from "./SettingsMemoryRouteScreen.logic";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 
 type Discovery = Extract<MemoryImportProviderResult, { action: "discover" }>;
 type Preview = { readonly items: readonly MemoryUpdateItem[] };

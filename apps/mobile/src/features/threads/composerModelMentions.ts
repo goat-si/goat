@@ -1,5 +1,5 @@
 import { rankComposerModelMentions } from "@goat2/client/composer-model-mentions";
-import type { ServerProvider } from "@goat/contracts";
+import type { ServerProvider } from "@goat2/contracts";
 import type { ModelOption } from "../../lib/modelOptions";
 
 export type ComposerModelItem = {

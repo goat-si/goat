@@ -2,12 +2,12 @@ import type { DraftSshDestination } from "../composerDraftStore";
 import { findSavedSshWorktreeOption, type SavedSshWorktreeOption } from "../lib/sshWorktree";
 import { WorkspaceMenuItems } from "./WorkspaceMenuItems";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
-import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
+import { formatFilePathForClipboard } from "@goat2/client-runtime/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { ComposerContextLabel } from "./ComposerContextLabel";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
-import type { EnvironmentId, ProjectId, ThreadId } from "@goat/contracts";
+import { scopeProjectRef } from "@goat2/client-runtime/environment";
+import type { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 import {
   ChevronDownIcon,
   FolderGitIcon as FolderGit2Icon,

@@ -7,7 +7,7 @@ import JSZip from "jszip";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { setWebLocaleForTest } from "../../../i18n/index.ts";
 import { SETTINGS_APPEARANCE_PATH } from "../../../settings/SettingsMode.tsx";
 import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";

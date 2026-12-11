@@ -1,9 +1,9 @@
 import {
   computerUseReadinessSteps,
   type ReadinessStepState,
-} from "@goat/client-runtime/computerUse/readinessSteps";
-import type { ComputerUseSetupStatus } from "@goat/client-runtime/computer-use-linux-setup";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/computerUse/readinessSteps";
+import type { ComputerUseSetupStatus } from "@goat2/client-runtime/computer-use-linux-setup";
+import type { EnvironmentId } from "@goat2/contracts";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";

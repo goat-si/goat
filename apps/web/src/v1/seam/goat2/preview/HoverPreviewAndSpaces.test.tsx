@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { act, useRef } from "react";
 import { createRoot } from "react-dom/client";

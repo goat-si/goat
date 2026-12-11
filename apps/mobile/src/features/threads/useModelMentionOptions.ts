@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { ModelSelection, ProjectId } from "@goat/contracts";
+import type { ModelSelection, ProjectId } from "@goat2/contracts";
 import { buildModelOptions } from "../../lib/modelOptions";
 
 /** The composer's `@` model mentions: the catalog's options plus the providers they belong to. */

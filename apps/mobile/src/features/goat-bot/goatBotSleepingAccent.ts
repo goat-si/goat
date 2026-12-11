@@ -1,4 +1,4 @@
-import { type GoatBotAccent, goatBotAccent } from "@goat/client-runtime/goatBot";
+import { type GoatBotAccent, goatBotAccent } from "@goat2/client-runtime/goatBot";
 
 const HEX = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/iu;
 const RGB = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/iu;

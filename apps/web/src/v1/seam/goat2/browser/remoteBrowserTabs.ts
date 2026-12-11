@@ -5,7 +5,7 @@
 // thread, registered in the background like a local agent tab. RemoteBrowserLiveView draws it from the machine's
 // live browser frames.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { create } from "zustand";
 

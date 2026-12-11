@@ -1,4 +1,4 @@
-import { resolveLocale } from "@goat/client-runtime/locales";
+import { resolveLocale } from "@goat2/client-runtime/locales";
 import { getTranslationsSnapshot } from "gt-react";
 
 import {

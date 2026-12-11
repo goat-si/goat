@@ -4,7 +4,7 @@ import { Animated, AppState, Pressable, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { balanceMasonryColumns, MEDIA_LIBRARY_FILTERS, mediaAspect, mediaStudioDraftFromItem, type MediaLibraryItem, type MediaPendingJob } from "@goat2/client";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";

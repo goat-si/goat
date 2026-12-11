@@ -1,5 +1,5 @@
-import { EnvironmentId } from "@goat/contracts";
-import { refreshUsageLimits } from "@goat/client-runtime/state/usage";
+import { EnvironmentId } from "@goat2/contracts";
+import { refreshUsageLimits } from "@goat2/client-runtime/state/usage";
 import * as Cause from "effect/Cause";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";

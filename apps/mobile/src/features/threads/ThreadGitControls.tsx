@@ -10,14 +10,14 @@ import {
   type ProjectScript,
   ThreadId,
   type VcsStatusResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   type GitActionRequestInput,
   requiresDefaultBranchConfirmation,
   resolveQuickAction,
-} from "@goat/client-runtime/state/vcs";
+} from "@goat2/client-runtime/state/vcs";
 import { useNavigation } from "@react-navigation/native";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 
 import { useEnvironmentScope } from "../../state/session";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
@@ -29,7 +29,7 @@ import {
   projectScriptMenuIcon,
   type TerminalMenuSession,
 } from "../terminal/terminalMenu";
-import { projectScriptMenuLabel } from "@goat/shared/projectScripts";
+import { projectScriptMenuLabel } from "@goat2/shared/projectScripts";
 import { compactMenuBranchLabel } from "./ThreadGitControls.logic";
 
 function compactMenuStatus(gitStatus: VcsStatusResult | null): string {

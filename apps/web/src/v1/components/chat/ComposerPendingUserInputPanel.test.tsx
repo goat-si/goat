@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import type { RuntimeRequestId, ScopedThreadRef } from "@goat/contracts";
+import type { RuntimeRequestId, ScopedThreadRef } from "@goat2/contracts";
 import { setWebLocaleForTest, type WebLocale } from "~/i18n/index";
 import type { PendingUserInput } from "../../session-logic";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";

@@ -2,7 +2,7 @@ import { useAtomMount } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
-import { resolveThreadProviderSkills } from "@goat/client-runtime/providerSkills";
+import { resolveThreadProviderSkills } from "@goat2/client-runtime/providerSkills";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { threadWorkspaceCwd } from "./threadWorkspaceCwd";
 

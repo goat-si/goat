@@ -7,12 +7,12 @@ import {
   type CapabilityContextRecord,
   type TurnCapability,
   type UnknownContextRecord,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   formatComposerContextReference,
   projectComposerContextForProvider,
-} from "../../../../../../../packages/v1/shared/src/composerContextReferences.ts";
-import { turnCapabilityContextRecord } from "../../../../../../../packages/v1/shared/src/turnCapabilities.ts";
+} from "../../../../../../../packages/shared/src/composerContextReferences.ts";
+import { turnCapabilityContextRecord } from "../../../../../../../packages/shared/src/turnCapabilities.ts";
 import {
   formatCapabilityChipMarkdown,
   type ComposerCapabilitySlug,

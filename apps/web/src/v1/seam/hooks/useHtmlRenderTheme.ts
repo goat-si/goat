@@ -2,7 +2,7 @@
 // Syncs light/dark mode, active built-in/custom/environment palette tokens, data-high-contrast,
 // data-reduced-motion, and interface font scale/families reactively so mounted frames update via goat/theme.
 import { useSyncExternalStore } from "react";
-import { DEFAULT_APPEARANCE_CONTRAST } from "@goat/contracts";
+import { DEFAULT_APPEARANCE_CONTRAST } from "@goat2/contracts";
 import {
   HTML_RENDER_DEFAULT_FONTS,
   htmlRenderTheme,

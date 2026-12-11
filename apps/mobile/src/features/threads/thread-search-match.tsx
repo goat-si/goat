@@ -1,5 +1,5 @@
-import { findSearchTokenRanges, splitSearchText } from "@goat/shared/paletteSearch";
-import type { EnvironmentThreadSearchMatch } from "@goat/client-runtime/state/thread-search";
+import { findSearchTokenRanges, splitSearchText } from "@goat2/shared/paletteSearch";
+import type { EnvironmentThreadSearchMatch } from "@goat2/client-runtime/state/thread-search";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";

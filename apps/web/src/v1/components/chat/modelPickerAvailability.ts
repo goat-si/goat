@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_DEFAULT_MODEL, type ProviderInstanceId } from "@goat/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL, type ProviderInstanceId } from "@goat2/contracts";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
 import { hasRuntimeModelCatalog } from "../../providerModels";
 import type { ModelEsque } from "./providerIconUtils";

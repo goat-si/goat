@@ -254,7 +254,7 @@ export function resolveThreadOpenKey<C extends { readonly id: string; readonly m
  * Where a bare `goat-thread://v1/<id>` link in a message opens (audit P1-2: a link inside a thread on machine A to a
  * thread machine B runs opened A:<id> and waited forever). Unlike a child row or a turn's card, which know the thread
  * runs on the source machine (resolveThreadOpenKey), an agent may write any thread's id in a link. GOAT 1
- * (packages/v1/shared/src/threadLinks.ts:171-192 resolveThreadLinkRef) and the phone
+ * (packages/shared/src/threadLinks.ts:171-192 resolveThreadLinkRef) and the phone
  * (apps/mobile/src/lib/mobileThreadLinks.ts resolveMobileThreadLink) resolve it:
  * 1. on the source's machine (`contextNodeId`, null for this machine);
  * 2. on the one other machine holding the id, this machine included; two or more are ambiguous (GOAT 1 fails closed

@@ -5,16 +5,16 @@ import { MessageMediaGrid } from "../../seam/components/chat/MessageMediaGrid";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { TimelineSentByLabel, type SentBySender } from "./TimelineSentByLabel";
 import { useConnectedEnvironmentIds, useEnvironment } from "../../state/environments";
-import { filePreviewKind } from "@goat/shared/filePreview";
+import { filePreviewKind } from "@goat2/shared/filePreview";
 import { findRevealRef } from "./markdownFindContext";
-import { type MessageId, type ServerProviderSkill, ThreadId } from "@goat/contracts";
-import { resolveUserMessagePresentation } from "@goat/client-runtime/user-message";
-import type { StandingInstructionsBlock } from "@goat/shared/standingInstructions";
+import { type MessageId, type ServerProviderSkill, ThreadId } from "@goat2/contracts";
+import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
+import type { StandingInstructionsBlock } from "@goat2/shared/standingInstructions";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { replaceComposerContextReferences } from "@goat/shared/composerContextReferences";
+import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
 import { memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
@@ -50,12 +50,12 @@ import {
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
   encodeComposerContextFragment,
-} from "@goat/shared/composerContextClipboard";
+} from "@goat2/shared/composerContextClipboard";
 import { chatMarkdownClipboardPayload } from "../../markdown-clipboard";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import { cn } from "~/lib/utils";

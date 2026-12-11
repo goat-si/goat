@@ -137,46 +137,46 @@ test('v1 seam imports: inward by path from GOAT 2 code, outward from lifted non-
 
 const PKG_V1_ID = 'v1-seam-pkg-v1-imports';
 
-test('v1-seam-pkg-v1-imports counts a non-test seam file importing @goat/shared or @goat/client-runtime, once per file', () => {
+test('v1-seam-pkg-v1-imports counts a non-test seam file importing @goat2/shared or @goat2/client-runtime, once per file', () => {
   const source = [
     'import { a } from "react";',
-    'import type { Thread } from "@goat/shared/thread";',
-    'import { b } from "@goat/client-runtime";',
-    'export { c } from "@goat/shared";',
-    'const lazy = await import("@goat/client-runtime/state");',
+    'import type { Thread } from "@goat2/shared/thread";',
+    'import { b } from "@goat2/client-runtime";',
+    'export { c } from "@goat2/shared";',
+    'const lazy = await import("@goat2/client-runtime/state");',
   ].join('\n');
   assert.deepEqual(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/thread/view.tsx', source), {
     ratchet: PKG_V1_ID,
     file: 'apps/web/src/v1/seam/thread/view.tsx',
     line: 2,
-    detail: '@goat/shared/thread, @goat/client-runtime, @goat/shared, @goat/client-runtime/state',
+    detail: '@goat2/shared/thread, @goat2/client-runtime, @goat2/shared, @goat2/client-runtime/state',
   });
-  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', 'import "@goat/client-runtime";')?.line, 1);
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', 'import "@goat2/client-runtime";')?.line, 1);
 });
 
 test('v1-seam-pkg-v1-imports sees require, import-equals, import types, module mocks and multi-line imports', () => {
   const hit = (source: string) => v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', source)?.detail ?? null;
-  assert.equal(hit('const shared = require("@goat/shared");'), '@goat/shared');
-  assert.equal(hit('import runtime = require("@goat/client-runtime");'), '@goat/client-runtime');
-  assert.equal(hit('type T = typeof import("@goat/shared/thread");'), '@goat/shared/thread');
-  assert.equal(hit('vi.mock("@goat/client-runtime/state", () => ({}));'), '@goat/client-runtime/state');
-  assert.equal(hit(['import {', '  a, // "quoted; comment"', '  b,', '} from "@goat/shared";'].join('\n')), '@goat/shared');
-  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.tsx', 'const v = <div />;\nimport("@goat/shared");')?.line, 2);
+  assert.equal(hit('const shared = require("@goat2/shared");'), '@goat2/shared');
+  assert.equal(hit('import runtime = require("@goat2/client-runtime");'), '@goat2/client-runtime');
+  assert.equal(hit('type T = typeof import("@goat2/shared/thread");'), '@goat2/shared/thread');
+  assert.equal(hit('vi.mock("@goat2/client-runtime/state", () => ({}));'), '@goat2/client-runtime/state');
+  assert.equal(hit(['import {', '  a, // "quoted; comment"', '  b,', '} from "@goat2/shared";'].join('\n')), '@goat2/shared');
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.tsx', 'const v = <div />;\nimport("@goat2/shared");')?.line, 2);
 });
 
 test('v1-seam-pkg-v1-imports ignores import-looking comments and string contents', () => {
   const source = [
-    '// import { a } from "@goat/shared";',
-    '/* export { b } from "@goat/client-runtime"; */',
-    'const doc = "import { c } from \'@goat/shared\'";',
-    'const tpl = `require("@goat/client-runtime")`;',
-    'const name = "@goat/shared";',
+    '// import { a } from "@goat2/shared";',
+    '/* export { b } from "@goat2/client-runtime"; */',
+    'const doc = "import { c } from \'@goat2/shared\'";',
+    'const tpl = `require("@goat2/client-runtime")`;',
+    'const name = "@goat2/shared";',
   ].join('\n');
   assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', source), null);
 });
 
 test('v1-seam-pkg-v1-imports ignores test files, other folders and other packages', () => {
-  const source = 'import { a } from "@goat/shared";';
+  const source = 'import { a } from "@goat2/shared";';
   for (const file of [
     'apps/web/src/v1/seam/thread/view.test.tsx',
     'apps/web/src/v1/seam/thread/view.test.ts',
@@ -190,11 +190,11 @@ test('v1-seam-pkg-v1-imports ignores test files, other folders and other package
   }
   assert.equal(isV1SeamSource('apps/web/src/v1/seam/thread/view.tsx'), true);
   const unrelated = [
-    'import { a } from "@goat/sharedthing";',
-    'import { b } from "@goat/contracts";',
+    'import { a } from "@goat2/sharedthing";',
+    'import { b } from "@goat2/contracts";',
     'import { c } from "@goat2/client";',
     'import { d } from "./shared";',
-    'const text = "@goat/shared";',
+    'const text = "@goat2/shared";',
   ].join('\n');
   assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', unrelated), null);
 });
@@ -210,7 +210,7 @@ test('v1-seam-pkg-v1-imports fails the check once the count exceeds its ceiling'
     return evaluateRatchets(measured, config).find((item) => item.id === PKG_V1_ID)?.status;
   };
   const findings = ['a', 'b']
-    .map((name) => v1SeamPkgV1ImportFinding(`apps/web/src/v1/seam/${name}.ts`, 'import { a } from "@goat/shared";'))
+    .map((name) => v1SeamPkgV1ImportFinding(`apps/web/src/v1/seam/${name}.ts`, 'import { a } from "@goat2/shared";'))
     .filter((item): item is RatchetFinding => item !== null);
   assert.equal(findings.length, 2);
   assert.equal(status(findings, 1), 'fail');

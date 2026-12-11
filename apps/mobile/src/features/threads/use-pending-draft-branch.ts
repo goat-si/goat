@@ -1,4 +1,4 @@
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import {
   pendingDraftBranchNeedsRefs,
   resolvePendingDraftBranch,

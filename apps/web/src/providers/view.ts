@@ -4,7 +4,7 @@
 import type { AcpRegistrySearchAgent, ServerProviderEntry } from "./wire.ts";
 import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
 import { webT } from "../i18n/index.ts";
-import { deriveAvailableInstanceId, deriveInstanceId } from "../../../../packages/v1/client-runtime/src/providerInstanceIds.ts";
+import { deriveAvailableInstanceId, deriveInstanceId } from "../../../../packages/client-runtime/src/providerInstanceIds.ts";
 
 /** Board colours: green ready, blue needs you, red broken, amber update; grey for off or unknown. */
 export type Dot = "green" | "blue" | "red" | "amber" | "grey";

@@ -1,4 +1,4 @@
-import { CommandId, EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@goat/contracts";
+import { CommandId, EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveQueuedThreadSettings, type QueuedThreadMessage } from "./thread-outbox-model";

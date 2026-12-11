@@ -1,4 +1,4 @@
-import { createFilesystemEnvironmentAtoms } from "@goat/client-runtime/state/filesystem";
+import { createFilesystemEnvironmentAtoms } from "@goat2/client-runtime/state/filesystem";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 

@@ -1,9 +1,9 @@
-import type { GoatBotAttachmentLabel } from "@goat/client-runtime/goatBot";
+import type { GoatBotAttachmentLabel } from "@goat2/client-runtime/goatBot";
 import {
   ChatAttachmentId,
   type ChatFileAttachment,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
 import { Text, View, type TextStyle } from "react-native";
 

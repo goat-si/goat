@@ -4,11 +4,11 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { MenuAction } from "@react-native-menu/menu";
 import { canUnwrapPastedTextInline } from "@goat2/client";
-import { EnvironmentId, PROVIDER_SEND_TURN_MAX_INPUT_CHARS, ThreadId } from "@goat/contracts";
+import { EnvironmentId, PROVIDER_SEND_TURN_MAX_INPUT_CHARS, ThreadId } from "@goat2/contracts";
 import {
   clampFileAttachmentUploadBytes,
   formatAttachmentSize,
-} from "@goat/client-runtime/state/attachments";
+} from "@goat2/client-runtime/state/attachments";
 import { useEffect, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 

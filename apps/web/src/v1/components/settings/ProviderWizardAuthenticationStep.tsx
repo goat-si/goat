@@ -4,7 +4,7 @@ import {
   type EnvironmentId,
   type ProviderInstanceId,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
 import { CopyIcon } from "~/components/solar";

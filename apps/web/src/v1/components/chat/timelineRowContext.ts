@@ -1,4 +1,4 @@
-import type { WorktreeSetupSnapshot } from "@goat/contracts";
+import type { WorktreeSetupSnapshot } from "@goat2/contracts";
 import type { OpenThreadOptions } from "../../lib/sentFromNavigation";
 import {
   type EnvironmentId,
@@ -10,19 +10,19 @@ import {
   type RunId,
   ThreadId,
   type TurnItemId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { AsyncResult, Atom } from "effect/reactivity";
-import type { CommandOutputView } from "@goat/client-runtime/state/command-output";
-import type { WorkflowOpening } from "@goat/client-runtime/state/subagentRuntime";
+import type { CommandOutputView } from "@goat2/client-runtime/state/command-output";
+import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
 import { useEffect, useRef, createContext, type MouseEvent, type ReactNode } from "react";
 import { type LegendListRef } from "@legendapp/list/react";
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
 import { type ChatFileAttachment } from "../../types";
 import { type OpenTurnDiff } from "../../diffPanelStore";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { type AssistantCitationTarget } from "./AssistantCitationSource";
 import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./MessagesTimeline.logic";
-import { type TimestampFormat } from "@goat/contracts/settings";
+import { type TimestampFormat } from "@goat2/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 

@@ -21,11 +21,11 @@
 //   them on every terminal_open from the thread's workspace (terminal/ws.rs), so the client sends no env.
 // - A failed run shows one alert line under the chat (v1 setThreadError shows it in the thread's error banner).
 // - Saving a script uses the project update command in projectScriptActions.ts.
-import type { KeybindingCommand, ProjectScript, ResolvedKeybindingsConfig } from "@goat/contracts";
-import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import type { KeybindingCommand, ProjectScript, ResolvedKeybindingsConfig } from "@goat2/contracts";
+import { ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import type { HostClient } from "../../../../host/client.ts";
 import { isElectron } from "../../../env";
 import { resolveChatShortcutCommand } from "../../../keybindings";

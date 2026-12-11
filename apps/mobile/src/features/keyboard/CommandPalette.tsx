@@ -1,9 +1,9 @@
 import { hiddenGoatBotThreadKeysAtom } from "../threads/goatBotThreadVisibility";
-import { paletteListedThreads } from "@goat/client-runtime/state/launch-fold";
+import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
 import { useAtomValue } from "@effect/atom-react";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { environmentServerConfigsAtom } from "../../state/server";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { uuidv4 } from "../../lib/uuid";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -12,8 +12,8 @@ import {
   threadSearchSubject,
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
-} from "@goat/client-runtime/state/thread-search";
-import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-search";
+import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import {
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,
@@ -21,7 +21,7 @@ import {
   splitSearchText,
   pickedQuery,
   threadRecentUse,
-} from "@goat/shared/paletteSearch";
+} from "@goat2/shared/paletteSearch";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {

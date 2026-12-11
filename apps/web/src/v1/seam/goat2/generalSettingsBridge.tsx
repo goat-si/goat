@@ -2,7 +2,7 @@
 // Exposes the exact lifted v1 settings primitives, reactive ClientSettings accessors, diff hide-test-files
 // localStorage hook, search URL template validator, and scroll/pulse helper across the @v1/surfaces boundary.
 import type { KeyboardEvent, ReactNode } from "react";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { isValidSearchUrlTemplate } from "./browser/searchUrlTemplate";
 import { useHideTestFiles } from "../../components/diffs/useHideTestFiles";
 import {

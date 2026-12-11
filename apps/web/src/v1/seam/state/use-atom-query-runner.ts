@@ -7,7 +7,7 @@ import {
   executeAtomQuery,
   type AtomCommandResult,
   type AtomQueryOptions,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import { useContext } from "react";
 

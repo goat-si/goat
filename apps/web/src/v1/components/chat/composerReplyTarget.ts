@@ -1,4 +1,4 @@
-import type { ResponseContextRecord } from "@goat/contracts";
+import type { ResponseContextRecord } from "@goat2/contracts";
 
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useStableCallback } from "../../hooks/useStableCallback";

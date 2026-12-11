@@ -4,7 +4,7 @@ import {
   ThreadId,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ComputerUseRun } from "@goat2/client/work-log";
 import * as Schema from "effect/Schema";
 import { act, type ReactNode } from "react";

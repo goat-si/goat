@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentNotRegisteredError } from "@goat/client-runtime/connection";
-import { isTransportConnectionErrorMessage } from "@goat/client-runtime/errors";
-import { EnvironmentRpcUnavailableError } from "@goat/client-runtime/rpc";
+import { EnvironmentNotRegisteredError } from "@goat2/client-runtime/connection";
+import { isTransportConnectionErrorMessage } from "@goat2/client-runtime/errors";
+import { EnvironmentRpcUnavailableError } from "@goat2/client-runtime/rpc";
 import {
   CommandId,
   ComposerContextId,
@@ -12,7 +12,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";

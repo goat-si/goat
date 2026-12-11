@@ -1,4 +1,4 @@
-import type { RuntimeRequestId } from "@goat/contracts";
+import type { RuntimeRequestId } from "@goat2/contracts";
 
 export function resolvePagedRequestSelection<T extends { readonly requestId: RuntimeRequestId }>(
   items: ReadonlyArray<T>,

@@ -8,8 +8,8 @@ import {
   type PendingBackgroundWorkPresentation,
   type RunStartHoldPresentation,
   type RunStopPresentation,
-} from "@goat/client-runtime/state/thread-execution";
-import type { SubagentPillSegment } from "@goat/client-runtime/state/thread-subagents";
+} from "@goat2/client-runtime/state/thread-execution";
+import type { SubagentPillSegment } from "@goat2/client-runtime/state/thread-subagents";
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentThreadDetails } from "../../state/threads";
 import type {
@@ -19,13 +19,13 @@ import type {
   ScopedThreadRef,
   ThreadId,
   ThreadPullRequestLink,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import type { ConnectionFloatingStatus } from "./connection-floating-status";
 
 export interface FloatingStatusAction {

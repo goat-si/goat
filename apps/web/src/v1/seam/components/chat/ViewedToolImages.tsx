@@ -4,7 +4,7 @@
 // verified by timelineWorkEntryRowAdaptation.test.ts.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { use } from "react";
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import type { InlineToolOutputImageRef } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../../../components/chat/timelineRowContext.ts";
 import { MediaGenCard } from "../../../../media-gen/MediaGenCard.tsx";

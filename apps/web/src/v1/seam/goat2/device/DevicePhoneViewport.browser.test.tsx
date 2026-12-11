@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveDeviceShape } from "@goat/client-runtime/device/shape-profile";
-import type { DeviceScreenSize, DeviceStreamClient } from "@goat/client-runtime/device/stream";
+import { resolveDeviceShape } from "@goat2/client-runtime/device/shape-profile";
+import type { DeviceScreenSize, DeviceStreamClient } from "@goat2/client-runtime/device/stream";
 import { DevicePhoneViewport } from "../../../components/device/DevicePhoneViewport";
 import { deviceKeyboard, deviceModel } from "../../../components/device/deviceModels";
 
@@ -183,7 +183,7 @@ describe("DevicePhoneViewport 3D GLB rendering", () => {
   });
 
   it("rotates 3D phoneViewer without calling texImage2D on Three.js immutable CanvasTexture (zero WebGL2 errors)", async () => {
-    const { createPhoneViewer } = await import("@goat/client-runtime/device/phone-viewer");
+    const { createPhoneViewer } = await import("@goat2/client-runtime/device/phone-viewer");
     const canvas = document.createElement("canvas");
     canvas.style.cssText = "width:360px;height:640px";
     document.body.append(canvas);

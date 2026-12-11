@@ -1,7 +1,7 @@
-import { createFleetPageAtoms } from "@goat/client-runtime/state/fleet-page";
-import { createEnvironmentSummaryAtoms } from "@goat/client-runtime/state/presentation";
-import { createEnvironmentRpcQueryAtomFamily } from "@goat/client-runtime/state/runtime";
-import { WS_METHODS, type EnvironmentId } from "@goat/contracts";
+import { createFleetPageAtoms } from "@goat2/client-runtime/state/fleet-page";
+import { createEnvironmentSummaryAtoms } from "@goat2/client-runtime/state/presentation";
+import { createEnvironmentRpcQueryAtomFamily } from "@goat2/client-runtime/state/runtime";
+import { WS_METHODS, type EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";

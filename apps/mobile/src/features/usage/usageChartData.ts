@@ -1,5 +1,5 @@
-import type { UsageProviderKind } from "@goat/contracts";
-import type { DailyTotals } from "@goat/shared/usageMerge";
+import type { UsageProviderKind } from "@goat2/contracts";
+import type { DailyTotals } from "@goat2/shared/usageMerge";
 
 import { PROVIDER_ORDER } from "./usageProviders";
 

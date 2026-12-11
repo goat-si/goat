@@ -6,7 +6,7 @@ import {
   type ScopedThreadRef,
   THREAD_JUMP_KEYBINDING_COMMANDS,
   BOT_JUMP_KEYBINDING_COMMANDS,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   type GoatVizErrorMessage,
   type HtmlRenderShortcut,
@@ -21,12 +21,12 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
-} from "@goat/shared/htmlRender";
+} from "@goat2/shared/htmlRender";
 import {
   isMacPlatform,
   matchesKeybindingShortcut,
   normalizeEventKey,
-} from "@goat/shared/keybindings";
+} from "@goat2/shared/keybindings";
 import {
   lazy,
   Suspense,

@@ -3,12 +3,12 @@ import {
   CredentialStore,
   credentialConnectionId,
   RELAY_ROUTE_ID,
-} from "@goat/client-runtime/connection";
-import { TokenStore } from "@goat/client-runtime/authorization";
-import { managedRelaySessionAtom } from "@goat/client-runtime/relay";
-import { createRuntimeCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
-import { LEGACY_CONNECT_ROUTE_KIND } from "@goat/contracts/legacyT3Names";
+} from "@goat2/client-runtime/connection";
+import { TokenStore } from "@goat2/client-runtime/authorization";
+import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
+import { createRuntimeCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
+import { LEGACY_CONNECT_ROUTE_KIND } from "@goat2/contracts/legacyT3Names";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";

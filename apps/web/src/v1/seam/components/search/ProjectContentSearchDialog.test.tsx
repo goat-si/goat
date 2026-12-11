@@ -2,8 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
 import type { ProjectSearchContentsInput } from "@goat2/contracts-rs";
 
 import { demoWorld } from "../../../../host/demoWorld.ts";

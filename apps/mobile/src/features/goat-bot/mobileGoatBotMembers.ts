@@ -1,4 +1,4 @@
-import type { BotProfile, EnvironmentId } from "@goat/contracts";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { goatBotPicture } from "./goatBotAvatarPicture";
 import { mobileBotOpenChats } from "./mobileBotChatTabs";
 

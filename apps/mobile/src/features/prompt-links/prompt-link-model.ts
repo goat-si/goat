@@ -1,4 +1,4 @@
-import type { PromptLinkRepository } from "@goat/shared/promptLinks";
+import type { PromptLinkRepository } from "@goat2/shared/promptLinks";
 
 export const PROMPT_LINK_PARAM_KEYS = ["prompt", "repo", "pr", "provider", "model"] as const;
 

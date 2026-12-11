@@ -1,5 +1,5 @@
-import { isScratchProject } from "@goat/client-runtime/state/projects";
-import { ProjectIconColor, type ProjectIconOverride } from "@goat/contracts";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
+import { ProjectIconColor, type ProjectIconOverride } from "@goat2/contracts";
 import { isProjectFaviconFallbackUrl } from "@goat2/client/project-favicon";
 import type { AppSymbolName } from "../components/ui/AppSymbol";
 
