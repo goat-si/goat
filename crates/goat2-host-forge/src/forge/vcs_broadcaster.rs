@@ -131,6 +131,9 @@ pub(super) struct StatusEntry {
     pub(super) watcher_events: Arc<AtomicU64>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) noisy_dir_policies: Arc<Mutex<NoisyDirMap>>,
+    /// Fallback resync polls run (Perf-R7 idle tests count them).
+    #[cfg(test)]
+    pub(super) resync_polls: AtomicU64,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
     pub(super) config: BroadcasterConfig,
     pub(super) ready_rx: watch::Receiver<bool>,
@@ -577,6 +580,16 @@ impl VcsStatusBroadcaster {
     }
 
     #[cfg(test)]
+    pub(crate) fn status_resync_polls(&self, cwd: &Path) -> u64 {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        self.status_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .map_or(0, |e| e.resync_polls.load(Ordering::Acquire))
+    }
+
+    #[cfg(test)]
     pub(crate) fn branch_fallback_resync_active(&self, cwd: &Path) -> bool {
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         self.branch_entries
@@ -695,6 +708,8 @@ impl VcsStatusBroadcaster {
             watcher_events: Arc::new(AtomicU64::new(0)),
             repo_paths: Arc::new(Mutex::new(None)),
             noisy_dir_policies: Arc::new(Mutex::new(NoisyDirMap::new())),
+            #[cfg(test)]
+            resync_polls: AtomicU64::new(0),
             watcher: Arc::new(Mutex::new(None)),
             config: self.config,
             ready_rx,
@@ -897,3 +912,6 @@ mod tests;
 #[cfg(test)]
 #[path = "vcs_broadcaster_degraded_tests.rs"]
 mod degraded_tests;
+#[cfg(test)]
+#[path = "vcs_broadcaster_idle_tests.rs"]
+mod idle_tests;

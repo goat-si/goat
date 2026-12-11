@@ -1,5 +1,26 @@
 use super::*;
 pub(super) use goat2_host_mesh::pen_snapshot::{lost_relays, node_info, refused_while_stale};
+
+/// Wakes the service loop each time the managed Pen turns healthy (its control socket answers), so a node it just
+/// made registers at once instead of after [RETRY].
+pub(super) async fn wake_when_healthy(
+    mut health: watch::Receiver<crate::pen_supervisor::PenHealthSnapshot>,
+    wake: Arc<tokio::sync::Notify>,
+) {
+    let mut was = false;
+    loop {
+        let healthy =
+            health.borrow_and_update().state == crate::pen_supervisor::PenHealthState::Healthy;
+        if healthy && !was {
+            wake.notify_one();
+        }
+        was = healthy;
+        if health.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 pub(super) struct AbortTaskOnDrop<T>(pub(super) Option<tokio::task::JoinHandle<T>>);
 
 impl<T> AbortTaskOnDrop<T> {

@@ -156,6 +156,7 @@
   "desktop.rectObject": "rect must be an object with x, y, width, and height",
   "desktop.rectUnknown": "unexpected rect field: {key}",
   "desktop.reload": "Reload",
+  "desktop.resetAppearance": "Reset Appearance to Default",
   "desktop.residencyKeep": "Keep running in background",
   "desktop.residencyNotice": "GOAT is still running in the menu bar · Change in Settings",
   "desktop.residencyQuit": "Quit",

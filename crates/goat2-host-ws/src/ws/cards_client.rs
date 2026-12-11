@@ -50,7 +50,15 @@ impl CardsClient {
     }
 
     /// One card frame: held under the policy, else sent now (after dropping an older held one).
-    pub(super) fn card_frame(&mut self, tx: &Tx, sub_id: &str, card: goat2_contracts::ThreadCard) {
+    /// `source`: the broadcast card it was served from, whose frame every subscription serving
+    /// the same card shares (Perf-R8).
+    pub(super) fn card_frame(
+        &mut self,
+        tx: &Tx,
+        sub_id: &str,
+        card: goat2_contracts::ThreadCard,
+        source: &Arc<goat2_contracts::ThreadCard>,
+    ) {
         let key = push::key_of(&card);
         match self
             .policy
@@ -61,13 +69,7 @@ impl CardsClient {
             Some(window) => self.held.hold(card, window),
             None => {
                 self.held.forget(&key);
-                send(
-                    tx,
-                    HostFrame::CardChanged {
-                        sub_id: sub_id.to_owned(),
-                        card: Box::new(card),
-                    },
-                );
+                send_card(&FANOUT, tx, sub_id, source, card);
             }
         }
     }
@@ -81,7 +83,7 @@ impl CardsClient {
         change: &CardChange,
     ) {
         match change {
-            CardChange::Changed(card) => self.card_frame(tx, sub_id, (**card).clone()),
+            CardChange::Changed(card) => self.card_frame(tx, sub_id, (**card).clone(), card),
             CardChange::Removed { thread_id, .. } => {
                 let key = (Some(machine.node_id.clone()), thread_id.clone());
                 self.held.forget(&key);

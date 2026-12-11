@@ -18,7 +18,7 @@ export function NativeAppBar(props: {
   return (
     // The bar's height is fixed, so React Native lays out the screen below it from the first frame
     // instead of at zero height until Compose has measured and reported the bar.
-    <NativeThemeHost style={{ width: "100%", height: layout.height }}>
+    <NativeThemeHost ignoreSafeAreaKeyboardInsets style={{ width: "100%", height: layout.height }}>
       <TopAppBar
         applyWindowInsets={false}
         // Every header shares the list toolbar's height, so titles line up across panes.

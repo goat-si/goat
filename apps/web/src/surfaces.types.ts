@@ -91,6 +91,8 @@ export declare const RailAccountMenu: ComponentType<{
 }>;
 export declare const RailDestinationTooltip: ComponentType<{
   readonly label: ReactNode;
+  /** The destination's Cmd+Option+N slot (Ctrl+Alt+N off macOS); marks the trigger with data-rail-slot. */
+  readonly slot?: { readonly index: number; readonly name: string; readonly shortcut: string | null } | undefined;
   readonly children: (props: El & { ref?: Ref<any>; "data-rail-hover-target"?: string }) => ReactNode;
 }>;
 /** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
@@ -118,6 +120,8 @@ export declare function useSidebarActivityToggle(): {
 };
 /** Resolved shortcut label for sidebar.toggleActivity (e.g. ⌥⌘U), or null when unbound. */
 export declare function useSidebarActivityShortcutLabel(): string | null;
+/** Live chords of the far-left rail's nine slots (rail.jump.1..9: ⌥⌘1..9 / Ctrl+Alt+1..9 by default), null when unbound. */
+export declare function useRailJumpShortcutLabels(): ReadonlyArray<string | null>;
 /** The thread sidebar's list from v1 (structure/72): Pinned, Priority, the Threads fold, launch groups; v1 two-line rows. */
 export declare const ThreadSidebarList: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
@@ -430,6 +434,8 @@ export declare function resolveKeybindingCommand(
     readonly shiftKey: boolean;
     readonly repeat?: boolean | undefined;
     readonly target?: EventTarget | null | undefined;
+    /** AltGr off macOS: a character typed with AltGr (Ctrl+Alt on Windows) never matches a Ctrl+Alt binding. */
+    readonly getModifierState?: ((key: "AltGraph") => boolean) | undefined;
   },
   context: {
     readonly platform: string;
@@ -470,6 +476,8 @@ export declare function preloadDeferredSurfaces(): void;
 export declare function loadDeferredSurfaces(): Promise<void>;
 /** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
 export declare function connectAppearanceHost(client: import("./host/client.ts").HostClient): () => void;
+/** Mounts the protected appearance review and safe mode bar (closed shadow root under <html>). */
+export declare function mountAppearanceGuard(): () => void;
 /** P6-K: Settings > Shortcuts saves to the host's keybindings file while host_status.keybindings is on. */
 export declare function connectKeybindingsHost(client: import("./host/client.ts").HostClient): () => void;
 

@@ -26,7 +26,21 @@ async function drawn(main: boolean, card: Goat2SidebarCard | null, waitingCount:
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={main} size={40} place="header" card={card} workers={[]} waitingCount={waitingCount} reading={reading} />));
+  flushSync(() =>
+    root.render(
+      <V1BotFaceForCards
+        face={main ? { shape: "goat", color: "zinc" } : { shape: "cloud", color: "moss" }}
+        main={main}
+        seed="same-bot"
+        size={40}
+        place="header"
+        card={card}
+        workers={[]}
+        waitingCount={waitingCount}
+        reading={reading}
+      />,
+    ),
+  );
   const eyes = await settledEyes(host);
   const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
   const frames = eyes.getAnimations().map((a) => (a.effect as KeyframeEffect).getKeyframes().map((k) => ({ offset: k.offset, transform: k.transform })));
@@ -67,7 +81,20 @@ it("keeps the moving face's eye animation running across re-renders with the sam
   document.body.append(host);
   const root = createRoot(host);
   // A card frame re-renders the face with new objects carrying the same activity.
-  const draw = (main: boolean) => flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={main} size={40} place="header" card={{ ...running }} workers={[]} waitingCount={0} />));
+  const draw = (main: boolean) =>
+    flushSync(() =>
+      root.render(
+        <V1BotFaceForCards
+          face={main ? { shape: "goat", color: "zinc" } : { shape: "cloud", color: "moss" }}
+          main={main}
+          size={40}
+          place="header"
+          card={{ ...running }}
+          workers={[]}
+          waitingCount={0}
+        />,
+      ),
+    );
   for (const main of [true, false]) {
     draw(main);
     await settledEyes(host);
@@ -124,7 +151,7 @@ it("stops the moving face when Reduce motion is on in Settings", async () => {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
-    flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main size={40} place="header" card={running} workers={[]} waitingCount={0} reading={false} />));
+    flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "goat", color: "zinc" }} main size={40} place="header" card={running} workers={[]} waitingCount={0} reading={false} />));
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(host.querySelector<HTMLElement>("[data-bot-face]")!.dataset.botFace).toBe("working");
     expect(host.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations()).toHaveLength(0);

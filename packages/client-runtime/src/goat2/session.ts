@@ -78,6 +78,7 @@ import { registerGoat2LiveViewMethods } from "./liveViewMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2McpAppMethods } from "./mcpAppMethods.ts";
 import { registerGoat2MemoryMethods, registerGoat2SessionMethods } from "./memoryMethods.ts";
+import { registerGoat2AppearanceMethods } from "./appearanceMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
 import { registerGoat2PrReadMethods } from "./prMethods.reads.ts";
 import { prepareGoat2PullRequestThread } from "./prCheckout.ts";
@@ -891,6 +892,7 @@ export const goat2Methods: Record<
   registerGoat2MediaMethods(),
   registerGoat2McpAppMethods(),
   registerGoat2MemoryMethods(),
+  registerGoat2AppearanceMethods(),
   registerGoat2SessionMethods(),
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),

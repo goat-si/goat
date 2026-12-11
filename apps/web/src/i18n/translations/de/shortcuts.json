@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "Artefakte: Studio öffnen",
+  "shortcuts.command.railJump": "Leiste: Zu Eintrag {number}",
   "shortcuts.command.settingsOpen": "Einstellungen: Öffnen",
   "shortcuts.command.shortcutsHelp": "Tastenkürzel: Übersicht anzeigen",
   "shortcuts.help.builtin.browserHardReload": "Browserseite vollständig neu laden",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "Threads",
   "shortcuts.help.paletteAction": "Tastenkürzel-Übersicht",
   "shortcuts.help.searchPlaceholder": "Tastenkürzel suchen",
-  "shortcuts.help.title": "Tastenkürzel"
+  "shortcuts.help.title": "Tastenkürzel",
+  "shortcuts.railJump.palette": "Zu {name} wechseln"
 }

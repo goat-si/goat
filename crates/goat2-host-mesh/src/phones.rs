@@ -123,6 +123,10 @@ pub struct StoredPhone {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PhonesFile {
     phones: Vec<StoredPhone>,
+    /// Removed phones the offline trust store has not tombstoned yet (neither its journal nor its
+    /// database took them): saved with the removal itself, retried at load and with every removal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    offline_unrevoked: Vec<String>,
 }
 
 enum Store {
@@ -412,6 +416,9 @@ pub struct Phones {
     /// Pending LocalUiOnly Desktop confirmations for first-time approval signPub pinning on
     /// already-paired phones (eliminating silent TOFU first-bind race).
     sign_key_binds: Mutex<BTreeMap<String, PendingSignKeyBind>>,
+    /// Removed phones the offline trust store took neither in its journal nor its database; retried
+    /// with every later removal (offline_trust/tombstone.rs).
+    offline_unrevoked: Mutex<Vec<String>>,
 }
 
 /// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
@@ -490,11 +497,13 @@ impl Phones {
         // a list written by an older build may be 0644: the phones' keys are owner-only from here on
         owner_only(&path);
         owner_only(&gen_path);
+        let mut offline_unrevoked = Vec::new();
         let (list, store) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<PhonesFile>(&bytes) {
                 Ok(file)
                     if file.phones.len() <= MAX_PHONES && file.phones.iter().all(valid_stored) =>
                 {
+                    offline_unrevoked = file.offline_unrevoked;
                     (
                         file.phones,
                         Store::File {
@@ -552,6 +561,22 @@ impl Phones {
         phones
             .own_list
             .store(own_list, std::sync::atomic::Ordering::SeqCst);
+        for id in phones.offline_marker_ids() {
+            if !offline_unrevoked.contains(&id) {
+                offline_unrevoked.push(id);
+            }
+        }
+        if !offline_unrevoked.is_empty() {
+            *phones
+                .offline_unrevoked
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = offline_unrevoked;
+            if phones.tombstone_offline_trust_with_retry(Vec::new(), now_ms())
+                && let Err(e) = phones.save()
+            {
+                tracing::warn!(%e, "phones.json still names offline revocations that have landed; they are applied again harmlessly");
+            }
+        }
         phones
     }
 
@@ -589,6 +614,7 @@ impl Phones {
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
             sign_key_binds: Mutex::new(BTreeMap::new()),
+            offline_unrevoked: Mutex::new(Vec::new()),
         }
     }
 
@@ -873,12 +899,15 @@ impl Phones {
     pub async fn remove(self: &Arc<Self>, ids: &[String]) -> Result<(), RemoveError> {
         let _change = self.change.lock().await;
         let removed_at = now_ms();
-        let revoked: room_revocations::RoomRevocations = {
+        let (revoked, removed_ids): (room_revocations::RoomRevocations, Vec<String>) = {
             let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
-            list.iter()
-                .filter(|p| ids.contains(&p.id))
-                .map(|p| (p.noise_pub.clone(), removed_at))
-                .collect()
+            let listed = || list.iter().filter(|p| ids.contains(&p.id));
+            (
+                listed()
+                    .map(|p| (p.noise_pub.clone(), removed_at))
+                    .collect(),
+                listed().map(|p| p.id.clone()).collect(),
+            )
         };
         // Journal first (phones_room_revocations.rs): a crash after the list changed never loses the
         // mesh-wide account room key rotation. A journal that cannot be written does not hold the
@@ -891,6 +920,9 @@ impl Phones {
                 }
                 res.is_ok()
             };
+        // The offline trust store refuses the removed phones from here on (offline_trust/tombstone.rs):
+        // their queued envelopes and uplink keys are wiped before the list changes.
+        let tombstoned = self.tombstone_offline_trust_with_retry(removed_ids, removed_at);
         let removed = {
             let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
             let before = list.len();
@@ -908,6 +940,10 @@ impl Phones {
         }
         if !removed {
             // nothing left to drop here; still say so while the node has not taken the last list
+            // or an earlier removal's offline revocation has not landed
+            if !tombstoned {
+                return Err(RemoveError::NotSaved);
+            }
             return if self.resending.load(std::sync::atomic::Ordering::SeqCst) {
                 Err(RemoveError::NotRevokedAtNode)
             } else {
@@ -924,7 +960,7 @@ impl Phones {
             self.resend_later();
             return Err(RemoveError::NotRevokedAtNode);
         }
-        if !journaled {
+        if !journaled || !tombstoned {
             return Err(RemoveError::NotSaved);
         }
         saved.map_err(|()| RemoveError::NotSaved)
@@ -1764,8 +1800,16 @@ impl Phones {
             }
             Store::File { phones, .. } => phones,
         };
+        self.secure_offline_marker()?;
+        let phones = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let offline_unrevoked = self
+            .offline_unrevoked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let file = PhonesFile {
-            phones: self.list.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            phones,
+            offline_unrevoked,
         };
         let bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
         write_atomic(path, &bytes)?;

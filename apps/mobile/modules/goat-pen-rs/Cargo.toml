@@ -1,0 +1,22 @@
+[package]
+name = "goat2-pen-rs"
+version = "0.0.0"
+description = "GOAT 2 mobile Rust bridge scaffolding (Part 9 P9-1): the SchemaBinary codec, the S2 acknowledgements and the grant check of goat2-mobile-transport behind a flat, FFI-shaped API for a later UniFFI/Expo binding."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer 1: on top of the pure transport crate (scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 1
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+goat2-mobile-transport.workspace = true
+thiserror.workspace = true

@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_contracts::{GitStatusResult, VcsStatusUpdateKind};
+use goat2_host_kit::scan_loop::{AdaptiveScanLoop, ScanCadence};
 use notify::Event;
 #[cfg(target_os = "linux")]
 use notify::EventKind;
@@ -45,6 +46,11 @@ const INDEX_LOCK_RETRY_MAX: Duration = Duration::from_secs(30);
 const MAX_TRANSIENT_STATUS_RETRIES: usize = 3;
 const MIN_AUTO_FETCH_INTERVAL_MS: u32 = 100;
 const WINDOWS_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
+/// A degraded watcher's fallback polls back off to this many periods once
+/// [DEGRADED_RESYNC_IDLE_STREAK] polls in a row found no change (Perf-R7); a change, a watcher
+/// event or a host Git mutation brings back one poll per period.
+const DEGRADED_RESYNC_IDLE_FACTOR: u32 = 6;
+const DEGRADED_RESYNC_IDLE_STREAK: u32 = 3;
 const MAX_PENDING_NOISY_PREFIXES: usize = 64;
 const MAX_PENDING_RELS_PER_PREFIX: usize = 16;
 #[cfg(target_os = "linux")]
@@ -74,6 +80,39 @@ pub(super) async fn wait_ready(ready_rx: &watch::Receiver<bool>) {
             break;
         }
     }
+}
+
+/// The fallback poll for one watcher: every `period`, backing off while nothing changes when
+/// `backoff` is set. The first poll comes one period after the initial snapshot.
+fn resync_scan(period: Duration, backoff: bool) -> AdaptiveScanLoop {
+    let idle = if backoff {
+        period.saturating_mul(DEGRADED_RESYNC_IDLE_FACTOR)
+    } else {
+        period
+    };
+    let cadence = ScanCadence {
+        active: period,
+        idle,
+        idle_streak: DEGRADED_RESYNC_IDLE_STREAK,
+    };
+    // Watcher events wake the debouncer through its own entry wake, so this loop's waker stays unused.
+    AdaptiveScanLoop::new(cadence, Arc::new(tokio::sync::Notify::new()))
+        .with_first_pass_after(period)
+}
+
+async fn next_resync(resync: &mut Option<AdaptiveScanLoop>) {
+    match resync {
+        Some(scan) => scan.next_pass().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn status_revision(entry: &StatusEntry) -> u64 {
+    entry
+        .snapshot
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .revision
 }
 
 pub(super) async fn wait_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
@@ -343,32 +382,24 @@ pub(super) async fn run_status_debouncer(
         .store(degraded, Ordering::Release);
     let _ = ready_tx.send(true);
 
-    let mut active_resync_period: Option<Duration> = None;
-    let mut resync_interval: Option<tokio::time::Interval> = None;
+    let mut active_resync: Option<(Duration, bool)> = None;
+    let mut resync: Option<AdaptiveScanLoop> = None;
 
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
 
-        let desired_period = if entry.fallback_resync_needed.load(Ordering::Acquire) {
-            Some(entry.config.degraded_resync_interval)
+        let desired = if entry.fallback_resync_needed.load(Ordering::Acquire) {
+            Some((entry.config.degraded_resync_interval, true))
         } else if cfg!(windows) {
-            Some(WINDOWS_RESYNC_INTERVAL)
+            Some((WINDOWS_RESYNC_INTERVAL, false))
         } else {
             None
         };
-        if desired_period != active_resync_period {
-            active_resync_period = desired_period;
-            resync_interval = desired_period.map(|period| {
-                let mut interval = tokio::time::interval(period);
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                interval
-            });
-            if let Some(interval) = &mut resync_interval {
-                // Consume the immediate first tick so initial snapshot is not duplicated.
-                interval.tick().await;
-            }
+        if desired != active_resync {
+            active_resync = desired;
+            resync = desired.map(|(period, backoff)| resync_scan(period, backoff));
         }
 
         let mut pending_fallback_resync = false;
@@ -388,13 +419,10 @@ pub(super) async fn run_status_debouncer(
                     handle_linux_dir_event(&entry, &git, dir_event).await;
                     continue;
                 }
-                _ = async {
-                    match &mut resync_interval {
-                        Some(interval) => { interval.tick().await; }
-                        None => std::future::pending::<()>().await,
-                    }
-                } => {
+                () = next_resync(&mut resync) => {
                     pending_fallback_resync = true;
+                    #[cfg(test)]
+                    entry.resync_polls.fetch_add(1, Ordering::AcqRel);
                 }
                 _ = wait_shutdown(&mut shutdown_rx) => break,
             }
@@ -460,6 +488,7 @@ pub(super) async fn run_status_debouncer(
         )
         .await;
 
+        let revision_before = status_revision(&entry);
         if is_local {
             // Only force-emit unchanged status snapshots while the working tree is dirty so
             // same-line-count edits still advance `revision` for live diff refreshes. When the
@@ -493,6 +522,10 @@ pub(super) async fn run_status_debouncer(
                 VcsStatusUpdateKind::Remote,
                 false,
             );
+        }
+        if let Some(scan) = &mut resync {
+            // Watcher-driven passes and polls that found a change keep the fast cadence.
+            scan.record(!pending_fallback_resync || status_revision(&entry) != revision_before);
         }
     }
 }
@@ -834,40 +867,27 @@ pub(super) async fn run_branch_debouncer(
     let _ = ready_tx.send(true);
 
     let mut active_resync_period: Option<Duration> = None;
-    let mut resync_interval: Option<tokio::time::Interval> = None;
+    let mut resync: Option<AdaptiveScanLoop> = None;
 
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
 
-        let desired_period = if entry.fallback_resync_needed.load(Ordering::Acquire) {
-            Some(entry.config.degraded_resync_interval)
-        } else {
-            None
-        };
+        let desired_period = entry
+            .fallback_resync_needed
+            .load(Ordering::Acquire)
+            .then_some(entry.config.degraded_resync_interval);
         if desired_period != active_resync_period {
             active_resync_period = desired_period;
-            resync_interval = desired_period.map(|period| {
-                let mut interval = tokio::time::interval(period);
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                interval
-            });
-            if let Some(interval) = &mut resync_interval {
-                interval.tick().await;
-            }
+            resync = desired_period.map(|period| resync_scan(period, true));
         }
 
         let mut polled = false;
         if !entry.pending.load(Ordering::Acquire) {
             tokio::select! {
                 _ = entry.wake.notified() => {}
-                _ = async {
-                    match &mut resync_interval {
-                        Some(interval) => { interval.tick().await; }
-                        None => std::future::pending::<()>().await,
-                    }
-                } => {
+                () = next_resync(&mut resync) => {
                     polled = true;
                 }
                 _ = wait_shutdown(&mut shutdown_rx) => break,
@@ -929,6 +949,10 @@ pub(super) async fn run_branch_debouncer(
         };
         if changed {
             let _ = entry.updates.send(branch);
+        }
+        if let Some(scan) = &mut resync {
+            // Watcher-driven passes and polls that found a change keep the fast cadence.
+            scan.record(!polled || changed);
         }
     }
 }

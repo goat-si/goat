@@ -72,6 +72,8 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
   const [copied, setCopied] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  // Counts finished status reads, so a failed read still schedules the next poll while pending.
+  const [statusReads, setStatusReads] = useState(0);
 
   const run = (action: ForgeGithubAppAction, host?: string) => {
     const seq = ++seqRef.current;
@@ -82,6 +84,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
         if (!mountedRef.current || seq !== seqRef.current) return;
         setLoading(false);
         setBusyHost(null);
+        setStatusReads((n) => n + 1);
         if (res.ok && res.value?.forgeGithubApp) {
           setStatus(res.value.forgeGithubApp);
           setError(null);
@@ -93,6 +96,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
         if (!mountedRef.current || seq !== seqRef.current) return;
         setLoading(false);
         setBusyHost(null);
+        setStatusReads((n) => n + 1);
         setError(webT("app.hostRefused"));
       });
   };
@@ -120,7 +124,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
     if (!pending || blocked) return;
     const timer = setTimeout(() => void run("status"), GITHUB_APP_PENDING_POLL_MS);
     return () => clearTimeout(timer);
-  }, [pending, status, blocked]);
+  }, [pending, status, statusReads, blocked]);
 
   const copy = (code: string) => {
     void navigator.clipboard

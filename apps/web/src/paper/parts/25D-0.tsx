@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 67
+// @paper-parts-segment 62
 /** 25D-0 0.0.1.1.1.0.1 */
 export function ThreadPanel({ back, open, close, title, meta, body, openTag }: { back: El; open: El; close: El; title: ReactNode; meta: ReactNode; body: ReactNode; openTag: ReactNode }) {
   return (
@@ -46,7 +46,7 @@ export function ThreadPanel({ back, open, close, title, meta, body, openTag }: {
   );
 }
 
-// @paper-parts-segment 68
+// @paper-parts-segment 63
 /** 25D-0 0.0.1.1.1.0.1.3 */
 export function PanelUserBubble({ text }: { text: ReactNode }) {
   return (
@@ -60,7 +60,7 @@ export function PanelUserBubble({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 69
+// @paper-parts-segment 64
 /** 25D-0 0.0.1.1.1.0.1.5 */
 export function PanelAnswer({ text }: { text: ReactNode }) {
   return (

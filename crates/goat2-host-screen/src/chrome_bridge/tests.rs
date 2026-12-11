@@ -24,10 +24,10 @@ use super::installer::{
     BridgeChannel, InstallEnv, InstallOptions, TargetOs, build_manifest, doctor, install, status,
     uninstall,
 };
-use super::ipc::{
-    IpcError, build_windows_pipe_sddl, compute_windows_pipe_name, connect_ipc,
-    ensure_secure_run_dir, unix_socket_path,
-};
+use super::ipc::{build_windows_pipe_sddl, compute_windows_pipe_name, connect_ipc};
+// Only the Unix socket and run-dir tests use these.
+#[cfg(unix)]
+use super::ipc::{IpcError, ensure_secure_run_dir, unix_socket_path};
 use super::shim::{is_wrapper_binary_name, parse_shim_args, read_sidecar_data_dir, run_shim_loop};
 use super::{
     CHALLENGE_TTL_MS, CHUNK_THRESHOLD_BYTES, MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES,
@@ -542,9 +542,11 @@ async fn unix_ipc_rejects_symlink_dir_and_world_readable_socket() {
     broker.shutdown().await;
 }
 
+#[cfg(unix)]
 trait PathSelf {
     fn path_or_self(&self) -> &std::path::Path;
 }
+#[cfg(unix)]
 impl PathSelf for PathBuf {
     fn path_or_self(&self) -> &std::path::Path {
         self.as_path()

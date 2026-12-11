@@ -30,6 +30,19 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 PhoneFramePolicy::LocalUiOnly
             }
         }
+        // This machine's appearance (devlog 2026-12-11 prompt themes, D8): a phone follows the theme
+        // with the scope it reads threads with, and answers an agent theme review (Keep / Undo /
+        // Restore / Reset) with settings:write. The palette, theme list and mode stay with the
+        // desktop's Settings > Appearance: any other update_appearance field is local-UI only.
+        ClientFrame::ReadAppearance { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        ClientFrame::UpdateAppearance {
+            theme_mode: None,
+            theme_id: None,
+            custom_themes: None,
+            theme_action: Some(_),
+            ..
+        } => PhoneFramePolicy::Scope("settings:write"),
+        ClientFrame::UpdateAppearance { .. } => PhoneFramePolicy::LocalUiOnly,
         // Protocol housekeeping allowed for any authenticated Pen session.
         // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
         ClientFrame::Pong { .. }
@@ -581,9 +594,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::KeybindingsGet { .. }
         | ClientFrame::MeasureStorage { .. }
         | ClientFrame::KeybindingsSave { .. }
-        // - This machine's appearance settings (desktop Settings > Appearance)
-        | ClientFrame::ReadAppearance { .. }
-        | ClientFrame::UpdateAppearance { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::PatchMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }

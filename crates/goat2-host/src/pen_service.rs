@@ -164,7 +164,17 @@ fn spawn_managed_until(
         let lan = mesh.lan.clone();
         let diagnostics = mesh.diagnostics.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
-        let service = spawn_woken(host, data_dir.clone(), options, mesh, Some(wake.clone()));
+        // A Pen session that registers or ends makes the supervisor probe at once (Perf-R7 idle cadence).
+        let pen_seen = Arc::new(tokio::sync::Notify::new());
+        let seen = Some(pen_seen.clone());
+        let service = spawn_woken(
+            host,
+            data_dir.clone(),
+            options,
+            mesh,
+            Some(wake.clone()),
+            seen,
+        );
         let _service = AbortOnDrop(service);
         let node = pen_node(&data_dir);
         // A fresh install (no Pen node yet) has nothing to migrate: its setting is stored off before any Pen starts
@@ -208,6 +218,11 @@ fn spawn_managed_until(
             }
             tokio::select! {
                 () = tokio::time::sleep(RETRY) => {}
+                () = pen_seen.notified() => {
+                    if let Some(sup) = &supervisor {
+                        sup.probe_now();
+                    }
+                }
                 () = stop_requested(&mut stopping) => {
                     if let Some(sup) = supervisor.take() {
                         tracing::info!(dir = %node.dir.display(), "stopping managed goat2-pen: host shutdown");
@@ -224,26 +239,6 @@ fn spawn_managed_until(
 async fn stop_requested(stopping: &mut watch::Receiver<bool>) {
     if stopping.wait_for(|stop| *stop).await.is_err() {
         std::future::pending::<()>().await;
-    }
-}
-
-/// Wakes the service loop each time the managed Pen turns healthy (its control socket answers), so a node it just
-/// made registers at once instead of after [RETRY].
-async fn wake_when_healthy(
-    mut health: watch::Receiver<crate::pen_supervisor::PenHealthSnapshot>,
-    wake: Arc<tokio::sync::Notify>,
-) {
-    let mut was = false;
-    loop {
-        let healthy =
-            health.borrow_and_update().state == crate::pen_supervisor::PenHealthState::Healthy;
-        if healthy && !was {
-            wake.notify_one();
-        }
-        was = healthy;
-        if health.changed().await.is_err() {
-            return;
-        }
     }
 }
 
@@ -308,16 +303,18 @@ pub fn spawn(
     options: WsOptions,
     mesh: MeshParts,
 ) -> tokio::task::JoinHandle<()> {
-    spawn_woken(host, data_dir, options, mesh, None)
+    spawn_woken(host, data_dir, options, mesh, None, None)
 }
 
-/// [spawn], also trying again as soon as wake is notified (the managed Pen turned healthy).
+/// [spawn], also trying again as soon as wake is notified (the managed Pen turned healthy), and
+/// notifying `pen_seen` when a session registers and when it ends.
 fn spawn_woken(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
     mesh: MeshParts,
     wake: Option<Arc<tokio::sync::Notify>>,
+    pen_seen: Option<Arc<tokio::sync::Notify>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let node = pen_node(&data_dir);
@@ -329,7 +326,11 @@ fn spawn_woken(
                     last_channel_mismatch = None;
                     if !node.left_mesh() {
                         let started = std::time::Instant::now();
-                        match session(&host, &node, options, &mesh).await {
+                        let run = session(&host, &node, options, &mesh, pen_seen.as_ref()).await;
+                        if let (Ok(_), Some(seen)) = (&run, &pen_seen) {
+                            seen.notify_one();
+                        }
+                        match run {
                             Ok(reason) => {
                                 restart = next_restart(restart, started.elapsed());
                                 tracing::info!(
@@ -375,12 +376,14 @@ fn spawn_woken(
     })
 }
 
-/// One run: from the first snapshot until the watch, the registration or the node's identity changes.
+/// One run: from the first snapshot until the watch, the registration or the node's identity
+/// changes; `pen_seen` is notified once it registered with Pen.
 async fn session(
     host: &Arc<dyn WsHost>,
     node: &PenNode,
     options: WsOptions,
     mesh: &MeshParts,
+    pen_seen: Option<&Arc<tokio::sync::Notify>>,
 ) -> Result<String, String> {
     let mut first_watch = watch_snapshots(node).await.map_err(|e| e.to_string())?;
     let first = first_watch
@@ -447,6 +450,9 @@ async fn session(
     mesh.phones.attach(registration.clone()).await;
     let _phones = DetachOnDrop(mesh.phones.clone());
     tracing::info!(mesh = %first.mesh, node = %first.self_id, "pen service goat2 registered");
+    if let Some(seen) = pen_seen {
+        seen.notify_one();
+    }
     let (peers, peer_rx) = mpsc::channel(512);
     let server = tokio::spawn(serve_peers(
         peer_rx,
@@ -554,20 +560,24 @@ async fn session(
     });
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());
-    // Reconcile periodically as TOFU bindings can arrive after the first snapshot, and expire
-    // seven-day holds even on a host that stays running continuously.
+    // Reconcile when a TOFU binding arrives after the first snapshot (at most once a minute), and
+    // hourly so seven-day holds still expire on a host that stays running (Perf-R7).
     let _card_holds = pen_links.as_ref().map(|links| {
+        // Subscribe first, so a binding saved during the first reconcile still triggers a pass.
+        let bindings = mesh.bindings.watch_changes();
         host.reconcile_remote_card_holds(links);
         let host = host.clone();
         let links = links.clone();
-        AbortOnDrop(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                host.reconcile_remote_card_holds(&links);
-            }
-        }))
+        let cadence = goat2_host_kit::scan_loop::ScanCadence {
+            active: Duration::from_secs(60),
+            idle: Duration::from_secs(60 * 60),
+            idle_streak: 1,
+        };
+        AbortOnDrop(tokio::spawn(goat2_host_kit::scan_loop::run_on_changes(
+            cadence,
+            bindings,
+            move || host.reconcile_remote_card_holds(&links),
+        )))
     });
     // Replicated Raft control plane over Pen service `goat2-raft` (logical `goat2.raft`).
     // Degrades cleanly while recovering with bounded exponential backoff so `goat2` card links stay healthy.

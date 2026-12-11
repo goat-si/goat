@@ -207,3 +207,34 @@ describe("DesktopApplicationMenu Cmd/Ctrl+W hygiene", () => {
     }
   });
 });
+
+describe("Reset Appearance to Default (appearance recovery, Layer 3)", () => {
+  it("is a View item with a registered CmdOrCtrl+Alt+Shift+R accelerator on every platform, unique in the menu", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    const flatten = (items: ReadonlyArray<MenuItemLike>): MenuItemLike[] =>
+      items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? flatten(item.submenu) : [])]);
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const resetAppearance = mock.fn();
+      const template = buildApplicationMenuTemplate({
+        displayName: "GOAT 2",
+        platform,
+        startHost() {},
+        restartHost() {},
+        resetAppearance,
+        zoomMain() {},
+        runMainContentsCommand() {},
+      });
+      const view = template.find((item: MenuItemLike) => item.label === "view") as MenuItemLike;
+      const item = (view.submenu ?? []).find((entry) => entry.label === "resetAppearance");
+      assert.ok(item, `platform=${platform} must expose View > Reset Appearance to Default`);
+      assert.equal(item.accelerator, "CmdOrCtrl+Alt+Shift+R");
+      // Main handles it before the page: never a display-only hint.
+      assert.notEqual(item.registerAccelerator, false);
+      item.click?.();
+      assert.equal(resetAppearance.mock.callCount(), 1);
+      const same = collectAccelerators(template).filter((acc) => acc === "CmdOrCtrl+Alt+Shift+R");
+      assert.equal(same.length, 1);
+      assert.equal(flatten(template).filter((entry) => entry.label === "resetAppearance").length, 1);
+    }
+  });
+});

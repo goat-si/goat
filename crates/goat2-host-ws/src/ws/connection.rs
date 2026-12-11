@@ -56,6 +56,9 @@ pub(super) async fn connection(
     let mut live_access_rx = live_access_fence.as_ref().map(|fence| fence.subscribe());
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
+    // SchemaBinary negotiation and the S2 credit window (Part 9 P9-1): binary frames close with 1003
+    // until a grant exists.
+    let mut transport = super::transport_negotiation::ConnTransport::new(app.options.schema_binary);
     let mut subs: HashMap<String, Sub> = HashMap::new();
     // The notification_dismissed forwarder, started by this connection's first set_client_presence.
     let mut dismiss_forwarder: Option<Sub> = None;
@@ -117,21 +120,25 @@ pub(super) async fn connection(
     // mutates (e.g. via `appearance.theme_set` / `machine.color_set`). Mark the current value seen
     // synchronously before spawning so mutations right after connect are never missed and connect
     // does not emit an unsolicited frame ahead of `computer_use_state`.
-    let _appearance_task = if phone.is_none() {
-        app.host.watch_appearance().map(|mut appearance_rx| {
-            appearance_rx.borrow_and_update();
-            let tx = tx.clone();
-            let handle = tokio::spawn(async move {
-                while appearance_rx.changed().await.is_ok() {
-                    let appearance = appearance_rx.borrow_and_update().clone();
+    // A paired phone gets the same push while its pairing holds orchestration:read (checked before
+    // every frame, so a revoked pairing or scope stops it at once).
+    let appearance_allowed: Box<dyn Fn() -> bool + Send + Sync> = match phone.as_ref() {
+        None => Box::new(|| true),
+        Some(session) => Box::new(session.scope_check("orchestration:read")),
+    };
+    let _appearance_task = app.host.watch_appearance().map(|mut appearance_rx| {
+        appearance_rx.borrow_and_update();
+        let tx = tx.clone();
+        let handle = tokio::spawn(async move {
+            while appearance_rx.changed().await.is_ok() {
+                let appearance = appearance_rx.borrow_and_update().clone();
+                if appearance_allowed() {
                     send(&tx, HostFrame::appearance_updated(appearance));
                 }
-            });
-            AbortOnDrop(handle)
-        })
-    } else {
-        None
-    };
+            }
+        });
+        AbortOnDrop(handle)
+    });
     // Push `keybindings_updated` to local UI clients after every saved keybindings change (any
     // window's `keybindings_save`), so each open window recompiles its shortcuts. The current value is
     // marked seen first: a client reads it with `keybindings_get`, connect sends nothing.
@@ -247,6 +254,24 @@ pub(super) async fn connection(
                 if phone.as_ref().is_some_and(|session| !session.is_still_active()) {
                     break;
                 }
+                let msg = match msg {
+                    Message::Binary(bytes) => match transport.inbound_binary(&bytes) {
+                        super::codec::Inbound::Text { text, ack } => {
+                            if let Some(ack) = ack
+                                && sink.send(Message::Binary(ack.into())).await.is_err()
+                            {
+                                break;
+                            }
+                            Message::Text(text.into())
+                        }
+                        super::codec::Inbound::Handled => continue,
+                        super::codec::Inbound::Close(frame) => {
+                            let _ = tokio::time::timeout(Duration::from_secs(1), sink.send(Message::Close(Some(frame)))).await;
+                            break;
+                        }
+                    },
+                    other => other,
+                };
                 match msg {
                     Message::Text(text) => {
                         let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
@@ -258,6 +283,13 @@ pub(super) async fn connection(
                             } else {
                                 relay_attach(&app, &tx, &value, &mut relay_seq);
                             }
+                            continue;
+                        }
+                        if value.get("type").and_then(Value::as_str) == Some(super::transport_negotiation::NEGOTIATE) {
+                            let reply = transport.negotiate(&value);
+                            // Written now, ahead of queued frames: no binary frame reaches the client
+                            // before the grant that allows it.
+                            if sink.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
                             continue;
                         }
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
@@ -618,7 +650,9 @@ pub(super) async fn connection(
                 tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
-            Some((value, live)) = terminal_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            // With a binary grant terminal output is S2: taken only while the credit window has room,
+            // so a client that stops acknowledging makes the terminal streams wait (P9-1).
+            Some((value, live)) = terminal_rx.recv(), if !held && transport.vt_ready() => { if !retired(&live) && sink.send(transport.outbound_vt(within_frame_cap(value.to_string()))).await.is_err() { break; } }
             Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
             () = async {
                 if let Some(p) = phone.as_mut() {

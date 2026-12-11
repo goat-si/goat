@@ -156,6 +156,7 @@
   "desktop.rectObject": "rect doit être un objet avec x, y, width et height",
   "desktop.rectUnknown": "Champ rect inattendu : {key}",
   "desktop.reload": "Recharger",
+  "desktop.resetAppearance": "Rétablir l'apparence par défaut",
   "desktop.residencyKeep": "Garder actif en arrière-plan",
   "desktop.residencyNotice": "GOAT reste actif dans la barre des menus · Modifier dans les paramètres",
   "desktop.residencyQuit": "Quitter",

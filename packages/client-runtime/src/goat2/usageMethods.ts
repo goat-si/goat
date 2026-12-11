@@ -42,6 +42,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { CommandBody, HostFrame } from "./frames.ts";
+import { GOAT2_SCOPED_USAGE_LEDGER_METHOD, queryGoat2ScopedUsageLedger } from "./scopedUsageLedger.ts";
 import { readCachedGoat2LocalCards } from "./shellMethod.ts";
 import {
   Goat2CommandError,
@@ -295,6 +296,24 @@ function selectLedgerWindowBucket(
     }
   }
   return { bucket: snapshot.all, exactRangeMatch: false };
+}
+
+/**
+ * True when the request reaches back past the oldest day row the host kept (it sends at most 731) and some
+ * provider's day rows add up to less than its all-time total: the days then leave older usage out.
+ */
+function ledgerDaysMissOlderUsage(bucket: UsageLedgerBucket, sinceDay: string | undefined): boolean {
+  if (bucket.byDay.length === 0) return false;
+  let oldest: string | undefined;
+  const dayTokens = new Map<string, number>();
+  for (const row of bucket.byDay) {
+    if (oldest === undefined || row.day < oldest) oldest = row.day;
+    dayTokens.set(row.provider, (dayTokens.get(row.provider) ?? 0) + toNonNegativeInt(row.aggregate.totalTokens));
+  }
+  if (oldest !== undefined && sinceDay !== undefined && sinceDay > oldest) return false;
+  return bucket.byProvider.some(
+    (row) => toNonNegativeInt(row.aggregate.totalTokens) > (dayTokens.get(row.provider) ?? 0),
+  );
 }
 
 function ledgerCostSource(agg: UsageLedgerAggregate): UsageCostSource {
@@ -678,6 +697,13 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     input.partialMessage !== undefined && hourlyPartialMessage !== undefined
       ? `${input.partialMessage} ${hourlyPartialMessage}`
       : (input.partialMessage ?? hourlyPartialMessage);
+  if (bucket === input.snapshot.all && ledgerDaysMissOlderUsage(bucket, input.sinceDay)) {
+    const message =
+      "This host keeps daily rows for its latest 731 days, so older usage is not in these totals.";
+    effectivePartialMessage = effectivePartialMessage
+      ? `${effectivePartialMessage} ${message}`
+      : message;
+  }
   if (missingDailyBreakdown) {
     const message =
       "Daily breakdown for this usage is not available from the host usage ledger.";
@@ -985,6 +1011,7 @@ export const registerGoat2UsageMethods = () => ({
     refreshGoat2Providers(wire, input),
   [WS_METHODS.serverRefreshUsageRates]: () => refreshGoat2UsageRates(),
   [GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD]: (wire: Wire) => subscribeGoat2FleetUsage(wire),
+  [GOAT2_SCOPED_USAGE_LEDGER_METHOD]: (wire: Wire, input: unknown) => queryGoat2ScopedUsageLedger(wire, input),
 });
 
 /** Every machine's provider limits after one applied fleet usage frame. */

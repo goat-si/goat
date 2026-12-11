@@ -9,6 +9,7 @@ import type {
   PreviewForwardedShortcut,
   ResolvedKeybindingsConfig,
 } from "@goat2/contracts";
+import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 
 import { isMacPlatform } from "../ui-state/shortcuts";
 import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybindings";
@@ -28,6 +29,8 @@ export const FORWARDED_LAYOUT_COMMANDS = [
   "workspace.nextNeedsAnswer",
   "settings.open",
   "shortcuts.help",
+  // GOAT 2: the far-left rail's Cmd+Option+1..9 keeps working while a page has focus.
+  ...RAIL_JUMP_KEYBINDING_COMMANDS,
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 const PAGE_FOCUS_CONTEXT = {

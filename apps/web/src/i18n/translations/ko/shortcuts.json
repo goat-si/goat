@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "아티팩트: Studio 열기",
+  "shortcuts.command.railJump": "레일: {number}번 항목으로 이동",
   "shortcuts.command.settingsOpen": "설정: 열기",
   "shortcuts.command.shortcutsHelp": "단축키: 요약 보기",
   "shortcuts.help.builtin.browserHardReload": "브라우저 페이지 강력 새로고침",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "스레드",
   "shortcuts.help.paletteAction": "키보드 단축키 요약",
   "shortcuts.help.searchPlaceholder": "단축키 검색",
-  "shortcuts.help.title": "키보드 단축키"
+  "shortcuts.help.title": "키보드 단축키",
+  "shortcuts.railJump.palette": "{name}(으)로 이동"
 }

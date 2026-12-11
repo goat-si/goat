@@ -23,6 +23,8 @@ test-support = []
 goat2-contracts.workspace = true
 goat2-fleet.workspace = true
 goat2-mesh.workspace = true
+# SchemaBinary frames, negotiation and the S2 credit window (Part 9 P9-1).
+goat2-mobile-transport.workspace = true
 goat2-thread-store.workspace = true
 goat2-host-assets.workspace = true
 goat2-host-cua.workspace = true

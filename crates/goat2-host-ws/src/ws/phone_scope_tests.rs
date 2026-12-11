@@ -724,3 +724,50 @@ async fn temporary_web_session_is_strictly_read_only_across_ws_and_http_and_revo
     );
     srv.abort();
 }
+
+#[test]
+fn phones_read_the_appearance_and_answer_a_review_only_under_their_scopes() {
+    let read_only = ["orchestration:read"];
+    let full = [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+    ];
+    let none: [&str; 0] = [];
+    let read = frame(json!({"type": "read_appearance", "reqId": "r", "clientRequestId": "c"}));
+    assert!(phone_frame_allowed_for_scopes(&read, &read_only));
+    assert!(!phone_frame_allowed_for_scopes(&read, &none));
+
+    let keep = frame(
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+        "themeAction": {"kind": "keep", "generation": 1}}),
+    );
+    let reset = frame(
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+        "themeAction": {"kind": "resetToDefault"}}),
+    );
+    for action in [&keep, &reset] {
+        assert!(phone_frame_allowed_for_scopes(action, &full), "{action:?}");
+        assert!(
+            !phone_frame_allowed_for_scopes(action, &read_only),
+            "{action:?}"
+        );
+        assert!(!phone_frame_allowed_for_scopes(action, &none), "{action:?}");
+    }
+    // The palette, mode and theme list stay with the desktop, with or without an action beside them.
+    for desktop_only in [
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c", "themeId": "grove"}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c", "themeMode": "dark"}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c", "customThemes": []}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c", "themeId": "grove",
+            "themeAction": {"kind": "resetToDefault"}}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c"}),
+    ] {
+        let desktop_only = frame(desktop_only);
+        assert_eq!(
+            phone_frame_policy(&desktop_only),
+            PhoneFramePolicy::LocalUiOnly
+        );
+        assert!(!phone_frame_allowed_for_scopes(&desktop_only, &full));
+    }
+}

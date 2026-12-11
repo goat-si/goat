@@ -1,7 +1,11 @@
 import { isGoatConnectPushEnabled } from "@goat2/client/goat-connect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { supportsAndroidAgentNotifications } from "./androidNotifications";
-import { supportsAgentAwarenessPush } from "./capabilities";
+import {
+  supportsAgentAwarenessPush,
+  supportsAppleWatchCompanion,
+  supportsLocalLiveActivity,
+} from "./capabilities";
 
 const mockState = vi.hoisted(() => ({
   os: "ios" as "ios" | "android" | "web",
@@ -100,5 +104,21 @@ describe("supportsAgentAwarenessPush", () => {
 
     mockState.androidSupported = true;
     expect(supportsAgentAwarenessPush()).toBe(true);
+  });
+
+  it("enables local Live Activity and Watch companion on non-personal iOS builds without cloud push", () => {
+    mockState.os = "ios";
+    mockState.iosPersonalTeamBuild = false;
+    expect(supportsLocalLiveActivity()).toBe(true);
+    expect(supportsAppleWatchCompanion()).toBe(true);
+
+    mockState.iosPersonalTeamBuild = true;
+    expect(supportsLocalLiveActivity()).toBe(false);
+    expect(supportsAppleWatchCompanion()).toBe(false);
+
+    mockState.os = "android";
+    mockState.iosPersonalTeamBuild = false;
+    expect(supportsLocalLiveActivity()).toBe(false);
+    expect(supportsAppleWatchCompanion()).toBe(false);
   });
 });

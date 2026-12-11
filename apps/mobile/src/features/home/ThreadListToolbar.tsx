@@ -32,6 +32,7 @@ export function ThreadListToolbar(props: {
   readonly onFilterAction: NonNullable<ComponentProps<typeof Menu>["onPressAction"]>;
   readonly onOpenEnvironments: () => void;
   readonly sidebar?: boolean;
+  readonly compact?: boolean;
   readonly onLayout?: (event: LayoutChangeEvent) => void;
   readonly onRequestVisibility?: () => void;
 }) {
@@ -93,12 +94,15 @@ export function ThreadListToolbar(props: {
       onChangeText={onSearchQueryChange}
     />
   );
+  const compact = Boolean(props.compact);
   const filterButton = connectionState.hasConnections ? (
     <AndroidAnchoredMenu actions={props.filterActions} onPressAction={props.onFilterAction}>
       {(open) => (
         <AndroidHeaderIconButton
           accessibilityLabel={gt("Filter threads")}
           icon={filterIcon}
+          compact={compact}
+          iconScale={compact ? 0.92 : 1}
           onPress={open}
         />
       )}
@@ -120,10 +124,17 @@ export function ThreadListToolbar(props: {
   return (
     <View
       onLayout={props.onLayout}
-      className={props.sidebar ? "absolute inset-x-0 top-0 z-[4] bg-header px-2" : "bg-header px-2"}
+      className={
+        props.sidebar
+          ? compact
+            ? "absolute inset-x-0 top-0 z-[4] bg-header px-1"
+            : "absolute inset-x-0 top-0 z-[4] bg-header px-2"
+          : "bg-header px-2"
+      }
       style={{ paddingTop, paddingBottom }}
     >
       <WorkspaceListToolbarRow
+        compact={compact}
         searching={searching}
         searchField={searchField}
         onCloseSearch={closeSearch}

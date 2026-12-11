@@ -1,9 +1,10 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useMemo } from "react";
 import type { EnvironmentId } from "@goat2/contracts";
 import type { MediaGenerateImageArgs } from "@goat2/client";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
-import { useEnvironments } from "../../state/environments";
+import { environmentPresentations } from "../../state/presentation";
 import { isGoat2PenTarget } from "../settings/SettingsRouteScreen.logic";
 import { fetchPenAssetToCache, PEN_HTTP_HOST } from "../../connection/penHttpTunnel";
 import {
@@ -195,13 +196,13 @@ async function resolveAvatarPreviewUri(
 export function useMobileBotAvatarActions(
   environmentId: EnvironmentId | null | undefined,
 ): MobileBotAvatarActions | undefined {
-  const { environments } = useEnvironments();
+  const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
   const target: Goat2PenConnectionTarget | null = useMemo(() => {
     if (!environmentId) return null;
-    const env = environments.find((item) => item.environmentId === environmentId);
-    if (!env || !isGoat2PenTarget(env)) return null;
-    return env.entry.target as Goat2PenConnectionTarget;
-  }, [environmentId, environments]);
+    const presentation = presentationById.get(environmentId);
+    if (!presentation?.entry?.target || !isGoat2PenTarget(presentation)) return null;
+    return presentation.entry.target as Goat2PenConnectionTarget;
+  }, [environmentId, presentationById]);
 
   const capabilities = useMobileMediaCapabilities(target ? (environmentId ?? null) : null, target);
 

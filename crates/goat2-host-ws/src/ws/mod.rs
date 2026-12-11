@@ -1,11 +1,15 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+mod codec;
 mod conn_support;
 mod connection;
 use self::conn_support::*;
+mod fanout;
+use self::fanout::*;
 mod frames;
 use self::frames::*;
 mod outgoing;
+mod transport_negotiation;
 use self::connection::connection;
 use self::outgoing::*;
 mod cards_answer;
@@ -127,6 +131,10 @@ pub struct WsOptions {
     /// (goat2_perf_mobile_fleet); `GOAT2_PUSH=0` turns it off ([push_from_env]). Clients that send none
     /// of those frames get the same frames either way.
     pub push: bool,
+    /// Grant SchemaBinary frames and the S2 credit window to clients that offer them (Part 9 P9-1).
+    /// Off by default until the phone's native bridge ships; \`GOAT2_SCHEMA_BINARY=1\` turns it on
+    /// ([schema_binary_from_env]). Off, an offer gets an empty grant and binary frames close with 1003.
+    pub schema_binary: bool,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -137,8 +145,15 @@ impl Default for WsOptions {
             coalesce_bytes: 4096,
             first_remote_wait: FIRST_REMOTE_CAUGHT_UP_WAIT,
             push: push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()),
+            schema_binary: schema_binary_from_env(
+                std::env::var("GOAT2_SCHEMA_BINARY").ok().as_deref(),
+            ),
         }
     }
+}
+/// `GOAT2_SCHEMA_BINARY`: SchemaBinary is granted only when the variable says `1`, `true` or `on`.
+pub fn schema_binary_from_env(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
 }
 /// `GOAT2_PUSH`: push/1 is served unless the variable says `0`, `false` or `off` (the opt-out).
 pub fn push_from_env(value: Option<&str>) -> bool {
@@ -570,6 +585,14 @@ pub use goat2_host_peer::overflow::OverflowTrigger;
 mod problem_report_http_tests;
 #[cfg(test)]
 mod tests;
+
+// Part 9 P9-1: SchemaBinary negotiation, the 1003 close and the S2 credit window on a real connection.
+#[cfg(test)]
+mod transport_tests;
+
+// Perf-R8: shared fanout frames (byte identity, bounds) and the fanout benchmark.
+#[cfg(test)]
+mod fanout_tests;
 
 // Lane WC review R1: the storage cleanup feed never loses a run's end when the next run starts before
 // it woke, and sends the report a run made before that run's end.

@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "Artefactos: Abrir Studio",
+  "shortcuts.command.railJump": "Barra: Ir al elemento {number}",
   "shortcuts.command.settingsOpen": "Ajustes: Abrir",
   "shortcuts.command.shortcutsHelp": "Atajos: Mostrar referencia",
   "shortcuts.help.builtin.browserHardReload": "Recargar por completo la página del navegador",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "Hilos",
   "shortcuts.help.paletteAction": "Referencia de atajos de teclado",
   "shortcuts.help.searchPlaceholder": "Buscar atajos",
-  "shortcuts.help.title": "Atajos de teclado"
+  "shortcuts.help.title": "Atajos de teclado",
+  "shortcuts.railJump.palette": "Ir a {name}"
 }

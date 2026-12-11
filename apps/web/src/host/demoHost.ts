@@ -4,7 +4,7 @@
 import { HostClient } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { FakeHost } from "./fakeHost.ts";
-import { seedDemoArtifactFleet, seedDemoArtifacts } from "./fakeArtifacts.ts";
+import { seedDemoArtifactFleet, seedDemoArtifactGallery, seedDemoArtifacts } from "./fakeArtifacts.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
 import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
@@ -12,7 +12,7 @@ import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
-import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
+import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
@@ -21,10 +21,11 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
     : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld()) : scene === "v1-3use-chips" ? withSurfaceUseChips(demoWorld())
     : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
-    : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
+    : scene === "artifacts" || scene === "artifacts-gallery" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
     : scene === "bot-file-links" ? withBotFileLinks(demoWorld())
+    : scene === "bot-no-reply" ? withBotNoReply(demoWorld())
     : scene === "bot-slack-activity" ? withSlackConversations(demoWorld())
     : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
     : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
@@ -72,6 +73,11 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   if (scene === "artifacts") {
     // GOAT Artifacts P1-D (e2e/artifacts.spec.ts): the store on, a few artifacts here and one on Mac Studio.
     seedDemoArtifacts(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
+    fake.showFleetSnapshot(demoFleetSnapshot());
+  }
+  if (scene === "artifacts-gallery") {
+    // Artifact viewer polish (e2e/artifacts-viewer-polish.spec.ts): every kind, each with an older version to compare.
+    seedDemoArtifactGallery(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
     fake.showFleetSnapshot(demoFleetSnapshot());
   }
   if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");

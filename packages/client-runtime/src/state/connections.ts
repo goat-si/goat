@@ -7,6 +7,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import type { EnvironmentCheckOutcome } from "../connection/checkNow.ts";
 import { AVAILABLE_CONNECTION_STATE } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
@@ -20,6 +21,8 @@ import {
   environmentSessionGenerationAtom,
   followStreamInEnvironment,
 } from "./runtime.ts";
+
+export type { EnvironmentCheckOutcome } from "../connection/checkNow.ts";
 
 export interface EnvironmentCatalogState {
   readonly isReady: boolean;
@@ -192,6 +195,19 @@ export function createEnvironmentCatalogAtoms<R, E>(
         Effect.flatMap((registry) => registry.retryNow(environmentId)),
       ),
   });
+  // One bounded check per machine; a second pull while one runs shares its outcome.
+  const checkNow = createRuntimeCommand(runtime, {
+    label: "environment-catalog:check-now",
+    scheduler: commandScheduler,
+    concurrency: { mode: "singleFlight" as const, key: (environmentId: EnvironmentIdType) => environmentId },
+    execute: (environmentId: EnvironmentIdType) =>
+      EnvironmentRegistry.EnvironmentRegistry.pipe(
+        Effect.flatMap(
+          (registry): Effect.Effect<EnvironmentCheckOutcome> =>
+            registry.checkNow?.(environmentId) ?? Effect.succeed("skipped"),
+        ),
+      ),
+  });
 
   return {
     catalogAtom,
@@ -208,6 +224,7 @@ export function createEnvironmentCatalogAtoms<R, E>(
     reorderRoutes,
     removeRelayEnvironments,
     retryNow,
+    checkNow,
     setEnabled,
   };
 }

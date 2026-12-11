@@ -6,6 +6,9 @@
 import { useSyncExternalStore } from "react";
 import type { ThreadListSection } from "@goat2/client/thread-list-section";
 import { resolveNestedRowVariant } from "../components/sidebar/settledLaunchShelf.ts";
+import { useAppearancePaletteState } from "../appearanceHostSync.ts";
+import { isSafeAppearance } from "../appearanceSafeMode.ts";
+import type { SidebarRowLayoutSlot } from "../appearanceLayout.ts";
 
 export type SidebarRowLayout = "auto" | "two-line" | "one-line";
 
@@ -100,4 +103,37 @@ export function resolveSidebarRowVariant(
   if (layout === "two-line") return "card";
   if (layout === "one-line") return "slim";
   return resolveNestedRowVariant(section, parentVariant);
+}
+
+/** The rows the sidebar draws: the row layout, and whether card rows get a third line (branch and model). */
+export interface EffectiveSidebarRows {
+  readonly layout: SidebarRowLayout;
+  readonly detailLine: boolean;
+}
+
+/**
+ * An agent's `layout.sidebarRowLayout` in this setting's terms: slim is one line for every thread, compact two lines
+ * for active and pinned threads and one for settled ones, card three-line cards for every thread.
+ */
+const AGENT_ROWS: Readonly<Record<SidebarRowLayoutSlot, EffectiveSidebarRows>> = {
+  slim: { layout: "one-line", detailLine: false },
+  compact: { layout: "auto", detailLine: false },
+  card: { layout: "two-line", detailLine: true },
+};
+
+/**
+ * The rows the sidebar shows: the person's own setting when they changed it from its default, otherwise the agent's
+ * `layout.sidebarRowLayout` (appearance.theme_set), otherwise the default. Safe mode passes no agent value.
+ */
+export function resolveEffectiveSidebarRows(person: SidebarRowLayout, agent: unknown): EffectiveSidebarRows {
+  if (person === DEFAULT_SIDEBAR_ROW_LAYOUT && (agent === "slim" || agent === "compact" || agent === "card")) {
+    return AGENT_ROWS[agent];
+  }
+  return { layout: person, detailLine: false };
+}
+
+export function useEffectiveSidebarRows(): EffectiveSidebarRows {
+  const person = useSidebarRowLayout();
+  const { layout } = useAppearancePaletteState();
+  return resolveEffectiveSidebarRows(person, isSafeAppearance() ? null : layout?.sidebarRowLayout);
 }

@@ -18,6 +18,7 @@ import { resolveScratchProjectScopeKey } from "@goat2/client-runtime/state/proje
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useProjects } from "../../state/entities";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useHomePullRefresh } from "../../state/use-environment-pull-refresh";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -83,6 +84,7 @@ export function HomeRouteScreen() {
   const savedHub = useStoredHubEnvironment();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
+  const pullRefresh = useHomePullRefresh();
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const usesAndroidSidebarSearch = Platform.OS === "android" && !tabHeaderAbove;
   const searchQuery = usesAndroidSidebarSearch
@@ -404,6 +406,7 @@ export function HomeRouteScreen() {
           projectOptions={projectFilterOptions}
           projects={projects}
           projectSortOrder={listOptions.projectSortOrder}
+          pullRefresh={pullRefresh}
           savedConnectionsById={savedConnectionsById}
           searchQuery={searchQuery}
           selectedEnvironmentId={selectedEnvironmentId}

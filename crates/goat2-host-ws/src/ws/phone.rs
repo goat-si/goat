@@ -772,6 +772,23 @@ impl PhoneSession {
         }
     }
 
+    /// A live check that this session is still admitted and still holds `scope`, for a push task
+    /// that outlives one frame (the appearance push checks it before every frame it sends).
+    pub(super) fn scope_check(
+        &self,
+        scope: &'static str,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        let gate = self.gate.clone();
+        let phones = self.phones.clone();
+        let temp_web = self.temp_web.clone();
+        let client = self.client.clone();
+        move || {
+            still_active(&gate, &phones, &temp_web, &client)
+                && delivery_session_grant(&phones, &client)
+                    .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == scope))
+        }
+    }
+
     /// Synchronous membership and gate check so a frame racing with revocation, expiry, or Pen
     /// session end can never execute.
     pub(super) fn is_still_active(&self) -> bool {

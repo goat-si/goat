@@ -672,7 +672,8 @@ describe("P0 #3 (BD-209-R1): Managed popup JS dialogs & type_text/set_value/drag
     const waited = await waitHandle.promise;
     assert.equal(waited.message, "Proceed in popup?");
     assert.equal(life.hasOpenDialog(popupTabId), true);
-    assert.deepEqual(life.observedDialog(popupTabId), { type: "confirm", message: "Proceed in popup?" });
+    // seq numbers each dialog from 1 in this controller (B7 dialog sequencing); this popup's confirm is the first.
+    assert.deepEqual(life.observedDialog(popupTabId), { seq: 1, type: "confirm", message: "Proceed in popup?" });
     assert.equal(life.answerJavaScriptDialog(popupTabId, { accept: true }), true);
     assert.deepEqual(settledAnswer, [true, ""]);
     assert.equal(life.hasOpenDialog(popupTabId), false);

@@ -58,6 +58,73 @@ describe("MCP OAuth client store", () => {
     unsubscribe();
   });
 
+  it("keeps polling a pending sign-in through a failed status read", async () => {
+    let state = "signed_out";
+    let failNext = 0;
+    const h = harness({
+      "/api/mcp/oauth/status": () => {
+        if (failNext > 0) {
+          failNext -= 1;
+          return new Response("", { status: 503 });
+        }
+        return jsonResponse(200, { connections: [{ server: "linear", state, scopes: [] }] });
+      },
+      "/api/mcp/oauth/login": () => {
+        state = "pending";
+        return jsonResponse(200, {
+          server: "linear",
+          authorizationUrl: "https://auth.example/authorize?state=s",
+          expiresAtMs: Date.now() + 60_000,
+        });
+      },
+    });
+    const unsubscribe = h.store.subscribe(() => {});
+    await h.store.refresh();
+    expect(await h.store.signIn("linear")).toBe(true);
+    expect(h.store.getSnapshot().connections.linear?.state).toBe("pending");
+
+    // The host is briefly unreachable, then the browser step finishes.
+    failNext = 2;
+    state = "connected";
+    await vi.waitFor(() => {
+      expect(failNext).toBe(0);
+      expect(h.store.getSnapshot().phase).toBe("ready");
+      expect(h.store.getSnapshot().connections.linear?.state).toBe("connected");
+    });
+    unsubscribe();
+  });
+
+  it("polls after a sign-in starts even when the first status read fails", async () => {
+    let state = "signed_out";
+    let failNext = 0;
+    const h = harness({
+      "/api/mcp/oauth/status": () => {
+        if (failNext > 0) {
+          failNext -= 1;
+          return new Response("", { status: 503 });
+        }
+        return jsonResponse(200, { connections: [{ server: "linear", state, scopes: [] }] });
+      },
+      "/api/mcp/oauth/login": () => {
+        state = "pending";
+        failNext = 1;
+        return jsonResponse(200, {
+          server: "linear",
+          authorizationUrl: "https://auth.example/authorize?state=s",
+          expiresAtMs: Date.now() + 60_000,
+        });
+      },
+    });
+    const unsubscribe = h.store.subscribe(() => {});
+    await h.store.refresh();
+    expect(await h.store.signIn("linear")).toBe(true);
+    expect(failNext).toBe(0);
+    expect(h.store.getSnapshot().connections.linear?.state).toBe("signed_out");
+    state = "connected";
+    await vi.waitFor(() => expect(h.store.getSnapshot().connections.linear?.state).toBe("connected"));
+    unsubscribe();
+  });
+
   it("sends a static client id and reports the host's error code", async () => {
     const h = harness({
       "/api/mcp/oauth/status": () => jsonResponse(200, { connections: [] }),
