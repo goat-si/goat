@@ -1,6 +1,5 @@
 import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
 import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
-import { enabledEnvironmentIds } from "@goat2/client-runtime/state/connections";
 import { createDecisionInboxAtoms } from "@goat2/client-runtime/state/decision-inbox";
 import { createChildThreadApprovalsAtom } from "@goat2/client-runtime/state/thread-requests";
 import {
@@ -293,13 +292,22 @@ export const steadyNavigationThreadShellsAtom = Atom.make(
     const cachedAtom = ShellState.hotShellThreadShellsAtom;
     if (cachedAtom === undefined) return shells;
     const cached = get(cachedAtom);
-    const unread = new Set<EnvironmentId>();
-    if (cached.length > 0) {
-      for (const environmentId of enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom))) {
-        if (get(steadyShells.snapshotAtom(environmentId)) === null) unread.add(environmentId);
-      }
-    }
-    const next = withCachedRowsForUnreadMachines(shells, cached, unread);
+    const borrowing = new Map<EnvironmentId, boolean>();
+    const mayBorrow = (environmentId: EnvironmentId): boolean => {
+      const known = borrowing.get(environmentId);
+      if (known !== undefined) return known;
+      const entry = get(environmentCatalog.catalogValueAtom).entries.get(environmentId);
+      // Not in the machine list yet (the first frames): its cached rows show. A disabled machine,
+      // or one whose shell was read, shows only what it has now.
+      const borrows =
+        entry === undefined ||
+        (entry.enabled &&
+          entry.unsupportedReason === undefined &&
+          get(steadyShells.snapshotAtom(environmentId)) === null);
+      borrowing.set(environmentId, borrows);
+      return borrows;
+    };
+    const next = withCachedRowsForUnreadMachines(shells, cached, mayBorrow);
     if (
       next.length === previousSteadyNavigationShells.length &&
       next.every((thread, index) => thread === previousSteadyNavigationShells[index])
