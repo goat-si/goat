@@ -2242,6 +2242,153 @@ async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_win
     peer_b.host.shutdown().await;
 }
 
+/// A person's own composer @mention reaches a thread another machine launched here only when that
+/// machine vouched the launch came from the person's own unrestricted thread (personalOrigin on
+/// launch_thread): a launch that asked for contextAwareness false still refuses it, and so does
+/// a launch from a peer this machine trusts only as a Worker (it may not vouch).
+#[tokio::test]
+async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_origin() {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Mac Studio A");
+    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer_a.clone());
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Mini B");
+    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
+    peer_b.host.set_peer_dialer(dialer_b.clone());
+    let (_, coord_caller) = create_active_thread(
+        &peer_a.host,
+        &peer_a.fake,
+        "coord-personal-origin",
+        "Origin",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let launch = |key: &'static str, capabilities| {
+        let host = peer_a.host.clone();
+        let caller = coord_caller.clone();
+        async move {
+            let launched = unwrap_ok(
+                host.mcp()
+                    .thread_launch(
+                        &caller,
+                        ThreadLaunchArgs {
+                            capabilities,
+                            interaction_mode: None,
+                            title: key.into(),
+                            host: Some("peer-b".into()),
+                            project_id: None,
+                            cwd: Some("/tmp".into()),
+                            scratch: Some(true),
+                            generate_title: None,
+                            model_selection: None,
+                            runtime_mode: None,
+                            workspace_strategy: None,
+                            message: None,
+                            notify_on_completion: Some(false),
+                            report_delivery: None,
+                            client_request_id: Some(key.into()),
+                            bot_work_kind: None,
+                            attachments: None,
+                        },
+                    )
+                    .await,
+            );
+            ThreadId::new(launched["threadId"].as_str().unwrap().to_owned())
+        }
+    };
+    let personal = launch("personal-origin-launch", None).await;
+    let restricted = launch(
+        "restricted-origin-launch",
+        Some(goat2_contracts::bot::BotSessionCapabilities {
+            context_awareness: false,
+            ..goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+        }),
+    )
+    .await;
+    let mention = |id: &ThreadId, key: &str| ClientFrame::SendInput {
+        machine: None,
+        context_records: Some(vec![goat2_contracts::ComposerContextRecord::Thread {
+            mention_id: "thread_1".into(),
+            thread_id: "thr_mentioned".into(),
+            title: Some("JOAT2GOAT".into()),
+            machine: None,
+        }]),
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        text: "relay this".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    };
+    peer_b
+        .host
+        .command(mention(&personal, "mention-personal"))
+        .await
+        .expect("the person's mention reaches a launch from their own unrestricted thread");
+    let refused = peer_b
+        .host
+        .command(mention(&restricted, "mention-restricted"))
+        .await
+        .expect_err("a launch that withheld context awareness keeps refusing it");
+    assert_eq!(
+        refused.message,
+        "This thread cannot receive personal context."
+    );
+    // The vouch is checked and sent under the capability send fence: while a capability change
+    // holds it exclusively on the launching machine, a personal launch waits (a launch that does
+    // not vouch goes through), and it goes out once the change is stored.
+    let pause = peer_a
+        .host
+        .secrets_state()
+        .memory()
+        .send_fence_pause()
+        .await
+        .expect("the fence is free");
+    let unvouched = tokio::time::timeout(
+        Duration::from_secs(10),
+        launch(
+            "unvouched-during-pause",
+            Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES),
+        ),
+    )
+    .await
+    .expect("a launch without the vouch does not wait for the fence");
+    assert!(peer_b.host.store().card(&unvouched).is_some());
+    let mut fenced = tokio::spawn(launch("personal-during-pause", None));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut fenced)
+            .await
+            .is_err(),
+        "the vouching launch waits while a capability change holds the fence"
+    );
+    drop(pause);
+    let fenced = tokio::time::timeout(Duration::from_secs(10), fenced)
+        .await
+        .expect("the launch goes out once the change is stored")
+        .unwrap();
+    peer_b
+        .host
+        .command(mention(&fenced, "mention-fenced"))
+        .await
+        .expect("the launch that waited still vouches");
+    peer_b.access.set_member_role("peer-a", PeerRole::Worker);
+    let from_worker = launch("worker-origin-launch", None).await;
+    let refused = peer_b
+        .host
+        .command(mention(&from_worker, "mention-worker"))
+        .await
+        .expect_err("a Worker peer cannot vouch for a personal origin");
+    assert_eq!(
+        refused.message,
+        "This thread cannot receive personal context."
+    );
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
+}
+
 #[tokio::test]
 async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispatch() {
     use goat2_host::store::ThreadStore;
@@ -2486,6 +2633,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            personal_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -2845,6 +2993,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
                 run_id: None,
             }),
             bot_work_kind: None,
+            personal_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -2932,6 +3081,7 @@ async fn remote_launch_names_a_bound_launcher_by_its_device_id_stored_and_served
                 run_id: None,
             }),
             bot_work_kind: None,
+            personal_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -5841,6 +5991,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            personal_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -5900,6 +6051,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            personal_origin: false,
             grant: None,
             attachments: Vec::new(),
         },

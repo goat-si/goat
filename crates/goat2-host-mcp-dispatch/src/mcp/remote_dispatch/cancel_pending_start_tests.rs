@@ -72,6 +72,7 @@ fn launched_by_peer(host: &Host, thread: &ThreadId) {
             report_receipts: HashMap::new(),
             created_at: now_rfc3339(),
             completion_seq: None,
+            personal_origin: false,
         },
     );
 }

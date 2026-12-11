@@ -90,9 +90,7 @@ impl Actor {
         crate::bot::inputs_bound(&self.host, &run_id, one);
         // Merge trusted steer hints before calling `session.steer` so the engine cannot observe
         // a race where `screen.tab({ mentionId })` arrives before `SteerResult::Accepted` returns.
-        if crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
-            .context_awareness
-            && is_trusted_context_input(q)
+        if super::ContextRecordGate::of(&self.host, &self.id).delivers(q)
             && !q.context_records.is_empty()
         {
             let steer_hints =

@@ -489,8 +489,7 @@ impl Actor {
             return Err(Refusal::passing(Reason::NotAllowed, reason));
         }
         if !input.context_records.is_empty()
-            && !crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
-                .context_awareness
+            && !super::ContextRecordGate::of(&self.host, &self.id).admits(&input)
         {
             return Err(Refusal::new(
                 Reason::NotAllowed,

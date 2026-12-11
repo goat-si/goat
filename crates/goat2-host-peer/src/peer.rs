@@ -302,6 +302,12 @@ pub const MESH_CAP_FLEET_UPDATE_IDLE_GATE: &str = "fleet.update_idle_gate/1";
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_work_kind/1";
+/// Peer reads `personalOrigin` on a `launch_thread` RPC and records it with the launch's origin
+/// binding: the sender vouches that the launch came from one of its person's own unrestricted
+/// threads, so the person's own composer `@mention`s may later reach the launched thread. Older
+/// `remote_dispatch/1` peers decode `PeerRpcBody` with `deny_unknown_fields`, so the field is
+/// sent only to a peer that advertises this; a launch without it is never a personal origin.
+pub const MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN: &str = "remote_dispatch.personal_origin/1";
 /// Peer serves `PeerRpcBody::WaitThread`: a reply wait (`thread.wait` with `afterSeq`, `inputId` or
 /// `returnReply`) on one of its threads, under the authorization of a remote `thread.read`
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
@@ -360,6 +366,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
+    MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN,
     MESH_CAP_REMOTE_WAIT_REPLY,
     MESH_CAP_REMOTE_WAIT_RUN,
     MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE,

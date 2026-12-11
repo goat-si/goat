@@ -606,6 +606,7 @@ fn peer_launch(
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: kind,
+            personal_origin: false,
             interaction_mode: None,
             grant: None,
             attachments: Vec::new(),
