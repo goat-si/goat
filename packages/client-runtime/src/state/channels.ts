@@ -702,6 +702,9 @@ export interface BotProfileValues {
   readonly runtimeMode?: import("@goat2/contracts").RuntimeMode;
   /** A member's accent; null is the theme's neutral. Absent where the server cannot store one. */
   readonly color?: string | null;
+  /** Optional host-stored custom avatar image path. */
+  readonly avatarImageUrl?: string | null;
+  readonly avatarCrop?: "circle" | "rounded" | "square" | null;
 }
 
 /**
@@ -717,6 +720,8 @@ export function botProfileChanges(
     readonly purpose: string;
     readonly instructions?: string;
     readonly color?: string | null;
+    readonly avatarImageUrl?: string | null;
+    readonly avatarCrop?: "circle" | "rounded" | "square" | null;
   },
 ): Partial<BotProfileValues> {
   const next = {
@@ -725,7 +730,18 @@ export function botProfileChanges(
     purpose: draft.purpose.trim(),
   };
   const color = draft.color;
-  if (mode === "create") return color == null ? next : { ...next, color };
+  if (mode === "create") {
+    return {
+      ...next,
+      ...(color == null ? {} : { color }),
+      ...(draft.avatarImageUrl ? { avatarImageUrl: draft.avatarImageUrl } : {}),
+      ...(draft.avatarImageUrl && draft.avatarCrop ? { avatarCrop: draft.avatarCrop } : {}),
+    };
+  }
+  const initialImg = initial.avatarImageUrl ?? null;
+  const draftImg = draft.avatarImageUrl === undefined ? initialImg : (draft.avatarImageUrl ?? null);
+  const initialCrop = initial.avatarCrop ?? null;
+  const draftCrop = draft.avatarCrop === undefined ? initialCrop : (draft.avatarCrop ?? null);
   return {
     ...(next.name === initial.name ? {} : { name: next.name }),
     ...(next.avatar === initial.avatar ? {} : { avatar: next.avatar }),
@@ -734,5 +750,7 @@ export function botProfileChanges(
       ? {}
       : { instructions: draft.instructions }),
     ...(color === undefined || sameBotColor(color, initial.color) ? {} : { color }),
+    ...(draftImg === initialImg ? {} : { avatarImageUrl: draftImg }),
+    ...(draftCrop === initialCrop ? {} : { avatarCrop: draftCrop }),
   };
 }

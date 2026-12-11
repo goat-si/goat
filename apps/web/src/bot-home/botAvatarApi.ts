@@ -1,0 +1,123 @@
+// Host HTTP client for durable custom bot avatars (`/api/bots/avatars/*`): direct image uploads,
+// adopting generated Media Studio images durably, and resolving host-relative avatar URLs.
+import { sanitizeBotAvatarPath } from "@goat2/bot-face";
+import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
+import { hostedHttp } from "../hosted/hostedHttp.ts";
+
+export interface BotAvatarUploadResult {
+  readonly avatarPath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
+export interface BotAvatarApiError {
+  readonly code: string;
+  readonly message: string;
+  readonly status: number;
+}
+
+export const BOT_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+export const BOT_AVATAR_ALLOWED_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+
+interface ResolvedEndpoint {
+  readonly base: string;
+  readonly fetchFn: typeof fetch;
+  readonly token: string | null;
+}
+
+function resolveEndpoint(): ResolvedEndpoint | null {
+  const hosted = hostedHttp();
+  if (hosted) {
+    return { base: hosted.base, fetchFn: hosted.fetch, token: null };
+  }
+  const base = hostHttpBase();
+  if (!base) return null;
+  return { base, fetchFn: fetch.bind(globalThis), token: hostAuthToken() };
+}
+
+export function isBotAvatarApiAvailable(): boolean {
+  return resolveEndpoint() !== null;
+}
+
+/** Resolves a validated host-relative bot avatar path (`/api/bots/avatars/av_<hex>.<ext>`) to an img src URL. */
+export function resolveBotAvatarUrl(path: string | null | undefined): string | null {
+  const safe = sanitizeBotAvatarPath(path);
+  if (!safe) return null;
+  const endpoint = resolveEndpoint();
+  return endpoint ? `${endpoint.base}${safe}` : safe;
+}
+
+async function parseJsonOrThrow<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text.trim().length > 0) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!res.ok) {
+    const obj = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
+    const nested = typeof obj?.error === "object" && obj.error !== null ? (obj.error as Record<string, unknown>) : null;
+    const err: BotAvatarApiError = {
+      code:
+        typeof nested?.code === "string"
+          ? nested.code
+          : typeof obj?.code === "string"
+            ? obj.code
+            : "request_failed",
+      message:
+        typeof nested?.message === "string"
+          ? nested.message
+          : typeof obj?.message === "string"
+            ? obj.message
+            : typeof obj?.error === "string"
+              ? obj.error
+              : `Request failed (${res.status})`,
+      status: res.status,
+    };
+    throw err;
+  }
+  return parsed as T;
+}
+
+/** Uploads a local raster image file (PNG/JPEG/WebP/GIF, max 5 MiB) as a durable host bot avatar. */
+export async function uploadBotAvatarImage(file: Blob, signal?: AbortSignal): Promise<BotAvatarUploadResult> {
+  const endpoint = resolveEndpoint();
+  if (!endpoint) {
+    throw { code: "no_host", message: "No connected host is available.", status: 0 } satisfies BotAvatarApiError;
+  }
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": file.type || "application/octet-stream",
+  };
+  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
+  const res = await endpoint.fetchFn(`${endpoint.base}/api/bots/avatars`, {
+    method: "POST",
+    headers,
+    body: file,
+    ...(signal ? { signal } : {}),
+  });
+  return parseJsonOrThrow<BotAvatarUploadResult>(res);
+}
+
+/** Promotes a generated Media Library item into a durable host bot avatar that outlives short-lived tokens. */
+export async function adoptMediaItemAsBotAvatar(libraryItemId: string, signal?: AbortSignal): Promise<BotAvatarUploadResult> {
+  const endpoint = resolveEndpoint();
+  if (!endpoint) {
+    throw { code: "no_host", message: "No connected host is available.", status: 0 } satisfies BotAvatarApiError;
+  }
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
+  const res = await endpoint.fetchFn(`${endpoint.base}/api/bots/avatars/from-media`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ libraryItemId }),
+    ...(signal ? { signal } : {}),
+  });
+  return parseJsonOrThrow<BotAvatarUploadResult>(res);
+}

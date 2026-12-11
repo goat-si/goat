@@ -1784,7 +1784,7 @@ async fn sota7a_chats_disabled_never_opens_escalation_approval() {
         goat2_contracts::BotFace {
             shape: "circle".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2062,7 +2062,7 @@ async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
         goat2_contracts::BotFace {
             shape: "circle".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2364,7 +2364,7 @@ async fn isolated_bot_cannot_send_to_personal_bot() {
     let face = goat2_contracts::BotFace {
         shape: "circle".into(),
         color: "blue".into(),
-        goat: false,
+        goat: false, image_url: None, image_crop: None,
     };
     let model = ModelSelection {
         instance_id: "codex".into(),
@@ -2544,7 +2544,7 @@ async fn recipient_rechecks_capabilities_after_precheck() {
     let face = goat2_contracts::BotFace {
         shape: "circle".into(),
         color: "blue".into(),
-        goat: false,
+        goat: false, image_url: None, image_crop: None,
     };
     let model = ModelSelection {
         instance_id: "codex".into(),
@@ -2628,7 +2628,7 @@ async fn thread_send_refuses_capability_change_before_admission() {
     let face = goat2_contracts::BotFace {
         shape: "circle".into(),
         color: "blue".into(),
-        goat: false,
+        goat: false, image_url: None, image_crop: None,
     };
     let model = ModelSelection {
         instance_id: "codex".into(),
@@ -2736,7 +2736,7 @@ async fn vault_access_serializes_with_capability_revocation() {
         goat2_contracts::BotFace {
             shape: "circle".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2827,7 +2827,7 @@ async fn child_inherits_the_parent_capability_ceiling() {
         goat2_contracts::BotFace {
             shape: "circle".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),
@@ -2902,7 +2902,7 @@ async fn explicit_and_legacy_memory_isolation_have_the_same_scope() {
         goat2_contracts::BotFace {
             shape: "circle".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         ModelSelection {
             instance_id: "codex".into(),

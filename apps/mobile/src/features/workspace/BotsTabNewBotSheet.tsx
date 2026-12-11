@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { uuidv4 } from "../../lib/uuid";
 import { MobileBotProfileSheet } from "../goat-bot/MobileBotProfileSheet";
 import { MobileNewBotModel } from "../goat-bot/MobileNewBotModel";
+import { useMobileBotAvatarActions } from "../goat-bot/useMobileBotAvatarActions";
 import type { useMobileBotManage } from "../goat-bot/useMobileBotManage";
 import { useMobileGoatBotColorEditable } from "../goat-bot/useMobileGoatBotMemberModel";
 
@@ -25,6 +26,7 @@ export function BotsTabNewBotSheet(props: {
   readonly onClose: () => void;
 }) {
   const colorEditable = useMobileGoatBotColorEditable(props.environmentId);
+  const avatarActions = useMobileBotAvatarActions(props.environmentId);
   const [initial] = useState(() => ({
     name: generatedBotName(props.takenNames),
     avatar: null,
@@ -41,6 +43,7 @@ export function BotsTabNewBotSheet(props: {
       canSubmit={props.manage.canCreate}
       unavailableReason={props.manage.connected ? undefined : props.manage.offlineReason}
       colorEditable={colorEditable}
+      avatarActions={avatarActions}
       onClose={props.onClose}
       onSubmit={(changes) => {
         if (pending.current !== null) return pending.current;

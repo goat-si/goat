@@ -36,9 +36,9 @@ pub const MAX_BOT_PURPOSE_CHARS: usize = 2000;
 pub const MAX_BOT_INSTRUCTIONS_CHARS: usize = 16_384;
 pub const MAX_SKILL_NAME_LEN: usize = 128;
 
-pub const VALID_BOT_SHAPES: [&str; 12] = [
-    "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower", "drop", "diamond",
-    "shield", "tall",
+pub const VALID_BOT_SHAPES: [&str; 17] = [
+    "goat", "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower", "drop",
+    "diamond", "shield", "tall", "cat", "star", "clover", "ghost",
 ];
 pub const VALID_BOT_COLORS: [&str; 11] = [
     "zinc", "slate", "stone", "clay", "ember", "wheat", "moss", "glacier", "goat", "dusk",

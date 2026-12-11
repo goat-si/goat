@@ -176,7 +176,7 @@ impl World {
                 face: BotFace {
                     shape: "circle".into(),
                     color: "blue".into(),
-                    goat: false,
+                    goat: false, image_url: None, image_crop: None,
                 },
                 model_selection: ModelSelection {
                     instance_id: instance.into(),

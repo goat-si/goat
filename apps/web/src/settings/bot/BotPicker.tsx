@@ -16,7 +16,7 @@ function BotRow({ bot, selected, unsaved, onSelect }: { bot: BotProfile; selecte
     <button type="button" data-bot-id={bot.botId} aria-current={selected ? "true" : undefined} onClick={() => onSelect(bot.botId)}
       style={{ all: "unset", alignItems: "center", backgroundColor: selected ? "var(--goat2-selected, #F0F0F2)" : undefined, borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 10, minHeight: 44, padding: "6px 8px", width: "100%" }}>
       <span aria-hidden="true" style={{ display: "flex", flexShrink: 0, opacity: bot.archivedAt ? 0.6 : 1 }}>
-        <V1BotFaceAt shape={bot.face.shape} color={bot.face.color} main={main} size={28} place="list" state="idle" />
+        <V1BotFaceAt shape={bot.face.shape} color={bot.face.color} imageUrl={bot.face.imageUrl} imageCrop={bot.face.imageCrop} main={main} size={28} place="list" state="idle" seed={bot.botId} />
       </span>
       <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
         <span style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>

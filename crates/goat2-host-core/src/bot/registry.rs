@@ -894,7 +894,7 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
             BotFace {
                 shape: "goat".to_owned(),
                 color: "#0169CC".to_owned(),
-                goat: false,
+                goat: false, image_url: None, image_crop: None,
             },
             initial.clone(),
             BotRole::Main,
@@ -983,7 +983,7 @@ mod tests {
             face: BotFace {
                 shape: "goat".into(),
                 color: "#0169CC".into(),
-                goat: false,
+                goat: false, image_url: None, image_crop: None,
             },
             role: BotRole::Main,
             session_thread_id: ThreadId::new("t-main"),

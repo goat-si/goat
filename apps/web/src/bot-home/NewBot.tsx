@@ -3,11 +3,9 @@
 // so a bot takes one step to make. The previews are GOAT 1's face engine (surfaces.ts V1BotFaceAt, idle); a member bot
 // never wears horns (owner FACE FINAL, PRD b794ff3).
 import { useId, useState, type ReactNode } from "react";
-import { COLORS, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import type { BotFace as Face } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
-import { hiddenProps } from "../ui-state/hiddenControl.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { ModelChip, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";
@@ -15,6 +13,7 @@ import { Chevron } from "../providers/ui.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { BotFacePicker } from "./BotFacePicker.tsx";
 
 const FONT = '"Inter", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #111113)", MUTED = "var(--goat2-muted, #5E5E64)", BORDER = "var(--goat2-border, #ECECEE)";
@@ -50,13 +49,6 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
   const modelName = selection
     ? providerEntries?.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model)?.name ?? selection.model
     : webT("welcome.defaults.chooseModel");
-  const shapes = Object.keys(SHAPES);
-  const colors = Object.keys(COLORS) as Array<keyof typeof COLORS>;
-  const shuffle = () => setFace((f) => {
-    const shape = shapes[Math.floor(Math.random() * shapes.length)];
-    const color = colors[Math.floor(Math.random() * colors.length)];
-    return shape !== undefined && color !== undefined ? { ...f, shape, color } : f;
-  });
   const create = async () => {
     if (busy) return;
     if (!name.trim()) { setError(t("settings.bot.identity.nameMissing")); return; }
@@ -80,19 +72,9 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
               <span aria-hidden="true" style={{ color: "var(--goat2-faint, #8A8A90)", fontFamily: FONT, fontSize: 18, lineHeight: "22px" }}>×</span>
             </div>
           </div>
-          <div style={{ alignItems: "center", display: "flex", gap: 24, paddingBlock: 16, paddingInline: 24 }}>
-            <div style={{ alignItems: "center", display: "flex", flexDirection: "column", flexShrink: 0, gap: 10, width: 128 }}>
-              <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", borderRadius: 16, display: "flex", height: 128, justifyContent: "center", width: 128 }}>
-                <V1BotFaceAt shape={face.shape} color={face.color} main={false} size={96} place="header" state="idle" />
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <div {...btn(t("settings.bot.identity.shuffle"), shuffle)} style={{ ...box, alignItems: "center", cursor: "pointer", display: "flex", height: 30, paddingBlock: 0 }}>
-                  <span style={{ color: INK, fontFamily: FONT, fontSize: 13, lineHeight: "16px" }}>{t("settings.bot.identity.shuffle")}</span>
-                </div>
-                <div {...hiddenProps("bot-photo")} style={{ ...box, alignItems: "center", display: "flex", height: 30, paddingBlock: 0 }}>
-                  <span style={{ color: INK, fontFamily: FONT, fontSize: 13, lineHeight: "16px" }}>{t("newBot.upload")}</span>
-                </div>
-              </div>
+          <div style={{ alignItems: "center", display: "flex", gap: 20, paddingBlock: 14, paddingInline: 24 }}>
+            <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", borderRadius: 16, display: "flex", flexShrink: 0, height: 84, justifyContent: "center", width: 84 }}>
+              <V1BotFaceAt shape={face.shape} color={face.color} imageUrl={face.imageUrl} imageCrop={face.imageCrop} main={false} size={64} place="header" state="idle" alwaysAnimate />
             </div>
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6, minWidth: 0 }}>
               <label htmlFor={ids + "name"} style={label}>{t("settings.skillsMcp.dialog.nameLabel")}</label>
@@ -101,22 +83,14 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
               </div>
             </div>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBottom: 12, paddingInline: 24 }}>
-            <div style={label}>{t("settings.bot.identity.shape")}</div>
-            <div role="group" aria-label={t("settings.bot.identity.shape")} style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{shapes.map((s) => {
-              const root = { ...btn(t("settings.bot.identity.shapeAria", { shape: s }), () => setFace((f) => ({ ...f, shape: s }))), "aria-pressed": face.shape === s, "data-shape": s };
-              const preview = <V1BotFaceAt shape={s} color={face.shape === s ? face.color : "slate"} main={false} size={30} place="list" state="idle" />;
-              return face.shape === s ? <P.ShapeOptionSelected key={s} face={preview} root={root} /> : <P.ShapeOption key={s} face={preview} root={root} />;
-            })}</div>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16, paddingInline: 24 }}>
-            <div style={label}>{t("settings.projects.icon.color")}</div>
-            <P.ColorRow>{colors.map((c) => {
-              const on = resolveFaceColorKey(face.color) === c;
-              const root = { ...btn(t("settings.bot.identity.colorAria", { color: COLORS[c].label }), () => setFace((f) => ({ ...f, color: c }))), "aria-pressed": on, "data-color": c };
-              const swatch = <div style={{ backgroundColor: COLORS[c].hex, borderRadius: 9999, boxSizing: "border-box", flexShrink: 0, height: 30, width: 30 }} />;
-              return on ? <P.ColorOptionSelected key={c} swatch={swatch} root={root} /> : <P.ColorOption key={c} swatch={swatch} root={root} />;
-            })}</P.ColorRow>
+          <div style={{ paddingBottom: 14, paddingInline: 24 }}>
+            <BotFacePicker
+              face={face}
+              isMain={false}
+              botName={name}
+              disabled={busy}
+              onChange={(next) => setFace({ ...next, goat: false })}
+            />
           </div>
           <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexDirection: "column", gap: 12, paddingBlock: 12, paddingInline: 24 }}>
             <button type="button" data-new-bot-more="" aria-expanded={moreOpen} aria-controls={ids + "more"} onClick={() => setMoreOpen((o) => !o)}

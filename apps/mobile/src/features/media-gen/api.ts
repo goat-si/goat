@@ -193,3 +193,46 @@ export function generateMobileVideo(
     signal,
   );
 }
+
+export interface MobileBotAvatarUploadResult {
+  readonly avatarPath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
+export async function uploadMobileBotAvatar(
+  target: Goat2PenConnectionTarget,
+  bytes: Uint8Array,
+  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif",
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MobileBotAvatarUploadResult> {
+  const res = await fetchFn(
+    mediaEndpointUrl("/api/bots/avatars"),
+    {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": mimeType },
+      body: bytes as unknown as BodyInit,
+      ...(signal ? { signal } : {}),
+    },
+    globalThis.fetch,
+    { target },
+  );
+  return readMediaResponse<MobileBotAvatarUploadResult>(res);
+}
+
+export function adoptMobileMediaAsBotAvatar(
+  target: Goat2PenConnectionTarget,
+  libraryItemId: string,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MobileBotAvatarUploadResult> {
+  return requestMediaJson<MobileBotAvatarUploadResult>(
+    target,
+    "/api/bots/avatars/from-media",
+    "POST",
+    { libraryItemId },
+    fetchFn,
+    signal,
+  );
+}

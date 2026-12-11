@@ -33,6 +33,9 @@ import { suggestions, type SuggestionId } from "./botSuggestions.ts";
 import { useSlackHubState } from "./connectStatus.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
+import { BotFacePicker } from "./BotFacePicker.tsx";
+import { faceFromId } from "@goat2/bot-face";
+import type { BotFace } from "@goat2/contracts-rs";
 import { ResetBotMemoryDialog } from "../settings/bot/ResetBotMemoryDialog.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import { taskListState } from "./taskListState.ts";
@@ -141,6 +144,16 @@ export function BotInspector({
   const ids = useId();
   const [tab, setTab] = useState<InspectorTab>("activity");
   const [suggestedOpen, setSuggestedOpen] = useState(false);
+  const [faceEditorOpen, setFaceEditorOpen] = useState(false);
+  const [faceSaving, setFaceSaving] = useState(false);
+  const [faceSaveError, setFaceSaveError] = useState<string | null>(null);
+  const [faceBotId, setFaceBotId] = useState(bot.botId);
+  if (faceBotId !== bot.botId) {
+    setFaceBotId(bot.botId);
+    setFaceEditorOpen(false);
+    setFaceSaveError(null);
+  }
+  const heroBtnRef = useRef<HTMLButtonElement | null>(null);
   const [resetSessionBusy, setResetSessionBusy] = useState(false);
   const [confirmResetMemory, setConfirmResetMemory] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{ readonly kind: "ok" | "error"; readonly text: string } | null>(null);
@@ -218,14 +231,85 @@ export function BotInspector({
     tabRefs.current[next]?.focus();
   };
 
+  const activeWorkBadgeCount = counts.needsYou + counts.running;
+  const currentFace: BotFace = bot.face ?? faceFromId(bot.botId);
+  const saveQuickFace = (nextFace: BotFace) => {
+    if (faceSaving) return;
+    setFaceSaving(true);
+    setFaceSaveError(null);
+    void client
+      .command({
+        type: "update_bot",
+        botId: bot.botId,
+        face: { ...nextFace, goat: false },
+        ...(remoteMachine ? { machine: remoteMachine } : {}),
+      })
+      .then(
+        (res) => {
+          if (!res.ok) setFaceSaveError(res.error?.message ?? webT("botFace.saveFailed"));
+          setFaceSaving(false);
+        },
+        () => {
+          setFaceSaveError(webT("botFace.saveFailed"));
+          setFaceSaving(false);
+        },
+      );
+  };
+
   return (
     <P.Panel>
       <div data-bot-inspector={bot.botId} className="bh-font" style={{ display: "contents" }}>
         <header className="bh-inspector-hero" data-inspector-hero="">
-          <span className="bh-inspector-hero-face">
-            <Face bot={bot} size={54} live />
-          </span>
+          <button
+            ref={heroBtnRef}
+            type="button"
+            className="bh-inspector-hero-btn"
+            data-inspector-face-btn=""
+            aria-expanded={faceEditorOpen}
+            aria-label={webT("botFace.changeFaceAria", { name: bot.name })}
+            onClick={() => {
+              setFaceSaveError(null);
+              setFaceEditorOpen((open) => !open);
+            }}
+          >
+            <span className="bh-inspector-hero-face">
+              <Face bot={bot} size={54} live />
+            </span>
+            <span className="bh-inspector-hero-edit-pill" aria-hidden="true">
+              {webT("botFace.changeFace")}
+            </span>
+          </button>
           <h2 className="bh-inspector-hero-name">{bot.name}</h2>
+          {faceEditorOpen ? (
+            <div
+              role="dialog"
+              aria-label={webT("botFace.changeFaceAria", { name: bot.name })}
+              data-inspector-face-editor=""
+              className="bh-inspector-face-popover"
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                e.preventDefault();
+                e.stopPropagation();
+                setFaceEditorOpen(false);
+                heroBtnRef.current?.focus();
+              }}
+            >
+              <BotFacePicker
+                face={currentFace}
+                isMain={bot.role === "main"}
+                botName={bot.name}
+                disabled={faceSaving}
+                compact
+                onChange={saveQuickFace}
+                onOpenMediaSettings={onEdit}
+              />
+              {faceSaveError ? (
+                <div role="alert" className="bh-face-picker-error">
+                  {faceSaveError}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </header>
         <div className="bh-tabs-wrap">
           <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="bh-tabs">
@@ -242,7 +326,16 @@ export function BotInspector({
               onClick={() => setTab("activity")}
               onKeyDown={onTabKey}
             >
-              {copy.tabActivity}
+              <span>{copy.tabActivity}</span>
+              {activeWorkBadgeCount > 0 ? (
+                <span
+                  className="bh-tab-badge bh-tabular"
+                  data-inspector-activity-badge=""
+                  data-attention={counts.needsYou > 0 ? "true" : undefined}
+                >
+                  {activeWorkBadgeCount}
+                </span>
+              ) : null}
             </button>
             <button
               ref={(el) => { tabRefs.current.library = el; }}

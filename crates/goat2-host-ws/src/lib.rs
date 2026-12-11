@@ -8,6 +8,7 @@
 //! files are git renames and their `crate::...` paths and test names stay the same.
 
 pub mod account_http;
+pub mod bot_avatar_http;
 pub mod fleet_routing_http;
 pub mod http_wire;
 pub mod mcp_oauth_http;
@@ -44,6 +45,11 @@ pub fn auth_routing_router(
     ))
     .merge(media_gen_http::router(
         host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(bot_avatar_http::router(
         auth.0,
         auth.1.clone(),
         auth.2.clone(),

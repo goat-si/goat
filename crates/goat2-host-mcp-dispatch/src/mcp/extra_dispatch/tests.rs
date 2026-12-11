@@ -1997,7 +1997,7 @@ async fn bot_thread_caller(
             face: goat2_contracts::BotFace {
                 shape: "circle".into(),
                 color: "#225588".into(),
-                goat: false,
+                goat: false, image_url: None, image_crop: None,
             },
             model_selection: ModelSelection {
                 instance_id: "codex".into(),

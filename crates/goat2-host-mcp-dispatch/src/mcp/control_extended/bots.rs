@@ -141,7 +141,7 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
         None => BotFace {
             shape: DEFAULT_BOT_FACE_SHAPE.to_owned(),
             color: DEFAULT_BOT_FACE_COLOR.to_owned(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
     };
 

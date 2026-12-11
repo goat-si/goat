@@ -324,7 +324,7 @@ async fn restricted_lineages_still_refuse_the_persons_mention() {
     let face = goat2_contracts::BotFace {
         shape: "circle".into(),
         color: "blue".into(),
-        goat: false,
+        goat: false, image_url: None, image_crop: None,
     };
     let make_bot = |name: &str| {
         crate::bot::registry::create_bot(

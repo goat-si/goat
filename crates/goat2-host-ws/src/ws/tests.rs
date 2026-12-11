@@ -972,7 +972,7 @@ async fn a_cards_answer_carries_the_bots_work_rows() {
         face: goat2_contracts::BotFace {
             shape: "round".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         role: goat2_contracts::BotRole::Member,
         session_thread_id: "t".into(),
@@ -1061,7 +1061,7 @@ async fn cards_initial_live_and_epoch_reset() {
         face: goat2_contracts::BotFace {
             shape: "round".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         role: goat2_contracts::BotRole::Member,
         session_thread_id: "t".into(),
@@ -5144,7 +5144,7 @@ fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
         face: goat2_contracts::BotFace {
             shape: "round".into(),
             color: "blue".into(),
-            goat: false,
+            goat: false, image_url: None, image_crop: None,
         },
         role: goat2_contracts::BotRole::Member,
         session_thread_id: "t".into(),

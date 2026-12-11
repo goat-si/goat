@@ -9042,7 +9042,7 @@ async fn every_start_without_a_mode_is_full_access() {
             face: goat2_contracts::BotFace {
                 shape: "circle".into(),
                 color: "blue".into(),
-                goat: false,
+                goat: false, image_url: None, image_crop: None,
             },
             model_selection: selection(),
             approved_fallbacks: None,

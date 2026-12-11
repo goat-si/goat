@@ -112,7 +112,7 @@ const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
 
-export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
+export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; rightPanelOpen?: boolean; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
   const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main" && !bot.card?.machine);
@@ -656,6 +656,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
           footer={
             <BotLiveStatusFooter
+              bot={bot}
               fenced={fenced}
               awaitingUser={dock.active !== null || thread.openRequests.some((request) => request.kind !== "usage_limit")}
               running={running || startingTurn}
@@ -663,7 +664,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
               hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
               resultDelivered={!startingTurn && deliveredResultAt !== null}
               activeWork={activeWork}
-              composerShowsBackgroundWork={composerShowsBackgroundWork}
+              composerShowsBackgroundWork={composerShowsBackgroundWork && !rightPanelOpen}
+              rightPanelOpen={rightPanelOpen}
               onOpenTask={onOpenTask}
               onOpenWork={onOpenWork}
             />
@@ -906,6 +908,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
                   },
                 } : {})}
                 attachedAbove={queueBanner}
+                hideBackgroundWorkBanner={rightPanelOpen}
               />
             ) : queueBanner
           }

@@ -59,7 +59,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
                     face: goat2_contracts::BotFace {
                         shape: "circle".into(),
                         color: "#225588".into(),
-                        goat: false,
+                        goat: false, image_url: None, image_crop: None,
                     },
                     model_selection: goat2_contracts::ModelSelection {
                         instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
