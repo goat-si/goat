@@ -684,9 +684,13 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 28);
+    // Every person-only key above (finalConfirm made 29, #5290), and nothing else.
+    assert_eq!(person_only["value"]["total"], PERSON_ONLY_SETTINGS.len());
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 28);
+    assert_eq!(
+        person_only["value"]["personOnlyCount"],
+        PERSON_ONLY_SETTINGS.len()
+    );
 
     // Filter by explicit keys
     let subset = goat_call(

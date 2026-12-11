@@ -198,11 +198,21 @@ function contrast(a: Rgba, b: Rgba): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
   return (hi + 0.05) / (lo + 0.05);
 }
+// CIE L* (0-100), the perceived lightness step between two fills; unlike the WCAG ratio it does not shrink as the
+// canvas lifts off black.
+function lightness(c: Rgba): number {
+  const y = luminance(c);
+  return y > 216 / 24389 ? 116 * Math.cbrt(y) - 16 : (24389 / 27) * y;
+}
 
 for (const [theme, min] of [
-  // Dark: on the pure-black OLED canvas (Grok: user 1.7:1, bot surface 1.14:1 with a visible edge).
-  ["dark", { user: 1.5, bot: 1.08, botEdge: 1.35, userVsBot: 1.3 }],
-  ["light", { user: 1.15, bot: 1.04, botEdge: 1.28, userVsBot: 1.08 }],
+  // Dark: on the slate canvas #0D1117 (#5285; Grok on pure black: user 1.7:1, bot surface 1.14:1 with a visible edge).
+  // The WCAG ratio adds 0.05 of flare to both sides, so lifting the canvas off black compresses every ratio: the
+  // owner-chosen #262C36 user bubble measures 1.35:1 on the canvas and 1.23:1 on the #161B22 bot bubble, and would be
+  // about 1.5:1 on black. The *Lift floors hold the perceived CIE L* steps (measured: dark 12.9 / 8.3, light 6.9 / 4.2)
+  // so the user bubble stays a clear shape against both the canvas and the bot bubble.
+  ["dark", { user: 1.3, userLift: 11, bot: 1.08, botEdge: 1.35, userVsBot: 1.2, userVsBotLift: 7 }],
+  ["light", { user: 1.15, userLift: 6, bot: 1.04, botEdge: 1.28, userVsBot: 1.08, userVsBotLift: 3.5 }],
 ] as const) {
   it("draws both bubbles as distinct neutral shapes on the " + theme + " canvas, with AA text", async () => {
     const host = await mountBotChat(steeredConversation(), theme);
@@ -217,12 +227,17 @@ for (const [theme, min] of [
     expect(canvas[3]).toBe(1);
     expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(0.01);
     expect(contrast(userBg, canvas)).toBeGreaterThanOrEqual(min.user);
+    expect(Math.abs(lightness(userBg) - lightness(canvas))).toBeGreaterThanOrEqual(min.userLift);
     expect(contrast(botBg, canvas)).toBeGreaterThanOrEqual(min.bot);
     expect(contrast(botEdge, canvas)).toBeGreaterThanOrEqual(min.botEdge);
     expect(parseFloat(botStyle.borderTopWidth)).toBeGreaterThanOrEqual(1);
     expect(contrast(userBg, botBg)).toBeGreaterThanOrEqual(min.userVsBot);
-    // Neutral only (FE-COLOR-RESTRAINT-01): no channel more than 6 apart.
-    for (const c of [userBg, botBg]) expect(Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])).toBeLessThanOrEqual(6);
+    expect(Math.abs(lightness(userBg) - lightness(botBg))).toBeGreaterThanOrEqual(min.userVsBotLift);
+    // Neutral only (FE-COLOR-RESTRAINT-01): the canvas is a low-chroma neutral (dark is the cool slate of #5285, spread
+    // 10), and each bubble is that canvas lifted evenly, with no hue of its own: its per-channel lift stays within 6.
+    const spread = (c: readonly number[]) => Math.max(c[0]!, c[1]!, c[2]!) - Math.min(c[0]!, c[1]!, c[2]!);
+    expect(spread(canvas)).toBeLessThanOrEqual(12);
+    for (const c of [userBg, botBg]) expect(spread([c[0] - canvas[0], c[1] - canvas[1], c[2] - canvas[2]])).toBeLessThanOrEqual(6);
     // WCAG 2.2 AA body text in both bubbles.
     const userText = getComputedStyle(userBubble(host, "1")!.querySelector("[data-user-message-body]") ?? userBubble(host, "1")!).color;
     const botText = getComputedStyle(botBubble(host, "m-1")!.querySelector("p") ?? botBubble(host, "m-1")!).color;
