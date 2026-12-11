@@ -1,20 +1,40 @@
-//! The read routes `start` layers with `goat2_host_ws::http_wire::snapshot` (Perf-R3): a fleet
+//! The read routes the host layers with `goat2_host_ws::http_wire::snapshot` (Perf-R3): a fleet
 //! read gets a weak `ETag` and `304`, and a `Cache-Control: no-store` answer (code cell scripts)
 //! leaves untouched, with no encoding, no validator and no `304`.
 
-use super::test_support::{fake_cfg, private_tempdir};
-use super::*;
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
+use goat2_host::config::{EngineChoice, HostConfig};
+
+const TOKEN: &str = "http-wire-routes-ui-token-4821";
 
 #[tokio::test]
 async fn fleet_reads_get_validators_and_no_store_scripts_pass_through() {
-    let dir = private_tempdir();
-    let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let running = goat2_host::server::start(HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some(TOKEN.into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    })
+    .await
+    .unwrap();
     let base = format!("http://127.0.0.1:{}", running.ready.port);
-    let bearer = format!("Bearer {}", running.ui_token);
+    let bearer = format!("Bearer {TOKEN}");
     let client = reqwest::Client::new();
+    let drain = format!("{base}/api/fleet/drain-state");
 
     let first = client
-        .get(format!("{base}/api/fleet/drain-state"))
+        .get(&drain)
         .header("Authorization", &bearer)
         .header("Accept-Encoding", "zstd")
         .send()
@@ -27,20 +47,16 @@ async fn fleet_reads_get_validators_and_no_store_scripts_pass_through() {
         .expect("fleet read ETag")
         .clone();
     assert!(etag.to_str().unwrap().starts_with("W/\""), "{etag:?}");
+    let vary = first.headers().get_all("vary").iter();
     assert!(
-        first
-            .headers()
-            .get_all("vary")
-            .iter()
-            .any(|v| v.to_str().unwrap().contains("Accept-Encoding")),
-        "Vary: Accept-Encoding"
+        vary.map(|v| v.to_str().unwrap())
+            .any(|v| v.contains("Accept-Encoding"))
     );
-    let body = first.bytes().await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&first.bytes().await.unwrap()).unwrap();
     assert!(json.get("drainStates").is_some(), "{json}");
 
     let again = client
-        .get(format!("{base}/api/fleet/drain-state"))
+        .get(&drain)
         .header("Authorization", &bearer)
         .header("If-None-Match", etag.clone())
         .send()
@@ -51,7 +67,7 @@ async fn fleet_reads_get_validators_and_no_store_scripts_pass_through() {
 
     // A refused read is not buffered or tagged.
     let refused = client
-        .get(format!("{base}/api/fleet/drain-state"))
+        .get(&drain)
         .header("If-None-Match", etag)
         .send()
         .await

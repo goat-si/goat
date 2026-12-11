@@ -648,6 +648,10 @@ async fn start_inner(
     let health_control_plane = control_plane.clone();
     let health_get_guard = http_guard.clone();
     let health_options_guard = http_guard.clone();
+    // Weak ETag + zstd on read-heavy GETs (goat2_host_ws::http_wire): fleet reads, artifact frames,
+    // code cell scripts, mesh debug. Writes, non-200 and `no-store` bodies (frames, scripts) pass
+    // untouched; never on ws tickets, speech, device proxy, uploads, MCP or OAuth routes.
+    let wire = || axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot);
     let app = Router::new()
         .merge(gateway_router)
         .route(
@@ -718,14 +722,8 @@ async fn start_inner(
             http_guard.config().require_mcp_runtime_challenge,
         ))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
-        // Read-heavy GETs get a weak ETag and zstd (goat2_host_ws::http_wire): the fleet reads, the
-        // artifact frames and the code cell scripts. The middleware leaves writes, non-200 answers
-        // and every `Cache-Control: no-store` body (artifact frames, code cell scripts) untouched.
-        // Never on ws tickets, speech, device proxy streams, uploads, MCP or OAuth routes.
         .merge(
-            fleet_control_router(host.clone(), ui_token.clone(), http_guard.clone()).layer(
-                axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot),
-            ),
+            fleet_control_router(host.clone(), ui_token.clone(), http_guard.clone()).layer(wire()),
         )
         .merge(goat2_host_ws::auth_routing_router(
             (Arc::new(host.clone()), host.settings_store().clone()),
@@ -733,17 +731,8 @@ async fn start_inner(
         ))
         .merge(crate::assets::router(host.asset_service().clone()))
         .merge(crate::assets::upload_router(host.attachment_uploads()))
-        .merge(
-            host.artifact_render_router()
-                .layer(axum::middleware::from_fn(
-                    goat2_host_ws::http_wire::snapshot,
-                )),
-        )
-        .merge(
-            code_cell_scripts_router(host.clone(), http_guard.clone()).layer(
-                axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot),
-            ),
-        )
+        .merge(host.artifact_render_router().layer(wire()))
+        .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
@@ -756,9 +745,7 @@ async fn start_inner(
                 crate::api::WsHost::ui_token(&host),
                 overflow,
             )
-            .layer(axum::middleware::from_fn(
-                goat2_host_ws::http_wire::snapshot,
-            )),
+            .layer(wire()),
         ),
         _ => app,
     }
@@ -873,9 +860,6 @@ mod port_tests;
 /// stale host.json left by an exited process is not an error).
 #[cfg(test)]
 mod stop_tests;
-/// The snapshot middleware on the fleet reads and the no-store code cell scripts (Perf-R3).
-#[cfg(test)]
-mod wire_route_tests;
 
 #[cfg(test)]
 mod fleet_cors_tests;
