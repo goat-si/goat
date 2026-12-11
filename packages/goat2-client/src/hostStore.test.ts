@@ -1,7 +1,7 @@
 // Host state reducer moved from apps/web/src/host/store.ts (Part 3 slice 5B): the same folds, now shared by Web and phone.
 import { describe, expect, it } from "vitest";
 import type { HostFrame, LogLine, ThreadCard } from "@goat2/contracts-rs";
-import { apply, emptyState, emptyThread, expandFoldedTurn, isToolOutputFrame, type HostState } from "./hostStore.ts";
+import { apply, emptyState, emptyThread, expandFoldedTurn, isToolOutputFrame, foldedTurnsToLoad, type HostState } from "./hostStore.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 
 const line = (seq: number, body: Record<string, unknown>): LogLine =>
@@ -122,5 +122,19 @@ describe("folded settled turns (Perf-R6a)", () => {
 
   it("ignores a turn the replay did not fold", () => {
     expect(expandFoldedTurn(folded(), "t", "r9", "q1")).toBeNull();
+  });
+});
+
+describe("loading more for thread find (Perf-R6a hotfix)", () => {
+  const digest = (runId: string) => ({ turnIndex: 0, runId, fromSeq: 2, toSeq: 3, omittedItems: 1, omittedBytes: 1 });
+  const view = (patch: Partial<ReturnType<typeof emptyThread>>) => ({ ...emptyThread("t", "s1"), ...patch });
+
+  it("starts every folded turn without a page in flight, newest first, failed ones included", () => {
+    expect(foldedTurnsToLoad(view({}))).toEqual([]);
+    expect(foldedTurnsToLoad(view({ foldedTurns: [digest("r1"), digest("r2"), digest("r3")] }))).toEqual(["r3", "r2", "r1"]);
+    expect(foldedTurnsToLoad(view({
+      foldedTurns: [digest("r1"), digest("r2"), digest("r3")],
+      foldPages: { r1: { reqId: null, base: "q", before: 4, error: "boom" }, r3: { reqId: "q3", base: "q3", before: 4 } },
+    }))).toEqual(["r2", "r1"]);
   });
 });

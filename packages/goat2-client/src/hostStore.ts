@@ -256,6 +256,14 @@ function withoutFoldPage(view: ThreadView, runId: string, loaded: boolean): Thre
 }
 
 /**
+ * The folded turns thread find starts loading (Perf-R6a), newest first: every one without a page in flight, failed ones
+ * included (find asks again only when it retries).
+ */
+export function foldedTurnsToLoad(view: Pick<ThreadView, "foldedTurns" | "foldPages">): string[] {
+  return (view.foldedTurns ?? []).filter((turn) => view.foldPages?.[turn.runId]?.reqId == null).map((turn) => turn.runId).reverse();
+}
+
+/**
  * Starts (or retries) loading one folded turn's omitted lines (Perf-R6a): the read_page for its newest part and the view
  * that waits for it, or null when the turn is not folded, a page for it is already out, or a remote thread's machine is
  * not known yet. `reqId` is a fresh client id; later pages are named `reqId:before`. The answers merge by seq (page
