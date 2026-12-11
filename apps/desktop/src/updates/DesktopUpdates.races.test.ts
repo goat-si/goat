@@ -85,3 +85,50 @@ test("a startup restore that failed once is retried by the next check", async (t
   assert.equal(feed.calls.filter((call) => call === "check").length, 1);
   assert.equal(updates.getState().status, "available");
 });
+
+test("an app replaced on disk while a no-update answer clears the pending record keeps its restart warning", async (t) => {
+  const storage = new FakeUpdateStorage();
+  storage.pending = { version: "1.1.0", channel: "latest", downloadedAt: "2026-12-12T00:00:00.000Z" };
+  let release!: () => void;
+  let held: Promise<void> | null = null;
+  let entered!: () => void;
+  const writing = new Promise<void>((resolve) => { entered = resolve; });
+  const write = storage.writePendingUpdate.bind(storage);
+  storage.writePendingUpdate = async (record: PendingUpdate | null) => { if (held) { entered(); await held; } return write(record); };
+  const { feed, updates } = make(storage);
+  t.after(() => updates.dispose());
+  await flush();
+  feed.check = async () => { feed.emit("update-not-available"); };
+  held = new Promise<void>((resolve) => { release = resolve; });
+  const checking = updates.check();
+  await writing;
+  updates.markBundleUnlinked();
+  held = null; release();
+  await checking;
+  assert.equal(updates.getState().status, "unlinked_bundle_restart_required");
+  assert.equal((await updates.forceQuitAndRelaunch()).accepted, true);
+});
+
+test("an app replaced on disk while a failed restore is retried keeps its restart warning", async (t) => {
+  const storage = new FakeUpdateStorage();
+  let reads = 0;
+  let rejectSecond!: (error: Error) => void;
+  let secondStarted!: () => void;
+  const started = new Promise<void>((resolve) => { secondStarted = resolve; });
+  storage.readPendingUpdate = async () => {
+    reads += 1;
+    if (reads === 1) throw new Error("EIO");
+    secondStarted();
+    return new Promise<null>((_, reject) => { rejectSecond = reject; });
+  };
+  const { updates } = make(storage);
+  t.after(() => updates.dispose());
+  await flush();
+  const checking = updates.check();
+  await started;
+  updates.markBundleUnlinked();
+  rejectSecond(new Error("EIO again"));
+  await checking;
+  assert.equal(updates.getState().status, "unlinked_bundle_restart_required");
+  assert.equal((await updates.forceQuitAndRelaunch()).accepted, true);
+});
