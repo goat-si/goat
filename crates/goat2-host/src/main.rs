@@ -20,6 +20,16 @@ fn user_initiated_qos() {
 }
 
 fn main() {
+    // `goat2-host --chrome-native-host <origin>`: <10 ms stdio Native Messaging shim. Must run
+    // before any logging, shell hydration, or Tokio server startup so stdout carries only 4B LE frames.
+    {
+        use goat2_host_screen::chrome_bridge::{NATIVE_HOST_FLAG, shim};
+        let mut argv = std::env::args_os().skip(1);
+        if argv.next().as_deref() == Some(std::ffi::OsStr::new(NATIVE_HOST_FLAG)) {
+            std::process::exit(shim::run_from_args(argv));
+        }
+    }
+
     // Also `goat2-host --speech-worker <engine dir>`: the speech engine, one process per dictation.
     if let Some(code) = goat2_host_kit::swap_exchange::maybe_run_from_args()
         .or_else(goat2_host_speech::worker::maybe_run_from_args)
@@ -77,6 +87,11 @@ fn main() {
         == Some(goat2_host_service::decommission::FINALIZE_SUBCOMMAND)
     {
         std::process::exit(goat2_host_service::decommission::run_from_args(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("chrome-bridge") {
+        std::process::exit(goat2_host_screen::chrome_bridge::installer::run_cli(
+            &args[1..],
+        ));
     }
     match goat2_host::service::env::take_service_unit(&mut args) {
         Ok(Some(unit)) => {

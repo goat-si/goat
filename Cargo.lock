@@ -2238,6 +2238,7 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-secrets",
  "goat2-phone",
+ "hmac",
  "image",
  "libc",
  "rand 0.9.5",
@@ -2253,6 +2254,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
