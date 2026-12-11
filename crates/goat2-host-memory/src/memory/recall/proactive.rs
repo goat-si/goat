@@ -125,32 +125,19 @@ pub(super) fn proactive_boost(chunk: &RecalledChunk, message: &str, today: Naive
     if chunk.scope == RecallScopeTag::External || chunk.is_history {
         return 0;
     }
+    let names_page = || {
+        let name = stem_words(&chunk.path);
+        !name.trim().is_empty() && taxonomy::text_mentions(message, &name)
+    };
     match TaxonomyCategory::from_path(&chunk.path) {
-        Some(TaxonomyCategory::Entity) => {
-            let name = stem_words(&chunk.path);
-            if !name.trim().is_empty() && taxonomy::text_mentions(message, &name) {
-                ENTITY_MENTION_BOOST
-            } else {
-                0
-            }
-        }
-        Some(TaxonomyCategory::Work) => {
-            let name = stem_words(&chunk.path);
-            if !name.trim().is_empty() && taxonomy::text_mentions(message, &name) {
-                WORK_MENTION_BOOST
-            } else {
-                0
-            }
-        }
-        Some(TaxonomyCategory::Playbook) => {
+        Some(TaxonomyCategory::Entity) if names_page() => ENTITY_MENTION_BOOST,
+        Some(TaxonomyCategory::Work) if names_page() => WORK_MENTION_BOOST,
+        Some(TaxonomyCategory::Playbook)
             if ACTION_WORDS
                 .iter()
-                .any(|w| taxonomy::text_mentions(message, w))
-            {
-                PLAYBOOK_ACTION_BOOST
-            } else {
-                0
-            }
+                .any(|w| taxonomy::text_mentions(message, w)) =>
+        {
+            PLAYBOOK_ACTION_BOOST
         }
         Some(TaxonomyCategory::Task) => match task_of(chunk) {
             Some((TaskState::Open, due)) => {
@@ -162,7 +149,7 @@ pub(super) fn proactive_boost(chunk: &RecalledChunk, message: &str, today: Naive
             }
             _ => 0,
         },
-        None => 0,
+        _ => 0,
     }
 }
 
