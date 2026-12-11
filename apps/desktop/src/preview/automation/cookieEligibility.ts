@@ -1,16 +1,12 @@
 // Cookie redaction & cross-call coverage eligibility for DeliverySession and AutomationWitnessActions.
-// Default-allow (fail-closed) policy: every non-empty cookie >= 3 chars is protected unless it matches
-// an explicit, finite, provably public non-credential metadata pattern:
+// Strict two-factor default-allow (fail-closed) policy:
+// - NEVER exclude any cookie by cookie name alone, and NEVER exclude any cookie by value shape alone.
 // - User-entered filledSecrets (`filled: true`), JWTs, @goat2/secret-redaction matches, and
 //   SECRET_COOKIE_NAME cookies (>= 3 chars) are ALWAYS protected.
-// - Server-owned HttpOnly cookies (>= 3 chars) are protected unless BOTH a known UI_PREFERENCE_COOKIE_NAME
-//   AND an exact finite public metadata value (boolean, ISO currency, strict BCP-47 locale, Intl IANA timezone,
-//   1-4 digit integer, or bare lowercase hostname).
-// - Non-HttpOnly non-secret-named cookies (>= 3 chars) are protected by default, excluding ONLY explicit
-//   public metadata (booleans, ISO currencies, strict/Accept-Language locales, Intl IANA timezones, bare
-//   lowercase hostnames, GA/fb analytics client IDs, dates/versions, known UI/traffic keywords, low-entropy
-//   delimited slugs < 3.5 bits, multi-word title phrases or UI-preference city names, UI-preference 1-4 digit
-//   counts/store IDs, and structured k=v preference/consent strings where every segment is non-secret & public).
+// - Any other cookie (>= 3 chars) is protected by default unless BOTH:
+//   (1) its cookie name matches the explicit UI/preference/analytics allowlist (`UI_PREFERENCE_COOKIE_NAME`), AND
+//   (2) its value matches the explicit public non-credential metadata grammar (`isFinitePublicMetadataValue` for
+//       HttpOnly cookies, or `isPublicPreferenceValue` for non-HttpOnly cookies).
 import type { Cookie } from "./pageSecrets.ts";
 
 /** Values (and forms) of 3 characters or more are tracked for Tier 1 sensitive fields and filledSecrets. */
@@ -41,7 +37,7 @@ const COMMON_PUBLIC_TLDS: ReadonlySet<string> = new Set([
 ]);
 
 const UI_PREFERENCE_COOKIE_NAME =
-  /^(?:theme|mdn[-_]?theme|color[-_]?(?:scheme|mode)|dark[-_]?mode|lang(?:uage)?|locale|preferred[-_]?locale|region[-_]?locale|i18n[-_]?prefs?|lc-[a-z0-9_-]+|currency(?:[-_]?code)?|alt[-_]?currency|timezone|tz|region|country(?:[-_]?code)?|geo(?:[-_][a-z0-9]+)?|city|metro|skin|layout|view|sort|consent|cookie[-_]?consent|optanon[-_]?(?:consent|alert[-_]?box[-_]?closed)|onetrust[-_a-z0-9]*|gdpr(?:[-_a-z0-9]*)?|ccpa(?:[-_a-z0-9]*)?|euconsent(?:[-_a-z0-9]*)?|sp-cdn|csm-hit|ab[-_]?test|pref|prefs|ui[-_]?prefs?|font[-_]?size|sidebar|banner|dismissed|utm[-_][a-z0-9_-]+|traffic[-_]?src|referrer|market|site[-_]?(?:host|domain)|feature[-_]?flag|item[-_]?count|store[-_]?id|_ga(?:_[a-z0-9]+)?|_gid|_gat(?:_[a-z0-9]+)?|_fbp|_fbc|_gcl_[a-z]+|_uet(?:vid|sid)|_clck|_clsk|_hj[a-z0-9_-]*|_ttp|_pin_unauth|amcv(?:s)?_[a-z0-9@._-]+|s_(?:cc|sq|vi)|mbox|ajs_anonymous_id)$/i;
+  /^(?:theme|mdn[-_]?theme|color[-_]?scheme|(?:[a-z0-9_-]*[-_])?mode|lang(?:uage)?|(?:[a-z0-9_-]*[-_])?locale|preferredlocale|i18n[-_]?prefs?|lc-[a-z0-9_-]+|(?:[a-z0-9_-]*[-_])?currency(?:[-_]?code)?|timezone|tz|region|country(?:[-_]?code)?|geo(?:[-_][a-z0-9]+)?|city|metro|skin|layout|view|sort|consent|cookie[-_]?consent|optanon[-_]?(?:consent|alert[-_]?box[-_]?closed)|onetrust[-_a-z0-9]*|gdpr(?:[-_a-z0-9]*)?|ccpa(?:[-_a-z0-9]*)?|euconsent(?:[-_a-z0-9]*)?|sp-cdn|csm-hit|ab[-_]?test|pref|prefs|ui[-_]?prefs?|font[-_]?size|sidebar|banner|dismissed|utm[-_][a-z0-9_-]+|traffic[-_]?src|referrer|market|site[-_]?(?:host|domain)|feature[-_]?flag|item[-_]?count|store[-_]?id|_ga(?:_[a-z0-9]+)?|_gid|_gat(?:_[a-z0-9]+)?|_fbp|_fbc|_gcl_[a-z]+|_uet(?:vid|sid)|_clck|_clsk|_hj[a-z0-9_-]*|_ttp|_pin_unauth|amcv(?:s)?_[a-z0-9@._-]+|s_(?:cc|sq|vi)|mbox|ajs_anonymous_id)$/i;
 
 export const SECRET_COOKIE_NAME =
   /token|secret|passw|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|jwt|oauth|otp|cvc|cvv|^sid$|(?:^|[._-])sid$|(?:^|[._-])(?:[a-z0-9]*sess(?:ion)?(?:[-_.]?(?:id|key|token|secret|auth|hash|sig|cookie|\d+))?)$/i;
@@ -114,7 +110,7 @@ function isPublicPreferenceSegment(key: string, trimmed: string): boolean {
   return false;
 }
 
-function isProvablyPublicNonHttpOnlyValue(cookieName: string, trimmed: string): boolean {
+function isPublicPreferenceValue(trimmed: string): boolean {
   const lower = trimmed.toLowerCase();
   if (LOW_ENTROPY_COVERAGE_TOKENS.has(lower) || UI_SEGMENT_VALUE_KEYWORDS.has(lower)) return true;
   if (ISO_CURRENCY_CODES.has(trimmed)) return true;
@@ -123,13 +119,8 @@ function isProvablyPublicNonHttpOnlyValue(cookieName: string, trimmed: string): 
   if (isBareHostnameOrOrigin(trimmed)) return true;
   if (ANALYTICS_CLIENT_ID_PATTERN.test(trimmed)) return true;
   if (DATE_OR_VERSION_PATTERN.test(trimmed)) return true;
-  if (PLAIN_TITLE_PHRASE_PATTERN.test(trimmed)) return true;
-  if (
-    UI_PREFERENCE_COOKIE_NAME.test(cookieName) &&
-    (/^\d{1,4}$/.test(trimmed) || PLAIN_TITLE_WORD_PATTERN.test(trimmed))
-  ) {
-    return true;
-  }
+  if (/^\d{1,4}$/.test(trimmed)) return true;
+  if (PLAIN_TITLE_WORD_PATTERN.test(trimmed) || PLAIN_TITLE_PHRASE_PATTERN.test(trimmed)) return true;
   if (DELIMITED_LOWERCASE_SLUG_PATTERN.test(trimmed) && shannonEntropy(trimmed) < HIGH_ENTROPY_SINGLE_CLASS_BITS) {
     return true;
   }
@@ -157,13 +148,12 @@ export function shouldTrackValueCoverage(value: string): boolean {
 
 /**
  * Decides whether a cookie belongs in DeliverySession masking and witness checks.
- * Default-allow (fail-closed) policy:
+ * Strict two-factor default-allow (fail-closed) policy:
  * - Always keeps filledSecrets (`filled: true`), JWTs, and values matched by `@goat2/secret-redaction`.
  * - Secret-named cookies (`SECRET_COOKIE_NAME`) >= 3 chars are always kept regardless of value format/entropy.
- * - Server-owned `httpOnly: true` cookies >= 3 chars are kept unless BOTH a known `UI_PREFERENCE_COOKIE_NAME`
- *   AND a finite public metadata value.
- * - Non-HttpOnly non-secret-named cookies >= 3 chars are kept by default unless they match an explicit
- *   public non-credential metadata pattern (`isProvablyPublicNonHttpOnlyValue`).
+ * - Any other cookie >= 3 chars is kept by default unless BOTH its cookie name is in
+ *   `UI_PREFERENCE_COOKIE_NAME` AND its value matches the explicit public non-credential metadata grammar
+ *   (`isFinitePublicMetadataValue` for HttpOnly cookies, `isPublicPreferenceValue` for non-HttpOnly cookies).
  */
 export function shouldRedactCookie(
   cookie: Cookie,
@@ -179,17 +169,12 @@ export function shouldRedactCookie(
   if (SECRET_COOKIE_NAME.test(cookie.name)) {
     return trimmed.length >= COVERAGE_MIN_VALUE;
   }
-  if (cookie.httpOnly === true) {
-    if (trimmed.length < COVERAGE_MIN_VALUE) return false;
-    if (UI_PREFERENCE_COOKIE_NAME.test(cookie.name) && isFinitePublicMetadataValue(trimmed)) {
-      return false;
-    }
-    return true;
-  }
-
   if (trimmed.length < COVERAGE_MIN_VALUE) return false;
-  if (isProvablyPublicNonHttpOnlyValue(cookie.name, trimmed)) return false;
-  return true;
+  if (!UI_PREFERENCE_COOKIE_NAME.test(cookie.name)) return true;
+  if (cookie.httpOnly === true) {
+    return !isFinitePublicMetadataValue(trimmed);
+  }
+  return !isPublicPreferenceValue(trimmed);
 }
 
 /**
