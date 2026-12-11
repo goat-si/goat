@@ -271,7 +271,91 @@ pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
     .contains(&first)
         || goat2_host_secrets::blocked_hosts::is_blocked_host(host).is_some()
 }
+/// Fixed 8-bullet mask replacing password bullet runs in AX trees and observed text so password
+/// length never leaks through observations (PRD Part 6 §7.2).
+pub const FIXED_PASSWORD_MASK: &str =
+    "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+
+fn is_password_bullet(ch: char) -> bool {
+    matches!(ch, '\u{2022}' | '\u{25CF}' | '\u{25E6}' | '\u{25A0}')
+}
+
+/// Replaces any contiguous run of password mask bullets (`•`, `●`, `◦`, `■`) with the fixed
+/// 8-character [`FIXED_PASSWORD_MASK`].
+pub(crate) fn mask_password_bullets(raw: &str) -> String {
+    if !raw.chars().any(is_password_bullet) {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut in_run = false;
+    for ch in raw.chars() {
+        if is_password_bullet(ch) {
+            if !in_run {
+                out.push_str(FIXED_PASSWORD_MASK);
+                in_run = true;
+            }
+        } else {
+            in_run = false;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Masks password bullet runs and protected/password node values across `Accessibility.get*AXTree`
+/// CDP payloads using fixed 8-character masking.
+pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
+    let Some(nodes) = ax_tree.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for node in nodes {
+        let is_protected = node
+            .get("properties")
+            .and_then(Value::as_array)
+            .is_some_and(|props| {
+                props.iter().any(|prop| {
+                    let name = prop.get("name").and_then(Value::as_str).unwrap_or("");
+                    let val_bool = prop
+                        .pointer("/value/value")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let val_str = prop
+                        .pointer("/value/value")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    (name == "protected" && val_bool)
+                        || (name == "roleDescription"
+                            && val_str.to_ascii_lowercase().contains("password"))
+                })
+            });
+
+        for field in ["value", "name", "description"] {
+            if let Some(s) = node.pointer_mut(&format!("/{field}/value"))
+                && let Some(text) = s.as_str()
+            {
+                if is_protected && !text.is_empty() && field == "value" {
+                    *s = Value::String(FIXED_PASSWORD_MASK.to_owned());
+                } else if text.chars().any(is_password_bullet) {
+                    *s = Value::String(mask_password_bullets(text));
+                }
+            }
+        }
+        if let Some(props) = node.get_mut("properties").and_then(Value::as_array_mut) {
+            for prop in props {
+                if let Some(s) = prop.pointer_mut("/value/value")
+                    && let Some(text) = s.as_str()
+                    && text.chars().any(is_password_bullet)
+                {
+                    *s = Value::String(mask_password_bullets(text));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn redact_observed_text(raw: &str) -> String {
+    let bullet_masked = mask_password_bullets(raw);
+    let raw = bullet_masked.as_str();
     if contains_luhn_card_number(raw) {
         return "[REDACTED]".into();
     }

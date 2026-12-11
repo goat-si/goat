@@ -1,0 +1,111 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+import {
+  FIXED_PASSWORD_MASK,
+  isBlockedBrowserHost,
+  maskPasswordBullets,
+  redactAxTreePasswords,
+  redactCookieValues,
+  scrubCdpPayload,
+} from "../index.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const srcRoot = resolve(here, "..");
+const repoRoot = resolve(srcRoot, "../../..");
+const pageScriptsDir = join(srcRoot, "page-scripts");
+const rustJsDir = join(repoRoot, "crates", "goat2-host-screen", "src", "direct_cdp", "js");
+
+function sha256(buf: Buffer): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+function collectTsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "__tests__") {
+      continue;
+    }
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectTsFiles(full));
+    } else if (entry.name.endsWith(".ts")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe("@goat2/browser-core", () => {
+  it("keeps 100% SHA-256 byte parity across all 14 direct_cdp/js page scripts", () => {
+    const srcFiles = readdirSync(pageScriptsDir)
+      .filter((f) => f.endsWith(".js"))
+      .sort();
+    const rustFiles = readdirSync(rustJsDir)
+      .filter((f) => f.endsWith(".js"))
+      .sort();
+    expect(srcFiles).toHaveLength(14);
+    expect(srcFiles).toEqual(rustFiles);
+    for (const file of srcFiles) {
+      expect(sha256(readFileSync(join(pageScriptsDir, file)))).toBe(
+        sha256(readFileSync(join(rustJsDir, file))),
+      );
+    }
+  });
+
+  it("contains zero electron or node:fs runtime imports in src/", () => {
+    const files = collectTsFiles(srcRoot);
+    expect(files.length).toBeGreaterThanOrEqual(10);
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      expect(text).not.toMatch(/from\s+["']electron["']/);
+      expect(text).not.toMatch(/from\s+["']node:fs["']/);
+    }
+  });
+
+  it("applies fixed 8-character password bullet masking across AX trees", () => {
+    expect(FIXED_PASSWORD_MASK.length).toBe(8);
+    expect(maskPasswordBullets("•••")).toBe(FIXED_PASSWORD_MASK);
+    expect(maskPasswordBullets("\u25CF".repeat(20))).toBe(FIXED_PASSWORD_MASK);
+
+    const ax = {
+      nodes: [
+        {
+          nodeId: "1",
+          value: { type: "string", value: "\u25CF".repeat(14) },
+          properties: [{ name: "protected", value: { value: true } }],
+        },
+        {
+          nodeId: "2",
+          value: { type: "string", value: "top-secret-pw" },
+          properties: [{ name: "protected", value: { value: true } }],
+        },
+        {
+          nodeId: "3",
+          name: { type: "string", value: "Sign in" },
+          properties: [],
+        },
+      ],
+    };
+    redactAxTreePasswords(ax);
+    expect(ax.nodes[0]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(ax.nodes[1]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(ax.nodes[2]?.name?.value).toBe("Sign in");
+  });
+
+  it("re-exports pure browser policy, CDP scrubbing, and cookie redaction helpers", () => {
+    expect(isBlockedBrowserHost("internal.corp.test", ["corp.test"])).toBe(true);
+    expect(isBlockedBrowserHost("example.com", ["corp.test"])).toBe(false);
+    expect(scrubCdpPayload({ headers: { Authorization: "Bearer super-secret-token" } })).toEqual({
+      headers: { Authorization: "[redacted]" },
+    });
+    expect(
+      redactCookieValues("session=secret_cookie_12345", [
+        { name: "session", value: "secret_cookie_12345" },
+      ]),
+    ).toContain("[redacted]");
+  });
+});

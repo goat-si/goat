@@ -387,9 +387,9 @@ impl DirectCdpTabPort {
             Err(OpenError::Expired) => return refused("expired"),
             Err(OpenError::Unavailable) => return refused("unavailable"),
         };
-        let Some((session_id, op_lock)) =
-            browser.with_tab(&tab_id, |t| (t.session_id.clone(), t.op_lock.clone()))
-        else {
+        let Some((session_id, external_tab_id, op_lock)) = browser.with_tab(&tab_id, |t| {
+            (t.session_id.clone(), t.external_tab_id, t.op_lock.clone())
+        }) else {
             return refused("disconnected");
         };
         let _guard = op_lock.lock().await;
@@ -397,6 +397,7 @@ impl DirectCdpTabPort {
             browser: browser.clone(),
             tab_id: tab_id.clone(),
             session_id,
+            external_tab_id,
             request_id: request_id.to_owned(),
             deadline,
         };
@@ -452,16 +453,31 @@ impl DirectCdpTabPort {
         let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
-        let Some((controller, unknown_effect, needs_fresh, held)) = browser.with_tab(tab_id, |t| {
+        let Some((
+            controller,
+            unknown_effect,
+            needs_fresh,
+            held,
+            external_tab_id,
+            lifecycle_state,
+            must_look_again,
+        )) = browser.with_tab(tab_id, |t| {
             (
                 t.controller,
                 t.unknown_effect,
                 t.needs_fresh_observe,
                 t.live.active,
+                t.external_tab_id,
+                t.lifecycle_state.clone(),
+                t.must_look_again,
             )
-        }) else {
+        })
+        else {
             return refused("tab_closed");
         };
+        if matches!(lifecycle_state, super::tab::TabLifecycleState::DevtoolsOpen) {
+            return refused("devtools_open");
+        }
         // While a paired person holds the tab, every agent op waits, the close included
         // (tabActions.ts takeover gate, tabManager.ts close).
         if held && !super::ops_live::allowed_during_takeover(op, request) {
@@ -484,13 +500,18 @@ impl DirectCdpTabPort {
         }
         let effecting = outcome::is_effecting(op);
         if effecting && op != "claim" && op != "keep" {
-            if controller == Controller::Human {
+            if controller == Controller::Human
+                || matches!(
+                    lifecycle_state,
+                    super::tab::TabLifecycleState::UserInControl { .. }
+                )
+            {
                 return refused("user_in_control");
             }
             if unknown_effect {
                 return refused("unavailable");
             }
-            if op != "dialog" && needs_fresh {
+            if op != "dialog" && (needs_fresh || must_look_again) {
                 return refused("stale_generation");
             }
         }
@@ -498,10 +519,18 @@ impl DirectCdpTabPort {
             browser: browser.clone(),
             tab_id: tab_id.to_owned(),
             session_id,
+            external_tab_id,
             request_id: request_id.to_owned(),
             deadline,
         };
         let result = super::ops::dispatch(&handle, op, request, upload_roots).await;
+        if matches!(op, "observe" | "screenshot")
+            && result.get("kind").and_then(Value::as_str) == Some("ok")
+        {
+            browser.with_tab(tab_id, |t| {
+                t.must_look_again = false;
+            });
+        }
         let result =
             if browser.is_closed() && result.get("kind").and_then(Value::as_str) != Some("ok") {
                 if effecting {

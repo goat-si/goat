@@ -215,18 +215,24 @@ pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
 /// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
 /// the page's scripts does not stop it).
 pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
-    let context = handle.with_tab(|t| t.context.id.clone())?;
-    let cookies = handle
-        .browser
-        .conn
-        .call(
-            None,
-            "Storage.getCookies",
-            json!({"browserContextId": context}),
-            handle.deadline,
-        )
-        .await
-        .ok()?;
+    let cookies = if handle.external_tab_id.is_some() {
+        handle
+            .cdp_raw("Network.getCookies", json!({}), handle.deadline)
+            .await
+            .ok()?
+    } else {
+        let context = handle.with_tab(|t| t.context.id.clone())?;
+        handle
+            .browser
+            .call_session(
+                None,
+                "Storage.getCookies",
+                json!({"browserContextId": context}),
+                handle.deadline,
+            )
+            .await
+            .ok()?
+    };
     Some(
         cookies["cookies"]
             .as_array()?
@@ -329,10 +335,13 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
         tokio::time::Instant::now() + std::time::Duration::from_secs(5)
     };
     let call = |method: &'static str, params: Value| {
-        handle
-            .browser
-            .conn
-            .call(Some(&handle.session_id), method, params, deadline)
+        let target = handle.target();
+        async move {
+            handle
+                .browser
+                .call_target(&target, method, params, deadline)
+                .await
+        }
     };
     if on {
         call("Animation.enable", json!({})).await.map_err(|_| ())?;

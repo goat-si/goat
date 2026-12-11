@@ -9,6 +9,7 @@
 
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::TabHandle;
+use super::transport::CdpError;
 use crate::screen::upload_guard::{StagedUpload, StagedUploadDir, stage_upload_file_path};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -62,6 +63,17 @@ pub(crate) async fn run(
     let Some(staged) = stage(files, upload_roots.to_vec()).await else {
         return refused("params_not_allowed");
     };
+    // Fail closed if the target points at an OOPIF child frame session (unsupported by Chrome CDP).
+    if let Some(frame_id) = request
+        .get("target")
+        .and_then(|t| t.get("frameId"))
+        .and_then(Value::as_str)
+        && handle
+            .with_tab(|t| t.frame_sessions.contains_key(frame_id))
+            .unwrap_or(false)
+    {
+        return refused("unsupported_oopif_upload");
+    }
     let node = match super::ops_input::resolve_node(handle, &target).await {
         Ok(node) => node,
         Err(refusal) => return refusal,
@@ -104,15 +116,19 @@ pub(crate) async fn run(
         .map(|s| s.path.to_string_lossy().into_owned())
         .collect();
     let set = handle
-        .cdp(
+        .cdp_raw(
             "DOM.setFileInputFiles",
             json!({"files": paths, "objectId": object_id}),
+            handle.deadline,
         )
         .await;
     let _ = handle
         .cdp("Runtime.releaseObject", json!({"objectId": object_id}))
         .await;
-    if set.is_err() {
+    if let Err(err) = set {
+        if is_file_access_not_enabled(&err) {
+            return refused("file_access_not_enabled");
+        }
         return lost_channel();
     }
     // The browser reads the copies when the page asks for the files: keep them while the tab lives.
@@ -124,4 +140,16 @@ pub(crate) async fn run(
         }
     });
     dispatched_ok(&handle.request_id, None)
+}
+
+/// Returns true when Chrome CDP refused `DOM.setFileInputFiles` because "Allow access to file URLs"
+/// is disabled for the extension (`-32000 "Not allowed"`).
+pub(crate) fn is_file_access_not_enabled(err: &CdpError) -> bool {
+    match err {
+        CdpError::Protocol { code, message } => {
+            (*code == -32000 && message.to_ascii_lowercase().contains("not allowed"))
+                || message.contains("file_access_not_enabled")
+        }
+        _ => false,
+    }
 }
