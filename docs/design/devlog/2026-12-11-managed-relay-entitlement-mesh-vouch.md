@@ -46,7 +46,9 @@ Rules (fail closed):
   on the member: 403 `entitlement_revoked`.
 - New member: atomic insert as `device_kind = 'host'` with `vouched_by = <voucher nodeId>`, capped by `maxHosts`
   (same `atomicRegisterMeshNode` limit path). Full: 409 `DEVICE_LIMIT_REACHED` `{deviceKind:"host", limit, activeHosts}`.
-  A new vouch clears a prior `mesh_forget` revocation of that node (as register does).
+  A member with a live `mesh_forget` revocation (removed from the mesh, about 40 min by server clock) is refused 409
+  `member_forgotten` `{retryAfterSec}`, in the pre-check and inside the atomic insert; a vouch never clears that
+  revocation (round 2: no comparison of the voucher's clock with the server's). Its own sign-in can register it.
 - 200 `{ok:true, nodeId, meshId, deviceKind:"host", vouched:true, alreadyRegistered, activeHosts, maxHosts}`. No token
   is returned: the member mints its own nodeId-bound host entitlement with its PoP on `POST /v1/entitlement/refresh`
   (it already knows the account from the mesh binding) and renews it in band (`cap:1:auth-refresh`, #5180).
@@ -79,17 +81,32 @@ JWT stays unchanged (no counts in claims).
   before expiry.
 - Review round 1 (terra high) BLOCKED with four P1s and one P2, all fixed in `faf15bc6f8` (goat) and `20df29a`
   (goat-cloud), each with a test that failed first:
-  - vouch racing a member's removal: the cloud refuses a vouch signed before the member's latest `mesh_forget`
-    (409 `stale_vouch`, also inside the atomic insert), and the leader queues a forget when a vouch returns after
-    the member left its view;
+  - vouch racing a member's removal: first fenced by signed time (`stale_vouch`), replaced in round 2 (below);
   - a new signed-in machine joining its account's mesh under `--require-entitlement`: its pre-register token
-    (relayAllowed:false, scope `account`) is now admitted for client and tunnel sockets to a same-account entitled
+    (relayAllowed:false) is now admitted for client and tunnel sockets to a same-account entitled
     uplink only (no control, never an uplink, ws-ticket or account room), and join/login dials send it instead of
     dialing token-less, which also ends the observe-mode waitlist path on those sockets;
   - forget racing the member's own sign-in: the forget's revocation and delete are bound to the checked owner and
     fan out only when a row went;
-  - vouch clearing a newer forget: it clears only `mesh_forget` revocations older than its signed time;
+  - vouch clearing a newer forget: replaced in round 2, a vouch no longer clears any forget;
   - P2: vouched members are re-vouched (idempotent) every 6 h.
+
+- Review round 2 (final) BLOCKED with three P1s, fixed in `5dc0fe3411` (goat) and `dd71440` (goat-cloud), each
+  with a failing-first test:
+  - clock-ordered fence: a member with a live `mesh_forget` cannot be vouched at all (409 `member_forgotten`), the
+    vouch path clears nothing, and the leader backs off 10 min;
+  - lost replies and early returns: the leader journals each vouch as `sending` in `vouches.json` before the call
+    and every pass queues a forget for any journaled node that is no longer a member (survives logout);
+  - onboarding was any relay-refusing `account` token: goat-cloud now grants the literal `onboarding` scope only at
+    sign-in, to a node not registered yet, of an account that may relay and has a free slot of its kind, bound to the
+    node, for 10 min; the relay requires that scope (no wildcard), a node id and at most 15 min from `iat` to `exp`.
+    Waitlist, relay-disabled and over-quota tokens (`account` alone) grant nothing.
+- Known limit: if a different account becomes eligible on the leader before an older account's in-flight journal
+  entry reconciles, that entry is dropped. The cloud fence still refuses any vouch landing after the forget, so the
+  only effect is a lost duplicate forget for a vouch that committed before the removal, which the removal's own forget
+  (`forgetRevoked` on every bound node) already covers.
+- No third review round (two-round rule, `AGENTS.md`); each round-2 P1 is closed by a test that failed on
+  `faf15bc6f8` / `20df29a`.
 
 ## Staged rollout runbook (nothing here was run against production)
 
@@ -130,5 +147,6 @@ JWT stays unchanged (no counts in claims).
 
 - Persist vouch attempts before registry writes, reconcile removed members into the durable forget queue, and back off `member_forgotten` for ten minutes. The fake registry models the forty-minute server-side revocation fence.
 - RED: interrupted committed vouches and forgotten-member retry tests failed against `faf15bc6f8`; GREEN and full verification are reported by the implementation lane.
-- Verification: targeted vouch tests, `gofmt -l ./internal`, and `go vet ./internal/daemon/... ./internal/login/... ./internal/logintest/...` passed. The requested full test command failed `TestDaemonAccountLoginPreRegisterWaitlistJWTJoinsSameAccount` with relay entitlement refusal; the same failure reproduced in isolation. Login and logintest packages passed.
-- Open: a different account becoming eligible before an older account's retained in-flight journal is reconciled can replace that journal; coordinator notified. NOT RUN: full `go test ./...` and cross-platform checks.
+- Verification: targeted vouch tests, `gofmt -l ./internal`, and `go vet` passed. The join test that used an
+  `account`-only waitlist token (it relied on the token being stripped and the join riding the relay anonymously)
+  now uses the sign-in's onboarding token and is renamed `TestDaemonAccountLoginPreRegisterOnboardingJWTJoinsSameAccount`.

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/logintest"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -50,18 +51,26 @@ func entitlementRelay(t *testing.T, pub ed25519.PublicKey, clientDelay time.Dura
 
 func signJoinEntitlement(t *testing.T, priv ed25519.PrivateKey, relayAllowed bool) string {
 	t.Helper()
-	scopes := []string{"account"}
-	if relayAllowed {
-		scopes = []string{"account", "uplink", "client", "relay"}
-	}
-	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+	now := time.Now()
+	e := relayserver.Entitlement{
 		AccountID:    "acct_4252",
-		Scopes:       scopes,
+		Scopes:       []string{"account", "uplink", "client", "relay"},
 		Tier:         "free",
 		RelayAllowed: relayAllowed,
-		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ExpiresAt:    now.Add(time.Hour).Unix(),
 		Issuer:       joinAuthIssuer,
-	})
+	}
+	if !relayAllowed {
+		// The sign-in's pre-register token of an entitled account with a free slot: the node-bound, 10-minute
+		// onboarding capability (goat-cloud /v1/device/token).
+		id, err := ident.Generate(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Scopes, e.NodeID = []string{"account", "onboarding"}, id.NodeID()
+		e.IssuedAt, e.ExpiresAt = now.Unix(), now.Add(10*time.Minute).Unix()
+	}
+	tok, err := relayserver.SignEntitlement(priv, "k1", e)
 	if err != nil {
 		t.Fatal(err)
 	}
