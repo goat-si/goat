@@ -7,7 +7,9 @@ import {
   MAIN_BOT_ID,
 } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { AppText } from "../../components/ui/AppText";
+import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 
 import { useSafeGT } from "../../i18n/safeGT";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -76,10 +78,10 @@ export function MobileNeedsYouStrip(props: {
           onPress={open.retry}
           className="min-h-[44px] justify-center px-4 py-2"
         >
-          <Text className="text-foreground-muted">
+          <AppText className="text-foreground-muted">
             {gt("Couldn't check what waits for you.")}{" "}
-            <Text className="text-foreground">{gt("Try again")}</Text>
-          </Text>
+            <AppText className="text-foreground">{gt("Try again")}</AppText>
+          </AppText>
         </Pressable>
       </View>
     );
@@ -87,9 +89,9 @@ export function MobileNeedsYouStrip(props: {
   if (open.state === "unavailable") {
     return (
       <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message">
-        <Text className="min-h-[44px] px-4 py-3 text-foreground-muted">
+        <AppText className="min-h-[44px] px-4 py-3 text-foreground-muted">
           {gt("Needs you · unavailable while {computer} is offline", { computer: open.computer })}
-        </Text>
+        </AppText>
       </View>
     );
   }
@@ -113,10 +115,10 @@ export function MobileNeedsYouStrip(props: {
         onPress={open.staleRetry}
         className="min-h-[44px] justify-center border-t border-border px-4 py-2"
       >
-        <Text className="text-xs text-foreground-muted">
+        <AppText className="text-xs text-foreground-muted">
           {gt("Couldn't refresh, this may be out of date.")}{" "}
-          <Text className="text-foreground">{gt("Try again")}</Text>
-        </Text>
+          <AppText className="text-foreground">{gt("Try again")}</AppText>
+        </AppText>
       </Pressable>
     );
   const newest = open.asks[0];
@@ -125,10 +127,10 @@ export function MobileNeedsYouStrip(props: {
     return (
       <View className="mx-4 my-2 overflow-hidden rounded-2xl bg-goat-bot-message">
         <View className="px-4 py-2">
-          <Text className="font-semibold text-foreground">{title}</Text>
-          <Text className="text-foreground-muted">
+          <AppText className="font-semibold text-foreground">{title}</AppText>
+          <AppText className="text-foreground-muted">
             {gt("Some waiting work couldn't be read.")}
-          </Text>
+          </AppText>
         </View>
         {stale}
       </View>
@@ -149,12 +151,12 @@ export function MobileNeedsYouStrip(props: {
         onPress={() => setExpanded((value) => !value)}
         className="min-h-[44px] flex-row items-center gap-2 px-4 py-2"
       >
-        <Text className="font-semibold text-foreground">{title}</Text>
-        <Text numberOfLines={1} className="shrink text-foreground-muted">
+        <AppText maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE} className="font-semibold text-foreground">{title}</AppText>
+        <AppText numberOfLines={1} maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE} className="shrink text-foreground-muted">
           {line}
-        </Text>
+        </AppText>
         <View className="flex-1" />
-        <Text className="text-xs text-foreground-muted">{goatBotTime(newest.askedAt)}</Text>
+        <AppText maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE} className="text-xs text-foreground-muted">{goatBotTime(newest.askedAt)}</AppText>
         <SymbolView
           name={expanded ? "chevron.up" : "chevron.down"}
           size={11}
@@ -178,19 +180,19 @@ export function MobileNeedsYouStrip(props: {
                 onPress={entry ? () => props.onOpenAsk(entry, ask.taskId) : undefined}
                 className="min-h-[44px] justify-center border-t border-border px-4 py-2"
               >
-                <Text className="text-foreground">
+                <AppText className="text-foreground">
                   {bot.name} · {goatBotTime(ask.askedAt)}
-                </Text>
-                <Text numberOfLines={2} className="text-foreground-muted">
+                </AppText>
+                <AppText numberOfLines={2} className="text-foreground-muted">
                   {ask.text}
-                </Text>
+                </AppText>
               </Pressable>
             );
           })}
           {hiddenRows > 0 ? (
-            <Text className="border-t border-border px-4 py-2 text-xs text-foreground-muted">
+            <AppText className="border-t border-border px-4 py-2 text-xs text-foreground-muted">
               {gt("Showing the newest {shown} of {total}.", { shown: open.asks.length, total: count })}
-            </Text>
+            </AppText>
           ) : null}
         </>
       ) : null}

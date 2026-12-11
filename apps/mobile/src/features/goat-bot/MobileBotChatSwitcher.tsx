@@ -6,7 +6,9 @@ import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { BotProfile, EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { MobileBotChatTabAction } from "./mobileBotChatTabs";
 import { useCallback, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, View } from "react-native";
+import { AppText } from "../../components/ui/AppText";
+import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useThreadShell } from "../../state/entities";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
@@ -130,9 +132,9 @@ function ChatChip(props: {
       className={props.selected ? "rounded-full bg-secondary" : "rounded-full"}
       style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 14, maxWidth: 200 }}
     >
-      <Text numberOfLines={1} className={props.selected ? "text-sm font-semibold text-foreground" : "text-sm text-foreground-muted"}>
+      <AppText numberOfLines={1} maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE} className={props.selected ? "text-sm font-semibold text-foreground" : "text-sm text-foreground-muted"}>
         {title}
-      </Text>
+      </AppText>
     </Pressable>
   );
 }
@@ -148,7 +150,7 @@ function IconAction(props: { readonly testID: string; readonly label: string; re
       className="rounded-full"
       style={{ minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center", opacity: props.disabled ? 0.5 : 1 }}
     >
-      <Text className="text-base text-foreground-muted">{props.glyph}</Text>
+      <AppText maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE} className="text-base text-foreground-muted">{props.glyph}</AppText>
     </Pressable>
   );
 }
