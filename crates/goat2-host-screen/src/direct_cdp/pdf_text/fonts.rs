@@ -1,6 +1,9 @@
 //! The font layer of pdf_text: ToUnicode CMaps, simple-font encodings (WinAnsi plus /Differences) and glyph widths.
 
-use super::parse::{Budget, Dict, Doc, Lexer, MAX_CMAP_ENTRIES, Pv, Tok, name_of, parse_value};
+use super::parse::{
+    Budget, Dict, Doc, Lexer, MAX_CMAP_CHARS, MAX_CMAP_DEST_UNITS, MAX_CMAP_ENTRIES, Pv, Tok,
+    name_of, parse_value,
+};
 use std::collections::HashMap;
 
 /// Windows-1252 differs from Latin-1 only in 0x80..0x9f.
@@ -150,6 +153,18 @@ pub(super) fn parse_to_unicode(data: &[u8], budget: &mut Budget) -> ToUnicode {
             budget.truncated = true;
             return false;
         }
+        // A destination longer than any real mapping is skipped (its code stays unmapped), and all mapped text
+        // together is capped, so a short CMap cannot hold gigabytes.
+        let units = value.encode_utf16().count();
+        if units > MAX_CMAP_DEST_UNITS {
+            budget.truncated = true;
+            return true;
+        }
+        budget.cmap_chars += units;
+        if budget.cmap_chars > MAX_CMAP_CHARS {
+            budget.truncated = true;
+            return false;
+        }
         map.insert(key, value);
         true
     }
@@ -206,6 +221,7 @@ pub(super) fn parse_to_unicode(data: &[u8], budget: &mut Budget) -> ToUnicode {
                     let from = bytes_to_int(lo);
                     let to = bytes_to_int(hi).min(from + 65_535);
                     match dst {
+                        Op::Str(d) if d.len() > MAX_CMAP_DEST_UNITS * 2 => budget.truncated = true,
                         Op::Str(d) if d.len() >= 2 => {
                             let base = utf16be(d);
                             if let Some((&last, head)) = base.split_last() {
@@ -403,19 +419,21 @@ pub(super) struct Shown {
 }
 
 impl Font {
-    pub(super) fn decode(&self, bytes: &[u8], budget: &mut Budget) -> Shown {
+    /// Decodes at most `room` UTF-16 units of text: nothing past the room the sink has left is ever built.
+    pub(super) fn decode(&self, bytes: &[u8], budget: &mut Budget, room: usize) -> Shown {
         let mut text = String::new();
         let mut unmapped = 0;
         let mut advance = 0.0;
         match &self.kind {
             FontKind::Latin1 => {
-                text = bytes.iter().map(|&b| b as char).collect();
+                text = bytes.iter().take(room).map(|&b| b as char).collect();
             }
             FontKind::UnmappedComposite => {
                 unmapped = bytes.len().div_ceil(2);
             }
+            // Simple fonts map one byte to at most a few units (a ligature), so the bytes are cut to the room first.
             FontKind::Simple { differences } => {
-                for &b in bytes {
+                for &b in bytes.iter().take(room) {
                     if let Some(d) = differences.get(&b) {
                         text.push_str(d);
                     } else if (0x80..=0x9f).contains(&b) {
@@ -434,7 +452,12 @@ impl Font {
                 fallback,
             } => {
                 let mut i = 0;
+                let mut units = 0usize;
                 while i < bytes.len() {
+                    if units >= room {
+                        budget.truncated = true;
+                        break;
+                    }
                     // Each glyph is work: past the operator budget the rest of the string is not decoded.
                     budget.operators += 1;
                     if budget.operators > super::MAX_OPERATORS {
@@ -456,7 +479,10 @@ impl Font {
                     }
                     let code = bytes_to_int(&bytes[i..i + len]);
                     match cmap.map.get(&(len, code)) {
-                        Some(t) => text.push_str(t),
+                        Some(t) => {
+                            units += t.encode_utf16().count();
+                            text.push_str(t);
+                        }
                         None => unmapped += 1,
                     }
                     if let Some(w) = &self.widths {

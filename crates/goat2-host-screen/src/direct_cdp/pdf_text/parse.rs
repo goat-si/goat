@@ -12,6 +12,10 @@ pub(super) const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
 /// ToUnicode mapping entries written per document, overwrites included.
 pub(super) const MAX_CMAP_ENTRIES: usize = 1_000_000;
+/// Longest text one ToUnicode code may map to, in UTF-16 units (ligatures and decompositions are a few).
+pub(super) const MAX_CMAP_DEST_UNITS: usize = 256;
+/// Text all ToUnicode mappings of a document may hold, in UTF-16 units.
+pub(super) const MAX_CMAP_CHARS: usize = 4_000_000;
 pub(super) const MAX_NESTING: usize = 32;
 
 #[derive(Clone, Debug)]
@@ -56,6 +60,7 @@ pub(super) fn name_of(v: Option<&Pv>) -> Option<&str> {
 pub(super) struct Budget {
     pub(super) decoded: usize,
     pub(super) cmap_entries: usize,
+    pub(super) cmap_chars: usize,
     pub(super) operators: usize,
     pub(super) truncated: bool,
 }

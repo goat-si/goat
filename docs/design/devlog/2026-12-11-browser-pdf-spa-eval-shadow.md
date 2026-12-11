@@ -51,6 +51,14 @@ Baseline: origin/goat2 853902ddd3 (2026-12-11).
   clears as before.
 - Direct-CDP headless Chromium downloads a PDF it is navigated to (Page.navigate answers isDownload), so headless tabs
   read PDFs through tab.fetch(); read's PDF branch (headful viewer) is a pure function with its own tests.
+- tab.pdf()'s printed-secret check uses scanPdfText: every string the document shows (page tree plus streams no page
+  uses) and fail-closed: a cap, an undecodable stream, a parse error, a form past the depth cap, encryption or any
+  glyph without a Unicode map withholds the bytes. Reading keeps the page-tree rules.
+- Independent review (codex gpt-6.1-terra, reasoning high), read-only: round 1 at 2b11cfc4a1 (3 P1: repeated stream
+  references, CMap range work, magic bytes split across reads; 2 P2: history-lost refusal, fail-open print scan),
+  round 2 at 387fe1c3d1 (3 P1: codespace scan per glyph, Rust raw copies before the budget check, scan completeness).
+  Each fixed with a failing-first test in both suites where it applies. The owner asked for review until 0 P0/P1, so a
+  third round runs past the repository's two-round default.
 
 ## Active Branches/SHAs
 
@@ -60,7 +68,16 @@ Baseline: origin/goat2 853902ddd3 (2026-12-11).
 
 ## Verification Proofs
 
-Recorded in the PR body with commands and results on the exact head.
+Recorded in the PR body with commands and results on the exact head. Observed on 773c515716's parent fixes:
+cargo test --locked -p goat2-host-screen -p goat2-screen-cell -p goat2-host-skills all green; clippy -D warnings and
+fmt --check clean; apps/desktop node --test full suite 0 failures; pnpm -r typecheck 0; check-discipline 0 findings;
+packages/secret-redaction vitest 525 passed. pnpm check:ratchets: every lane-owned ratchet passes;
+host-core-src-lines fails 119680/119679 on origin/goat2 64b0d790b5 itself (this branch changes no file under
+crates/goat2-host-core).
+
+NOT RUN: live GOAT Desktop app session against real PDF and slow-SPA sites (behavior proven by unit and integration
+tests with fakes and a real headless Chromium for direct CDP); headful Chrome PDF viewer through direct CDP; cross-OS
+(Windows/Linux) runs; CPU-load flake proofs (no new fake-child deadline tests).
 
 ## Open Gaps
 

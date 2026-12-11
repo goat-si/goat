@@ -27,7 +27,7 @@ export interface PdfTextResult {
 interface FontDecoder {
   /** Splits shown bytes into codes and maps each to text; codes without a mapping are counted. advance: the run's
    * width in text space per unit of font size, from the font's widths (null when the font gives none). */
-  decode(bytes: Uint8Array): { readonly text: string; readonly unmapped: number; readonly advance: number | null };
+  decode(bytes: Uint8Array, room: number): { readonly text: string; readonly unmapped: number; readonly advance: number | null };
 }
 
 /** Glyph widths per code in text space per unit font size: simple fonts' /Widths (Type3 scaled by its FontMatrix),
@@ -170,9 +170,20 @@ function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
   const ranges: Array<{ len: number; lo: number; hi: number }> = [];
   const map = new Map<string, string>();
   // Every write counts against the document's budget, overwrites included, so repeated ranges cannot spin.
+  // A destination longer than any real mapping is skipped (its code stays unmapped), and all mapped text together
+  // is capped, so a short CMap cannot hold gigabytes.
   const set = (key: string, value: string): boolean => {
     budget.cmapEntries += 1;
     if (budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) {
+      budget.truncated = true;
+      return false;
+    }
+    if (value.length > PDF_TEXT_LIMITS.maxCmapDestUnits) {
+      budget.truncated = true;
+      return true;
+    }
+    budget.cmapChars += value.length;
+    if (budget.cmapChars > PDF_TEXT_LIMITS.maxCmapChars) {
       budget.truncated = true;
       return false;
     }
@@ -213,7 +224,8 @@ function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
       if (lo instanceof Uint8Array && hi instanceof Uint8Array && lo.length > 0 && lo.length <= 4) {
         const from = bytesToInt(lo);
         const to = Math.min(bytesToInt(hi), from + 65_535);
-        if (dst instanceof Uint8Array && dst.length >= 2) {
+        if (dst instanceof Uint8Array && dst.length > PDF_TEXT_LIMITS.maxCmapDestUnits * 2) budget.truncated = true;
+        else if (dst instanceof Uint8Array && dst.length >= 2) {
           const base = utf16be(dst);
           const last = base.charCodeAt(base.length - 1);
           for (let code = from; code <= to; code += 1) {
@@ -243,11 +255,16 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
     const index = codespaceIndex(cmap.ranges);
     const fallbackLen = composite ? 2 : 1;
     return {
-      decode(bytes) {
+      decode(bytes, room) {
         let text = "";
         let unmapped = 0;
         let advance = 0;
         for (let i = 0; i < bytes.length; ) {
+          // The output stops at the room the sink has left: nothing past it is ever built.
+          if (text.length >= room) {
+            doc.budget.truncated = true;
+            break;
+          }
           // Each glyph is work: past the operator budget the rest of the string is not decoded.
           doc.budget.operators += 1;
           if (doc.budget.operators > PDF_TEXT_LIMITS.maxOperators) {
@@ -276,6 +293,7 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
   }
   // Glyph ids of a composite font without a ToUnicode map cannot be turned into text.
   if (composite) return { decode: (bytes) => ({ text: "", unmapped: Math.ceil(bytes.length / 2), advance: null }) };
+  // Simple fonts map one byte to at most a few units (a ligature), so the bytes are cut to the room first.
   const differences = new Map<number, string>();
   const encoding = doc.resolve(font?.get("Encoding"));
   if (isDict(encoding)) {
@@ -293,10 +311,10 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
     }
   }
   return {
-    decode(bytes) {
+    decode(bytes, room) {
       let text = "";
       let advance = 0;
-      for (const b of bytes) {
+      for (const b of bytes.subarray(0, Math.max(0, room))) {
         const diff = differences.get(b);
         if (diff !== undefined) text += diff;
         else if (b >= 0x80 && b <= 0x9f) text += WIN_ANSI_HIGH[b - 0x80] as string;
@@ -310,7 +328,7 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
 
 // ---- Content streams ----
 
-const LATIN1_FONT: FontDecoder = { decode: (bytes) => ({ text: latin1(bytes), unmapped: 0, advance: null }) };
+const LATIN1_FONT: FontDecoder = { decode: (bytes, room) => ({ text: latin1(bytes.subarray(0, Math.max(0, room))), unmapped: 0, advance: null }) };
 
 /** Collects shown text in reading order. Lines come from the text position (a new baseline starts a line); within
  * a line a gap wider than a fraction of the font size, measured from where the previous run ended, is a space. */
@@ -424,7 +442,8 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
   };
   const show = (s: PdfValue | undefined): void => {
     if (s instanceof Uint8Array) {
-      const out = font.decode(s);
+      // One unit more than the sink has left, so a cut run still fills it and marks it full.
+      const out = font.decode(s, PDF_TEXT_LIMITS.maxTextChars - sink.chars + 1);
       knownWidths = out.advance !== null;
       sink.show(out.text, out.unmapped, out.advance);
     }

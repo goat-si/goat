@@ -336,7 +336,11 @@ fn run_content(
                     sink.next_line();
                 }
                 if let Some(Pv::Str(s)) = &last {
-                    let shown = font.decode(s, &mut doc.budget);
+                    let shown = font.decode(
+                        s,
+                        &mut doc.budget,
+                        MAX_TEXT_CHARS.saturating_sub(sink.chars) + 1,
+                    );
                     known_widths = shown.advance.is_some();
                     sink.show(shown);
                 }
@@ -347,7 +351,11 @@ fn run_content(
                         match item {
                             Pv::Num(n) => sink.adjust(*n, known_widths),
                             Pv::Str(s) => {
-                                let shown = font.decode(s, &mut doc.budget);
+                                let shown = font.decode(
+                                    s,
+                                    &mut doc.budget,
+                                    MAX_TEXT_CHARS.saturating_sub(sink.chars) + 1,
+                                );
                                 known_widths = shown.advance.is_some();
                                 sink.show(shown);
                             }

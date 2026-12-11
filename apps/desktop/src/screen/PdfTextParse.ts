@@ -11,6 +11,10 @@ export const PDF_TEXT_LIMITS = {
   maxDecodedBytes: 32 * 1024 * 1024,
   /** ToUnicode mapping entries written per document, overwrites included. */
   maxCmapEntries: 1_000_000,
+  /** Longest text one ToUnicode code may map to (ligatures and decompositions are a few units). */
+  maxCmapDestUnits: 256,
+  /** Text all ToUnicode mappings of a document may hold, in UTF-16 units. */
+  maxCmapChars: 4_000_000,
   maxOperators: 2_000_000,
   maxNesting: 32,
   maxFormDepth: 4,
@@ -34,6 +38,7 @@ export const nameOf = (v: PdfValue | undefined): string | null => (isName(v) ? v
 export class Budget {
   decoded = 0;
   cmapEntries = 0;
+  cmapChars = 0;
   operators = 0;
   truncated = false;
   /** Something that was read could not be (a stream that would not decode, an object or content that would not
