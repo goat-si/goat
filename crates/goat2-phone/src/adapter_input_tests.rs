@@ -38,6 +38,8 @@ struct FakeSidecarState {
     locked: AtomicBool,
     secure_screen: AtomicBool,
     include_secure_box: AtomicBool,
+    /// When set, background (`background: true`) probes answer without an `elements` array.
+    omit_bg_elements: AtomicBool,
     active_snapshot: Mutex<Option<String>>,
     next_interactive_seq: AtomicUsize,
     next_bg_seq: AtomicUsize,
@@ -89,6 +91,7 @@ impl FakeSidecarState {
             locked: AtomicBool::new(false),
             secure_screen: AtomicBool::new(false),
             include_secure_box: AtomicBool::new(false),
+            omit_bg_elements: AtomicBool::new(false),
             active_snapshot: Mutex::new(None),
             next_interactive_seq: AtomicUsize::new(0),
             next_bg_seq: AtomicUsize::new(0),
@@ -259,6 +262,9 @@ fn spawn_fake_sidecar_at(
                         });
                         if let Some(b) = fg {
                             detail["foregroundBundle"] = Value::String(b);
+                        }
+                        if is_bg && st.omit_bg_elements.load(Ordering::SeqCst) {
+                            detail.as_object_mut().unwrap().remove("elements");
                         }
                         json!({
                             "id": id,
@@ -2783,4 +2789,94 @@ async fn r5_mid_gesture_peer_pinning_batch_swap_fallback_and_live_segment_screen
         assert_eq!(calls[1]["event"]["x"], 220.0);
         assert_eq!(calls[1]["event"]["y"], 70.0);
     }
+}
+
+/// A secure box from the caller's last observation stops screening swipes once a fresh probe shows
+/// a complete element tree without it, on the default flick and the atomic place paths alike. A
+/// probe without an element tree cannot prove the box is gone and keeps it, a box that comes back
+/// is caught again, and after an app switch the refusal names the switch, not the old box.
+#[tokio::test]
+async fn a_cleared_probe_drops_a_stale_secure_box_and_an_incomplete_probe_keeps_it() {
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+    let crossing = |motion, edge| SwipeRequest {
+        start_x: 20.0,
+        start_y: 70.0,
+        end_x: 220.0,
+        end_y: 70.0,
+        duration_ms: 200,
+        motion,
+        edge,
+    };
+    let srv = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: true,
+            atomic_swipe_secure_screening: false,
+            background_observe: true,
+        },
+        true,
+    );
+    srv.state.include_secure_box.store(true, Ordering::SeqCst);
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv.sock);
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+
+    // The password screen is gone, but the probe carries no element tree: the box stays.
+    srv.state.include_secure_box.store(false, Ordering::SeqCst);
+    srv.state.omit_bg_elements.store(true, Ordering::SeqCst);
+    let kept = adapter
+        .swipe_with_options(
+            target.clone(),
+            crossing(SwipeMotion::Flick, DigitizerEdge::None),
+        )
+        .await;
+    assert_eq!(kept.error_code.as_deref(), Some("policy_denied"), "{kept:?}");
+    assert!(kept.nothing_sent);
+
+    // A complete probe without a secure element clears the stale box.
+    srv.state.omit_bg_elements.store(false, Ordering::SeqCst);
+    for (motion, edge) in [
+        (SwipeMotion::Flick, DigitizerEdge::None),
+        (SwipeMotion::Place, DigitizerEdge::Bottom),
+    ] {
+        let sent = adapter
+            .swipe_with_options(target.clone(), crossing(motion, edge))
+            .await;
+        assert_eq!(
+            sent.verdict,
+            CommandVerdict::Confirmed,
+            "{motion:?} swipe after a cleared probe: {sent:?}"
+        );
+    }
+    assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
+
+    // The box comes back without a new observe(): the next probe screens it again.
+    srv.state.include_secure_box.store(true, Ordering::SeqCst);
+    let again = adapter
+        .swipe_with_options(
+            target.clone(),
+            crossing(SwipeMotion::Flick, DigitizerEdge::None),
+        )
+        .await;
+    assert_eq!(again.error_code.as_deref(), Some("policy_denied"), "{again:?}");
+    assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
+
+    // Another app comes to the front: the swipe is refused for the switch, so the agent re-observes.
+    srv.state.include_secure_box.store(false, Ordering::SeqCst);
+    *srv.state.live_bundle.lock().unwrap() = Some("com.example.mail".to_owned());
+    let switched = adapter
+        .swipe_with_options(
+            target.clone(),
+            crossing(SwipeMotion::Flick, DigitizerEdge::None),
+        )
+        .await;
+    assert_eq!(
+        switched.error_code.as_deref(),
+        Some("foreground_changed"),
+        "{switched:?}"
+    );
+    assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
 }

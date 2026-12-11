@@ -382,11 +382,20 @@ pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
     !wait_stable_receipt_is_clear(detail)
 }
 
-/// Polls `observe` until consecutive explicitly-clear observations hold an identical structural
-/// layout for at least `stable_ms`, or `timeout_ms` passes. Every sampled frame must pass both
-/// host-curtain epoch verification and [`wait_stable_receipt_is_clear`]; any locked, secure,
-/// curtained, or non-clear frame resets stability (and hard curtains or explicit lock abort
-/// immediately).
+/// Polls `observe` until explicitly clear observations show one unchanged layout for at least
+/// `stable_ms`, or `timeout_ms` passes. Rules:
+/// - Every frame must pass the host-curtain epoch check and [`wait_stable_receipt_is_clear`]. A
+///   locked, secure, curtained or otherwise unclear frame restarts the window; a hard curtain or an
+///   explicit lock ends the wait at once.
+/// - A layout's window starts when the observation that first returned it began, so that
+///   observation's latency counts toward `stable_ms` and a window as long as the whole wait
+///   (`stable_ms == timeout_ms`) can be met.
+/// - A frame without comparable elements ([`wait_stable_fingerprint`] returns `None`: blank,
+///   loading, video-only or malformed) shows nothing that could change, so it restarts the window.
+/// - At the deadline the wait settles when the layout's window reaches `stable_ms` by then, it was
+///   seen on at least two frames, its last frame is fresh (no older than one poll interval plus the
+///   slowest observation of this wait, so a hung observation cannot stand in for the end of the
+///   window) and the host curtain did not change after that frame.
 pub(crate) async fn wait_until_stable<O, OF, C>(
     method: &'static str,
     stable_ms: u64,
@@ -409,13 +418,15 @@ where
             json!({ "method": method, "reason": "stableMs must be 1..=timeoutMs and timeoutMs must be 1..=60000" }),
         );
     }
-    let started = Instant::now();
+    let mut poll_started = Instant::now();
+    let started = poll_started;
     let deadline = started + Duration::from_millis(timeout_ms);
+    let stable = Duration::from_millis(stable_ms);
     let poll_interval = Duration::from_millis(stable_ms.clamp(25, 100));
     let mut polls: u64 = 0;
-    let mut prev_fp: Option<Vec<String>> = None;
-    let mut clear_frames: u64 = 0;
-    let mut still_since = started;
+    let mut run: Option<StableRun> = None;
+    let mut slowest_poll = Duration::ZERO;
+    let mut elementless_polls: u64 = 0;
     let mut saw_unresolved_transient_curtain = false;
     // Frames without explicit clear security flags since the last clear one: a wait that ends on
     // them never had evidence the screen was readable, so it reports the curtain, not a timeout.
@@ -434,56 +445,54 @@ where
         }
         polls += 1;
         let now = Instant::now();
+        slowest_poll = slowest_poll.max(now.saturating_duration_since(poll_started));
         match receipt.verdict {
             CommandVerdict::Confirmed => match classify_wait_security(&receipt.detail) {
                 WaitSecurityState::HardCurtain => return curtain_refusal(method),
                 WaitSecurityState::RetryableTransientCurtain => {
-                    prev_fp = None;
-                    clear_frames = 0;
-                    still_since = now;
+                    run = None;
                     saw_unresolved_transient_curtain = true;
                 }
                 WaitSecurityState::NotClear => {
                     if receipt.detail.get("locked").and_then(Value::as_bool) == Some(true) {
                         return curtain_refusal(method);
                     }
-                    prev_fp = None;
-                    clear_frames = 0;
-                    still_since = now;
+                    run = None;
                     saw_unresolved_not_clear = true;
                 }
                 WaitSecurityState::Clear => {
                     saw_unresolved_transient_curtain = false;
                     saw_unresolved_not_clear = false;
-                    let fp = wait_stable_fingerprint(&receipt.detail);
-                    if prev_fp.as_ref() == Some(&fp) {
-                        clear_frames += 1;
-                        if clear_frames >= 2
-                            && now.saturating_duration_since(still_since)
-                                >= Duration::from_millis(stable_ms)
-                        {
-                            let elapsed_ms =
-                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                            let mut detail = json!({
-                                "method": method,
-                                "settled": true,
-                                "stableMs": stable_ms,
-                                "elapsedMs": elapsed_ms,
-                                "polls": polls,
-                                "clearFrames": clear_frames,
-                                "locked": false,
-                                "secureScreenDetected": false,
-                                "privacyCurtainActive": false,
-                            });
-                            if let Some(snapshot) = &receipt.snapshot_id {
-                                detail["snapshotId"] = json!(snapshot.as_str());
-                            }
-                            return confirmed(receipt.snapshot_id, detail);
+                    match wait_stable_fingerprint(&receipt.detail) {
+                        None => {
+                            run = None;
+                            elementless_polls += 1;
                         }
-                    } else {
-                        prev_fp = Some(fp);
-                        clear_frames = 1;
-                        still_since = now;
+                        Some(fingerprint) => {
+                            let current = match run.take() {
+                                Some(prev) if prev.fingerprint == fingerprint => StableRun {
+                                    frames: prev.frames + 1,
+                                    last_seen: now,
+                                    snapshot_id: receipt.snapshot_id.clone(),
+                                    curtain: after,
+                                    ..prev
+                                },
+                                _ => StableRun {
+                                    fingerprint,
+                                    since: poll_started,
+                                    frames: 1,
+                                    last_seen: now,
+                                    snapshot_id: receipt.snapshot_id.clone(),
+                                    curtain: after,
+                                },
+                            };
+                            if current.frames >= 2
+                                && now.saturating_duration_since(current.since) >= stable
+                            {
+                                return stable_settled(method, stable_ms, started, polls, current);
+                            }
+                            run = Some(current);
+                        }
                     }
                 }
             },
@@ -498,31 +507,95 @@ where
                 });
                 return out;
             }
-            CommandVerdict::Unverifiable => {
-                prev_fp = None;
-                clear_frames = 0;
-                still_since = now;
-            }
+            CommandVerdict::Unverifiable => run = None,
         }
         if now >= deadline {
             break;
         }
         tokio::time::sleep_until((now + poll_interval).min(deadline)).await;
-        if Instant::now() >= deadline {
+        poll_started = Instant::now();
+        if poll_started >= deadline {
             break;
         }
     }
     if saw_unresolved_transient_curtain || saw_unresolved_not_clear {
         return curtain_refusal(method);
     }
-    refused(
-        "wait_timeout",
-        json!({ "method": method, "stableMs": stable_ms, "timeoutMs": timeout_ms, "polls": polls }),
-    )
+    if let Some(run) = run
+        && run.frames >= 2
+        && deadline.saturating_duration_since(run.since) >= stable
+        && deadline.saturating_duration_since(run.last_seen) <= poll_interval + slowest_poll
+    {
+        let now_curtain = curtain();
+        if now_curtain.active || now_curtain != run.curtain {
+            return curtain_refusal(method);
+        }
+        return stable_settled(method, stable_ms, started, polls, run);
+    }
+    let mut detail =
+        json!({ "method": method, "stableMs": stable_ms, "timeoutMs": timeout_ms, "polls": polls });
+    if elementless_polls > 0 {
+        detail["elementlessPolls"] = json!(elementless_polls);
+    }
+    refused("wait_timeout", detail)
 }
 
-fn wait_stable_fingerprint(detail: &Value) -> Vec<String> {
-    let mut parts = Vec::new();
+/// One layout seen on consecutive clear frames of a [`wait_until_stable`] wait.
+struct StableRun {
+    fingerprint: Vec<String>,
+    /// When the observation that first returned this layout began.
+    since: Instant,
+    frames: u64,
+    /// When the latest frame with this layout came back.
+    last_seen: Instant,
+    snapshot_id: Option<SnapshotId>,
+    /// The host curtain read right after the latest frame.
+    curtain: CurtainSnapshot,
+}
+
+fn stable_settled(
+    method: &'static str,
+    stable_ms: u64,
+    started: Instant,
+    polls: u64,
+    run: StableRun,
+) -> CommandReceipt {
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mut detail = json!({
+        "method": method,
+        "settled": true,
+        "stableMs": stable_ms,
+        "elapsedMs": elapsed_ms,
+        "polls": polls,
+        "clearFrames": run.frames,
+        "locked": false,
+        "secureScreenDetected": false,
+        "privacyCurtainActive": false,
+    });
+    if let Some(snapshot) = &run.snapshot_id {
+        detail["snapshotId"] = json!(snapshot.as_str());
+    }
+    confirmed(run.snapshot_id, detail)
+}
+
+/// Roles that move or tick on their own while the screen's content stays put.
+const WAIT_STABLE_CHROME_ROLES: &[&str] = &[
+    "status_bar",
+    "scroll_bar",
+    "scroll_indicator",
+    "activity_indicator",
+    "progress_indicator",
+];
+
+/// The layout of one frame: foreground app, orientation, and each content element's role, label,
+/// text and rounded bounds. `None` when the frame has nothing to compare: no `elements` array,
+/// an `elementsMalformed` tree, or no element beyond chrome (a blank, loading or video-only
+/// screen). Two such frames can show different screens, so they never count as the same layout.
+fn wait_stable_fingerprint(detail: &Value) -> Option<Vec<String>> {
+    if detail.get("elementsMalformed").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let items = detail.get("elements")?.as_array()?;
     let fg = detail
         .get("foregroundBundle")
         .and_then(Value::as_str)
@@ -531,40 +604,32 @@ fn wait_stable_fingerprint(detail: &Value) -> Vec<String> {
         .get("orientation")
         .and_then(Value::as_str)
         .unwrap_or("");
-    parts.push(format!("meta|{fg}|{orient}"));
-    if let Some(items) = detail.get("elements").and_then(Value::as_array) {
-        for item in items {
-            let role = item.get("role").and_then(Value::as_str).unwrap_or("");
-            if matches!(
-                role,
-                "status_bar"
-                    | "scroll_bar"
-                    | "scroll_indicator"
-                    | "activity_indicator"
-                    | "progress_indicator"
-            ) {
-                continue;
-            }
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("");
-            let bounds = item.get("bounds");
-            let q = |key: &str| {
-                bounds
-                    .and_then(|b| b.get(key))
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite())
-                    .map(|v| v.round() as i64)
-                    .unwrap_or(0)
-            };
-            parts.push(format!(
-                "el|{role}|{label}|{}|{}|{}|{}",
-                q("x"),
-                q("y"),
-                q("width"),
-                q("height")
-            ));
+    let mut parts = vec![format!("meta|{fg}|{orient}")];
+    for item in items.iter().filter(|item| item.is_object()) {
+        let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+        if WAIT_STABLE_CHROME_ROLES.contains(&role) {
+            continue;
         }
+        let label = item.get("label").and_then(Value::as_str).unwrap_or("");
+        let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+        let bounds = item.get("bounds");
+        let q = |key: &str| {
+            bounds
+                .and_then(|b| b.get(key))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+                .map(|v| v.round() as i64)
+                .unwrap_or(0)
+        };
+        parts.push(format!(
+            "el|{role}|{label}|{text}|{}|{}|{}|{}",
+            q("x"),
+            q("y"),
+            q("width"),
+            q("height")
+        ));
     }
-    parts
+    (parts.len() > 1).then_some(parts)
 }
 
 /// True when the observation can prove absence: a real, non-empty elements array and an explicit

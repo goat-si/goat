@@ -705,8 +705,20 @@ impl Goat2PhoneAdapter {
                 existing.locked = probe.locked;
             }
             existing.secure_screen_detected = probe.secure_screen_detected;
-            if probe.secure_screen_detected || !probe.secure_boxes.is_empty() {
+            if probe.secure_boxes_complete {
+                // The probe read the whole tree: its secure boxes are the screen's, including none
+                // at all once a password screen is gone, whatever the caller observed before.
                 existing.secure_boxes = probe.secure_boxes;
+                existing.secure_boxes_complete = true;
+            } else {
+                // A probe without a readable tree cannot prove a box is gone: keep every box
+                // already screened and add the ones it did see.
+                for b in probe.secure_boxes {
+                    if !existing.secure_boxes.contains(&b) {
+                        existing.secure_boxes.push(b);
+                    }
+                }
+                existing.secure_boxes_complete = false;
             }
             if probe.platform.is_some() {
                 existing.platform = probe.platform;
