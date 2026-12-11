@@ -1,0 +1,57 @@
+[package]
+name = "goat2-host-bot"
+version = "0.0.0"
+description = "GOAT 2 host: the bot services (briefs, receipt guards, waits, the Pool, the work ledger and watchdog, proposals, bot notes over MCP, bot chat tabs), moved up out of goat2-host-core (docs/design/adr-host-core-upward-mcp-bot-split.md, Wave B S3)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py). Above goat2-host-core: host-core
+# reaches this crate only through the goat2_host_core::bot::runtime::BotRuntime the facade installs.
+[package.metadata.goat2]
+layer = 6
+
+[features]
+# Test hooks for the crates above this one (goat2-host-mcp-dispatch tests drive the bot services).
+test-support = ["goat2-host-core/test-support"]
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-control.workspace = true
+goat2-engine-api.workspace = true
+goat2-fleet.workspace = true
+goat2-memory.workspace = true
+goat2-secret-redaction.workspace = true
+goat2-host-core.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-memory.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-ports.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+goat2-host-channels.workspace = true
+goat2-host-api.workspace = true
+goat2-host-core = { workspace = true, features = ["test-support"] }
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+goat2-host-store = { workspace = true, features = ["test-support"] }
+goat2-host-testkit.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true

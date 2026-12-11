@@ -1056,7 +1056,10 @@ async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send()
     let fake = Arc::new(FakeEngine::new(Default::default()));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        HostOptions {
+            bot_runtime: Some(goat2_host_bot::BotService::FACTORY),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+        },
         Arc::new(store),
         fake.clone(),
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
@@ -2761,7 +2764,10 @@ async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
     let fake = Arc::new(FakeEngine::new(Default::default()));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        HostOptions {
+            bot_runtime: Some(goat2_host_bot::BotService::FACTORY),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+        },
         Arc::new(store),
         fake.clone(),
         crate::stall::StallRecorder::open(dir.path()).unwrap(),

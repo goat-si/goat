@@ -294,7 +294,7 @@ pub fn flush(host: &Host) {
 /// and start the settle timer: while events wait for a sequence it retries every 2 s, so a
 /// store that could not be read at start catches up without any client reading the feed. While
 /// nothing waits it is parked with no timer (P4-B 0 Hz idle); [noted] wakes it.
-pub(crate) fn preload(host: &Host) {
+pub fn preload(host: &Host) {
     if let Err(err) = ensure_loaded(host) {
         tracing::warn!(%err, "attention events not loaded; retried every 2 s while events wait");
     }
@@ -334,7 +334,7 @@ pub fn settle(host: &Host) {
 
 /// Host shutdown: number what waits once more; what still cannot be numbered is lost, and said
 /// so with each event id (a restart would not know about it).
-pub(crate) fn settle_for_shutdown(host: &Host) {
+pub fn settle_for_shutdown(host: &Host) {
     settle(host);
     let a = host.inner.bot.state().alerts.lock().expect("alerts");
     if a.queue.is_empty() {

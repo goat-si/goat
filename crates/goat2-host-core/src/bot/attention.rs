@@ -435,7 +435,7 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<Thre
 }
 
 /// Write the file if marks changed (atomic replace, serialized per host).
-pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
+pub fn flush(host: &Host) -> std::io::Result<()> {
     let _flush_guard = host
         .inner
         .bot
@@ -480,7 +480,7 @@ pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
 }
 
 /// Start the batched writer.
-pub(crate) fn start(host: &Host) {
+pub fn start(host: &Host) {
     let wake = {
         let mut a = host.inner.bot.state().attention.lock().expect("attention");
         load(host, &mut a);

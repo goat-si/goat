@@ -2302,7 +2302,10 @@ async fn parallel_child_starts_cannot_pass_the_cap() {
 /// none passes the cap.
 #[tokio::test]
 async fn parallel_bot_starts_queue_in_the_work_ledger_before_the_cap() {
-    let t = setup(manual()).await;
+    let t = setup_with(manual(), |o| {
+        o.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY)
+    })
+    .await;
     assert!(t.host.options().bot_watchdog, "on by default");
     let bot = main_bot(&t);
     send(&t, &bot, "par-ledger-1", "work", InputMode::Followup).await;

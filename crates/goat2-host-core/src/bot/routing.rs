@@ -107,10 +107,7 @@ pub fn exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
 
 /// Parent thread that started `card`: direct `parent`, or `launched_by` when the launcher
 /// thread belongs to this host (e.g. `thread.launch` or `task.create`).
-pub(crate) fn parent_thread_id(
-    host: &Host,
-    card: &goat2_contracts::ThreadCard,
-) -> Option<ThreadId> {
+pub fn parent_thread_id(host: &Host, card: &goat2_contracts::ThreadCard) -> Option<ThreadId> {
     if let Some(parent) = card.parent.as_ref() {
         return Some(parent.thread_id.clone());
     }
@@ -329,7 +326,7 @@ pub fn routed_to(
 /// escalation is kept and a repeat changes nothing. The change, its write and a rollback happen
 /// under one routes lock, so a concurrent repeat never acknowledges an escalation that a failed
 /// write then takes back.
-pub(crate) fn escalate(
+pub fn escalate(
     host: &Host,
     item_id: &str,
     by: &ThreadId,
@@ -374,7 +371,7 @@ pub(crate) fn escalate(
 /// route is made by a task after the append). Route it now, so the parent is still asked first.
 /// When the wake already reached the parent's log (the stop came between the wake and the route
 /// file), the route is rebuilt around that wake and nothing is sent twice.
-pub(crate) fn reconcile(host: &Host) {
+pub fn reconcile(host: &Host) {
     let host = host.clone();
     tokio::spawn(async move {
         let h = host.clone();
