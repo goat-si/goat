@@ -35,7 +35,8 @@ pub fn person_card_due(
 
 /// Whether the person's `outcome` on `opened` answers a card whose run is no longer `active`:
 /// the host then wakes the thread with [late_answer_text] as a System follow-up (never
-/// person-authored, so the run it starts is not person-started and gets no FullAccess admission).
+/// person-authored, so the run it starts is not person-started and gets no FullAccess admission;
+/// it carries only the answer itself, [carry_late_answers]).
 pub fn is_late_card_answer(
     thread: &ThreadId,
     opened: &RequestOpened,
@@ -58,11 +59,9 @@ pub fn late_answer_text(opened: &RequestOpened, outcome: &RequestOutcome) -> Str
             "approved foreground control for the run this message starts"
         }
         RequestOutcome::AcceptForSession => {
-            "allowed the app for this conversation; ask with computer_use.request again in this run"
+            "allowed the app for this conversation, including the run this message starts"
         }
-        _ => {
-            "approved it, for the run that asked only; ask with computer_use.request again in this run"
-        }
+        _ => "approved the app for the run this message starts",
     };
     format!(
         "[GOAT: after your run ended, the person answered your computer use request \"{}\": they {decision}.]",
@@ -72,13 +71,18 @@ pub fn late_answer_text(opened: &RequestOpened, outcome: &RequestOutcome) -> Str
 
 /// The late answers whose input starts `run` (in answer order), recorded for `run` itself, for the
 /// same append as `run.started`, so every reader of the run's approvals sees them: a foreground
-/// answer as Allow once or Decline (a Decline wins over any Approve for the same run), an app
-/// answer only when it is a Decline (it also blocks `@App` mention admission in that run). An
-/// app approval never carries: a revoke may have come after it, so the agent asks again.
+/// answer as Allow once or Decline (a Decline wins over any Approve for the same run); an app
+/// answer as Decline (it also blocks `@App` mention admission in that run) or, for Approve or
+/// Always allow, as Allow once of that app for `run` only (owner 2026-12-11: the person who just
+/// clicked Always allow is not asked again by the run their click starts). An app approval does
+/// not carry when `revoked_since(card, app)` says the app was revoked after the answer
+/// ([app_revoked_since]). Carrying never writes an Always allow: later runs that a person did not
+/// start still ask.
 pub fn carry_late_answers(
     thread: &ThreadId,
     run: &RunId,
     answers: &[(RequestOpened, RequestOutcome)],
+    revoked_since: impl Fn(&RequestId, &str) -> bool,
 ) -> Vec<LogEvent> {
     let foreground = foreground_request_id(thread, run);
     let mut carried: Vec<(RequestId, &RequestOpened, RequestOutcome)> = Vec::new();
@@ -89,6 +93,14 @@ pub fn carry_late_answers(
         let outcome = match outcome {
             RequestOutcome::Decline => RequestOutcome::Decline,
             _ if base == foreground => RequestOutcome::Accept,
+            RequestOutcome::Accept | RequestOutcome::AcceptForSession => {
+                match &card.computer_use_app {
+                    Some(app) if !revoked_since(&card.request_id, &app.app) => {
+                        RequestOutcome::Accept
+                    }
+                    _ => continue,
+                }
+            }
             _ => continue,
         };
         match carried.iter_mut().find(|(id, _, _)| *id == base) {
@@ -116,6 +128,42 @@ pub fn carry_late_answers(
         ));
     }
     events
+}
+
+/// Whether `app` must not carry from the person's answer to `card`: the answer is not in
+/// `events` (one thread's log), or a revoke of `app` resolved `Withdrawn` after it.
+pub fn app_revoked_since<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    thread: &ThreadId,
+    card: &RequestId,
+    app: &str,
+) -> bool {
+    let key = app_key(app);
+    let mut answered = false;
+    let mut revokes = std::collections::HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::RequestResolved(r) if &r.request_id == card => answered = true,
+            LogEvent::RequestOpened(o)
+                if answered
+                    && o.origin == Some(RequestOrigin::Engine)
+                    && o.kind == RequestKind::Approval =>
+            {
+                if let Some(found) = revoked_app(o, thread)
+                    && app_key(&found) == key
+                {
+                    revokes.insert(o.request_id.clone());
+                }
+            }
+            LogEvent::RequestResolved(r)
+                if revokes.remove(&r.request_id) && r.outcome == RequestOutcome::Withdrawn =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    !answered
 }
 
 /// The person's Stop closes every person computer use card still open on `thread` (`open`: its

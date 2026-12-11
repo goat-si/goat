@@ -30,10 +30,11 @@ const MAX_VERIFIED_PROVENANCE_RUNS: usize = 64;
 pub enum DispatchPoint {
     /// The sender thread's last log seq when the host recorded the dispatch: exact.
     Seq(u64),
-    /// The dispatched input's log time on the target as a sortable UTC key ([utc_sort_key]),
-    /// used once the in-memory binding is gone (eviction, restart).
-    At(String),
-    /// Nothing proves when: no input steered into the sender run counts as the person's.
+    /// Nothing proves when (the in-memory record is gone after eviction or a restart, or a
+    /// report woke the thread from its key alone): no input steered into the sender run counts
+    /// as the person's. The dispatched input's own time on the target is no substitute: it is
+    /// written after the dispatch left the sender run, so a steer accepted in between would
+    /// pass as earlier.
     Unknown,
 }
 
@@ -42,34 +43,13 @@ impl DispatchPoint {
         seq.map_or(DispatchPoint::Unknown, DispatchPoint::Seq)
     }
 
-    fn from_at(at: &str) -> Self {
-        utc_sort_key(at).map_or(DispatchPoint::Unknown, DispatchPoint::At)
-    }
-
     /// Whether this point comes after `line` was written.
     fn is_after(&self, line: &LogLine) -> bool {
         match self {
             DispatchPoint::Seq(seq) => line.seq <= *seq,
-            DispatchPoint::At(at) => utc_sort_key(&line.at).is_some_and(|key| key < *at),
             DispatchPoint::Unknown => false,
         }
     }
-}
-
-/// A log line's RFC 3339 UTC time (`YYYY-MM-DDTHH:MM:SS[.f{1,9}]Z`, what the store writes) as a
-/// key that sorts by time. Anything else is None, and a comparison with None fails closed.
-fn utc_sort_key(at: &str) -> Option<String> {
-    let body = at.strip_suffix('Z')?;
-    let (secs, frac) = body.split_once('.').unwrap_or((body, ""));
-    let shape = secs.len() == 19
-        && secs.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            10 => b == b'T',
-            13 | 16 => b == b':',
-            _ => b.is_ascii_digit(),
-        });
-    (shape && frac.len() <= 9 && frac.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| format!("{secs}.{frac:0<9}"))
 }
 
 /// The inputs steered into `run` that the run had not accepted at `point`: no
@@ -367,18 +347,19 @@ fn resolve_durable_creation_sender_run(
 ) -> Option<DispatchedSender> {
     let card = store.card(thread_id)?;
     let lines = store.read_after(thread_id, 0).ok()?;
-    let (input, at) = lines.iter().find_map(|line| match &line.event {
-        LogEvent::InputAccepted(i) if i.input_id == dep.input_id => Some((i, &line.at)),
+    let input = lines.iter().find_map(|line| match &line.event {
+        LogEvent::InputAccepted(i) if i.input_id == dep.input_id => Some(i),
         _ => None,
     })?;
     if input.sender_thread_id.as_ref() != Some(&dep.sender_thread_id) {
         return None;
     }
-    // The dispatched input's own log time: the sender run is judged as it stood before it.
+    // Nothing durable records when the dispatch left the sender run: judge it without any of
+    // its mid-run person steers (fail closed).
     let sender = |run_id: RunId| DispatchedSender {
         thread_id: dep.sender_thread_id.clone(),
         run_id,
-        point: DispatchPoint::from_at(at),
+        point: DispatchPoint::Unknown,
     };
     if let Some(lineage) = &card.launched_by
         && lineage.environment_id.is_none()
@@ -427,9 +408,16 @@ fn resolve_durable_question_child_run(
     })
 }
 
+/// One provenance check's walk: the runs on the current path (cycle guard) and the runs already
+/// verified, each at the dispatch point it was judged at.
+#[derive(Default)]
+struct ProvenanceWalk {
+    active_stack: HashSet<(ThreadId, RunId)>,
+    verified_runs: HashSet<(ThreadId, RunId, Option<DispatchPoint>)>,
+}
+
 /// `point` is None for the run asking (depth 0, judged as it stands now) and the dispatch point
 /// for every sender run above it.
-#[allow(clippy::too_many_arguments)]
 async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,
@@ -437,17 +425,16 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
     run_id: &RunId,
     point: Option<&DispatchPoint>,
     depth: usize,
-    active_stack: &mut HashSet<(ThreadId, RunId)>,
-    verified_runs: &mut HashSet<(ThreadId, RunId, Option<DispatchPoint>)>,
+    walk: &mut ProvenanceWalk,
 ) -> bool {
     let key = (thread_id.clone(), run_id.clone());
     let verified_key = (thread_id.clone(), run_id.clone(), point.cloned());
-    if verified_runs.contains(&verified_key) {
+    if walk.verified_runs.contains(&verified_key) {
         return true;
     }
     if depth >= MAX_CUA_ANCESTRY_DEPTH
-        || verified_runs.len() >= MAX_VERIFIED_PROVENANCE_RUNS
-        || !active_stack.insert(key.clone())
+        || walk.verified_runs.len() >= MAX_VERIFIED_PROVENANCE_RUNS
+        || !walk.active_stack.insert(key.clone())
     {
         return false;
     }
@@ -534,8 +521,7 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                 &sender.run_id,
                 Some(&sender.point),
                 depth + 1,
-                active_stack,
-                verified_runs,
+                walk,
             ))
             .await
             {
@@ -595,7 +581,9 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                 return false;
             };
             if wake.is_steer
-                && active_stack.contains(&(wake.child_thread_id.clone(), child_run_id.clone()))
+                && walk
+                    .active_stack
+                    .contains(&(wake.child_thread_id.clone(), child_run_id.clone()))
             {
                 continue;
             }
@@ -606,8 +594,7 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                 &child_run_id,
                 Some(&child_point),
                 depth + 1,
-                active_stack,
-                verified_runs,
+                walk,
             ))
             .await
             {
@@ -618,9 +605,9 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         true
     }
     .await;
-    active_stack.remove(&key);
+    walk.active_stack.remove(&key);
     if result {
-        verified_runs.insert(verified_key);
+        walk.verified_runs.insert(verified_key);
     }
     result
 }
@@ -632,19 +619,8 @@ pub async fn is_full_access_cua_run_with_views<H: CuaProvenanceHost>(
     thread_id: &ThreadId,
     run_id: &RunId,
 ) -> bool {
-    let mut active_stack = HashSet::new();
-    let mut verified_runs = HashSet::new();
-    is_full_access_cua_run_inner(
-        host,
-        views,
-        thread_id,
-        run_id,
-        None,
-        0,
-        &mut active_stack,
-        &mut verified_runs,
-    )
-    .await
+    let mut walk = ProvenanceWalk::default();
+    is_full_access_cua_run_inner(host, views, thread_id, run_id, None, 0, &mut walk).await
 }
 
 #[cfg(test)]
@@ -700,23 +676,6 @@ mod tests {
                 point: DispatchPoint::Unknown,
             })
         );
-    }
-
-    #[test]
-    fn utc_sort_key_orders_store_times_and_rejects_other_shapes() {
-        let a = utc_sort_key("2026-12-11T05:12:33.5Z").unwrap();
-        let b = utc_sort_key("2026-12-11T05:12:33.123456789Z").unwrap();
-        let c = utc_sort_key("2026-12-11T05:12:34Z").unwrap();
-        assert!(b < a && a < c, "{b} < {a} < {c}");
-        for bad in [
-            "2026-12-11T05:12:33+09:00",
-            "2026-12-11 05:12:33Z",
-            "2026-12-11T05:12:33.1234567891Z",
-            "2026-12-11T05:12:3xZ",
-            "",
-        ] {
-            assert_eq!(utc_sort_key(bad), None, "{bad}");
-        }
     }
 
     fn line(seq: u64, at: &str, event: LogEvent) -> LogLine {
@@ -776,29 +735,18 @@ mod tests {
             late_steers(&lines, &run, &DispatchPoint::Seq(12)),
             ids(&["in_late", "in_unknown"])
         );
+        // The seq recorded at the dispatch is the sender's last line then: a steer accepted on
+        // that very line came first.
         assert_eq!(
-            late_steers(
-                &lines,
-                &run,
-                &DispatchPoint::from_at("2026-12-11T00:00:12.5Z")
-            ),
+            late_steers(&lines, &run, &DispatchPoint::Seq(11)),
             ids(&["in_late", "in_unknown"])
         );
-        // Strictly before: a steer accepted in the same instant as the dispatch is late.
         assert_eq!(
-            late_steers(
-                &lines,
-                &run,
-                &DispatchPoint::from_at("2026-12-11T00:00:11Z")
-            ),
+            late_steers(&lines, &run, &DispatchPoint::Seq(10)),
             ids(&["in_early", "in_late", "in_unknown"])
         );
         assert_eq!(
             late_steers(&lines, &run, &DispatchPoint::Unknown),
-            ids(&["in_early", "in_late", "in_unknown"])
-        );
-        assert_eq!(
-            late_steers(&lines, &run, &DispatchPoint::from_at("not a time")),
             ids(&["in_early", "in_late", "in_unknown"])
         );
         assert!(late_steers(&lines, &RunId::new("run_other"), &DispatchPoint::Unknown).is_empty());

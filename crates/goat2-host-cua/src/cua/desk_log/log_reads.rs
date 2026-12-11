@@ -315,6 +315,9 @@ pub fn inspect_run_inputs_before<'a>(
     let mut started: Option<Vec<goat2_contracts::InputId>> = None;
     let mut in_flight_steers = std::collections::HashSet::new();
     let mut delivered_inputs = std::collections::HashSet::new();
+    // Inputs the engine took into `run` as steers, by their latest outcome: only these (and the
+    // run's start inputs) can make it a person's run.
+    let mut accepted_steers = std::collections::HashSet::new();
     for event in events {
         match event {
             LogEvent::InputAccepted(i) => {
@@ -368,6 +371,11 @@ pub fn inspect_run_inputs_before<'a>(
             }
             LogEvent::InputDelivered(d) if d.run_id == *run => {
                 in_flight_steers.remove(&d.input_id);
+                if d.outcome == goat2_contracts::DeliveryOutcome::Accepted {
+                    accepted_steers.insert(d.input_id.clone());
+                } else {
+                    accepted_steers.remove(&d.input_id);
+                }
                 if !matches!(
                     d.outcome,
                     goat2_contracts::DeliveryOutcome::Declined
@@ -397,7 +405,13 @@ pub fn inspect_run_inputs_before<'a>(
             continue;
         }
         match trusted_inputs.get(id) {
-            Some(TrustedInputKind::Person) => has_person |= !late_steers.contains(id),
+            // A person's input counts once it started the run or the engine accepted it as a
+            // steer (still in flight, unknown or declined: neither authorizes nor poisons), and
+            // only when it reached the run before the dispatch being judged.
+            Some(TrustedInputKind::Person) => {
+                has_person |= (started_set.contains(id) || accepted_steers.contains(id))
+                    && !late_steers.contains(id);
+            }
             Some(TrustedInputKind::Agent(dep)) => agent_deps.push(dep.clone()),
             Some(TrustedInputKind::ChildWake {
                 input_id,

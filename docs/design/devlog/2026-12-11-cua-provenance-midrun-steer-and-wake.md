@@ -11,6 +11,8 @@ On FullAccess threads, computer use follows who is actually driving each run:
 - Untrusted triggers stay fail-closed: remote peer reports alone, schedules, Slack and other
   external channels, untrusted bots, agent input from threads that are not ancestors, and a
   person's message the engine never took into the run.
+- After the person answers a kept app card (Approve or Always allow), the run that answer starts
+  uses that app without asking again.
 
 ## Baseline & Audit Evidence
 Baseline `origin/goat2` 3b4e51b977 (2026-12-11).
@@ -65,11 +67,15 @@ Baseline `origin/goat2` 3b4e51b977 (2026-12-11).
   - Exact point: `DispatchedInputRuns::record_pending` stores the sender thread's last log seq at
     the dispatch (`thread.launch`, `thread.start`/`task.create` (both sites), `thread.send`,
     child wait, `origin.report` wake, completion wake).
-  - After eviction or a host restart (durable fallback for launch and start inputs): the dispatched
-    input's own `at` on the target log, compared strictly (an equal instant is late). Times are
-    compared as normalized UTC keys; any other shape fails closed.
-  - Durable child-report wakes (key only, no binding): no point is known, so no person steer into
-    the child's run counts; its start inputs still do.
+  - After eviction or a host restart (durable fallback): no point is known (`Unknown`), so no person
+    steer into the sender run counts; its start inputs still do. The dispatched input's own `at` on
+    the target is no substitute: it is written after the sender's seq was taken and the input was
+    delivered, so a steer accepted in between would pass as earlier (review round 1, P1). The same
+    holds for child-report wakes resolved from their key alone.
+- A person's steer counts only once the engine accepted it (`input.delivered {steer, accepted}`,
+  latest outcome). One still in flight (`input.steering` written, `session.steer` pending), unknown
+  or declined neither authorizes nor poisons the run (review round 1, P1: a concurrent CUA call in
+  the steer window must not clear the launcher's unverified dependency).
 - Multi-hop child-report wakes (a): kept as #4917 designed it. A report from an owned local
   FullAccess child propagates only after the child's exact run verifies recursively
   (`issue_4917_local_full_access_child_wake_provenance_positive_and_fail_closed_negatives` case 1,
@@ -79,19 +85,41 @@ Baseline `origin/goat2` 3b4e51b977 (2026-12-11).
   This change adds the dispatch point to that recursion, so a person's later steer into the child
   cannot vouch for a report the child already sent.
 
+- Late app approval carries into the run it starts (owner addendum 2026-12-11, v4.0 Wave 1 live
+  retro: Always allow on a kept app card, then the run the answer starts asked for the same app
+  again). #5064 carried only foreground answers and app Declines into that run, because "a revoke
+  may have come after it". Now Approve or Always allow on an app card carries as Allow once of that
+  app for exactly the run the answer starts, written with its `run.started`
+  (`carry_late_answers`), unless the log shows a `Withdrawn` revoke of that app after the answer
+  (`app_revoked_since`; an unreadable log carries nothing). The person's Stop still drops it. It
+  never writes an Always allow and never admits another app; later runs a person did not start still
+  ask (owner 2026-12-01 rule). The run stays not person-started and gets no FullAccess admission.
+  The cited `engine.rs:3327, 3337` does not exist on this base; the gate is
+  `crates/goat2-host-cua/src/cua/engine/approve_list.rs` (Always allow needs `person_started`).
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | goat2_fix-cua-provenance-steer-wake | CUA provenance steer/wake lane | this fix | see PR (2026-12-11) |
 
 ## Verification Proofs
-- GREEN on the branch: `cargo test -p goat2-host-cua --lib` (825 passed, 10 ignored);
-  `cargo test -p goat2-host-mcp-dispatch --lib cua::desk` (16 passed: the 3 new tests, the #4917
-  suite, wake lifecycle and launder regressions). Further commands and results are in the PR body.
+- RED then GREEN, review round 1 (Codex gpt-6.1-terra high, on 894dcb3351: FAIL, two P1s):
+  `person_steer_counts_only_once_the_engine_accepted_it` failed on 894dcb3351 ("steer not accepted
+  yet": admitted); `person_steer_into_wake_run_admits_later_launches_only` with the fail-closed
+  durable assertion failed on 894dcb3351 (admitted after eviction). Both pass after the fix.
+- RED then GREEN, addendum: `late_app_approval_admits_that_app_in_the_run_its_answer_starts`
+  failed before the carry change (`aa-always: the approved app`: `app_needs_approval`);
+  `late_app_approval_does_not_carry_past_a_revoke` guards the revoke. #5064's
+  `late_app_decline_carries_and_late_app_approve_does_not` is now
+  `late_app_decline_and_approve_carry_into_the_answered_run` (Approve carries Allow once).
+- GREEN on the branch head: see the PR body for commands and results.
 
 ## Open Gaps
 - A person card opened in Turn 1 (kept past the run end since #5064) stays open until answered,
   Stop or expiry, even when the person's Turn 2 is admitted without asking. If the live "Turn 2
   prompts" were those kept Turn 1 cards, this change does not close them.
+- After eviction or a restart, a child launched from a run that only a steer made the person's
+  asks (fail closed): the in-memory seq is the only exact dispatch boundary. Persisting it would
+  need a log or lineage field.
 - `thread.send` follow-ups have no durable fallback (in-memory binding only): after eviction or a
   restart a run started only by such a follow-up asks (fail-closed, unchanged).

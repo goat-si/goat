@@ -129,3 +129,60 @@ fn late_person_steer_neither_authorizes_nor_poisons_while_late_untrusted_input_s
         RunInputProvenance::Unauthorized
     );
 }
+#[test]
+fn person_steer_counts_only_once_the_engine_accepted_it() {
+    let allowed = ancestors(&["thr_coord"]);
+    let run = RunId::new("run_1");
+    let steering = LogEvent::InputSteering(goat2_contracts::InputSteering {
+        input_id: goat2_contracts::InputId::new("in_p"),
+        run_id: run.clone(),
+    });
+    let outcome = |outcome| {
+        LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+            input_id: goat2_contracts::InputId::new("in_p"),
+            run_id: RunId::new("run_1"),
+            delivered_as: goat2_contracts::DeliveredAs::Steer,
+            outcome,
+        })
+    };
+    let base = [
+        ancestor_send("in_a", "thr_coord"),
+        started("run_1", &["in_a"]),
+        person("in_p"),
+        steering,
+    ];
+    let one_dep = |result: RunInputProvenance| {
+        matches!(result, RunInputProvenance::Authorized { ref agent_deps, .. } if agent_deps.len() == 1)
+    };
+    // In flight: the launcher's input still needs its sender run verified.
+    assert!(one_dep(inspect_run_inputs_in(base.iter(), &run, &allowed, true)));
+    for unsettled in [
+        goat2_contracts::DeliveryOutcome::KnownUnknown,
+        goat2_contracts::DeliveryOutcome::Declined,
+    ] {
+        let events: Vec<LogEvent> = base.iter().cloned().chain([outcome(unsettled)]).collect();
+        assert!(one_dep(inspect_run_inputs_in(events.iter(), &run, &allowed, true)));
+    }
+    // Accepted, then cancelled by the engine (requeued): the latest outcome decides.
+    let events: Vec<LogEvent> = base
+        .iter()
+        .cloned()
+        .chain([
+            outcome(goat2_contracts::DeliveryOutcome::Accepted),
+            outcome(goat2_contracts::DeliveryOutcome::Declined),
+        ])
+        .collect();
+    assert!(one_dep(inspect_run_inputs_in(events.iter(), &run, &allowed, true)));
+    let events: Vec<LogEvent> = base
+        .iter()
+        .cloned()
+        .chain([outcome(goat2_contracts::DeliveryOutcome::Accepted)])
+        .collect();
+    assert_eq!(
+        inspect_run_inputs_in(events.iter(), &run, &allowed, true),
+        RunInputProvenance::Authorized {
+            agent_deps: Vec::new(),
+            child_wake_deps: Vec::new(),
+        }
+    );
+}

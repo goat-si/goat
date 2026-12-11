@@ -315,7 +315,9 @@ mod midrun_steer_provenance {
 
     /// (b) The live coordinator: an untrusted report wakes it, the person steers into that run,
     /// then it launches a child. The child launched after the steer is the person's; one
-    /// launched before it is not, steer or no steer, cache or no cache.
+    /// launched before it is not, steer or no steer. Without the in-memory dispatch record
+    /// (eviction, restart) nothing durable says when the launch left the coordinator's run, so
+    /// both ask (fail closed).
     #[tokio::test]
     async fn person_steer_into_wake_run_admits_later_launches_only() {
         let h = Harness::open().await;
@@ -342,8 +344,58 @@ mod midrun_steer_provenance {
         );
 
         h.evict();
-        assert_eq!(h.cua(&after).await, ADMITTED, "durable: launched after the steer");
+        assert_eq!(
+            h.cua(&after).await,
+            ASKS,
+            "durable: no proof the steer came before the launch"
+        );
         assert_eq!(h.cua(&before).await, ASKS, "durable: launched before the steer");
+    }
+
+    /// A person's steer the engine has not taken yet (InputSteering written, session.steer still
+    /// pending, maybe declined next) is not the person's run yet: the launcher's unverified input
+    /// still decides. Once the engine accepts the steer it is.
+    #[tokio::test]
+    async fn person_steer_counts_only_once_the_engine_accepted_it() {
+        let h = Harness::open().await;
+        let coord = h.coordinator("coord-inflight").await;
+        h.remote_wake(&coord, "remote-report:corr_if:seq:1").await;
+        let wake = h.caller(&coord, None).await;
+        let child = h.launch(&wake, "child with a pending steer").await;
+        assert_eq!(h.cua(&child).await, ASKS);
+
+        let hold = h.codex.hold_steers();
+        // send_input answers once the engine answered the steer, so it runs beside the checks.
+        let send = tokio::spawn({
+            let host = h.host.clone();
+            let thread = child.thread_id.clone();
+            async move {
+                host.command(Harness::cmd(serde_json::json!({
+                    "type": "send_input",
+                    "reqId": "in-person-inflight",
+                    "clientRequestId": "person-inflight",
+                    "threadId": thread,
+                    "text": "person says wait",
+                    "mode": "steer"
+                })))
+                .await
+            }
+        });
+        let run = child.run_id.clone();
+        h.until("steer sent and waiting on the engine", |host| {
+            host.store()
+                .read_after(&child.thread_id, 0)
+                .unwrap()
+                .iter()
+                .any(|l| matches!(&l.event, LogEvent::InputSteering(s) if s.run_id == run))
+        })
+        .await;
+        assert_eq!(h.cua(&child).await, ASKS, "steer not accepted yet");
+        hold.release();
+        send.await.unwrap().unwrap();
+        h.steered(&child.thread_id, &child.run_id, "person-inflight")
+            .await;
+        assert_eq!(h.cua(&child).await, ADMITTED, "accepted person steer");
     }
 
     /// Turn 2: the person's own message on a child launched from an untrusted wake run. A run
@@ -434,5 +486,134 @@ mod midrun_steer_provenance {
         assert_eq!(h.cua(&wake).await, ASKS, "undelivered person message");
         let child = h.launch(&wake, "child of declined").await;
         assert_eq!(h.cua(&child).await, ASKS);
+    }
+    impl Harness {
+        fn kept_card(&self, thread: &ThreadId) -> RequestId {
+            self.host
+                .store()
+                .fold(thread)
+                .and_then(|f| {
+                    f.open_requests
+                        .into_iter()
+                        .find(|r| crate::cua::desk::is_person_cua_card(thread, r))
+                })
+                .expect("app card")
+                .request_id
+        }
+
+        async fn answer(&self, thread: &ThreadId, card: &RequestId, outcome: &str) {
+            self.host
+                .command(Self::cmd(serde_json::json!({
+                    "type": "resolve_request",
+                    "reqId": format!("res-{card}"),
+                    "clientRequestId": format!("res-{card}"),
+                    "threadId": thread,
+                    "requestId": card,
+                    "outcome": outcome
+                })))
+                .await
+                .unwrap();
+        }
+
+        async fn request(&self, caller: &Caller, app: &str) -> SurfaceResult {
+            crate::mcp::extra_dispatch::handle_host(
+                &self.host,
+                caller,
+                "computer_use.request",
+                serde_json::json!({"purpose": "use the app", "apps": [app]}),
+            )
+            .await
+            .unwrap()
+        }
+
+        /// A run that asks for TextEdit and leaves its card open: a person's run on an
+        /// approval-required thread, or an untrusted wake run on a FullAccess thread.
+        async fn asking_run(&self, tag: &str, full_access: bool) -> (ThreadId, Caller) {
+            if full_access {
+                let thread = self.coordinator(tag).await;
+                self.remote_wake(&thread, &format!("remote-report:corr_{tag}:seq:1"))
+                    .await;
+                let caller = self.caller(&thread, None).await;
+                assert_eq!(self.cua(&caller).await, ASKS, "{tag}");
+                (thread, caller)
+            } else {
+                let thread = self
+                    .host
+                    .command(Self::cmd(serde_json::json!({
+                        "type": "start_thread",
+                        "reqId": format!("s-{tag}"),
+                        "clientRequestId": format!("start-{tag}"),
+                        "kind": "user",
+                        "title": tag,
+                        "runtimeMode": "approval-required",
+                        "modelSelection": {"instanceId": "codex", "model": "m"}
+                    })))
+                    .await
+                    .unwrap()
+                    .thread_id
+                    .unwrap();
+                self.person(&thread, &format!("{tag}-ask"), "followup").await;
+                let caller = self.caller(&thread, None).await;
+                assert_eq!(self.cua(&caller).await, ASKS, "{tag}");
+                (thread, caller)
+            }
+        }
+    }
+
+    fn granted(result: &SurfaceResult) -> bool {
+        matches!(result, SurfaceResult::Ok { value, .. } if value["granted"] == serde_json::json!(true))
+    }
+
+    /// Addendum (v4.0 Wave 1 retro): the person clicks Always allow (or Approve) on a kept app
+    /// card after its run ended; the run that answer starts uses that app without asking again
+    /// (through the app engine and computer_use.request), and only that app.
+    #[tokio::test]
+    async fn late_app_approval_admits_that_app_in_the_run_its_answer_starts() {
+        let h = Harness::open().await;
+        for (tag, full_access, outcome) in [
+            ("aa-always", false, "acceptForSession"),
+            ("aa-once", false, "accept"),
+            ("fa-wake-always", true, "acceptForSession"),
+        ] {
+            let (thread, asking) = h.asking_run(tag, full_access).await;
+            let card = h.kept_card(&thread);
+            h.finish(&thread, &asking).await;
+            h.answer(&thread, &card, outcome).await;
+            let answered = h.caller(&thread, Some(&asking.run_id)).await;
+            assert_eq!(h.cua(&answered).await, ADMITTED, "{tag}: the approved app");
+            let again = h.request(&answered, "com.apple.TextEdit").await;
+            assert!(granted(&again), "{tag}: computer_use.request asks again: {again:?}");
+            let other = h.request(&answered, "com.apple.Notes").await;
+            assert!(
+                matches!(other, SurfaceResult::NeedsHuman { .. }),
+                "{tag}: another app still asks: {other:?}"
+            );
+        }
+    }
+
+    /// A revoke of the app between the answer and the run it starts wins: nothing carries.
+    #[tokio::test]
+    async fn late_app_approval_does_not_carry_past_a_revoke() {
+        let h = Harness::open().await;
+        let (thread, asking) = h.asking_run("aa-revoked", false).await;
+        let card = h.kept_card(&thread);
+        h.finish(&thread, &asking).await;
+        // Another run is going, so the answer waits behind it.
+        h.person(&thread, "aa-revoked-busy", "followup").await;
+        let busy = h.caller(&thread, Some(&asking.run_id)).await;
+        h.answer(&thread, &card, "acceptForSession").await;
+        h.host
+            .command(Harness::cmd(serde_json::json!({
+                "type": "revoke_computer_use_app",
+                "reqId": "revoke-textedit",
+                "clientRequestId": "revoke-textedit",
+                "threadId": thread,
+                "app": "com.apple.TextEdit"
+            })))
+            .await
+            .unwrap();
+        h.finish(&thread, &busy).await;
+        let answered = h.caller(&thread, Some(&busy.run_id)).await;
+        assert_eq!(h.cua(&answered).await, ASKS, "revoked after the answer");
     }
 }

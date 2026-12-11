@@ -11,7 +11,21 @@ impl Actor {
             .partition(|(input, _, _)| inputs.contains(input));
         self.carried_cua_answers = later;
         let answers: Vec<_> = now.into_iter().map(|(_, card, o)| (card, o)).collect();
-        crate::cua::desk::carry_late_answers(&self.id, run, &answers)
+        // An app approval carries only when no revoke of the app followed the answer; an
+        // unreadable log carries none.
+        let log = (!answers.is_empty())
+            .then(|| self.host.inner.store.read_after(&self.id, 0).ok())
+            .flatten();
+        crate::cua::desk::carry_late_answers(&self.id, run, &answers, |card, app| {
+            log.as_ref().is_none_or(|lines| {
+                crate::cua::desk::app_revoked_since(
+                    lines.iter().map(|l| &l.event),
+                    &self.id,
+                    card,
+                    app,
+                )
+            })
+        })
     }
 
     /// The person's Stop: person computer use cards of any run but `active` close (that run's close
