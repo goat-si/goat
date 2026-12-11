@@ -844,12 +844,11 @@ export async function serveExtendedTabOp(input: {
     case "reload": {
       const ignoreCache = request["ignoreCache"];
       if (ignoreCache !== undefined && typeof ignoreCache !== "boolean") return refused("params_not_allowed");
+      // The guest reloads itself (AutomationPort.reload): a CDP Page.reload on a <webview> guest reloads the embedding
+      // window and destroys the guest, which left the tab listed as loaded while every later read answered tab_closed.
+      if (typeof port.reload !== "function") return refused("unavailable");
       const before = await captureActionSnapshot(port, tabRef, { deadline, now });
-      const steps = newSteps();
-      const outcome = await withLease(port, tabRef, async (lease) => {
-        const res = await sendEffectStep(lease, "Page.reload", { ...(ignoreCache !== undefined ? { ignoreCache } : {}) }, id, steps);
-        return "kind" in res ? res : receiptToOutcome(res.receipt);
-      });
+      const outcome = receiptToOutcome(await port.reload(id, tabRef, { ...(ignoreCache !== undefined ? { ignoreCache } : {}), deadlineAt: deadline }));
       if (outcome.kind !== "ok" || !before) return outcome;
       const after = await captureActionSnapshot(port, tabRef, { deadline, now });
       return attachVerification(outcome, classifyBrowserActionOutcome("reload", before, after));

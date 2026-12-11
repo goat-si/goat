@@ -9,7 +9,7 @@ import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
-import { loadUrlAllowingRedirects, navigateHistoryAndWait, stopLoad } from "./loadUrlAllowingRedirects.ts";
+import { loadUrlAllowingRedirects, navigateHistoryAndWait, reloadAndWait, stopLoad } from "./loadUrlAllowingRedirects.ts";
 import {
   adoptManagedPopupTab,
   composePopupAttachCleanup,
@@ -975,6 +975,9 @@ export const createTabLife = (deps: {
     goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => navigateHistoryAndWait(wc, "back", deadlineAt, deadlineClock), deadlineAt),
     goForward: (tabId: string, deadlineAt?: number) => withWebContents("goForward", tabId, (wc) => navigateHistoryAndWait(wc, "forward", deadlineAt, deadlineClock), deadlineAt),
     refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),
+    /** An agent's reload: the guest reloads itself and the answer waits (bounded) for the commit. */
+    reloadAndWait: (tabId: string, ignoreCache: boolean, deadlineAt?: number) =>
+      withWebContents(ignoreCache ? "hardReload" : "refresh", tabId, (wc) => reloadAndWait(wc, ignoreCache, deadlineAt, deadlineClock), deadlineAt),
     stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, (wc) => { stopLoad(wc); paintWatches.get(wc.id)?.cancel(); }),
     hardReload: (tabId: string) => withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache()),
     zoomIn: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "in")),
