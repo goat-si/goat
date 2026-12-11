@@ -16,6 +16,13 @@ added two candidates. Every P0/P1 candidate was checked against the source at `3
   relay's 15 s silence timeout on a direct one. The tests faked `penPath` at the route level and missed the
   driver-to-socket call. Fix: the driver calls `socket.penPath()` on the socket. RED first:
   `driver.test.ts` "reads the session's path through the socket's own penPath method" got `null` before the fix.
+- **A working upgrade would fail commands in flight on the relay session** (#5186, reachable once the fix above
+  landed; found by the pre-PR review). `connectedLease.ts` adopted the direct session as soon as it was ready, the old
+  lease ended and `goat2/wire.ts` `finish` failed every pending request; `commandMethod.ts` reports that as "wire is
+  closed before command could be sent" with no retry, while the host may have run it. Fix: the probe hands over only
+  while the relay session's `awaitingReply` is false, checked and adopted in one uninterruptible step, polling every
+  100 ms for up to `PEN_UPGRADE_IDLE_WAIT_MS` (10 s); a session still busy keeps the lease and the probe runs again at
+  the same schedule step. RED first: the two new `penUpgrade.test.ts` cases moved to generation 2 while a reply was due.
 
 ## Candidates checked and not P0/P1
 
@@ -44,7 +51,8 @@ wakeup streams, upgrade authentication and timers; 9 new i18n keys in all 9 loca
 
 ## Verification
 
-- `pnpm exec vp test run` in `packages/v1/client-runtime`: 442 files, 4888 tests passed (new test RED before the fix).
+- `pnpm exec vp test run` in `packages/v1/client-runtime`: the full suite passed on the final head (new tests RED before
+  each fix).
 - `tsc --noEmit` for `@goat/client-runtime` and `apps/mobile`; `pnpm check:ratchets`; `scripts/check-discipline.ts`: clean.
 - Pen slice: `go vet` and `-race` for relay, relayserver, pathrace, mobile and the daemon renewal/primary/wake tests passed.
 
