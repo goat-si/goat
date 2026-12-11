@@ -984,6 +984,10 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 16px;
+  /* ROW-TRUNCATE-01: one meta line in a narrow sidebar, never "3 hours / ago". */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .artifact-list-row[aria-current="true"] .artifact-list-row-meta {
