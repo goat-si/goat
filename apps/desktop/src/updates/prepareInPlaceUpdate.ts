@@ -414,7 +414,7 @@ function stagingError(error: unknown, targetPath: string): unknown {
  * M3: Tries O(1) rename first; on EXDEV tries APFS clonefile (`cp -cRp`) on macOS before byte-copy;
  * strips `com.apple.quarantine` once pre-swap.
  */
-async function stageBesideTarget(
+export async function stageBesideTarget(
   staged: string,
   newTmp: string,
   targetPath: string,

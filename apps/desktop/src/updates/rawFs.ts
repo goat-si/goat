@@ -4,12 +4,14 @@
 // and readdir lists the archive's inner files, and cp of a folder holding app.asar fails ("Invalid package"). A
 // packaged GOAT holds Contents/Resources/app.asar (macOS) and resources/app.asar (Linux), so a staged update hashed
 // through the patched API never matched the manifest goat2-host, Perl or Python compute with real syscalls, and every
-// in-place update stopped before the swap. Electron's built-in original-fs module is the unpatched copy (its
-// promises API is complete in Electron 45: cp, rm, open, chmod, statfs, ...). It is loaded per module, so nothing
-// flips the process-wide process.noAsar. Plain Node has no ASAR hook and no original-fs; node:fs/promises is the raw
-// API there.
+// in-place update stopped before the swap. Electron's built-in original-fs module is built from copies of Node's fs
+// code taken before the ASAR hooks go in (electron/electron lib/node/asar-fs-wrapper.ts); its recursive rm and cp
+// stayed patched until electron/electron#41209 (Electron 29) and #42132 (Electron 31). It is loaded per module, so
+// nothing flips the process-wide process.noAsar. Plain Node has no ASAR hook and no original-fs; node:fs/promises is
+// the raw API there.
 import { createRequire } from "node:module";
 import * as nodeFsPromises from "node:fs/promises";
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 
 export type RawFsPromises = typeof nodeFsPromises;
 
@@ -22,7 +24,7 @@ export function loadRawFsPromises(
   const promises = (load("original-fs") as { readonly promises?: RawFsPromises } | undefined)?.promises;
   // Never fall back to the patched node:fs here: that would hash app.asar as a folder again.
   if (promises === undefined || typeof promises.lstat !== "function") {
-    throw new Error("Electron's original-fs module has no promises API; the updater cannot read app folders safely");
+    throw new UpdateDiagnostic("updateDiagnostic77", { v1: "Electron's original-fs module has no promises API" });
   }
   return promises;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -73,7 +73,11 @@ async function makeAsarUpdate() {
     const info = await lstat(path);
     return { dev: info.dev, ino: info.ino };
   };
-  return { root, apps, target, staged, asar, stagedDevIno: await devIno(staged), targetDevIno: await devIno(target) };
+  // A second copy for the cross-device staging path (rename fails with EXDEV, so the tree is copied, then removed).
+  const exdevSource = join(root, "exdev-source", "GOAT 2.app");
+  await cp(staged, exdevSource, { recursive: true, verbatimSymlinks: true });
+  const exdevTmp = join(apps, ".GOAT 2.app.goat2-update-new-exdev00");
+  return { root, apps, target, staged, asar, exdevSource, exdevTmp, stagedDevIno: await devIno(staged), targetDevIno: await devIno(target) };
 }
 
 interface DriverResult {
@@ -86,6 +90,7 @@ interface DriverResult {
   readonly bytes?: number;
   readonly covered?: boolean;
   readonly intact?: boolean;
+  readonly stagedAcrossDevices?: boolean;
 }
 
 const DRIVER = [
@@ -100,6 +105,9 @@ const DRIVER = [
   'await step("bytes", () => prepare.treeBytes(input.staged));',
   'await step("covered", () => prepare.treeCoveredBy(input.target, input.staged));',
   'await step("intact", () => handoff.verifyPreparedHandleIntact({ ...input.handle, releaseStagingClaim() {} }));',
+  'const exdev = Object.assign(new Error("cross-device link not permitted"), { code: "EXDEV" });',
+  'const exdevDeps = { rename: async () => { throw exdev; }, freeBytes: async () => Number.MAX_SAFE_INTEGER, execFile: async () => { throw new Error("no tools"); } };',
+  'await step("stagedAcrossDevices", async () => { await prepare.stageBesideTarget(input.exdevSource, input.exdevTmp, input.target, "linux", exdevDeps); return true; });',
   'console.log("RESULT " + JSON.stringify(out));',
 ].join("\n");
 
@@ -127,6 +135,8 @@ async function runWalkersUnderAsarHook(
     asar: fixture.asar,
     staged: fixture.staged,
     target: fixture.target,
+    exdevSource: fixture.exdevSource,
+    exdevTmp: fixture.exdevTmp,
     handle: {
       method: "linux-tarball",
       stagedPath: fixture.staged,
@@ -203,6 +213,9 @@ async function assertWalkersSeeArchiveAsFile(
       bytes: out.bytes,
       covered: out.covered,
       intact: out.intact,
+      stagedAcrossDevices: out.stagedAcrossDevices,
+      exdevSourceLeft: existsSync(fixture.exdevSource),
+      exdevCopyManifest: await computeTreeManifestSha256(fixture.exdevTmp).catch((error: unknown) => String(error)),
     },
     {
       errors: {},
@@ -213,6 +226,9 @@ async function assertWalkersSeeArchiveAsFile(
       bytes: expectedBytes,
       covered: true,
       intact: true,
+      stagedAcrossDevices: true,
+      exdevSourceLeft: false,
+      exdevCopyManifest: expectedManifest,
     },
   );
 
