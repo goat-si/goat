@@ -124,6 +124,8 @@ const DEFAULT_WAIT_FOR_TIMEOUT_MS = 15_000;
 const SCROLL_WHEEL_TIMEOUT_MS = 1_500;
 interface StepState {
   effectStarted: boolean;
+  /** An effect step went to the lease (it may be in flight with no answer yet). */
+  attempted?: boolean;
   readonly deadline: number;
   readonly now: () => number;
 }
@@ -261,6 +263,7 @@ async function sendEffectStep(
   state: StepState,
 ): Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome> {
   if (state.now() >= state.deadline) return failStep(state, "expired");
+  state.attempted = true;
   const answer = await lease.send(method, params, requestId);
   if (isRefusal(answer)) return failStep(state, answer.reason);
   if (!answer.receipt) return failStep(state, "unavailable");
@@ -444,12 +447,26 @@ export async function serveExtendedTabOp(input: {
           port, tabRef, checked, outcome, hadDialogBefore, before, target: verifyTarget, deadline, now,
           retry: (retryDeadline) => {
             const retrySteps: StepState = { effectStarted: false, deadline: retryDeadline, now };
-            const done = withLease(port, tabRef, async (lease) => {
-              const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode);
-              if ("kind" in pt) return pt;
-              return clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, retrySteps);
-            });
-            return { done, sent: () => retrySteps.effectStarted };
+            // Cancelled when the budget runs out: the lease ends, so a step still waiting to go out (an input wake, a
+            // late lease) is refused at the lease and never reaches the page after the answer.
+            let cancelled = false;
+            let held: CdpLease | null = null;
+            const done = (async (): Promise<ScreenTabOutcome> => {
+              const lease = await port.cdp(tabRef);
+              if (isRefusal(lease)) return refused(lease.reason);
+              if (cancelled) return (lease.end(), refused("expired"));
+              held = lease;
+              try {
+                const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode);
+                if ("kind" in pt) return pt;
+                return await clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, retrySteps);
+              } finally {
+                held = null;
+                lease.end();
+              }
+            })();
+            const cancel = () => ((cancelled = true), (held as CdpLease | null)?.end());
+            return { done, sent: () => retrySteps.attempted === true, cancel };
           },
         });
       }

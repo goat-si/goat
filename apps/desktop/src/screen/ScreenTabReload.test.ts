@@ -29,7 +29,7 @@ const SOURCES = {
 // The guest of a <webview> as Electron 45 runs it: a CDP Page.reload on the guest's debugger reloads the embedding
 // window and destroys the guest (TabLife then clears its webContentsId and keeps the last nav status), while the
 // guest's own webContents.reload() keeps it and commits the same URL again.
-function fakeDesktop(withReload: boolean) {
+function fakeDesktop(withReload: boolean, reloadTimesOut = false) {
   const states = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const cdpMethods: string[] = [];
@@ -73,6 +73,7 @@ function fakeDesktop(withReload: boolean) {
         ? {
             reload: async (id: string, ignoreCache: boolean) => {
               reloads.push({ tabId: id, ignoreCache });
+              if (reloadTimesOut) throw new Error("reload did not commit within 5000ms");
               const current = states.get(id) as DesktopPreviewTabState;
               const url = current.navStatus.kind === "Success" ? current.navStatus.url : "";
               emit(id, { ...current, navStatus: { kind: "Loading", url, title: "" } });
@@ -150,5 +151,21 @@ test("reload: the CDP lease refuses Page.reload", async () => {
   assert.equal((answer as { kind?: string; reason?: string }).kind, "refused");
   assert.ok(!desktop.cdpMethods.includes("Page.reload"));
   (lease as Exclude<typeof lease, { kind: "refused" }>).end();
+  desktop.ports.destroy();
+});
+
+test("reload: a reload whose commit wait gives up answers unknown and still retires the old document's references", async () => {
+  const desktop = fakeDesktop(true, true);
+  const port = desktop.ports.portFor(THREAD);
+  const opened = await serveRequest(port, reqId(31), { op: "open", url: "https://app.example/form" }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
+  const ref = opened.tabRef as NonNullable<typeof opened.tabRef>;
+  const before = await port.tabStatus(ref);
+  assert.ok(!("kind" in before && before.kind === "refused"));
+  const reloaded = await serveRequest(port, reqId(32), { op: "reload", tabRef: ref }, 60_000, () => 0);
+  assert.deepEqual(reloaded, { kind: "unknown", reason: "lost_channel" });
+  const after = await port.tabStatus(ref);
+  assert.ok(!("kind" in after && after.kind === "refused"));
+  assert.ok((after as { surfaceGeneration: number }).surfaceGeneration > (before as { surfaceGeneration: number }).surfaceGeneration);
   desktop.ports.destroy();
 });

@@ -31,15 +31,15 @@ export function createReloadActions(ctx: ActionContext): {
           if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
           try {
             await reloadTab(ref.tabId, ignoreCache, deadlineAt);
-            // A reload commits a new document at the same URL (the state listener only counts URL changes): earlier
-            // element references and observation diffs belong to the old document.
+          } finally {
+            // A reload commits a new document at the same URL (the state listener only counts URL changes), possibly
+            // after the bounded wait gave up: earlier element references and observation diffs belong to the old one.
             const tab = ctx.agentTabs.get(ref.tabId);
             const state = ctx.tabs.state(ref.tabId);
             if (tab !== undefined && !tab.closed && tab.generation === ref.generation && state !== null) {
               tab.surfaceGeneration += 1;
               ctx.emitState(ref.tabId, tab, state);
             }
-          } finally {
             await learnDoc(ref.tabId);
           }
         },

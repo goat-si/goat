@@ -105,6 +105,9 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     var p = node.parentNode;
     return p && p.host && p.nodeType === 11 ? p.host : null;
   }
+  // The element a node is rendered in: the slot it is assigned to (a shadow tree can wrap it in a sensitive region),
+  // else upOf. Sensitivity climbs this way.
+  function flatUp(node) { return node.assignedSlot || upOf(node); }
   // A masked or credential-labelled editable region's text never counts (observe() omits it too).
   function sensitiveEl(el) {
     if (sensitiveCache.has(el)) return sensitiveCache.get(el);
@@ -113,7 +116,7 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     var editable = el.isContentEditable === true || attr(el, "role") === "textbox";
     var hints = [el.id || "", attr(el, "name") || "", attr(el, "aria-label") || "", attr(el, "placeholder") || "", attr(el, "title") || ""].join(" ");
     var out = (sec !== "" && sec !== "none") || (editable && hintRe.test(hints));
-    var up = upOf(el);
+    var up = flatUp(el);
     if (!out && up) out = sensitiveEl(up);
     sensitiveCache.set(el, out);
     return out;
@@ -163,7 +166,7 @@ const PAGE_WAIT_FUNCTION = `function (args) {
       var parent = upOf(node);
       if (!parent || parent.tagName === "SCRIPT" || parent.tagName === "STYLE" || parent.tagName === "NOSCRIPT") return;
       if (!shown.has(parent)) shown.set(parent, typeof parent.checkVisibility === "function" ? parent.checkVisibility({ visibilityProperty: true }) : true);
-      if (!shown.get(parent) || sensitiveEl(parent)) return;
+      if (!shown.get(parent) || sensitiveEl(parent) || (node.assignedSlot && sensitiveEl(node.assignedSlot))) return;
       var block = blockOf(parent);
       if (lastBlock !== null && block !== lastBlock) parts.push(" ");
       lastBlock = block;

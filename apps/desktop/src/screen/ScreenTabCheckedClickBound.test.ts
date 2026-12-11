@@ -17,7 +17,9 @@ const never = <T>() => new Promise<T>(() => undefined);
 // read or lease that does not answer after the first click.
 function checkboxTab() {
   const store = createTabStore(makeTestPort("darwin").port);
-  const fake = { checked: false, toggles: false, clicks: 0, cdpCalls: 0, stallSecondLease: false, stallProbeAfterClick: false };
+  const fake = { checked: false, toggles: false, clicks: 0, released: 0, mouseEvents: 0, cdpCalls: 0, stallSecondLease: false, stallProbeAfterClick: false, stallRetryInput: false };
+  let releaseInput: () => void = () => undefined;
+  const inputGate = new Promise<void>((resolve) => (releaseInput = resolve));
   const sources = () => ({
     title: "Terms",
     snapshot: {
@@ -43,6 +45,8 @@ function checkboxTab() {
       if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
       if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1000, clientHeight: 800 } };
       if (method === "DOM.getContentQuads") return { quads: [[10, 10, 30, 10, 30, 30, 10, 30]] };
+      if (method === "Input.dispatchMouseEvent") fake.mouseEvents += 1;
+      if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseReleased") fake.released += 1;
       if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") {
         fake.clicks += 1;
         if (fake.toggles) fake.checked = !fake.checked;
@@ -74,6 +78,11 @@ function checkboxTab() {
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => sources(),
+      // The input wake before each agent input; the retry's waits until the test lets it go (after the answer).
+      withAgentInputInjection: async (_id, run) => {
+        if (fake.stallRetryInput && fake.released > 0) await inputGate;
+        return run();
+      },
       probeElementState: async () =>
         fake.stallProbeAfterClick && fake.clicks > 0 ? never() : { exists: true, checked: fake.checked, states: fake.checked ? ["checked"] : [] },
       cdp: async () => {
@@ -84,7 +93,7 @@ function checkboxTab() {
       },
     },
   });
-  return { fake, ports };
+  return { fake, ports, releaseInput };
 }
 
 async function clickChecked(port: ReturnType<ReturnType<typeof createAutomationPorts>["portFor"]>, ref: AgentTabRef, n: number) {
@@ -156,5 +165,22 @@ test("checked click whose state read does not come back answers within the budge
   assert.equal(outcome.kind, "ok");
   assert.equal(fake.clicks, 1);
   assert.equal((outcome as { value?: Record<string, unknown> }).value?.["_verification"], undefined, "no confirmation without a read");
+  ports.destroy();
+});
+
+test("checked click whose retry input waits past the budget answers without it, and the input never goes out later", async () => {
+  const { fake, ports, releaseInput } = checkboxTab();
+  fake.stallRetryInput = true;
+  const port = ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: reqId(41), url: "https://example.com/" })) as AgentTabRef;
+  const { outcome } = await clickChecked(port, ref, 42);
+  const mouseAtAnswer = fake.mouseEvents;
+  // The retry's scroll step went out before its pointer input waited, so the answer cannot rule the retry out.
+  assert.deepEqual(outcome, { kind: "unknown", reason: "lost_channel" });
+  releaseInput();
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fake.mouseEvents, mouseAtAnswer, "no retry input reached the page after the answer");
+  assert.equal(fake.clicks, 1);
   ports.destroy();
 });

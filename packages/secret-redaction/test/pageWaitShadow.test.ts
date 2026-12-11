@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { pageWaitExpression } from "../src/index.ts";
+
+// The direct-CDP backend (external Chrome) runs its own copy of the wait; both must behave the same.
+const DIRECT_CDP_PAGE_WAIT = readFileSync(new URL("../../../crates/goat2-host-screen/src/direct_cdp/js/page_wait.js", import.meta.url), "utf8").trim().replace(/;$/, "");
 
 // A small composed-tree DOM, enough for the in-page wait: light-DOM traversal (TreeWalker, querySelectorAll, innerText)
 // stops at shadow roots as in Chromium; an open root is reachable through its host's shadowRoot.
@@ -92,12 +96,13 @@ function el(tag: string, attrs: Record<string, string>, children: Array<Child | 
   }
   return node;
 }
-const slotted = <T extends Child>(node: T): T => {
-  node.assignedSlot = {};
+const slotted = <T extends Child>(node: T, slot: object = {}): T => {
+  node.assignedSlot = slot;
   return node;
 };
 
-function runWait(body: FakeElement, text: string) {
+type Copy = "desktop" | "direct_cdp";
+function runWait(body: FakeElement, text: string, copy: Copy = "desktop") {
   const document = {
     body,
     documentElement: body,
@@ -121,11 +126,12 @@ function runWait(body: FakeElement, text: string) {
     observe() {}
     disconnect() {}
   }
-  const run = new Function("document", "NodeFilter", "getComputedStyle", "MutationObserver", `return ${pageWaitExpression({ text, timeoutMs: 0 })};`);
+  const expression = copy === "desktop" ? pageWaitExpression({ text, timeoutMs: 0 }) : `(${DIRECT_CDP_PAGE_WAIT})(${JSON.stringify({ text, timeoutMs: 0 })})`;
+  const run = new Function("document", "NodeFilter", "getComputedStyle", "MutationObserver", `return ${expression};`);
   return run(document, { SHOW_TEXT: 4 }, getComputedStyle, MutationObserver) as Promise<{ met: boolean; reason?: string }>;
 }
 
-describe("in-page text wait reads open shadow roots", () => {
+describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open shadow roots (%s)", (copy) => {
   const page = () =>
     el("BODY", {}, [
       el("H1", {}, ["Top"]),
@@ -137,16 +143,26 @@ describe("in-page text wait reads open shadow roots", () => {
 
   it("finds text in nested open shadow roots and slotted light children", async () => {
     for (const text of ["Top", "Outer shadow", "Deep shadow text", "slotted light", "Deep action"]) {
-      expect(await runWait(page(), text), text).toMatchObject({ met: true });
+      expect(await runWait(page(), text, copy), text).toMatchObject({ met: true });
     }
   });
 
   it("does not count unslotted light children of a shadow host or absent text", async () => {
-    expect(await runWait(page(), "unslotted light")).toMatchObject({ met: false, reason: "text_not_found" });
-    expect(await runWait(page(), "Nope")).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(page(), "unslotted light", copy)).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(page(), "Nope", copy)).toMatchObject({ met: false, reason: "text_not_found" });
   });
 
   it("still finds plain light-DOM text on a page without shadow roots", async () => {
-    expect(await runWait(el("BODY", {}, [el("P", {}, ["Saved"])]), "Saved")).toMatchObject({ met: true });
+    expect(await runWait(el("BODY", {}, [el("P", {}, ["Saved"])]), "Saved", copy)).toMatchObject({ met: true });
+  });
+  it("never counts light text slotted into a credential region of a shadow tree", async () => {
+    const slot = el("SLOT", {}, []);
+    const body = el("BODY", {}, [
+      el("SECRET-BOX", {}, [slotted(el("SPAN", {}, ["hunter2-light"]), slot), slotted(new FakeText("hunter2-direct"), slot)], [
+        el("DIV", { role: "textbox", "aria-label": "password" }, [slot]),
+      ]),
+    ]);
+    expect(await runWait(body, "hunter2-light", copy)).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(body, "hunter2-direct", copy)).toMatchObject({ met: false, reason: "text_not_found" });
   });
 });

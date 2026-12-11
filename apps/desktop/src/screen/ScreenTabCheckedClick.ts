@@ -24,8 +24,10 @@ type Snapshot = Awaited<ReturnType<typeof captureActionSnapshot>>;
 export interface CheckedClickRetry {
   /** The retry click; it must refuse (send nothing) once `retryDeadline` has passed. */
   readonly done: Promise<ScreenTabOutcome>;
-  /** Whether the retry sent anything to the page. */
+  /** Whether any retry step went to the lease (answered or still in flight). */
   readonly sent: () => boolean;
+  /** Ends the retry's lease: a step not yet dispatched is refused there and never reaches the page. */
+  readonly cancel: () => void;
 }
 
 const withChecked = (outcome: ScreenTabOutcome, checked: boolean): ScreenTabOutcome => {
@@ -90,20 +92,27 @@ export async function settleCheckedClick(input: {
   if (typeof firstRead !== "boolean") return before ? attachVerification(outcome, classifyBrowserActionOutcome("click", before, afterFirst)) : outcome;
 
   // The state read back is the other one. Click once more only on the same page, still under agent control, with no
-  // dialog open; otherwise (a navigation or the person took over) the first click's own evidence answers.
+  // dialog open; otherwise (a navigation, the person took over, a dialog) the click stays unverified with that state.
   const sameSurface = before?.surfaceGeneration !== undefined && afterFirst?.surfaceGeneration === before.surfaceGeneration;
-  if (!sameSurface) return before ? attachVerification(outcome, classifyBrowserActionOutcome("click", before, afterFirst)) : outcome;
+  if (!sameSurface) return withChecked(outcome, firstRead);
   const status = typeof port.tabStatus === "function" ? await within(port.tabStatus(tabRef)) : null;
   if (status === LATE) return suspectedNoopChecked(outcome, firstRead);
   const agentHolds = status !== null && !isRefusal(status) && status.controller === "agent" && status.surfaceGeneration === before?.surfaceGeneration;
-  if (!agentHolds) return before ? attachVerification(outcome, classifyBrowserActionOutcome("click", before, afterFirst)) : outcome;
+  if (!agentHolds) return withChecked(outcome, firstRead);
   const dialogOpened = await within(hasPendingDialogBefore(port, tabRef));
-  if (dialogOpened === LATE || dialogOpened) return suspectedNoopChecked(outcome, firstRead);
+  if (dialogOpened === LATE) return suspectedNoopChecked(outcome, firstRead);
+  if (dialogOpened) return withChecked(outcome, firstRead);
 
   const retry = input.retry(until);
   const retried = await within(retry.done);
-  if (retried === LATE) return retry.sent() ? { kind: "unknown", reason: "lost_channel" } : suspectedNoopChecked(outcome, firstRead);
-  if (retried.kind !== "ok") return retry.sent() ? retried : suspectedNoopChecked(outcome, firstRead);
+  if (retried === LATE) {
+    // Out of budget: end the retry's lease so nothing of it goes out after this answer. A step already handed to the
+    // lease may have reached the page.
+    retry.cancel();
+    return retry.sent() ? { kind: "unknown", reason: "lost_channel" } : suspectedNoopChecked(outcome, firstRead);
+  }
+  // A refusal means no retry step went out (one that did answers unknown), so the first click's read stands.
+  if (retried.kind !== "ok") return retried.kind === "refused" ? suspectedNoopChecked(outcome, firstRead) : retried;
   const retryDialog = await within(checkPendingDialogOutcome(port, tabRef, retried, hadDialogBefore));
   if (retryDialog === LATE) return retried;
   if (retryDialog) return retryDialog;
