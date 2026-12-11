@@ -39,7 +39,18 @@ func (d *Daemon) pokeVouch() {
 func (d *Daemon) clearVouchesLocked() {
 	d.vouchMu.Lock()
 	defer d.vouchMu.Unlock()
-	d.vouchState = meshVouchFile{Nodes: map[string]meshVouchEntry{}}
+	// A request already on the wire can still commit after sign-out. Retain its
+	// journal entry until it can be reconciled under the same account.
+	pending := meshVouchFile{AccountID: d.vouchState.AccountID, Nodes: map[string]meshVouchEntry{}}
+	for id, entry := range d.vouchState.Nodes {
+		if entry.State == "sending" {
+			pending.Nodes[id] = entry
+		}
+	}
+	if len(pending.Nodes) == 0 {
+		pending.AccountID = ""
+	}
+	d.vouchState = pending
 	d.vouchLoaded = true
 	if err := d.st.WriteJSON(meshVouchFileName, d.vouchState, 0o600); err != nil {
 		d.opt.Logf("vouches.json: %v", err)
@@ -77,6 +88,35 @@ func (d *Daemon) meshVouchStatus(account string, v *mesh.View) *MeshVouchStatus 
 		}
 	}
 	return status
+}
+
+// reconcileVouchesLocked queues compensation before removing uncertain or committed
+// registrations from the journal. The caller holds acctSave and vouchMu.
+func (d *Daemon) reconcileVouchesLocked(v *mesh.View, issuer string) error {
+	if v == nil {
+		return nil
+	}
+	present := make(map[string]bool, len(v.Members))
+	for _, m := range v.Members {
+		present[m.NodeID] = true
+	}
+	var forgets []PendingForget
+	for id, entry := range d.vouchState.Nodes {
+		if !present[id] && (entry.State == "sending" || entry.State == "vouched") {
+			forgets = append(forgets, PendingForget{NodeID: id, LoginURL: issuer})
+		}
+	}
+	if len(forgets) > 0 {
+		if err := d.forgets.add(forgets); err != nil {
+			return err
+		}
+	}
+	for id := range d.vouchState.Nodes {
+		if !present[id] {
+			delete(d.vouchState.Nodes, id)
+		}
+	}
+	return d.st.WriteJSON(meshVouchFileName, d.vouchState, 0o600)
 }
 
 // meshVouchLoop serializes registry writes and bounds retries even during repeated view changes.
@@ -180,19 +220,10 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 	if d.vouchState.Nodes == nil {
 		d.vouchState.Nodes = map[string]meshVouchEntry{}
 	}
-	present := make(map[string]bool, len(v.Members))
-	for _, m := range v.Members {
-		present[m.NodeID] = true
-	}
-	for id := range d.vouchState.Nodes {
-		if !present[id] {
-			delete(d.vouchState.Nodes, id)
-		}
-	}
-	if err := d.st.WriteJSON(meshVouchFileName, d.vouchState, 0o600); err != nil {
+	if err := d.reconcileVouchesLocked(d.view(), v.Account.LoginURL); err != nil {
 		d.vouchMu.Unlock()
 		d.acctSave.Unlock()
-		d.opt.Logf("vouches.json: %v", err)
+		d.opt.Logf("vouch reconciliation: %v", err)
 		return interval, true, ""
 	}
 	d.vouchMu.Unlock()
@@ -217,6 +248,8 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 			if changed {
 				wait = 0
 			}
+		case "forgotten":
+			wait = 10 * time.Minute
 		case "foreign", "refused":
 			wait = 6 * time.Hour
 		}
@@ -233,33 +266,7 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 			d.opt.Logf("vouch: invalid member keys")
 			return next, true, ""
 		}
-		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		result, err := login.New(issuer).Vouch(rctx, d.id, account, v.MeshID, sign, noise, m.Name, d.now())
-		cancel()
-		state := "vouched"
-		if err != nil {
-			var limit *login.DeviceLimitError
-			var denial *login.VouchError
-			switch {
-			case errors.As(err, &limit):
-				state = "limit"
-			case errors.As(err, &denial) && denial.Code == "voucher_not_eligible":
-				return interval, false, key
-			case errors.As(err, &denial) && denial.Code == "node_owned_by_other_account":
-				state = "foreign"
-			case errors.As(err, &denial) && denial.Status == 403:
-				state = "refused"
-			default:
-				d.opt.Logf("vouch failed: %v", err)
-				return next, true, ""
-			}
-		} else if result.NodeID != m.NodeID || result.MeshID != v.MeshID {
-			d.opt.Logf("vouch: registry returned mismatched member or mesh")
-			return next, true, ""
-		}
-		if err == nil && d.afterVouch != nil {
-			d.afterVouch(m.NodeID)
-		}
+		// Persist before the request: even a lost reply may have committed remotely.
 		d.acctSave.Lock()
 		d.mu.Lock()
 		current := d.localAcct != nil && d.localAcct.AccountID == account && d.localAcct.LoginURL == v.Account.LoginURL && string(d.localAcct.EntitlementRaw) == token
@@ -268,16 +275,82 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 			d.acctSave.Unlock()
 			return next, false, ""
 		}
-		if _, ok := d.view().MemberByNodeID(m.NodeID); !ok {
-			if err == nil {
-				if ferr := d.forgets.add([]PendingForget{{NodeID: m.NodeID, LoginURL: v.Account.LoginURL}}); ferr != nil {
-					d.acctSave.Unlock()
-					d.opt.Logf("forgets.json: %v", ferr)
-					return next, true, ""
-				}
-			}
+		latest := d.view()
+		if latest == nil {
+			d.acctSave.Unlock()
+			return next, true, ""
+		}
+		if _, ok := latest.MemberByNodeID(m.NodeID); !ok {
 			d.acctSave.Unlock()
 			continue
+		}
+		d.vouchMu.Lock()
+		d.vouchState.Nodes[m.NodeID] = meshVouchEntry{State: "sending", At: d.now().UnixMilli()}
+		err = d.st.WriteJSON(meshVouchFileName, d.vouchState, 0o600)
+		d.vouchMu.Unlock()
+		d.acctSave.Unlock()
+		if err != nil {
+			d.opt.Logf("vouches.json: %v", err)
+			return next, true, ""
+		}
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		result, attemptErr := login.New(issuer).Vouch(rctx, d.id, account, v.MeshID, sign, noise, m.Name, d.now())
+		cancel()
+		if attemptErr == nil && d.afterVouch != nil {
+			d.afterVouch(m.NodeID)
+		}
+		d.acctSave.Lock()
+		d.vouchMu.Lock()
+		if d.vouchState.AccountID == account {
+			err = d.reconcileVouchesLocked(d.view(), v.Account.LoginURL)
+		}
+		d.vouchMu.Unlock()
+		if err != nil {
+			d.acctSave.Unlock()
+			d.opt.Logf("vouch reconciliation: %v", err)
+			return next, true, ""
+		}
+		d.mu.Lock()
+		current = d.localAcct != nil && d.localAcct.AccountID == account && d.localAcct.LoginURL == v.Account.LoginURL && string(d.localAcct.EntitlementRaw) == token
+		d.mu.Unlock()
+		if !current || d.isSignedOutMarker() || d.isAccountDeleting() {
+			d.acctSave.Unlock()
+			return next, false, ""
+		}
+		latest = d.view()
+		if latest == nil {
+			d.acctSave.Unlock()
+			return next, true, ""
+		}
+		if _, ok := latest.MemberByNodeID(m.NodeID); !ok {
+			d.acctSave.Unlock()
+			continue
+		}
+		state := "vouched"
+		if attemptErr != nil {
+			var limit *login.DeviceLimitError
+			var denial *login.VouchError
+			switch {
+			case errors.As(attemptErr, &limit):
+				state = "limit"
+			case errors.As(attemptErr, &denial) && denial.Code == "member_forgotten":
+				state = "forgotten"
+			case errors.As(attemptErr, &denial) && denial.Code == "voucher_not_eligible":
+				d.acctSave.Unlock()
+				return interval, false, key
+			case errors.As(attemptErr, &denial) && denial.Code == "node_owned_by_other_account":
+				state = "foreign"
+			case errors.As(attemptErr, &denial) && denial.Status == 403:
+				state = "refused"
+			default:
+				d.acctSave.Unlock()
+				d.opt.Logf("vouch failed: %v", attemptErr)
+				return next, true, ""
+			}
+		} else if result.NodeID != m.NodeID || result.MeshID != v.MeshID {
+			d.acctSave.Unlock()
+			d.opt.Logf("vouch: registry returned mismatched member or mesh")
+			return next, true, ""
 		}
 		d.vouchMu.Lock()
 		d.vouchState.Nodes[m.NodeID] = meshVouchEntry{State: state, At: d.now().UnixMilli()}
@@ -288,7 +361,7 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 			d.opt.Logf("vouches.json: %v", err)
 			return next, true, ""
 		}
-		if state == "limit" {
+		if state == "limit" || state == "forgotten" {
 			next = min(next, 10*time.Minute)
 		}
 	}

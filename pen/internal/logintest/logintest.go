@@ -699,8 +699,8 @@ func (s *Server) vouch(w http.ResponseWriter, body interface{ Read([]byte) (int,
 		reply(w, http.StatusConflict, map[string]string{"error": "mesh_mismatch"})
 		return
 	}
-	if last, ok := s.forgotAt[nodeID]; ok && int64(in.TS) <= last {
-		reply(w, http.StatusConflict, map[string]string{"error": "stale_vouch"})
+	if last, ok := s.forgotAt[nodeID]; ok && s.now().Sub(time.UnixMilli(last)) < 40*time.Minute {
+		reply(w, http.StatusConflict, map[string]any{"error": "member_forgotten", "retryAfterSec": 2400})
 		return
 	}
 	for account, other := range s.registry {

@@ -55,3 +55,35 @@ func TestVouchCapacityForgetAndEligibility(t *testing.T) {
 		t.Fatalf("vouch after forget %+v: %v", res, err)
 	}
 }
+
+func TestForgottenMemberHasFortyMinuteFence(t *testing.T) {
+	s := logintest.New()
+	s.Start()
+	defer s.Close()
+	clk := &clock{}
+	clk.ms.Store(time.Now().UnixMilli())
+	s.SetNow(clk.now)
+	leader, _ := ident.Generate(nil)
+	member, _ := ident.Generate(nil)
+	s.RegisterNode("acct", "mesh", leader, "leader")
+	c := login.New(s.URL)
+	vouch := func() error {
+		_, err := c.Vouch(context.Background(), leader, "acct", "mesh", member.SignPub, member.NoisePub, "host", clk.now())
+		return err
+	}
+	if err := vouch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Forget(context.Background(), leader, member.NodeID(), clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(time.Minute)
+	var denied *login.VouchError
+	if err := vouch(); !errors.As(err, &denied) || denied.Code != "member_forgotten" {
+		t.Fatalf("want member_forgotten, got %v", err)
+	}
+	clk.advance(39 * time.Minute)
+	if err := vouch(); err != nil {
+		t.Fatalf("after fence: %v", err)
+	}
+}

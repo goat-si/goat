@@ -40,7 +40,7 @@ func newID(t *testing.T) *ident.Identity {
 
 var alice = login.Account{Sub: "1001", Email: "alice@example.com"}
 
-func TestVouchAfterForgetRejectsStaleProof(t *testing.T) {
+func TestVouchAfterForgetRespectsRevocation(t *testing.T) {
 	s := fake(t)
 	ctx := context.Background()
 	a, b := newID(t), newID(t)
@@ -56,16 +56,16 @@ func TestVouchAfterForgetRejectsStaleProof(t *testing.T) {
 	}
 	_, err := c.Vouch(ctx, a, alice.Sub, "mesh-one", b.SignPub, b.NoisePub, "b", now)
 	var denial *login.VouchError
-	if !errors.As(err, &denial) || denial.Code != "stale_vouch" || denial.Status != 409 {
-		t.Fatalf("stale vouch error = %v", err)
+	if !errors.As(err, &denial) || denial.Code != "member_forgotten" || denial.Status != 409 {
+		t.Fatalf("forgotten vouch error = %v", err)
 	}
-	now = now.Add(time.Millisecond)
+	now = now.Add(40 * time.Minute)
 	if _, err := c.Vouch(ctx, a, alice.Sub, "mesh-one", b.SignPub, b.NoisePub, "b", now); err != nil {
-		t.Fatalf("fresh vouch: %v", err)
+		t.Fatalf("vouch after revocation expires: %v", err)
 	}
 }
 
-func TestForgetBeforeFirstVouchRejectsStaleProof(t *testing.T) {
+func TestForgetBeforeFirstVouchRespectsRevocation(t *testing.T) {
 	s := fake(t)
 	a, b := newID(t), newID(t)
 	now := time.Now().Truncate(time.Millisecond)
@@ -77,8 +77,8 @@ func TestForgetBeforeFirstVouchRejectsStaleProof(t *testing.T) {
 	}
 	_, err := c.Vouch(context.Background(), a, alice.Sub, "mesh-one", b.SignPub, b.NoisePub, "b", now)
 	var denial *login.VouchError
-	if !errors.As(err, &denial) || denial.Code != "stale_vouch" {
-		t.Fatalf("stale vouch error = %v", err)
+	if !errors.As(err, &denial) || denial.Code != "member_forgotten" {
+		t.Fatalf("forgotten vouch error = %v", err)
 	}
 }
 

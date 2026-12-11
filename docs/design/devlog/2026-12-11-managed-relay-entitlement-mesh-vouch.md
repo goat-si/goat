@@ -71,7 +71,43 @@ JWT stays unchanged (no counts in claims).
 
 ## Progress
 
-- (in progress) slices dispatched.
+- Slices A-D landed in `6ca3469b53` (goat) and `8a42ecf` (goat-cloud). Go and TS build the same vouch transcript:
+  the Go vector (seed 0x01..0x20, `acct_vector`, member keys 0x11/0x22, ts 1765400000000) is pinned in both
+  `pen/internal/login/vouch_test.go` and goat-cloud `test/goat_cloud.test.ts`.
+- Coordinator fix: sign-in, register and account-join answers carry no host counts, so the refresh loop refreshes once
+  per account to learn them (`entitlementCountsWanted`, RED `TestSignedInNodeFetchesSlotCountsOnce`), then only
+  before expiry.
+- Review round 1 (terra high) BLOCKED with four P1s and one P2, all fixed in `faf15bc6f8` (goat) and `20df29a`
+  (goat-cloud), each with a test that failed first:
+  - vouch racing a member's removal: the cloud refuses a vouch signed before the member's latest `mesh_forget`
+    (409 `stale_vouch`, also inside the atomic insert), and the leader queues a forget when a vouch returns after
+    the member left its view;
+  - a new signed-in machine joining its account's mesh under `--require-entitlement`: its pre-register token
+    (relayAllowed:false, scope `account`) is now admitted for client and tunnel sockets to a same-account entitled
+    uplink only (no control, never an uplink, ws-ticket or account room), and join/login dials send it instead of
+    dialing token-less, which also ends the observe-mode waitlist path on those sockets;
+  - forget racing the member's own sign-in: the forget's revocation and delete are bound to the checked owner and
+    fan out only when a row went;
+  - vouch clearing a newer forget: it clears only `mesh_forget` revocations older than its signed time;
+  - P2: vouched members are re-vouched (idempotent) every 6 h.
+
+## Staged rollout runbook (nothing here was run against production)
+
+1. goat-cloud: `wrangler d1 migrations apply` for `0005_mesh_vouch.sql` (adds a nullable column; old workers
+   ignore it), then deploy the worker. Old clients keep working: refresh only gains `activeHosts`/`activePhones`.
+2. Ship goat2 clients (pen in the app): Settings shows `Hosts: N/M` once a refresh reports counts, else `Up to M
+   hosts`; signed-in hosts start vouching their SSH/invite mesh members, which then mint their own host entitlement.
+3. Relays: before installing this binary, every relay with entitlement keys must choose a mode, or it refuses to start.
+   Set `GOAT2_PEN_RELAY_ENTITLEMENT_MODE=--allow-anonymous-uplink` in `/etc/goat2-pen-relay.env` (observe) and make
+   sure `GOAT2_PEN_RELAY_EXTRA_ARGS` carries the keys and no `--require-entitlement` of its own; then deploy.
+4. Observe: `curl -H "Authorization: Bearer <admin token>" http://127.0.0.1:9090/entitlement/observe` on the relay
+   host, and the `entitlementObserve` field of the 10-minute `relay` traffic line. Wait until `admittedUplinks`,
+   `admittedClients` and `admittedTunnels` stop growing for legitimate nodes (old clients updated, members vouched).
+5. Flip Oracle Seoul: remove the override (unit default `--require-entitlement`) and `systemctl restart
+   goat2-pen-relay`; watch the `refused*` counters and support reports; roll back by restoring the observe override.
+6. Retire or upgrade the auth-less Workers relays so no managed relay admits token-less sockets.
+7. Optional per node after the flip: `GOAT2_PEN_STRICT_RELAY_ENTITLEMENT=1` stops signed-out nodes from dialing
+   managed relays they would be refused by (LAN/direct unaffected).
 
 ### C4 node follow-up (base `6ca3469b53`)
 
@@ -89,3 +125,10 @@ JWT stays unchanged (no counts in claims).
   and `go test ./internal/daemon/... ./internal/login/... ./internal/cli/... -count=1` passed in `pen/`.
 - NOT RUN: independent C4 review, cross-platform host checks, full `go test ./...` and final integration CI.
 
+
+### Review round 2 node fixes
+
+- Persist vouch attempts before registry writes, reconcile removed members into the durable forget queue, and back off `member_forgotten` for ten minutes. The fake registry models the forty-minute server-side revocation fence.
+- RED: interrupted committed vouches and forgotten-member retry tests failed against `faf15bc6f8`; GREEN and full verification are reported by the implementation lane.
+- Verification: targeted vouch tests, `gofmt -l ./internal`, and `go vet ./internal/daemon/... ./internal/login/... ./internal/logintest/...` passed. The requested full test command failed `TestDaemonAccountLoginPreRegisterWaitlistJWTJoinsSameAccount` with relay entitlement refusal; the same failure reproduced in isolation. Login and logintest packages passed.
+- Open: a different account becoming eligible before an older account's retained in-flight journal is reconciled can replace that journal; coordinator notified. NOT RUN: full `go test ./...` and cross-platform checks.

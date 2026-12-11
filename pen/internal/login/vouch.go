@@ -38,8 +38,9 @@ func (e *DeviceLimitError) Error() string {
 
 // VouchError preserves the server's denial code for retry policy.
 type VouchError struct {
-	Code   string `json:"error"`
-	Status int    `json:"-"`
+	Code          string `json:"error"`
+	RetryAfterSec int    `json:"retryAfterSec,omitempty"`
+	Status        int    `json:"-"`
 }
 
 func (e *VouchError) Error() string {

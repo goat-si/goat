@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -60,6 +63,11 @@ func TestVouchRemovalRaceQueuesAnotherForget(t *testing.T) {
 	bindTo(t, a, f, f.Key())
 	hookDone := make(chan error, 1)
 	a.d.afterVouch = func(nodeID string) {
+		var journal meshVouchFile
+		if _, err := a.st.ReadJSON(meshVouchFileName, &journal); err != nil || journal.Nodes[nodeID].State != "sending" {
+			hookDone <- fmt.Errorf("vouch was sent without durable sending record: %+v, %v", journal.Nodes[nodeID], err)
+			return
+		}
 		var result map[string]any
 		if err := Call(a.st, Request{Op: "revoke", Subject: ident.B64.EncodeToString(id.SignPub)}, &result); err != nil {
 			hookDone <- err
@@ -72,9 +80,8 @@ func TestVouchRemovalRaceQueuesAnotherForget(t *testing.T) {
 			return
 		}
 		// Model the successful request taking effect after the first forget.
-		clk.advance(time.Millisecond)
-		_, err := login.New(f.URL).Vouch(ctx, a.id, testSub, a.d.view().MeshID, id.SignPub, id.NoisePub, "member", clk.now())
-		hookDone <- err
+		f.RegisterNode(testSub, a.d.view().MeshID, id, "member")
+		hookDone <- nil
 	}
 	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"tier":"free","relayAllowed":true}`)) + ".sig"
 	a.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub, LoginURL: f.URL, EntitlementRaw: []byte(token)})
@@ -302,5 +309,166 @@ func TestBoundInviteMemberRefreshesAfterVouch(t *testing.T) {
 	b.d.mu.Unlock()
 	if !memberOnly {
 		t.Fatal("mesh-vouched member was treated as an independently signed-in voucher")
+	}
+}
+
+func TestVouchForgottenWaitsDespiteViewChange(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	clk := &clock{}
+	clk.ms.Store(time.Now().UnixMilli())
+	a := founder(t, ctx, rs, "leader", clk)
+	tok := a.invite(t, time.Minute)
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "member")
+	joined, err := Join(ctx, st, id, tok, "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := joined.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true})
+	eventually(t, 10*time.Second, "member missing", func() bool { a.d.mu.Lock(); defer a.d.mu.Unlock(); return a.d.versions[noiseText(b.id)] != "" })
+	f := loginFake(t)
+	f.SetNow(clk.now)
+	f.RegisterNode(testSub, a.d.view().MeshID, a.id, "leader")
+	bindTo(t, a, f, f.Key())
+	if err := login.New(f.URL).Forget(ctx, a.id, id.NodeID(), clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"tier":"free","relayAllowed":true}`)) + ".sig"
+	a.d.mu.Lock()
+	a.d.localAcct = &LocalAccountState{AccountID: testSub, LoginURL: f.URL, EntitlementRaw: []byte(token)}
+	a.d.mu.Unlock()
+	if _, failed, _ := a.d.vouchMembers(ctx, false, ""); failed {
+		t.Fatal("forgotten should not fail the pass")
+	}
+	a.d.vouchMu.Lock()
+	first := a.d.vouchState.Nodes[id.NodeID()]
+	a.d.vouchMu.Unlock()
+	if first.State != "forgotten" {
+		t.Fatalf("state = %+v, want forgotten", first)
+	}
+	clk.advance(9 * time.Minute)
+	if _, failed, _ := a.d.vouchMembers(ctx, true, ""); failed {
+		t.Fatal("early retry failed")
+	}
+	a.d.vouchMu.Lock()
+	second := a.d.vouchState.Nodes[id.NodeID()]
+	a.d.vouchMu.Unlock()
+	if second != first {
+		t.Fatalf("view change retried too early: %+v -> %+v", first, second)
+	}
+	clk.advance(time.Minute)
+	if _, failed, _ := a.d.vouchMembers(ctx, true, ""); failed {
+		t.Fatal("retry failed")
+	}
+	a.d.vouchMu.Lock()
+	second = a.d.vouchState.Nodes[id.NodeID()]
+	a.d.vouchMu.Unlock()
+	if second.State != "forgotten" || second.At == first.At {
+		t.Fatalf("ten-minute retry missing: %+v", second)
+	}
+	clk.advance(30 * time.Minute)
+	if _, failed, _ := a.d.vouchMembers(ctx, false, ""); failed {
+		t.Fatal("vouch after fence failed")
+	}
+	a.d.vouchMu.Lock()
+	last := a.d.vouchState.Nodes[id.NodeID()]
+	a.d.vouchMu.Unlock()
+	if last.State != "vouched" {
+		t.Fatalf("state after fence = %+v", last)
+	}
+}
+
+func TestVouchInterruptedAfterCommitForgetsRemovedMember(t *testing.T) {
+	for _, mode := range []string{"lost_reply", "rotated_token", "logout"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			rs := relaytest.New()
+			defer rs.Close()
+			a := founder(t, ctx, rs, "leader", nil)
+			tok := a.invite(t, time.Minute)
+			st := shortDir(t)
+			id := identity(t, st, rs.URL, "member")
+			joined, err := Join(ctx, st, id, tok, "member")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := joined.Save(); err != nil {
+				t.Fatal(err)
+			}
+			b := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true})
+			eventually(t, 10*time.Second, "member missing", func() bool { a.d.mu.Lock(); defer a.d.mu.Unlock(); return a.d.versions[noiseText(b.id)] != "" })
+			f := loginFake(t)
+			f.RegisterNode(testSub, a.d.view().MeshID, a.id, "leader")
+			hook := make(chan error, 1)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/mesh/vouch" {
+					f.ServeHTTP(w, r)
+					return
+				}
+				rec := httptest.NewRecorder()
+				f.ServeHTTP(rec, r)
+				if rec.Code != http.StatusOK {
+					w.WriteHeader(rec.Code)
+					_, _ = w.Write(rec.Body.Bytes())
+					return
+				}
+				var response map[string]any
+				if err := Call(a.st, Request{Op: "revoke", Subject: ident.B64.EncodeToString(id.SignPub)}, &response); err != nil {
+					hook <- err
+					w.WriteHeader(500)
+					return
+				}
+				select {
+				case <-f.Forgotten():
+				case <-ctx.Done():
+					hook <- ctx.Err()
+					w.WriteHeader(500)
+					return
+				}
+				// The committed request reaches the registry after the initial forget.
+				f.RegisterNode(testSub, a.d.view().MeshID, id, "member")
+				if mode == "logout" {
+					if _, err := a.d.AccountLogout(); err != nil {
+						hook <- err
+						w.WriteHeader(500)
+						return
+					}
+				}
+				if mode == "rotated_token" {
+					a.d.mu.Lock()
+					a.d.localAcct.EntitlementRaw = append(a.d.localAcct.EntitlementRaw, 'x')
+					a.d.mu.Unlock()
+				}
+				hook <- nil
+				if mode == "lost_reply" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(rec.Code)
+				_, _ = w.Write(rec.Body.Bytes())
+			}))
+			defer proxy.Close()
+			f.URL = proxy.URL
+			bindTo(t, a, f, f.Key())
+			token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"tier":"free","relayAllowed":true}`)) + ".sig"
+			a.d.mu.Lock()
+			a.d.localAcct = &LocalAccountState{AccountID: testSub, LoginURL: f.URL, EntitlementRaw: []byte(token)}
+			a.d.mu.Unlock()
+			a.d.vouchMembers(ctx, false, "")
+			if err := <-hook; err != nil {
+				t.Fatal(err)
+			}
+			if _, failed, _ := a.d.vouchMembers(ctx, false, ""); failed {
+				t.Fatal("reconciliation failed")
+			}
+			eventually(t, 3*time.Second, "committed member not forgotten", func() bool { _, nodes := f.Registry(testSub); return len(nodes) == 1 })
+		})
 	}
 }

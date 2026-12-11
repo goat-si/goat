@@ -25,7 +25,12 @@ func TestOnboardingSockets(t *testing.T) {
 				t.Helper()
 				e.Room = room
 				e.Issuer = "https://auth.trygoat.ai"
-				e.ExpiresAt = clk.Now().Add(time.Hour).Unix()
+				if e.IssuedAt == 0 {
+					e.IssuedAt = clk.Now().Unix()
+				}
+				if e.ExpiresAt == 0 {
+					e.ExpiresAt = clk.Now().Add(10 * time.Minute).Unix()
+				}
 				tok, err := SignEntitlement(priv, "k1", e)
 				if err != nil {
 					t.Fatal(err)
@@ -33,7 +38,8 @@ func TestOnboardingSockets(t *testing.T) {
 				return tok
 			}
 			up := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+sign(Entitlement{AccountID: "acct_a", NodeID: id.NodeID(), Tier: "free", RelayAllowed: true, Scopes: []string{"uplink"}}), "")
-			tok := sign(Entitlement{AccountID: "acct_a", Tier: "waitlist", Scopes: []string{"account", "control"}})
+			joiner := newID(t).NodeID()
+			tok := sign(Entitlement{AccountID: "acct_a", NodeID: joiner, Tier: "free", Scopes: []string{"account", "onboarding", "control"}})
 			headers := http.Header{"Authorization": []string{"Bearer " + tok}}
 			for _, prefix := range []string{"/v1/client/", "/v2/tunnel/"} {
 				t.Run(prefix, func(t *testing.T) {
@@ -74,14 +80,24 @@ func TestOnboardingSockets(t *testing.T) {
 					}
 				})
 			}
-			other := sign(Entitlement{AccountID: "acct_b", Tier: "waitlist", Scopes: []string{"account"}})
+			other := sign(Entitlement{AccountID: "acct_b", NodeID: joiner, Tier: "free", Scopes: []string{"account", "onboarding"}})
 			for _, prefix := range []string{"/v1/client/", "/v2/tunnel/"} {
 				t.Run("cross"+prefix, func(t *testing.T) {
 					assertWSClosedWith(t, lv.url, prefix+id.NodeID(), http.Header{"Authorization": []string{"Bearer " + other}}, int(wire.CodeOffline))
 				})
 			}
-			for _, e := range []Entitlement{{AccountID: "acct_a", Tier: "waitlist"}, {AccountID: "acct_a", Tier: "anonymous", Scopes: []string{"account"}}} {
-				t.Run("invalid-"+e.Tier, func(t *testing.T) {
+			// Only the sign-in's onboarding capability counts: a waitlist or relay-disabled account token ("account" alone),
+			// a wildcard, one without the node it was issued to, or one that lives longer than an onboarding is refused.
+			now := clk.Now()
+			for name, e := range map[string]Entitlement{
+				"no-scopes":    {AccountID: "acct_a", NodeID: joiner, Tier: "waitlist"},
+				"anonymous":    {AccountID: "acct_a", NodeID: joiner, Tier: "anonymous", Scopes: []string{"account", "onboarding"}},
+				"account-only": {AccountID: "acct_a", NodeID: joiner, Tier: "waitlist", Scopes: []string{"account"}},
+				"wildcard":     {AccountID: "acct_a", NodeID: joiner, Tier: "free", Scopes: []string{"*"}},
+				"no-node":      {AccountID: "acct_a", Tier: "free", Scopes: []string{"account", "onboarding"}},
+				"long-lived":   {AccountID: "acct_a", NodeID: joiner, Tier: "free", Scopes: []string{"account", "onboarding"}, IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()},
+			} {
+				t.Run("invalid-"+name, func(t *testing.T) {
 					assertWSClosedWith(t, lv.url, "/v1/client/"+id.NodeID(), http.Header{"Authorization": []string{"Bearer " + sign(e)}}, int(wire.CodeNotAdmitted))
 				})
 			}
@@ -123,7 +139,8 @@ func TestOnboardingObserveAnonymousUplink(t *testing.T) {
 	lv.s.EnableV2Tunnel = true
 	id := newID(t)
 	lv.uplinkWithAuth(t, id, "", "", "")
-	tok, err := SignEntitlement(priv, "k1", Entitlement{AccountID: "acct_a", Tier: "waitlist", Scopes: []string{"account"}, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.trygoat.ai"})
+	tok, err := SignEntitlement(priv, "k1", Entitlement{AccountID: "acct_a", NodeID: newID(t).NodeID(), Tier: "free", Scopes: []string{"account", "onboarding"},
+		IssuedAt: clk.Now().Unix(), ExpiresAt: clk.Now().Add(10 * time.Minute).Unix(), Issuer: "https://auth.trygoat.ai"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,11 +171,12 @@ func TestOnboardingRevocationAndExpiry(t *testing.T) {
 	up := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+sign(Entitlement{NodeID: id.NodeID(), Tier: "free", RelayAllowed: true, Scopes: []string{"uplink"}, ExpiresAt: time.Now().Add(time.Hour).Unix()}), "")
 	for _, mode := range []string{"revoke", "expire"} {
 		t.Run(mode, func(t *testing.T) {
-			exp := time.Now().Add(time.Hour)
+			exp := time.Now().Add(10 * time.Minute)
 			if mode == "expire" {
 				exp = time.Now().Add(2 * time.Second)
 			}
-			tok := sign(Entitlement{Tier: "waitlist", Scopes: []string{"account"}, JTI: "onboarding_" + mode, ExpiresAt: exp.Unix()})
+			tok := sign(Entitlement{NodeID: newID(t).NodeID(), Tier: "free", Scopes: []string{"account", "onboarding"}, JTI: "onboarding_" + mode,
+				IssuedAt: time.Now().Unix(), ExpiresAt: exp.Unix()})
 			headers := http.Header{"Authorization": []string{"Bearer " + tok}}
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.Header = headers.Clone()
