@@ -7,7 +7,6 @@ import { Pressable, ScrollView, Share, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as Crypto from "expo-crypto";
 import { File, Paths } from "expo-file-system";
-import * as Sharing from "expo-sharing";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -96,6 +95,8 @@ function failureMessage(cause: Cause.Cause<unknown>): string | null {
 }
 
 async function saveArtifactFile(artifact: ArtifactRecord, text: string) {
+  // Loaded on use: expo-sharing stays out of app start (startupModuleGraph.test.ts).
+  const Sharing = await import("expo-sharing");
   if (!(await Sharing.isAvailableAsync())) throw new Error("Sharing unavailable");
   const extension = ({ html: "html", markdown: "md", svg: "svg", mermaid: "mmd", chart_json: "json", code: "txt" } as Record<string, string>)[artifact.kind] ?? "txt";
   const name = artifact.title.replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 100) || "artifact";
