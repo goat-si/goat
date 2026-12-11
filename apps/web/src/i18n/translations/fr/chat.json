@@ -85,6 +85,7 @@
   "chat.openSubagent": "Ouvrir le sous-agent : {title}",
   "chat.openThread": "Ouvrir le fil : {title}",
   "chat.openWith": "Ouvrir avec",
+  "chat.outputDisplayTruncated": "Fin de la sortie affichée ({size} octets au total). Le début est masqué ; utilisez le bouton de copie pour tout copier.",
   "chat.outputLoadError": "Impossible de charger la sortie : {error}",
   "chat.outputNotKept": "Le résultat de cette exécution n'a pas été conservé.",
   "chat.parallelCall": "Appel parallèle",
