@@ -6,9 +6,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MachineRef } from "@goat2/contracts-rs";
 
-const hoisted = vi.hoisted(() => ({ command: vi.fn(async () => ({ ok: true, value: { bots: [] } })) }));
+// One host client for the whole test, as HostProvider gives one per connection: RemoteBotsScope rebinds (and resets its
+// state during render) when the host client changes (#5318), so a new object per render would loop.
+const hoisted = vi.hoisted(() => {
+  const command = vi.fn(async () => ({ ok: true, value: { bots: [] } }));
+  return { command, client: { command } };
+});
 vi.mock("../../host/HostProvider.tsx", () => ({
-  useHostContext: () => ({ client: { command: hoisted.command } }),
+  useHostContext: () => ({ client: hoisted.client }),
   ScopedClientProvider: ({ children }: { readonly children: ReactNode }) => children,
 }));
 vi.mock("../../host/hostCapabilityHook.ts", () => ({ useHostCapability: () => true }));
@@ -65,4 +70,28 @@ it("reads that machine's bots every five seconds only while the window is visibl
   await act(async () => root.unmount());
   await act(async () => { vi.advanceTimersByTime(30_000); });
   expect(hoisted.command).toHaveBeenCalledTimes(6);
+});
+
+it("switching to another machine reads that machine's bots and stops polling the first (#5318 scope reset)", async () => {
+  const studio = { nodeId: "node-studio", name: "Studio" } as unknown as MachineRef;
+  const mini = { nodeId: "node-mini", name: "Mini" } as unknown as MachineRef;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(createElement(RemoteBotsScope, { machine: studio, children: createElement("p", null, "bots") }));
+  });
+  expect(hoisted.command).toHaveBeenLastCalledWith({ type: "list_bots", machine: studio });
+
+  await act(async () => {
+    root.render(createElement(RemoteBotsScope, { machine: mini, children: createElement("p", null, "bots") }));
+  });
+  expect(hoisted.command).toHaveBeenLastCalledWith({ type: "list_bots", machine: { nodeId: "node-mini", name: "Mini" } });
+  hoisted.command.mockClear();
+  await act(async () => { vi.advanceTimersByTime(10_000); });
+  expect(hoisted.command).toHaveBeenCalledTimes(2);
+  for (const call of hoisted.command.mock.calls as unknown as Array<[{ machine: MachineRef }]>) {
+    expect(call[0].machine.nodeId).toBe("node-mini");
+  }
+  await act(async () => root.unmount());
 });
