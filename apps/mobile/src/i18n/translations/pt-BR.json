@@ -3421,5 +3421,7 @@
   "1e50c3d53ccf4680": "{hub} voltou. Voltando para ele em instantes.",
   "d0ddf1fd0c5d571f": "Conectado pelo Hub reserva {standby}",
   "7351e1ad93435668": "{resource} será carregado quando {machine} voltar.",
-  "ffeec34a98d4eac1": "A solicitação de aprovação expirou. Toque em Conectar para tentar novamente."
+  "ffeec34a98d4eac1": "A solicitação de aprovação expirou. Toque em Conectar para tentar novamente.",
+  "30b467d4a299f414": "Ligar lanterna",
+  "46201e8eeee6c909": "Desligar lanterna"
 }

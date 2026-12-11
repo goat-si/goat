@@ -3421,5 +3421,7 @@
   "1e50c3d53ccf4680": "{hub} ha vuelto. Volviendo a él en breve.",
   "d0ddf1fd0c5d571f": "Conectado a través del Hub de respaldo {standby}",
   "7351e1ad93435668": "{resource} se cargará cuando {machine} vuelva.",
-  "ffeec34a98d4eac1": "La solicitud de aprobación caducó. Toca Conectar para volver a intentarlo."
+  "ffeec34a98d4eac1": "La solicitud de aprobación caducó. Toca Conectar para volver a intentarlo.",
+  "30b467d4a299f414": "Encender linterna",
+  "46201e8eeee6c909": "Apagar linterna"
 }

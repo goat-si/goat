@@ -3421,5 +3421,7 @@
   "1e50c3d53ccf4680": "{hub} is back. Moving back to it shortly.",
   "d0ddf1fd0c5d571f": "Connected through standby Hub {standby}",
   "7351e1ad93435668": "The {resource} will load when {machine} is back.",
-  "ffeec34a98d4eac1": "The approval request expired. Tap Connect to try again."
+  "ffeec34a98d4eac1": "The approval request expired. Tap Connect to try again.",
+  "30b467d4a299f414": "Turn on flashlight",
+  "46201e8eeee6c909": "Turn off flashlight"
 }
