@@ -148,9 +148,42 @@ describe("ArtifactViewer retention pins", () => {
     expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("my unsaved draft");
     act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
     await flush();
-    expect(container.querySelector("[data-artifact-conflict]")).toBeNull();
     expect(container.querySelector("pre")?.textContent).toBe("# Plan");
     expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("my unsaved draft");
+    // Seeing the latest never re-bases the draft: saving stays blocked until the person chooses.
+    expect(container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.disabled).toBe(true);
+    expect(container.querySelector("[data-artifact-use-latest]")).not.toBeNull();
+    expect(container.querySelector("[data-artifact-keep-draft]")).not.toBeNull();
+  });
+  it("re-bases a conflicting draft only on an explicit choice", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    act(() => { container.querySelector<HTMLButtonElement>('[data-artifact-tab="code"]')?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-edit]")?.click(); });
+    const type = (value: string) => act(() => { const draft = container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]"); if (draft) { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(draft, value); draft.dispatchEvent(new Event("input", { bubbles: true })); } });
+    type("mine");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
+    await flush();
+    const updates = () => host.sent.filter((f) => f.type === "artifact_update");
+    expect(updates()).toHaveLength(1);
+    // Use latest: the draft becomes the latest text and saving is allowed again.
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-use-latest]")?.click(); });
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("# Plan");
+    expect(container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.disabled).toBe(false);
+    // Conflict again, then keep my draft: the save names the latest version as its base, knowingly.
+    type("mine again");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-keep-draft]")?.click(); });
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("mine again");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    expect(updates().at(-1)).toMatchObject({ text: "mine again", expectedVersion: record.latestVersion });
   });
   it("opens inline rename on double click and rejects an empty title", async () => {
     const container = await render(new ArtifactHost());

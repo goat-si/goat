@@ -139,6 +139,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [draft, setDraft] = useState<{ readonly text: string; readonly base: number } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [latestText, setLatestText] = useState<string | null>(null);
+  const [latestBase, setLatestBase] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [overwrite, setOverwrite] = useState(false);
@@ -156,7 +157,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
 
   // oxlint-disable-next-line goat/react-effect-budget -- Never carry a draft or delete confirmation into another artifact.
   useEffect(() => {
-    setDraft(null); setConflict(false); setLatestText(null); setRenameDraft(null); setRenameError(null);
+    setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setRenameDraft(null); setRenameError(null);
     setConfirmDelete(false); setDeletedLocally(false); setNotice(null); setWorkspacePath(null); setOverwrite(false); updateKey.current = null; deleteKey.current = null; workspaceKey.current = null;
   }, [artifact.artifactId, machineKey]);
 
@@ -275,7 +276,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     setBusy(false);
     if (answer.ok) {
       setDetail((d) => d ? { artifact: answer.value.artifact, versions: [answer.value.version, ...d.versions] } : d);
-      setDraft(null); setConflict(false); setLatestText(null); setSelected(null); updateKey.current = null;
+      setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setSelected(null); updateKey.current = null;
     } else if (answer.reason === "version_conflict") { setConflict(true); setLatestText(null); updateKey.current = null; }
     else setNotice(answer.message);
   };
@@ -286,9 +287,19 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     if (!latestAnswer.ok) { setNotice(latestAnswer.message); return; }
     setDetail(answer.value);
     setSelected(null);
-    setDraft((d) => d ? { ...d, base: answer.value.artifact.latestVersion } : d);
+    // Show the latest beside the draft; the draft's base moves only when the person chooses (useLatest, keepDraft).
+    setLatestBase(answer.value.artifact.latestVersion);
     setLatestText(latestAnswer.value.text);
-    setConflict(false);
+  };
+  const useLatest = () => {
+    if (latestText === null || latestBase === null) return;
+    setDraft({ base: latestBase, text: latestText });
+    setConflict(false); setLatestText(null); setLatestBase(null); updateKey.current = null;
+  };
+  const keepDraft = () => {
+    if (latestBase === null) return;
+    setDraft((d) => d ? { ...d, base: latestBase } : d);
+    setConflict(false); setLatestText(null); setLatestBase(null); updateKey.current = null;
   };
   const sourceAction = async (action: "copy" | "download") => {
     if (shown === null) return;
@@ -356,11 +367,14 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     body = <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />;
   } else if (tab === "code" && draft) {
     body = <div className="artifact-viewer-scroll artifact-edit">
-      {conflict ? <div data-artifact-conflict="" role="status">{webT("artifacts.viewer.restoreConflict")} <button className="artifact-action" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button></div> : null}
-      {latestText !== null ? <div><strong>{webT("artifacts.actions.latestContent")}</strong><pre>{latestText}</pre></div> : null}
+      {conflict && latestText === null ? <div data-artifact-conflict="" role="status">{webT("artifacts.viewer.restoreConflict")} <button className="artifact-action" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button></div> : null}
+      {latestText !== null ? <div data-artifact-latest=""><strong>{webT("artifacts.actions.latestContent")}</strong><pre>{latestText}</pre>
+        <button className="artifact-action" type="button" data-artifact-use-latest="" onClick={useLatest}>{webT("artifacts.actions.useLatest")}</button>
+        <button className="artifact-action" type="button" data-artifact-keep-draft="" onClick={keepDraft}>{webT("artifacts.actions.keepDraft", { version: latestBase ?? 0 })}</button>
+      </div> : null}
       <textarea data-artifact-draft="" aria-label={webT("artifacts.actions.edit")} value={draft.text} onChange={(e) => { setDraft({ ...draft, text: e.target.value }); updateKey.current = null; }} />
       <button className="artifact-action" type="button" data-artifact-save="" disabled={busy || conflict} onClick={() => void saveDraft()}>{webT("artifacts.actions.save")}</button>
-      <button className="artifact-action" type="button" onClick={() => { setDraft(null); setConflict(false); updateKey.current = null; }}>{webT("artifacts.actions.cancel")}</button>
+      <button className="artifact-action" type="button" onClick={() => { setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); updateKey.current = null; }}>{webT("artifacts.actions.cancel")}</button>
     </div>;
   } else if (!text) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if ("error" in text) body = <div className="artifact-viewer-empty" role="alert">{text.error}</div>;
