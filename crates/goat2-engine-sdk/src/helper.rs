@@ -526,6 +526,7 @@ mod factory;
 #[cfg(test)]
 mod launch_tests;
 mod session;
+#[path = "translator.rs"]
 pub(crate) mod translator;
 
 type Spawned = (ChildProcess, Client, mpsc::UnboundedReceiver<Inbound>);
