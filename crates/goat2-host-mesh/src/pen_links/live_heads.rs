@@ -93,7 +93,7 @@ impl PenLinks {
         let (node, device, poke) = (pen_node_id.to_owned(), device_id.to_owned(), poke.clone());
         tokio::spawn(async move {
             let pulled = tokio::time::timeout(
-                HOST_STATUS_RPC_TIMEOUT,
+                HOST_STATUS_DIAL_TIMEOUT + HOST_STATUS_RPC_TIMEOUT,
                 links.pull_live_heads(&node, &device, member_gen),
             )
             .await

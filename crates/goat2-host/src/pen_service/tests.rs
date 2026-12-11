@@ -121,6 +121,20 @@ async fn fake_pen(
     PathBuf,
     mpsc::UnboundedReceiver<&'static str>,
 ) {
+    fake_pen_with_outage(script, None).await
+}
+
+/// [fake_pen], whose control socket, when outage is set, is gone for that long right after the first watch it
+/// closes: new connections (a watch opened again) fail meanwhile, the open registration stays.
+#[cfg(unix)]
+async fn fake_pen_with_outage(
+    script: WatchScript,
+    outage: Option<Duration>,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    mpsc::UnboundedReceiver<&'static str>,
+) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     // a Unix socket path is short (SUN_LEN): the default temp folder on macOS is too deep, so this socket's folder
@@ -135,10 +149,24 @@ async fn fake_pen(
     let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
     let (seen, events) = mpsc::unbounded_channel::<&'static str>();
     let watches = Arc::new(AtomicUsize::new(0));
+    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel::<()>();
+    let sock = data.join("pen/control.sock");
     tokio::spawn(async move {
+        let mut listener = listener;
         loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (seen, watches) = (seen.clone(), watches.clone());
+            let (stream, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                Some(()) = outage_rx.recv() => {
+                    let _ = std::fs::remove_file(&sock);
+                    if let Some(outage) = outage {
+                        tokio::time::sleep(outage).await;
+                    }
+                    listener = tokio::net::UnixListener::bind(&sock).unwrap();
+                    let _ = seen.send("socket_back");
+                    continue;
+                }
+            };
+            let (seen, watches, outage_tx) = (seen.clone(), watches.clone(), outage_tx.clone());
             tokio::spawn(async move {
                 let mut r = BufReader::new(stream);
                 let mut line = String::new();
@@ -148,6 +176,9 @@ async fn fake_pen(
                     let n = watches.fetch_add(1, Ordering::SeqCst);
                     let _ = seen.send("watch");
                     let (lines, close) = script(n);
+                    if close && n == 0 && outage.is_some() {
+                        let _ = outage_tx.send(());
+                    }
                     // a reader that went away (the host reopened its watch) ends this connection
                     let sent = r.get_mut().write_all(lines.concat().as_bytes()).await;
                     if close || sent.is_err() {
@@ -197,7 +228,17 @@ fn snapshot_line(seq: u64, relay: &str) -> String {
 /// exactly one, never closed. Returns how many watches were opened.
 #[cfg(unix)]
 async fn run_until_applied(script: WatchScript, relay: &str) -> usize {
-    let (_dir, data, mut events) = fake_pen(script).await;
+    run_until_applied_with_outage(script, None, relay).await
+}
+
+/// [run_until_applied] against [fake_pen_with_outage].
+#[cfg(unix)]
+async fn run_until_applied_with_outage(
+    script: WatchScript,
+    outage: Option<Duration>,
+    relay: &str,
+) -> usize {
+    let (_dir, data, mut events) = fake_pen_with_outage(script, outage).await;
     let host = scratch_host(&data);
     let phones = Arc::new(crate::phones::Phones::in_memory());
     let mut mesh = scratch_mesh(&data, None);
@@ -283,6 +324,85 @@ async fn a_watch_the_node_closes_is_opened_again_without_ending_the_run() {
     )
     .await;
     assert_eq!(watches, 2);
+}
+
+/// A watch the node closes while its control socket is gone for a moment (a reopen fails, Pen restarting its
+/// listener) is tried again under the reopen floor; the run, its one registration and its links stay. One failed
+/// open used to end the run and wait 30 s before registering again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watch_that_cannot_be_opened_again_at_once_keeps_the_run() {
+    let watches = run_until_applied_with_outage(
+        |n| match n {
+            0 => (vec![snapshot_line(1, "https://first.example")], true),
+            _ => (vec![snapshot_line(9, "https://second.example")], false),
+        },
+        Some(Duration::from_millis(1500)),
+        "https://second.example",
+    )
+    .await;
+    assert_eq!(watches, 2);
+}
+
+/// A snapshot whose node (this one alone) has these relays, (url, uplink) each.
+fn relays_snapshot(relays: &[(&str, &str)]) -> goat2_mesh::pen::Snapshot {
+    let me = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let relays: Vec<serde_json::Value> = relays
+        .iter()
+        .map(|(url, uplink)| serde_json::json!({"url": url, "uplink": uplink}))
+        .collect();
+    let line = serde_json::json!({"t": "snapshot", "gen": 1, "mesh": "mmmmmmmmmmmmmmmmmmmmmmmmmm", "self": me,
+        "members": [{"nodeId": me, "noisePub": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY", "name": "Me", "online": true}],
+        "revoked": [], "relays": relays});
+    goat2_mesh::pen::parse_snapshot(&line.to_string()).unwrap()
+}
+
+/// The phone invite's node info names the relays with an uplink first, in the node's order within each group, so a
+/// pairing invite (which names two) never offers a relay this node is not connected to before one it is.
+#[test]
+fn the_invite_node_info_names_relays_with_an_uplink_first() {
+    let data = tempfile::tempdir().unwrap();
+    let info = node_info(
+        &pen_node(data.path()),
+        &relays_snapshot(&[
+            ("https://a.example", "connecting"),
+            ("https://b.example", "up"),
+            ("https://c.example", "replaced"),
+            ("https://d.example", "up"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        info.relays,
+        vec![
+            "https://b.example",
+            "https://d.example",
+            "https://a.example",
+            "https://c.example"
+        ]
+    );
+}
+
+/// A relay is lost when it had an uplink and no longer has one (connecting, replaced or gone from the list).
+#[test]
+fn a_relay_that_loses_its_uplink_is_lost_once() {
+    let before = relays_snapshot(&[
+        ("https://a.example", "up"),
+        ("https://b.example", "up"),
+        ("https://c.example", "connecting"),
+    ]);
+    let after = relays_snapshot(&[
+        ("https://a.example", "connecting"),
+        ("https://b.example", "up"),
+        ("https://c.example", "up"),
+    ]);
+    assert_eq!(lost_relays(&before, &after), vec!["https://a.example"]);
+    assert!(
+        lost_relays(&after, &after).is_empty(),
+        "still down is not lost again"
+    );
+    let gone = relays_snapshot(&[("https://b.example", "up")]);
+    assert_eq!(lost_relays(&after, &gone), vec!["https://c.example"]);
 }
 
 /// Perform the real 3-line Pen delivery proof over loopback TCP for the given canonical identity JSON `j`.

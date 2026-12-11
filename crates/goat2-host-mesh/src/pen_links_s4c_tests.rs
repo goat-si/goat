@@ -1,6 +1,78 @@
 use super::*;
 
 #[tokio::test(start_paused = true)]
+async fn slow_status_dial_has_its_own_budget() {
+    struct Slow(ScriptedStatusTransport);
+    impl PeerTransport for Slow {
+        fn open(&self, target: ServiceTarget) -> TransportFuture {
+            let inner = self.0.open(target);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                inner.await
+            })
+        }
+    }
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(Slow(ScriptedStatusTransport {
+            device: "device-a".into(),
+            calls: Mutex::new(Default::default()),
+            fallback_outcome: Some(sample_peer_status("device-a", T)),
+        })),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.members.lock().unwrap().get_mut(A).unwrap().last_hello = Some(hello("device-a"));
+    assert!(
+        pen.fetch_host_status_for_member(A, "device-a")
+            .await
+            .is_ok()
+    );
+    assert!(!pen.members.lock().unwrap().get(A).unwrap().host_unreachable);
+    pen.stop();
+}
+
+#[tokio::test]
+async fn status_unreachable_requires_two_consecutive_failures() {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = links(bindings, Arc::new(IdentityAlerts::default()));
+    pen.sync(&[member(A)]);
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    let fail = || pen.on_rpc_unreachable(A, "device-a", generation, pen.next_gen());
+    let unreachable = || pen.members.lock().unwrap().get(A).unwrap().host_unreachable;
+    fail();
+    assert!(!unreachable(), "first failure must not mark unreachable");
+    assert_eq!(
+        pen.record_host_status(
+            A,
+            "device-a",
+            generation,
+            pen.next_gen(),
+            hello("device-a"),
+            &sample_peer_status("device-a", T),
+            0,
+            0,
+            false
+        ),
+        RecordStatusOutcome::Applied
+    );
+    fail();
+    assert!(!unreachable(), "success resets the failure count");
+    fail();
+    assert!(
+        unreachable(),
+        "second consecutive failure marks unreachable"
+    );
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
 async fn unlinked_status_probe_prioritizes_direct_over_relay() {
     struct RecordingTransport(Arc<Mutex<Vec<String>>>);
     impl PeerTransport for RecordingTransport {

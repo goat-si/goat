@@ -267,7 +267,18 @@ impl PenLinks {
             if reused {
                 tracker.mark_started();
             }
-            match conn.request(PeerMuxOp::HostStatus, seq).await {
+            // the round trip on an open stream keeps its own budget, whatever the dial took
+            let reply = tokio::time::timeout(
+                HOST_STATUS_RPC_TIMEOUT,
+                conn.request(PeerMuxOp::HostStatus, seq),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                Err(PeerStatusError::Unreachable(
+                    "remote host status request timed out".into(),
+                ))
+            });
+            match reply {
                 Ok(MuxReply {
                     resp,
                     bytes_in,

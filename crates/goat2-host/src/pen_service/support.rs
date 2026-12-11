@@ -55,6 +55,35 @@ pub(super) async fn recv_opt<T>(rx: &mut Option<&mut mpsc::Receiver<T>>) -> Opti
     }
 }
 
+/// The open watch's next snapshot, None when it ended; pending while no watch is open (it is being opened again).
+pub(super) async fn recv_snapshot(
+    watch: &mut Option<goat2_mesh::pen::SnapshotWatch>,
+) -> Option<goat2_mesh::pen::Snapshot> {
+    match watch {
+        Some(watch) => watch.snapshots.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The relays that had an uplink in before and lost it in after (connecting, replaced, or gone from the list).
+pub(super) fn lost_relays(
+    before: &goat2_mesh::pen::Snapshot,
+    after: &goat2_mesh::pen::Snapshot,
+) -> Vec<String> {
+    before
+        .relays
+        .iter()
+        .filter(|was| was.uplink == "up")
+        .filter(|was| {
+            !after
+                .relays
+                .iter()
+                .any(|now| now.url == was.url && now.uplink == "up")
+        })
+        .map(|was| was.url.clone())
+        .collect()
+}
+
 pub(super) async fn recv_delivery(
     listener: &mut Option<&mut DeliveryListener>,
 ) -> Option<goat2_mesh::pen::Delivery> {
@@ -158,7 +187,8 @@ pub fn dispatch_delivery(
     }
 }
 
-/// What the phone invites need from a snapshot: this node's id and Noise key and its relays.
+/// What the phone invites need from a snapshot: this node's id and Noise key and its relays, the ones with an uplink
+/// first (in the node's order within each group), so an invite names relays a phone can meet this node on.
 pub(super) fn node_info(
     node: &PenNode,
     snapshot: &goat2_mesh::pen::Snapshot,
@@ -171,7 +201,11 @@ pub(super) fn node_info(
         channel: node.channel,
         node_id: snapshot.self_id.clone(),
         noise_pub: goat2_mesh::pen::decode_key32(&me.noise_pub)?,
-        relays: snapshot.relays.iter().map(|r| r.url.clone()).collect(),
+        relays: {
+            let mut relays: Vec<&goat2_mesh::pen::SnapshotRelay> = snapshot.relays.iter().collect();
+            relays.sort_by_key(|r| r.uplink != "up");
+            relays.into_iter().map(|r| r.url.clone()).collect()
+        },
     })
 }
 
