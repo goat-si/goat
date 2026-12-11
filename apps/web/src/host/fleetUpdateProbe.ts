@@ -5,6 +5,12 @@ const BACKOFF = [5_000, 15_000, 60_000] as const;
 const PERIOD = 30 * 60_000;
 const QUIET = 2_000;
 const unavailable: FleetUpdateCheckAnswer = { ok: false, unsupported: false };
+type AutoUpdateEntries = NonNullable<FleetUpdateCheckResult["autoUpdate"]>;
+/** A per-host retry replaces the asked hosts and every host the answer reports (it always includes its own). */
+function mergeAutoUpdate(previous: AutoUpdateEntries | undefined, fresh: AutoUpdateEntries, asked: readonly string[]): AutoUpdateEntries {
+  const reported = new Set(fresh.map((entry) => entry.host));
+  return [...(previous ?? []).filter((entry) => !asked.includes(entry.host) && !reported.has(entry.host)), ...fresh];
+}
 
 export interface FleetProbeSnapshot {
   readonly answer: FleetUpdateCheckAnswer | null;
@@ -151,10 +157,8 @@ export class FleetUpdateProbe {
         runtimes: [...previous.runtimes.filter((entry) => !hosts.includes(entry.hostId)), ...answer.value.runtimes],
         timedOutHosts: [...(previous.timedOutHosts ?? []).filter((host) => !hosts.includes(host)), ...(answer.value.timedOutHosts ?? [])],
         errors: [...(previous.errors ?? []).filter((entry) => !hosts.includes(entry.host)), ...(answer.value.errors ?? [])],
-        ...(answer.value.autoUpdate ? { autoUpdate: [
-          ...(previous.autoUpdate ?? []).filter((entry) => !hosts.includes(entry.host)),
-          ...answer.value.autoUpdate,
-        ] } : previous.autoUpdate ? { autoUpdate: previous.autoUpdate } : {}),
+        ...(answer.value.autoUpdate ? { autoUpdate: mergeAutoUpdate(previous.autoUpdate, answer.value.autoUpdate, hosts) }
+          : previous.autoUpdate ? { autoUpdate: previous.autoUpdate } : {}),
         checkingMore: previous.checkingMore || answer.value.checkingMore,
       } } : answer;
       const settled = merged.ok && !merged.value.checkingMore ? merged.value : this.state.settled;

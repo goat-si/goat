@@ -1,11 +1,7 @@
-import { compareRuntimeBuilds, parseSemver } from "../../../../packages/shared/src/semver.ts";
+import { compareRuntimeBuilds } from "../../../../packages/shared/src/semver.ts";
 
+/** Orders two host versions: a different core version orders across channels; one core on two trains has no order. */
 export function compareHostVersion(left: string, right: string): number | undefined {
   const normalize = (version: string) => version.trim().replace(/^(?:goat2-)?v/, "");
-  const a = normalize(left);
-  const b = normalize(right);
-  const parsedA = parseSemver(a);
-  const parsedB = parseSemver(b);
-  if (!parsedA || !parsedB || parsedA.prerelease[0] !== parsedB.prerelease[0]) return undefined;
-  return compareRuntimeBuilds({ version: a }, { version: b });
+  return compareRuntimeBuilds({ version: normalize(left) }, { version: normalize(right) });
 }
