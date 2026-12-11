@@ -469,7 +469,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       </Section>
       {/* Grok's per-slot sign-in runs through this section's flow: a running sign-in is cancelled first, the
           sign-in page opens once, and the reconcile after a finished sign-in applies to it too. */}
-      <GrokAuthSection e={e} onSignIn={(methodId) => void start(methodId)} />
+      <GrokAuthSection e={e} onSignIn={(methodId) => void start(methodId)} signInBusy={act.busy !== null} />
     </>
   );
 }

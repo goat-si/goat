@@ -20,7 +20,16 @@ function baseWireInstance(e: ServerProviderEntry) {
   };
 }
 
-export function GrokAuthSection({ e, onSignIn }: { e: ServerProviderEntry; onSignIn: (methodId: string) => void }) {
+export function GrokAuthSection({
+  e,
+  onSignIn,
+  signInBusy = false,
+}: {
+  e: ServerProviderEntry;
+  onSignIn: (methodId: string) => void;
+  /** The account section is starting, cancelling or answering a sign-in. */
+  signInBusy?: boolean;
+}) {
   const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
@@ -35,7 +44,7 @@ export function GrokAuthSection({ e, onSignIn }: { e: ServerProviderEntry; onSig
   const unifiedSignedIn = config.includes("grokSlotUnifiedSignedIn");
   const legacySignedIn = config.includes("grokSlotLegacySubSignedIn");
   const ocxDetected = config.includes("grokOcxDetected");
-  const busy = act.busy !== null;
+  const busy = act.busy !== null || signInBusy;
 
   const patchConfig = (actionKey: string, patch: Record<string, string | null>) =>
     act.run(actionKey, () =>
