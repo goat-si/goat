@@ -71,9 +71,11 @@ final class PenLANDiscovery {
     }
   }
 
-  /// The app went to the background: ends the browse window and the resolutions in flight. Addresses stay.
+  /// The app went to the background: ends the browse window and the resolutions in flight. Addresses stay. Called on
+  /// the main thread, so it only queues the work: the serial queue runs it before any later start, status or read.
   func pause() {
-    queue.sync {
+    queue.async { [weak self] in
+      guard let self else { return }
       self.paused = true
       self.endBrowse()
     }
@@ -81,21 +83,26 @@ final class PenLANDiscovery {
 
   /// The network path changed (PenNetworkPath's summary). The first summary only seeds. A new path drops the addresses
   /// and results of the old one and, unless the app is in the background, browses the new network at once when a
-  /// window runs or the phone browsed before.
+  /// window runs or the phone browsed before. Queued like pause(), so the path monitor never waits for discovery work.
   func networkChanged(summary: String) {
-    queue.sync {
-      guard !stopped else { return }
-      let previous = pathSummary
-      pathSummary = summary
-      guard let previous, previous != summary else { return }
-      let wasBrowsing = browser != nil
-      endBrowse()
-      addressByNode.removeAll()
-      advertised.removeAll()
-      lastResult.removeAll()
-      pendingEvents.removeAll()
-      if !paused && (wasBrowsing || defaults.bool(forKey: Self.usedKey)) { startOnQueue() }
+    queue.async { [weak self] in
+      guard let self, !self.stopped else { return }
+      self.applyPath(summary)
     }
+  }
+
+  // On `queue`.
+  private func applyPath(_ summary: String) {
+    let previous = pathSummary
+    pathSummary = summary
+    guard let previous, previous != summary else { return }
+    let wasBrowsing = browser != nil
+    endBrowse()
+    addressByNode.removeAll()
+    advertised.removeAll()
+    lastResult.removeAll()
+    pendingEvents.removeAll()
+    if !paused && (wasBrowsing || defaults.bool(forKey: Self.usedKey)) { startOnQueue() }
   }
 
   /// Runs body on the discovery queue (tests and the module's own calls).
