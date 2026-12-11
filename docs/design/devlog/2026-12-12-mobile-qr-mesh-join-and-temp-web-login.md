@@ -167,15 +167,42 @@ All canonical Ed25519 signing transcripts use length-prefixed framing `lp(s) = u
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/eafb8841` | Current C4 lane | Cycle 1 Docs-First PRD (A-Gate R3 revision) | `6a2386c01f9` base (2026-12-12, unpushed) |
+| `goat/eafb8841` | Current C4 lane | Cycle 1 Docs-First PRD (A-Gate R3) | `2ecbfa41350` (2026-12-12) |
+| `goat/eafb8841` | Current C4 lane | Cycle 2–3 Full 4-layer implementation (Pen Go, Rust Contracts/Mesh/Host, Shared/Client TS, Web/Desktop/Hosted UI, Mobile & Native Biometrics) | `4ede50057ca` (2026-12-12) |
+| `goat/eafb8841` | Current C4 lane | Cycle 4 Terra C-Gate R1–R3 fixes (fail-closed durable revocations, Pen replay loop, Go numeric timestamps, pending/broken UI state) | `f39736f851b`, `b0dab9a6523` (2026-12-12) |
 
 ## Verification Proofs
 
-- `scripts/disk-preflight.sh` -> exit 0 (`520 GB free on juns-MacBook-Pro`, `kache 2.4.0` ok) on `6a2386c01f9`.
-- **A-Gate Round 1–3 (`codex / gpt-6.1-terra / high`)**: All substantive design P1/P2 findings resolved across R1–R3; R3 identified only stale R1 wording on lock order (`acctSave -> admitMu`) and biometric phrasing at lines 38, 127, 154, 156, now aligned across the entire document. Cycle 1 Docs-First PRD locked; entering Cycle 2 Build.
-- `NOT RUN:` Production builds, tests, ratchets, Playwright, iOS Simulator E2E, and Terra C-Gate (Cycle 1 docs-first design in progress).
+- **Preflight**: `scripts/disk-preflight.sh` -> exit 0 (`466 GB free`, `kache 2.4.0` ok); `DSYM_COUNT=0`.
+- **Cross-Language Golden Vectors (`Go == Rust == TS` bit-for-bit)**:
+  - `DevicePubKeyHash(0x10..0x2f, 0x40..0x5f)`: `dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI`
+  - `PhoneBindPairV1` SHA-256: `01c13c8cb542fab4b7ee4b5a13c1f326df29d02077bb508c62c082c4ca7f44e3`
+  - `PhoneBindSessionV1` SHA-256: `a7c5e0a30d675c6aed92eb193c8922192393ee866a3204bf6ab0719e3350744c`
+  - `MeshJoinApproveV1` SHA-256: `28bab026022fde730ce008f1131dc13ab9450bd0ec2aaf77ed48b5b3978bbf02`
+  - `TempWebGrantV1` SHA-256: `d8dfa2a87b5b76725ade89cb2cb23e9dea5c538f57c97313b8361d8626e66c69`
+- **Pen Go**: `cd pen && test -z "$(gofmt -l .)" && go vet ./...` -> exit 0; `go test -race ./internal/login/... ./internal/daemon/...` -> all pass (incl. `TestCrossLanguageGoldenSHA256Vectors`, `account_qr_join_test.go`, `temp_web_test.go`).
+- **Rust (`crates/**` & `packages/contracts-rs/**`)**:
+  - `cargo test -p goat2-contracts --test generated` -> 6/6 pass; `--test roundtrip` -> 292/292 schema roots pass.
+  - `cargo test -p goat2-mesh --lib temporary_web_v2_identity_line` -> 1/1 pass.
+  - `cargo test -p goat2-host-mesh --lib temp_web_sessions` -> 5/5 pass (incl. corrupt/unreadable fail-closed, concurrent atomic revokes, pending `revoke_all` fence across restart); `qr_crypto` 2/2, `approval_sign_key_bind` 1/1 pass.
+  - `cargo test -p goat2-host-ws --lib qr_tests` -> 4/4 pass (incl. Go numeric timestamp decoding, Pen outage replay, autonomous background replay loop without HTTP calls); `temporary_web` scope test 1/1, `room_key_tests` 1/1, `pending_http::tests` 5/5 pass.
+  - `cargo clippy -p goat2-host-mesh -p goat2-host-ws -p goat2-host --all-targets -- -D warnings` -> exit 0; `cargo build --bin goat2-host --bin goat2 --bin goat2-acp-mcp-bridge` -> exit 0; zero changes to `crates/goat2-host-core/src`.
+- **Shared & Client TS**: `pnpm --filter @goat2/shared typecheck` -> exit 0; `pnpm --filter @goat2/shared test` -> 114 files / 1758 tests pass (incl. `qrApproval.test.ts` 18/18); `@goat2/contracts-rs` & `@goat2/client` typecheck exit 0, 204 files / 1966 tests pass.
+- **Web / Desktop / Hosted UI**: `pnpm --filter @goat2/web typecheck` -> exit 0; Vitest `unit` + `unit-compiled` 13 files / 86 tests pass (incl. `ActiveWebSessionsCard.test.tsx` 6/6 after R2 update); `pnpm check:i18n` -> 9 locales, 9491 keys, 0 missing; `pnpm check:parity` -> 0 findings; Playwright `e2e/qr-auth-and-temp-web.spec.ts` + `e2e/account-auto-join.spec.ts` -> 4/4 pass with Light & Dark screenshots inspected.
+- **Mobile & iOS Simulator Hermes E2E**:
+  - `pnpm --filter @goat/mobile typecheck` -> exit 0; 8 targeted suites (163 tests) + all 7 guard suites (1890 tests, incl. `reactCompilerCoverage` 1833/1833 with 0 bailouts, `hermesRuntimeSafety`, `startupModuleGraph`, `native-queue`, `app.config`, `catalogs`, `colorClassCoverage`) pass.
+  - Built `GoatPen.xcframework` + `expo prebuild --clean --platform ios` + `xcodebuild -scheme GOAT2Dev -configuration Release -sdk iphonesimulator` (`** BUILD SUCCEEDED **`).
+  - Installed onto shared `GOAT Dev iPhone`, paired against isolated scratch `goat2-host` via `scripts/mobile-paired-e2e.ts`, verified Hermes startup past splash screen with zero JS errors, and captured populated paired screenshots via GOAT Phone Use (`device.open` + `screen.phone()`).
+- **Discipline & Security Gates**:
+  - `node scripts/check-discipline.ts 6a2386c01f9..b0dab9a6523` -> `0 finding(s)`.
+  - **A-Gate (`codex / gpt-6.1-terra`)**: Rounds 1–3 resolved all P1/P2 findings.
+  - **C-Gate (`codex / gpt-6.1-terra`)**: Round 1 (3 P1s fixed in `f39736f851b`), Round 2 (2 P1s + 2 P2s fixed in `b0dab9a6523`), **Round 3 `APPROVE`** on `b0dab9a6523`.
+- **NOT RUN**:
+  - External `goat-cloud` worker live deployment / integration (separate private repo; cloud-brokered hosted QR login remains capability-gated behind `VITE_GOAT2_HOSTED_QR_LOGIN=1`).
+  - Android `kotlinc` compilation, Android emulator E2E, and physical device Face ID / Touch ID / Android StrongBox hardware biometric tests (`kotlinc` not installed on this Mac; prior P2 note on variable-time `BigInteger` scalar multiplication in `Ed25519.kt` tracked as follow-up hardening).
+  - Full cross-platform CI matrix (`scripts/ci-full.sh`; deferred to CI / merge-wave runner).
 
 ## Open Gaps
 
 1. **Cloud `auth.trygoat.ai` server deployment (`goat-cloud`, external private repo)**: Hosted web QR rendezvous endpoints (`POST /v1/web/qr/{start,inspect,approve,poll}`, `POST /v1/web/sessions/revoke`) reside in the external `goat-cloud` repository. Cloud-brokered hosted QR login on `app.trygoat.ai` remains cleanly capability-gated until a compatible `goat-cloud` worker is deployed and live-verified; direct Pen-host cryptographic verification, revocation, `logintest` fixtures, and `?fake=hosted-qr*` E2E scenes ship wired and verified in this repository.
-2. **Terra A-Gate Round 2**: Pending verification of all 9 Round 1 resolutions before entering Cycle 2 build.
+2. **Android constant-time Ed25519 hardening (P2 follow-up)**: Replace `BigInteger` scalar multiplication in `apps/mobile/modules/goat-pen/android/src/main/java/expo/modules/goatpen/Ed25519.kt` with a constant-time RFC 8032 implementation or Go `crypto/ed25519` bridge call and verify with `kotlinc`/Gradle + RFC 8032 test vectors on an Android CI runner.
