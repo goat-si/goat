@@ -107,6 +107,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   inbox: true,
   item_started: true,
   keybindings_updated: true,
+  sign_in_changed: true,
   live_view_control_changed: true,
   live_view_remote_changed: true,
   memory_status: true,

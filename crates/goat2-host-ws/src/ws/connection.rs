@@ -150,6 +150,38 @@ pub(super) async fn connection(
     } else {
         None
     };
+    // Push `sign_in_changed` to this machine's own UI the moment an MCP server sign-in or the
+    // GitHub App sign-in changes (a browser callback landed, a device code was approved, a
+    // sign-out), so an open Settings page re-reads that status at once instead of on its next
+    // poll. Never to phones. Connect sends nothing: a client reads the status when it opens.
+    let _sign_in_tasks: Vec<AbortOnDrop> = if phone.is_none() {
+        let mut watches = Vec::new();
+        if let Some(rx) = app.host.mcp_oauth_api().and_then(|api| api.watch_changes()) {
+            watches.push((goat2_contracts::SignInChangeKind::McpOAuth, rx));
+        }
+        if let Some(rx) = app
+            .host
+            .forge()
+            .and_then(|forge| forge.github_app().map(|app| app.watch_changes()))
+        {
+            watches.push((goat2_contracts::SignInChangeKind::GithubApp, rx));
+        }
+        watches
+            .into_iter()
+            .map(|(kind, mut rx)| {
+                rx.borrow_and_update();
+                let tx = tx.clone();
+                AbortOnDrop(tokio::spawn(async move {
+                    while rx.changed().await.is_ok() {
+                        rx.borrow_and_update();
+                        send(&tx, HostFrame::sign_in_changed(kind));
+                    }
+                }))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // Push `live_view_remote_changed` to this machine's own UI whenever a phone or another machine
     // takes or loses control of a browser tab here, or the person pauses, resumes or cuts it (the
     // "Remote viewer active" indicator). Never to phones. The current value is marked seen first: a

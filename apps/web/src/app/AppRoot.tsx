@@ -9,6 +9,7 @@ import { InboxBridge } from "../inbox/InboxBridge.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { startTrayMenuFeed } from "../desktop/trayMenuFeed.ts";
+import { requestSignInReconcile } from "../auth/signInReconcile.ts";
 import { useDesktopStrings } from "../desktop/useDesktopStrings.ts";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { configureCloudAccountFakeScene, isAuthGateFakeScene } from "../auth/cloudAccountClient.ts";
@@ -107,9 +108,11 @@ function WithProviders({ children }: { children: ReactNode }) {
     const stopAppearanceHost = connectAppearanceHost(client);
     // P6-K: Settings > Shortcuts saves to this machine's <dataDir>/keybindings.json when the host keeps it.
     const stopKeybindingsHost = connectKeybindingsHost(client);
+    // A sign-in this machine runs (MCP server, GitHub App) changed: the open Settings card re-reads it at once.
+    const stopSignInChanged = client.watchSignInChanged((kind) => requestSignInReconcile(kind));
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
-    return () => { stopKeybindingsHost(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
+    return () => { stopSignInChanged(); stopKeybindingsHost(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
   }, [client]);
   return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
 }

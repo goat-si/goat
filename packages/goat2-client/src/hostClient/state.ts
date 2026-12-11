@@ -10,7 +10,7 @@ import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTi
 import type { TimerPort } from "../ports.ts";
 import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
 import type { ClientFrame, HostFrame, HostSettings, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, SignInChangeKind, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator } from "../machineInterest.ts";
 /** A `notification_dismissed` host frame (N-2). */
 export type NotificationDismissedFrame = FrameOf<HostFrame, "notification_dismissed">;
@@ -171,6 +171,8 @@ export abstract class HostClientState {
   protected settingsSubId: string | null = null;
   /** This machine's custom keybindings pushed by the host after every saved change (`keybindings_updated`). */
   protected keybindingsWatchers = new Set<(rules: ReadonlyArray<KeybindingEntry>) => void>();
+  /** A sign-in this machine runs changed (`sign_in_changed`): an MCP server or the GitHub App; re-read that status. */
+  protected signInChangedWatchers = new Set<(kind: SignInChangeKind) => void>();
   /** Cross-device notification dismissals (`notification_dismissed`, N-2). */
   protected notificationDismissedWatchers = new Set<(frame: NotificationDismissedFrame) => void>();
   /** Live appearance updates pushed by the host (`appearance_updated` frame). */

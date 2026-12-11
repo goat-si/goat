@@ -1085,6 +1085,7 @@ export type * from "./SidecarHealthPayload.ts";
 export type * from "./SidecarOutboundMessage.ts";
 export type * from "./SidecarSlotState.ts";
 export type * from "./SidecarSlotSummary.ts";
+export type * from "./SignInChangeKind.ts";
 export type * from "./SkillSource.ts";
 export type * from "./SlackAuthMode.ts";
 export type * from "./SlackBotBinding.ts";

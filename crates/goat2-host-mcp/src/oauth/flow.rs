@@ -20,6 +20,16 @@ use super::fetch::{self, Body, Fetched};
 use super::net_guard::EndpointPolicy;
 use super::{McpOAuthBroker, RecordExt, now_ms, random_token};
 
+/// Reports a sign-in state change when dropped, so every way out of the step that changed the
+/// state (success, refusal, error) is heard by the UI exactly once.
+struct NoteOnDrop<'a>(&'a McpOAuthBroker);
+
+impl Drop for NoteOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.note_change();
+    }
+}
+
 /// How long a started sign-in stays valid.
 pub const LOGIN_TTL_MS: i64 = 10 * 60 * 1000;
 /// Most sign-ins waiting for their callback at once.
@@ -266,6 +276,8 @@ impl McpOAuthBroker {
             scopes,
             expires_at_ms,
         });
+        drop(pending);
+        self.note_change();
         Ok(McpOAuthLoginResponse {
             server: req.server,
             authorization_url: url.to_string(),
@@ -299,6 +311,10 @@ impl McpOAuthBroker {
         let p = self
             .take_pending(state)
             .ok_or(McpOAuthErrorCode::InvalidState)?;
+        // The pending login has ended, whatever follows: the UI hears it once this returns (and
+        // the record, on success, is stored by then). A callback with no pending login changes
+        // nothing and says nothing.
+        let _ended = NoteOnDrop(self);
         if cb.error.is_some() {
             return Err(McpOAuthErrorCode::AccessDenied);
         }
@@ -491,6 +507,7 @@ impl McpOAuthBroker {
     pub async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
         let lock = self.refresh_lock(server);
         let _flight = lock.lock().await;
+        let _changed = NoteOnDrop(self);
         let rec = self
             .store
             .load(server)

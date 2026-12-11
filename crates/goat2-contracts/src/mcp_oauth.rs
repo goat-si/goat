@@ -69,6 +69,19 @@ pub enum McpOAuthState {
     NeedsSignIn,
 }
 
+/// Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP
+/// server (`/api/mcp/oauth/*`) or the GitHub App device sign-in (`forge_github_app`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInChangeKind {
+    /// An MCP server sign-in started, finished, failed or was signed out: read
+    /// `GET /api/mcp/oauth/status` again.
+    McpOAuth,
+    /// A GitHub App sign-in started, finished, failed, was cancelled or signed out: read
+    /// `forge_github_app` action `status` again.
+    GithubApp,
+}
+
 /// How GOAT obtained its OAuth client id for a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]

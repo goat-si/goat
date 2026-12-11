@@ -390,6 +390,51 @@ async fn pkce_and_dynamic_registration_sign_in_end_to_end() {
     }
 }
 
+/// Each step that changes a server's sign-in state is announced once to watchers (the host turns
+/// it into `sign_in_changed` for the UI), and the status read after the announcement already shows
+/// the new state. A callback that matches no pending login changes nothing and says nothing.
+#[tokio::test]
+async fn every_sign_in_state_change_is_announced_and_a_stranger_callback_is_not() {
+    let e = env().await;
+    let mut rx = e.broker.watch_changes();
+    let mut heard = move || {
+        let changed = rx.has_changed().unwrap();
+        rx.borrow_and_update();
+        changed
+    };
+    let stranger = McpOAuthCallback {
+        state: Some("no-such-login".into()),
+        code: Some("x".into()),
+        iss: None,
+        error: None,
+    };
+    assert!(e.broker.complete_login(stranger).await.is_err());
+    assert!(!heard(), "a callback for no pending login announced a change");
+
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    assert!(heard(), "a started sign-in is announced");
+    assert_eq!(state_of(&e), McpOAuthState::Pending);
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+    assert!(heard(), "a finished sign-in is announced");
+    assert_eq!(state_of(&e), McpOAuthState::Connected);
+
+    // A sign-in the person declined in the browser ends the pending login: announced too.
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    assert!(heard());
+    let mut declined = browser(&started.authorization_url).await;
+    declined.error = Some("access_denied".into());
+    assert_eq!(
+        e.broker.complete_login(declined).await.unwrap_err(),
+        McpOAuthErrorCode::AccessDenied
+    );
+    assert!(heard(), "a declined sign-in is announced");
+
+    e.broker.revoke("fake").await.unwrap();
+    assert!(heard(), "a sign-out is announced");
+    assert_eq!(state_of(&e), McpOAuthState::SignedOut);
+}
+
 #[tokio::test]
 async fn callback_state_is_single_use_and_the_issuer_is_checked() {
     let e = env().await;
