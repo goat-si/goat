@@ -5,10 +5,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_host_kit::lan_switch::{LanSwitch, needs_set};
+use goat2_contracts::DirectMode;
+use goat2_host_kit::lan_switch::{BindRetry, BindStep, LanSwitch, needs_set};
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_mesh::code_join::keep_rendezvous;
-use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
+use goat2_mesh::pen::{DirectSetAnswer, PenChannel, PenNode, Snapshot, set_direct};
 
 /// The split-feature switch (docs/lanes/PART1.md "Split features ship behind a switch"): the host drives Pen's switch
 /// only once the web half (Settings › Machines switch, Add a machine lease, code-join discovery) lands with it. Until
@@ -16,7 +17,9 @@ use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
 /// stays relay only in Pen itself), stores no advice and shows no switch.
 pub const LIVE: bool = goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH;
 
-/// How long to wait after a direct.set that failed (an older Pen without the op, a busy socket).
+/// The wait after a direct.set that failed (an older Pen without the op, a busy socket): the first, doubling up to
+/// RETRY_AFTER_ERROR while it keeps failing.
+const ERROR_FIRST: Duration = Duration::from_secs(1);
 const RETRY_AFTER_ERROR: Duration = Duration::from_secs(30);
 /// Wake at least this often to drop expired leases.
 const IDLE_WAKE: Duration = Duration::from_secs(60);
@@ -103,33 +106,122 @@ impl LanParts {
 
 /// Keeps Pen's listener where the switch wants it for one run of the Pen service; ends when its task is aborted.
 pub async fn reconcile(node: PenNode, lan: LanParts) {
+    reconcile_with(&node, &lan).await
+}
+
+/// Held by one run of the Pen service: when the run ends the switch forgets what that run's Pen reported, so the next
+/// run (or host_status meanwhile) never shows a dead node's listener, failure or advice.
+pub(crate) struct ForgetPenOnDrop(pub(crate) LanParts);
+
+impl Drop for ForgetPenOnDrop {
+    fn drop(&mut self) {
+        self.0.switch.forget_pen();
+    }
+}
+
+/// What reconcile asks of the node; tests stand in for it.
+pub(crate) trait LanNode: Sync {
+    /// Op direct.set.
+    fn set_direct(
+        &self,
+        want: DirectMode,
+    ) -> impl std::future::Future<Output = Result<DirectSetAnswer, String>> + Send;
+    /// One step of the code join rendezvous (goat2_host_mesh::code_join::keep_rendezvous); the wait before the next.
+    fn keep_rendezvous(
+        &self,
+        switch: &LanSwitch,
+    ) -> impl std::future::Future<Output = Duration> + Send;
+}
+
+impl LanNode for PenNode {
+    async fn set_direct(&self, want: DirectMode) -> Result<DirectSetAnswer, String> {
+        set_direct(self, want).await.map_err(|e| e.to_string())
+    }
+
+    async fn keep_rendezvous(&self, switch: &LanSwitch) -> Duration {
+        keep_rendezvous(self, switch).await
+    }
+}
+
+/// The listener and the code join rendezvous run side by side: a direct.set that waits out its deadline never holds up
+/// the rendezvous an open Add a machine dialog needs, and the other way round.
+pub(crate) async fn reconcile_with<N: LanNode>(node: &N, lan: &LanParts) {
+    tokio::select! {
+        () = keep_direct(node, lan) => {}
+        () = keep_code_join(node, lan) => {}
+    }
+}
+
+/// When the earliest lease expires, as a tokio deadline (std and tokio clocks differ under paused test time).
+fn lease_expiry(lan: &LanParts) -> Option<tokio::time::Instant> {
+    lan.switch.next_expiry().map(|exp| {
+        tokio::time::Instant::now()
+            + exp.saturating_duration_since(Instant::now())
+            + Duration::from_millis(10)
+    })
+}
+
+/// Keeps Pen's listener where the switch wants it: direct.set when the mode differs (needs_set), and again with
+/// backoff when a lan listener failed to open (BindRetry), so a port taken for a moment does not leave connections on
+/// this network off until the next restart.
+async fn keep_direct<N: LanNode>(node: &N, lan: &LanParts) {
     let mut settings = lan.settings.watch();
     let mut changes = lan.switch.subscribe();
+    let mut bind = BindRetry::default();
+    let mut error_wait = Duration::ZERO;
     loop {
         let setting = settings.borrow_and_update().direct_mode_setting();
         changes.borrow_and_update();
         let want = lan.switch.desired(setting, Instant::now());
-        let mut wait = IDLE_WAKE;
-        if let (Some(want), Some(have)) = (want, lan.switch.direct())
-            && needs_set(want, &have, lan.switch.direct_mode())
-        {
-            match set_direct(&node, want).await {
-                Ok(a) => lan.switch.report(Some(a.direct), a.direct_error, a.mode),
-                Err(err) => {
-                    tracing::debug!(%err, want = want.as_str(), "direct.set failed; retrying later");
-                    wait = RETRY_AFTER_ERROR;
+        let mut wake = tokio::time::Instant::now() + IDLE_WAKE;
+        if let (Some(want), Some(have)) = (want, lan.switch.direct()) {
+            let retry = bind.step(want, &have, tokio::time::Instant::now());
+            if needs_set(want, &have, lan.switch.direct_mode()) || retry == BindStep::Send {
+                match node.set_direct(want).await {
+                    Ok(a) => {
+                        error_wait = Duration::ZERO;
+                        // a lan listener that failed again gets its next retry scheduled from now
+                        if let BindStep::WaitUntil(at) =
+                            bind.step(want, &a.direct, tokio::time::Instant::now())
+                        {
+                            wake = wake.min(at);
+                        }
+                        lan.switch.report(Some(a.direct), a.direct_error, a.mode);
+                    }
+                    Err(err) => {
+                        error_wait = (error_wait * 2).clamp(ERROR_FIRST, RETRY_AFTER_ERROR);
+                        tracing::debug!(%err, want = want.as_str(), wait_ms = error_wait.as_millis() as u64, "direct.set failed; retrying later");
+                        wake = wake.min(tokio::time::Instant::now() + error_wait);
+                    }
                 }
+            } else if let BindStep::WaitUntil(at) = retry {
+                wake = wake.min(at);
             }
         }
-        wait = wait.min(keep_rendezvous(&node, &lan.switch).await);
-        if let Some(exp) = lan.switch.next_expiry() {
-            wait =
-                wait.min(exp.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+        if let Some(exp) = lease_expiry(lan) {
+            wake = wake.min(exp);
         }
         tokio::select! {
             r = settings.changed() => if r.is_err() { return },
             r = changes.changed() => if r.is_err() { return },
-            () = tokio::time::sleep(wait) => {}
+            () = tokio::time::sleep_until(wake) => {}
+        }
+    }
+}
+
+/// Opens, renews and closes the code join rendezvous as the leases come and go (keep_rendezvous).
+async fn keep_code_join<N: LanNode>(node: &N, lan: &LanParts) {
+    let mut changes = lan.switch.subscribe();
+    loop {
+        changes.borrow_and_update();
+        let mut wake =
+            tokio::time::Instant::now() + node.keep_rendezvous(&lan.switch).await.min(IDLE_WAKE);
+        if let Some(exp) = lease_expiry(lan) {
+            wake = wake.min(exp);
+        }
+        tokio::select! {
+            r = changes.changed() => if r.is_err() { return },
+            () = tokio::time::sleep_until(wake) => {}
         }
     }
 }
@@ -163,6 +255,191 @@ mod tests {
             direct_mode: None,
             lan_advice: advice.map(str::to_owned),
         }
+    }
+
+    /// A stand-in node: answers direct.set from a script, or never (hang); counts rendezvous steps.
+    #[derive(Default)]
+    struct FakeNode {
+        answers: std::sync::Mutex<std::collections::VecDeque<Result<DirectSetAnswer, String>>>,
+        sets: std::sync::Mutex<Vec<(DirectMode, tokio::time::Instant)>>,
+        hang: bool,
+        rendezvous: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeNode {
+        fn answering(answers: Vec<Result<DirectSetAnswer, String>>) -> Self {
+            Self {
+                answers: std::sync::Mutex::new(answers.into()),
+                ..Self::default()
+            }
+        }
+
+        fn sets(&self) -> Vec<(DirectMode, tokio::time::Instant)> {
+            self.sets.lock().unwrap().clone()
+        }
+    }
+
+    impl LanNode for FakeNode {
+        async fn set_direct(&self, want: DirectMode) -> Result<DirectSetAnswer, String> {
+            self.sets
+                .lock()
+                .unwrap()
+                .push((want, tokio::time::Instant::now()));
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            let next = self.answers.lock().unwrap().pop_front();
+            next.unwrap_or_else(|| Err("no scripted answer".into()))
+        }
+
+        async fn keep_rendezvous(&self, _switch: &LanSwitch) -> Duration {
+            self.rendezvous
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Duration::MAX
+        }
+    }
+
+    fn answer(direct: &str, mode: DirectMode) -> Result<DirectSetAnswer, String> {
+        Ok(DirectSetAnswer {
+            direct: direct.into(),
+            direct_error: (direct == "failed").then(|| "address already in use".into()),
+            mode: Some(mode),
+        })
+    }
+
+    /// Runs reconcile against node until the switch shows direct, or panics after limit (paused time).
+    async fn run_until_direct(node: &FakeNode, lan: &LanParts, direct: &str, limit: Duration) {
+        let mut changes = lan.switch.subscribe();
+        let shown = async {
+            while lan.switch.direct().as_deref() != Some(direct) {
+                changes.changed().await.unwrap();
+            }
+        };
+        tokio::select! {
+            () = reconcile_with(node, lan) => panic!("reconcile ended"),
+            r = tokio::time::timeout(limit, shown) => r.unwrap_or_else(|_| {
+                panic!("never showed {direct}: sets {:?}, direct {:?}", node.sets().len(), lan.switch.direct())
+            }),
+        }
+    }
+
+    /// Runs reconcile against node for d (paused time).
+    async fn run_for(node: &FakeNode, lan: &LanParts, d: Duration) {
+        tokio::select! {
+            () = reconcile_with(node, lan) => panic!("reconcile ended"),
+            () = tokio::time::sleep(d) => {}
+        }
+    }
+
+    // A lan listener whose open failed (a port briefly taken) is asked again after a growing wait, and the switch
+    // shows it once it opens: a transient failure no longer locks connections on this network out until a restart.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_lan_listener_is_asked_again_with_backoff_until_it_opens() {
+        let (_dir, lan) = parts(false);
+        lan.settings
+            .update(|s| s.set_direct_mode(DirectMode::Lan))
+            .unwrap();
+        lan.switch.report(
+            Some("failed".into()),
+            Some("address already in use".into()),
+            Some(DirectMode::Lan),
+        );
+        let node = FakeNode::answering(vec![
+            answer("failed", DirectMode::Lan),
+            answer("[::]:47021", DirectMode::Lan),
+        ]);
+        let start = tokio::time::Instant::now();
+        run_until_direct(&node, &lan, "[::]:47021", Duration::from_secs(600)).await;
+        let sets = node.sets();
+        assert_eq!(sets.len(), 2, "{sets:?}");
+        assert!(sets.iter().all(|(m, _)| *m == DirectMode::Lan));
+        assert!(sets[0].1 - start >= Duration::from_secs(2), "never at once");
+        assert!(sets[1].1 - sets[0].1 > sets[0].1 - start, "the wait grows");
+    }
+
+    // A listener that keeps failing is asked a bounded number of times, then waits for a change.
+    #[tokio::test(start_paused = true)]
+    async fn a_listener_that_keeps_failing_is_asked_a_bounded_number_of_times() {
+        let (_dir, lan) = parts(false);
+        lan.settings
+            .update(|s| s.set_direct_mode(DirectMode::Lan))
+            .unwrap();
+        lan.switch.report(
+            Some("failed".into()),
+            Some("address already in use".into()),
+            Some(DirectMode::Lan),
+        );
+        let node =
+            FakeNode::answering((0..64).map(|_| answer("failed", DirectMode::Lan)).collect());
+        run_for(&node, &lan, Duration::from_secs(4 * 3600)).await;
+        let n = node.sets().len();
+        assert!(
+            (1..=goat2_host_kit::lan_switch::BIND_RETRY_ATTEMPTS as usize).contains(&n),
+            "{n} retries"
+        );
+    }
+
+    // A direct.set that failed (a busy control socket) is tried again after a short wait that doubles, not a flat 30 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_direct_set_is_retried_with_exponential_backoff() {
+        let (_dir, lan) = parts(false);
+        lan.settings
+            .update(|s| s.set_direct_mode(DirectMode::Lan))
+            .unwrap();
+        lan.switch
+            .report(Some("off".into()), None, Some(DirectMode::Off));
+        let node = FakeNode::answering(vec![
+            Err("control socket busy".into()),
+            Err("control socket busy".into()),
+            answer("[::]:47021", DirectMode::Lan),
+        ]);
+        let start = tokio::time::Instant::now();
+        run_until_direct(&node, &lan, "[::]:47021", Duration::from_secs(15)).await;
+        let sets = node.sets();
+        assert_eq!(sets.len(), 3, "{sets:?}");
+        assert!(sets[1].1 > sets[0].1 && sets[2].1 - sets[1].1 > sets[1].1 - sets[0].1);
+        assert!(sets[2].1 - start < Duration::from_secs(15));
+    }
+
+    // The code join rendezvous for an open Add a machine dialog never waits behind a direct.set that hangs.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_direct_set_never_holds_up_the_code_join_rendezvous() {
+        let (_dir, lan) = parts(false);
+        lan.switch
+            .report(Some("off".into()), None, Some(DirectMode::Off));
+        assert!(lan.switch.lease("dialog", Instant::now()));
+        let node = FakeNode {
+            hang: true,
+            ..FakeNode::default()
+        };
+        run_for(&node, &lan, Duration::from_secs(5)).await;
+        assert_eq!(node.sets().len(), 1, "direct.set lan was sent and hangs");
+        assert!(
+            node.rendezvous.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "the rendezvous ran beside it"
+        );
+    }
+
+    // When a Pen service run ends, the switch forgets its Pen's listener, failure, mode and advice: host_status and
+    // the next run never read a dead node's "failed".
+    #[test]
+    fn a_run_that_ends_forgets_what_its_pen_reported() {
+        let (_dir, lan) = parts(false);
+        let mut s = snapshot(Some("failed"), Some("lan"));
+        s.direct_error = Some("address already in use".into());
+        s.direct_mode = Some(DirectMode::Lan);
+        let run = ForgetPenOnDrop(lan.clone());
+        lan.observe(&s);
+        let before = lan.switch.status(Some(DirectMode::Lan), Instant::now());
+        assert_eq!(before.direct.as_deref(), Some("failed"));
+        assert_eq!(before.reason.as_deref(), Some("relayless"));
+        drop(run);
+        let after = lan.switch.status(Some(DirectMode::Lan), Instant::now());
+        assert_eq!(
+            (after.direct, after.direct_error, after.reason),
+            (None, None, None)
+        );
+        assert_eq!(lan.switch.direct_mode(), None);
     }
 
     // Slice 2b review r2: a fresh install (no Pen node yet at host start) is settled off before its first Pen starts;
