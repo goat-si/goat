@@ -350,6 +350,16 @@ async fn relay(
         answered,
         caught_up,
     };
+    // Perf-R6d: an owner that advertises zstd on this stream sends large frames compressed once we
+    // opt in, before the subscription so its replay is compressed too. An older owner gets nothing.
+    let compressed = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == crate::ws::peer::compression::PEER_WS_ZSTD);
+    if compressed && !write(&mut socket, crate::ws::peer::compression::opt_in_message()).await {
+        return lost(false, false);
+    }
     if !write(&mut socket, encoded.to_owned()).await {
         return lost(false, false);
     }
@@ -387,7 +397,15 @@ async fn relay(
                 if !write(&mut socket, text).await { return lost(answered, got_first); }
             }
             incoming = socket.next() => {
-                let Some(Ok(Message::Text(text))) = incoming else { return lost(answered, got_first) };
+                let text = match incoming {
+                    Some(Ok(Message::Text(text))) => text.to_string(),
+                    // Only an owner we opted in with sends binary; a frame over the cap or not zstd ends the stream.
+                    Some(Ok(Message::Binary(bytes))) if compressed => match crate::ws::peer::compression::decode_off_runtime(bytes.to_vec()).await {
+                        Ok(text) => text,
+                        Err(_) => return lost(answered, got_first),
+                    },
+                    _ => return lost(answered, got_first),
+                };
                 let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered, got_first) };
                 let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 if kind == "ping" {

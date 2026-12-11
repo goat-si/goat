@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{AFTER_CARDS_SENT, Tx, WsHost, WsOptions, cards, error, send};
 
+pub mod compression;
 mod feeds;
 mod mux;
 mod panel;
@@ -39,6 +40,7 @@ use panel::*;
 use panel_stream::*;
 use preview_viewers::*;
 use rpc::*;
+pub use thread::thread_hello;
 use thread::*;
 
 // Protocol constants, wire types, peer identity and roles, and the peer stream type live in
