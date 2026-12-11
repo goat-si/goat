@@ -82,3 +82,42 @@ it("PR-037: every control in the strip and the open preview text take keyboard f
   expect(previewText.className).toMatch(/focus-visible:ring-1/u);
   act(() => root.unmount()); view.remove();
 });
+
+it("PR-037 review: Escape stays with a dialog above, with focus outside the strip, during IME composition, and after the chip goes", () => {
+  setWebLocaleForTest("en");
+  const first = createLargePasteChip("one\ntwo", { id: "p3" });
+  const second = createLargePasteChip("three\nfour", { id: "p4" });
+  const editor = document.createElement("div"); editor.contentEditable = "true"; editor.tabIndex = 0;
+  document.body.appendChild(editor);
+  const view = document.createElement("div"); document.body.appendChild(view);
+  const root = createRoot(view);
+  const render = (pastes: ReturnType<typeof createLargePasteChip>[]) =>
+    act(() => root.render(<LargePasteStrip pastes={pastes} onRemove={() => {}} />));
+  render([first, second]);
+  act(() => view.querySelector<HTMLButtonElement>('[data-large-paste-toggle="p3"]')!.click());
+  const copy = view.querySelector<HTMLButtonElement>('[data-large-paste-copy="p3"]')!;
+
+  // Focus in the composer editor, outside the strip: the editor's own Escape keeps the key.
+  editor.focus();
+  expect(pressEscape(editor).defaultPrevented).toBe(false);
+  expect(view.querySelector('[data-large-paste-preview="p3"]')).not.toBeNull();
+
+  // An IME composition ends first; the strip does not answer that press.
+  copy.focus();
+  expect(pressEscape(copy, { isComposing: true }).defaultPrevented).toBe(false);
+  expect(view.querySelector('[data-large-paste-preview="p3"]')).not.toBeNull();
+
+  // A dialog or menu open above the composer owns Escape (escape stack tiers 2-3).
+  const dialog = document.createElement("div"); dialog.setAttribute("role", "dialog");
+  document.body.appendChild(dialog);
+  expect(pressEscape(copy).defaultPrevented).toBe(false);
+  expect(view.querySelector('[data-large-paste-preview="p3"]')).not.toBeNull();
+  dialog.remove();
+
+  // The chip whose preview was open is removed (sent or deleted elsewhere): nothing stays open and Escape is free again.
+  render([second]);
+  expect(view.querySelector("[data-large-paste-preview]")).toBeNull();
+  const secondToggle = view.querySelector<HTMLButtonElement>('[data-large-paste-toggle="p4"]')!;
+  expect(pressEscape(secondToggle).defaultPrevented).toBe(false);
+  act(() => root.unmount()); view.remove(); editor.remove();
+});
