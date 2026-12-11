@@ -19,8 +19,11 @@ passing native APIs never evaluates those modules. `I18nProvider.tsx` keeps impo
 - RED on origin/goat2: `pnpm --filter @goat/mobile exec vp test run src/i18n/intl-polyfills.test.ts` failed with
   `expected [ 'intl-displaynames', …(2) ] to not include 'intl-getcanonicallocales'` (Node ships a native
   getCanonicalLocales and Locale that pass their checks, yet both implementations were evaluated).
-- GREEN: the same file, 3 passed; with `src/i18n/I18nProvider.test.tsx`, `src/hermesRuntimeSafety.test.ts`,
-  `src/i18n/safeGT.hermes.test.ts` and `src/i18n/safeGT.test.ts`: 5 files, 16 tests passed.
+- GREEN: the same file, 5 passed; with `src/i18n/I18nProvider.test.tsx`, `src/hermesRuntimeSafety.test.ts`,
+  `src/i18n/safeGT.hermes.test.ts` and `src/i18n/safeGT.test.ts`: 5 files, 18 tests passed.
+- Review round 1 (independent): PASS, 0 P0/P1. Its P2 (no test for a usable or English-less native DisplayNames) is
+  covered by two tests with a native stand-in: one kept untouched with no implementation evaluated, one replaced with
+  the English names loaded. The second fails on origin/goat2 as well (`expected [] to deeply equal [ 'intl-displaynames' ]`).
 - Node's DisplayNames fails the library's script-name check (`of("arab")` is not "Arabic"), so it is polyfilled in
   tests exactly as on a runtime without it; the test covers a missing DisplayNames separately.
 
