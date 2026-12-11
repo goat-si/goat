@@ -23,6 +23,9 @@ import Animated, {
 import { AsyncResult } from "effect/reactivity";
 
 import {
+  ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
+  SPLIT_LAYOUT_MIN_WIDTH,
+  SPLIT_SIDEBAR_MIN_WIDTH,
   constrainAuxiliaryPaneWidth,
   deriveFileInspectorPaneLayout,
   alignListPaneToHinge,
@@ -181,7 +184,15 @@ function AdaptiveWorkspaceLayoutContent(
   // re-renders on any layout state change, and the inspector registration then loops: each
   // re-register re-renders its screen, which hands over a new inspector renderer.
   const baseLayout = useMemo(
-    () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace }),
+    () =>
+      deriveLayout({
+        width: viewportWidth,
+        height,
+        platform: Platform.OS,
+        leadingWidth: Platform.OS === "android" ? ANDROID_WORKSPACE_RAIL_WIDTH : 0,
+        nativeMetrics,
+        nativeWorkspace,
+      }),
     [height, viewportWidth, nativeMetrics, nativeWorkspace],
   );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
@@ -230,6 +241,9 @@ function AdaptiveWorkspaceLayoutContent(
     shouldRenderNavigationRail && (showPrimarySidebar || workspacePage)
       ? ANDROID_WORKSPACE_RAIL_WIDTH
       : 0;
+  if (railOverlay && !(shouldRenderNavigationRail && navigationRailWidth > 0)) {
+    setRailOverlay(false);
+  }
   const [hinge, setHinge] = useState<VerticalHinge | null>(null);
   const [windowHinge, setWindowHinge] = useState<VerticalHinge | null>(null);
   const handleHingeChange = (next: VerticalHinge | null, nextWindow: VerticalHinge | null) => {
@@ -243,6 +257,10 @@ function AdaptiveWorkspaceLayoutContent(
         hinge,
         viewportWidth,
         leadingWidth: navigationRailWidth,
+        minSidebarWidth:
+          Platform.OS === "android" && viewportWidth < SPLIT_LAYOUT_MIN_WIDTH
+            ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
+            : SPLIT_SIDEBAR_MIN_WIDTH,
       }),
     [baseLayout, hinge, navigationRailWidth, viewportWidth],
   );
@@ -682,21 +700,29 @@ function AdaptiveWorkspaceLayoutContent(
   );
   const renderedRailWidth = useSharedValue(navigationRailWidth);
   const leavingWorkspacePage = useRef(false);
+  const prevViewportSnap = useRef({ usesSplitView: layout.usesSplitView, viewportWidth });
   useEffect(() => {
     if (nativeWorkspace) return;
-    renderedRailWidth.set(withTiming(navigationRailWidth, WORKSPACE_PANE_TIMING));
+    const prev = prevViewportSnap.current;
+    const viewportJump =
+      prev.usesSplitView !== layout.usesSplitView ||
+      Math.abs(prev.viewportWidth - viewportWidth) > 100;
+    prevViewportSnap.current = { usesSplitView: layout.usesSplitView, viewportWidth };
+    renderedRailWidth.set(
+      withTiming(navigationRailWidth, viewportJump ? { duration: 0 } : WORKSPACE_PANE_TIMING),
+    );
     // A workspace page hides the sidebar through React instead, in the same commit that mounts
     // the page. Animating it here would hide it a few frames before the page appears.
     if (workspacePage) {
       leavingWorkspacePage.current = true;
       return;
     }
-    const snap = leavingWorkspacePage.current;
+    const snap = leavingWorkspacePage.current || viewportJump;
     leavingWorkspacePage.current = false;
     const targetWidth = panes.primarySidebarVisible
       ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
       : 0;
-    // The content beside it already took its final width when the page closed.
+    // The content beside it already took its final width when the page closed or display folded/unfolded.
     renderedSidebarWidth.set(
       withTiming(targetWidth, snap ? { duration: 0 } : WORKSPACE_PANE_TIMING, (finished) => {
         if (finished && Platform.OS === "android") runOnJS(settleListPane)(listPaneRevision);
@@ -705,6 +731,7 @@ function AdaptiveWorkspaceLayoutContent(
   }, [
     nativeWorkspace,
     navigationRailWidth,
+    layout.usesSplitView,
     layout.listPaneWidth,
     layout.listPaneGap,
     panes.primarySidebarVisible,
@@ -712,6 +739,7 @@ function AdaptiveWorkspaceLayoutContent(
     renderedRailWidth,
     settleListPane,
     listPaneRevision,
+    viewportWidth,
     workspacePage,
   ]);
   const railAnimatedStyle = useAnimatedStyle(() => ({ width: renderedRailWidth.value }));

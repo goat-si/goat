@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
+  ANDROID_SPLIT_LAYOUT_MIN_HEIGHT,
+  ANDROID_SPLIT_LAYOUT_MIN_WIDTH,
+  SPLIT_DETAIL_MIN_WIDTH,
   alignListPaneToHinge,
   deriveLayout,
   deriveThreadFeedInitialContentInset,
@@ -247,5 +251,71 @@ describe("alignListPaneToHinge", () => {
     };
     expect(alignListPaneToHinge(narrowList)).toBe(layout);
     expect(alignListPaneToHinge(narrowDetail)).toBe(layout);
+  });
+
+  it("aligns a centered Galaxy Z Fold4 hinge when Android passes the 240dp foldable sidebar floor", () => {
+    const fold4Layout = deriveLayout({
+      width: 690,
+      height: 829,
+      platform: "android",
+      leadingWidth: 72,
+    });
+    expect(fold4Layout.usesSplitView).toBe(true);
+    // Default (iOS / tablet) 280dp floor rejects 345 - 72 = 273dp.
+    expect(
+      alignListPaneToHinge({
+        layout: fold4Layout,
+        hinge: { x: 345, width: 0 },
+        viewportWidth: 690,
+        leadingWidth: 72,
+      }),
+    ).toBe(fold4Layout);
+    // Android foldable 240dp floor snaps cleanly: list 273dp >= 240dp, detail 345dp >= 320dp.
+    expect(
+      alignListPaneToHinge({
+        layout: fold4Layout,
+        hinge: { x: 345, width: 0 },
+        viewportWidth: 690,
+        leadingWidth: 72,
+        minSidebarWidth: ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
+      }),
+    ).toMatchObject({ listPaneWidth: 273, listPaneGap: 0 });
+  });
+});
+
+describe("Android foldable split-view geometry (Z Fold4-Fold8 & One UI)", () => {
+  it.each([
+    { label: "cover screen", width: 344, height: 882, split: false },
+    { label: "50/50 multi-window", width: 345, height: 829, split: false },
+    { label: "599dp", width: 599, height: 829, split: false },
+    { label: "600dp", width: 600, height: 829, split: false },
+    { label: "631dp", width: 631, height: 829, split: false },
+    { label: "632dp", width: 632, height: 829, split: false },
+    { label: "639dp", width: 639, height: 829, split: false },
+    { label: "640dp floor", width: 640, height: 480, split: true },
+    { label: "640dp short height", width: 640, height: 479, split: false },
+    { label: "zoomed Fold7/8", width: 670, height: 745, split: true },
+    { label: "unfolded Fold4/5", width: 690, height: 829, split: true },
+    { label: "unfolded Fold6", width: 707, height: 823, split: true },
+    { label: "720dp tablet", width: 720, height: 829, split: true },
+    { label: "landscape Fold4", width: 829, height: 690, split: true },
+  ])("derives Android split-view with >= 320dp detail at $label ($width x $height)", ({ width, height, split }) => {
+    const leadingWidth = 72;
+    const layout = deriveLayout({ width, height, platform: "android", leadingWidth });
+    expect(layout.usesSplitView).toBe(split);
+    if (split) {
+      expect(width).toBeGreaterThanOrEqual(ANDROID_SPLIT_LAYOUT_MIN_WIDTH);
+      expect(height).toBeGreaterThanOrEqual(ANDROID_SPLIT_LAYOUT_MIN_HEIGHT);
+      expect(layout.listPaneWidth).not.toBeNull();
+      const listWidth = layout.listPaneWidth ?? 0;
+      const expectedMin = width < 720 ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH : 280;
+      expect(listWidth).toBeGreaterThanOrEqual(expectedMin);
+      expect(width - leadingWidth - listWidth).toBeGreaterThanOrEqual(SPLIT_DETAIL_MIN_WIDTH);
+    }
+  });
+
+  it("preserves iOS compact behavior at 690x829 without nativeMetrics", () => {
+    expect(deriveLayout({ width: 690, height: 829 }).usesSplitView).toBe(false);
+    expect(deriveLayout({ width: 690, height: 829, platform: "ios" }).usesSplitView).toBe(false);
   });
 });
