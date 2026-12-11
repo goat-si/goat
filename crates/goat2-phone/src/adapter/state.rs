@@ -63,7 +63,7 @@ impl Goat2PhoneAdapter {
             .contains_key(device_id)
     }
 
-    pub(super) fn device_recovery_lock(&self, device_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn device_recovery_lock(&self, device_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .device_recovery_locks
             .lock()

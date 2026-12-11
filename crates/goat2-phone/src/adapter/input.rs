@@ -717,6 +717,14 @@ impl Goat2PhoneAdapter {
             let touch_move_fast_peer =
                 if matches!(event, LiveInputEvent::TouchMove { .. }) && preverified_fg.is_some() {
                     let (caps, peer) = self.sidecar_capabilities_with_peer().await;
+                    if let (Some(orig), Some(curr)) = (preverified_peer, peer)
+                        && orig != curr
+                    {
+                        return Err(PhoneError::ControlLocked(
+                            "sidecar daemon identity changed mid-gesture; refusing fail-closed"
+                                .to_owned(),
+                        ));
+                    }
                     if caps.foreground_binding
                         && caps.dispatch_security_guard
                         && (move_segment.is_none() || caps.atomic_swipe_secure_screening)
@@ -738,6 +746,14 @@ impl Goat2PhoneAdapter {
             } else if skip_probe_if_preverified && let Some(fg) = preverified_fg {
                 (Some(fg.to_owned()), preverified_peer)
             } else if let (Some(fg), Some(peer)) = (preverified_fg, touch_move_fast_peer) {
+                if let Some(orig) = preverified_peer
+                    && orig != peer
+                {
+                    return Err(PhoneError::ControlLocked(
+                        "sidecar daemon identity changed mid-gesture; refusing fail-closed"
+                            .to_owned(),
+                    ));
+                }
                 // Sidecar enforces foreground, lock state, secure screen, curtain, and trajectory
                 // screening atomically per TouchMove; host policy_guard still evaluates every move.
                 if let PolicyDecision::Deny { code, reason } =
@@ -776,6 +792,14 @@ impl Goat2PhoneAdapter {
                             reason: reason.to_owned(),
                         }
                     })?;
+                if let Some(orig) = preverified_peer
+                    && fresh.expected_peer != Some(orig)
+                {
+                    return Err(PhoneError::ControlLocked(
+                        "sidecar daemon identity changed mid-gesture; refusing fail-closed"
+                            .to_owned(),
+                    ));
+                }
                 if let (Some(expected), Some(actual)) = (preverified_fg, fresh.bundle.as_deref())
                     && !expected.eq_ignore_ascii_case(actual)
                 {

@@ -43,7 +43,9 @@ struct FakeSidecarState {
     next_bg_seq: AtomicUsize,
     observe_calls: Mutex<Vec<Value>>,
     act_calls: Mutex<Vec<Value>>,
+    batch_calls: Mutex<Vec<Value>>,
     live_input_calls: Mutex<Vec<Value>>,
+    status_tx: mpsc::UnboundedSender<()>,
     touch_move_notify: Arc<Notify>,
     touch_cancel_tx: mpsc::UnboundedSender<Value>,
     block_touch_move: AtomicBool,
@@ -64,12 +66,14 @@ struct FakeSidecarState {
     observe_held_tx: mpsc::UnboundedSender<()>,
     release_held_observe: Arc<Notify>,
     live_input_unimplemented: AtomicBool,
+    last_touch_pos: Mutex<Option<(f64, f64)>>,
 }
 
 struct FakeSidecarChannels {
     touch_cancel_rx: mpsc::UnboundedReceiver<Value>,
     touch_cancel_entered_rx: mpsc::UnboundedReceiver<()>,
     observe_held_rx: mpsc::UnboundedReceiver<()>,
+    status_rx: mpsc::UnboundedReceiver<()>,
 }
 
 impl FakeSidecarState {
@@ -77,6 +81,7 @@ impl FakeSidecarState {
         let (touch_cancel_tx, touch_cancel_rx) = mpsc::unbounded_channel();
         let (touch_cancel_entered_tx, touch_cancel_entered_rx) = mpsc::unbounded_channel();
         let (observe_held_tx, observe_held_rx) = mpsc::unbounded_channel();
+        let (status_tx, status_rx) = mpsc::unbounded_channel();
         let state = Arc::new(Self {
             caps: Mutex::new(caps),
             honor_background_flag: AtomicBool::new(honor_background_flag),
@@ -89,7 +94,9 @@ impl FakeSidecarState {
             next_bg_seq: AtomicUsize::new(0),
             observe_calls: Mutex::new(Vec::new()),
             act_calls: Mutex::new(Vec::new()),
+            batch_calls: Mutex::new(Vec::new()),
             live_input_calls: Mutex::new(Vec::new()),
+            status_tx,
             touch_move_notify: Arc::new(Notify::new()),
             touch_cancel_tx,
             block_touch_move: AtomicBool::new(false),
@@ -107,6 +114,7 @@ impl FakeSidecarState {
             observe_held_tx,
             release_held_observe: Arc::new(Notify::new()),
             live_input_unimplemented: AtomicBool::new(false),
+            last_touch_pos: Mutex::new(None),
         });
         (
             state,
@@ -114,6 +122,7 @@ impl FakeSidecarState {
                 touch_cancel_rx,
                 touch_cancel_entered_rx,
                 observe_held_rx,
+                status_rx,
             },
         )
     }
@@ -126,6 +135,7 @@ struct FakeSidecar {
     touch_cancel_rx: mpsc::UnboundedReceiver<Value>,
     touch_cancel_entered_rx: mpsc::UnboundedReceiver<()>,
     observe_held_rx: mpsc::UnboundedReceiver<()>,
+    status_rx: mpsc::UnboundedReceiver<()>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -162,6 +172,7 @@ fn spawn_fake_sidecar_at(
 
                 let resp = match method.as_str() {
                     "status" => {
+                        let _ = st.status_tx.send(());
                         let c = *st.caps.lock().unwrap();
                         json!({
                             "id": id,
@@ -457,25 +468,41 @@ fn spawn_fake_sidecar_at(
                                 && c.atomic_swipe_secure_screening
                                 && st.include_secure_box.load(Ordering::SeqCst)
                                 && matches!(ev_type, "touchBegin" | "touchMove")
-                                && crate::swipe::segment_intersects_box(
-                                    params["event"]["x"].as_f64().unwrap_or(0.0),
-                                    params["event"]["y"].as_f64().unwrap_or(0.0),
-                                    params["event"]["x"].as_f64().unwrap_or(0.0),
-                                    params["event"]["y"].as_f64().unwrap_or(0.0),
-                                    &crate::BoundingBox {
-                                        x: 50.0,
-                                        y: 50.0,
-                                        width: 120.0,
-                                        height: 40.0,
-                                    },
-                                )
+                                && {
+                                    let x = params["event"]["x"].as_f64().unwrap_or(0.0);
+                                    let y = params["event"]["y"].as_f64().unwrap_or(0.0);
+                                    let (prev_x, prev_y) = if ev_type == "touchMove" {
+                                        st.last_touch_pos.lock().unwrap().unwrap_or((x, y))
+                                    } else {
+                                        (x, y)
+                                    };
+                                    crate::swipe::segment_intersects_box(
+                                        prev_x,
+                                        prev_y,
+                                        x,
+                                        y,
+                                        &crate::BoundingBox {
+                                            x: 50.0,
+                                            y: 50.0,
+                                            width: 120.0,
+                                            height: 40.0,
+                                        },
+                                    )
+                                }
                             {
                                 json!({
                                     "id": id,
                                     "ok": false,
-                                    "error": { "code": "policy_denied", "message": "touch intersects secure box at dispatch" }
+                                    "error": { "code": "policy_denied", "message": "touch segment intersects secure box at dispatch" }
                                 })
                             } else {
+                                if ev_type == "touchBegin" || ev_type == "touchMove" {
+                                    let x = params["event"]["x"].as_f64().unwrap_or(0.0);
+                                    let y = params["event"]["y"].as_f64().unwrap_or(0.0);
+                                    *st.last_touch_pos.lock().unwrap() = Some((x, y));
+                                } else if lifts {
+                                    *st.last_touch_pos.lock().unwrap() = None;
+                                }
                                 if ev_type == "touchMove" {
                                     let count = st.seen_moves.fetch_add(1, Ordering::SeqCst) + 1;
                                     let deny_at = st.deny_after_n_moves.load(Ordering::SeqCst);
@@ -500,6 +527,34 @@ fn spawn_fake_sidecar_at(
                             }
                         }
                     }
+                    "batch" => {
+                        st.batch_calls.lock().unwrap().push(params.clone());
+                        let steps = params["steps"].as_array().cloned().unwrap_or_default();
+                        let receipts: Vec<Value> = steps
+                            .iter()
+                            .map(|_| {
+                                json!({
+                                    "verdict": "confirmed",
+                                    "effect": "done",
+                                    "snapshotId": null,
+                                    "errorCode": null,
+                                    "nothingSent": false,
+                                    "detail": {}
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "id": id,
+                            "ok": true,
+                            "result": {
+                                "completedSteps": receipts.len(),
+                                "totalSteps": receipts.len(),
+                                "halted": false,
+                                "finalVerdict": "confirmed",
+                                "receipts": receipts,
+                            }
+                        })
+                    }
                     _ => json!({
                         "id": id,
                         "ok": false,
@@ -521,6 +576,7 @@ fn spawn_fake_sidecar_at(
         touch_cancel_rx: channels.touch_cancel_rx,
         touch_cancel_entered_rx: channels.touch_cancel_entered_rx,
         observe_held_rx: channels.observe_held_rx,
+        status_rx: channels.status_rx,
         task,
     }
 }
@@ -2248,4 +2304,329 @@ async fn r4_batch_swipe_screening_local_batch_lock_and_bound_touch_cancel() {
     assert_eq!(screen_refused.verdict, CommandVerdict::Refused);
     assert_eq!(screen_refused.error_code.as_deref(), Some("policy_denied"));
     assert!(screen_refused.nothing_sent);
+}
+
+#[tokio::test]
+async fn r5_mid_gesture_peer_pinning_batch_swap_fallback_and_live_segment_screening() {
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+
+    // 1) R5-P1-2 (fast path): Replacing the daemon mid-gesture MUST fail closed on the next
+    //    TouchMove without sending any event to the replacement daemon, and keep release-gated taint.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("mid-gesture-fast.sock");
+        let srv1 = spawn_fake_sidecar_at(
+            sock.clone(),
+            None,
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: true,
+                atomic_swipe: false,
+                atomic_swipe_secure_screening: true,
+                background_observe: true,
+            },
+            true,
+        );
+        srv1.state.block_touch_move.store(true, Ordering::SeqCst);
+        let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock));
+        assert_eq!(
+            adapter.observe(target.clone()).await.verdict,
+            CommandVerdict::Confirmed
+        );
+
+        let move_notified = srv1.state.touch_move_notify.notified();
+        let swipe_adapter = Arc::clone(&adapter);
+        let swipe_target = target.clone();
+        let swipe_task = tokio::spawn(async move {
+            swipe_adapter
+                .swipe_with_options(
+                    swipe_target,
+                    SwipeRequest {
+                        start_x: 200.0,
+                        start_y: 700.0,
+                        end_x: 200.0,
+                        end_y: 250.0,
+                        duration_ms: 200,
+                        motion: SwipeMotion::Place,
+                        edge: DigitizerEdge::None,
+                    },
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), move_notified)
+            .await
+            .expect("timed out waiting for first TouchMove on srv1");
+
+        // Replace socket with srv2 BEFORE unblocking move #1 so move #2 sees the replacement peer.
+        let _ = std::fs::remove_file(&sock);
+        let srv2 = spawn_fake_sidecar_at(
+            sock.clone(),
+            None,
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: true,
+                atomic_swipe: false,
+                atomic_swipe_secure_screening: true,
+                background_observe: true,
+            },
+            true,
+        );
+        srv1.state.block_touch_move.store(false, Ordering::SeqCst);
+        srv1.state.unblock_touch_move.notify_waiters();
+
+        let receipt = tokio::time::timeout(Duration::from_secs(3), swipe_task)
+            .await
+            .expect("swipe task timed out after mid-gesture swap")
+            .unwrap();
+        assert_eq!(receipt.verdict, CommandVerdict::Unverifiable);
+        assert_eq!(receipt.error_code.as_deref(), Some("swipe_effect_unknown"));
+        assert!(adapter.is_tainted(DEVICE).await.unwrap());
+        assert!(
+            srv2.state.live_input_calls.lock().unwrap().is_empty(),
+            "replacement daemon must receive zero live_input events from a gesture begun on srv1"
+        );
+        // Release cannot be confirmed against srv2; taint stays locked.
+        let fresh_snap = adapter.observe(target.clone()).await.snapshot_id.unwrap();
+        let err = adapter
+            .clear_taint(DEVICE, &fresh_snap)
+            .await
+            .expect_err("srv2 must not confirm release for srv1's contact");
+        assert!(matches!(err, PhoneError::TaintedSession { .. }));
+        drop(srv1);
+    }
+
+    // 2) R5-P1-2 (fallback path without dispatchSecurityGuard): Same mid-gesture peer pinning.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("mid-gesture-fallback.sock");
+        let srv1 = spawn_fake_sidecar_at(
+            sock.clone(),
+            None,
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: false,
+                atomic_swipe: false,
+                atomic_swipe_secure_screening: false,
+                background_observe: true,
+            },
+            true,
+        );
+        srv1.state.block_touch_move.store(true, Ordering::SeqCst);
+        let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock));
+        assert_eq!(
+            adapter.observe(target.clone()).await.verdict,
+            CommandVerdict::Confirmed
+        );
+
+        let move_notified = srv1.state.touch_move_notify.notified();
+        let swipe_adapter = Arc::clone(&adapter);
+        let swipe_target = target.clone();
+        let swipe_task = tokio::spawn(async move {
+            swipe_adapter
+                .swipe_with_options(
+                    swipe_target,
+                    SwipeRequest {
+                        start_x: 200.0,
+                        start_y: 700.0,
+                        end_x: 200.0,
+                        end_y: 250.0,
+                        duration_ms: 200,
+                        motion: SwipeMotion::Place,
+                        edge: DigitizerEdge::None,
+                    },
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), move_notified)
+            .await
+            .expect("timed out waiting for first fallback TouchMove on srv1");
+
+        let _ = std::fs::remove_file(&sock);
+        let srv2 = spawn_fake_sidecar_at(
+            sock.clone(),
+            None,
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: false,
+                atomic_swipe: false,
+                atomic_swipe_secure_screening: false,
+                background_observe: true,
+            },
+            true,
+        );
+        srv1.state.block_touch_move.store(false, Ordering::SeqCst);
+        srv1.state.unblock_touch_move.notify_waiters();
+
+        let receipt = tokio::time::timeout(Duration::from_secs(3), swipe_task)
+            .await
+            .expect("fallback swipe task timed out after mid-gesture swap")
+            .unwrap();
+        assert_eq!(receipt.verdict, CommandVerdict::Unverifiable);
+        assert!(adapter.is_tainted(DEVICE).await.unwrap());
+        assert!(
+            srv2.state.live_input_calls.lock().unwrap().is_empty(),
+            "replacement daemon must receive zero fallback live_input events from srv1's gesture"
+        );
+        drop(srv1);
+    }
+
+    // 3) R5-P1-1: Daemon A advertising atomicSwipeSecureScreening is replaced by Daemon B without
+    //    it BETWEEN the batch capability check and foreground verification. Batch MUST fall back
+    //    to stepwise screening instead of dispatching the raw batch to Daemon B!
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("batch-swap.sock");
+        let mut srv1 = spawn_fake_sidecar_at(
+            sock.clone(),
+            None,
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: true,
+                atomic_swipe: true,
+                atomic_swipe_secure_screening: true,
+                background_observe: true,
+            },
+            true,
+        );
+        let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock));
+        assert_eq!(
+            adapter.observe(target.clone()).await.verdict,
+            CommandVerdict::Confirmed
+        );
+
+        // Hold per-device recovery lock so act_batch finishes its initial swipe_atomic_peer
+        // capability probe on srv1 and then pauses right before verify_sidecar_mutation_foreground.
+        let lock = adapter.device_recovery_lock(DEVICE);
+        let held_guard = lock.lock().await;
+
+        let batch_adapter = Arc::clone(&adapter);
+        let batch_target = target.clone();
+        let batch_task = tokio::spawn(async move {
+            batch_adapter
+                .act_batch(
+                    batch_target,
+                    crate::BatchActionRequest::new(vec![
+                        PhoneCommand::PressKey {
+                            key: "Return".to_owned(),
+                        },
+                        PhoneCommand::Swipe {
+                            start_x: 20,
+                            start_y: 70,
+                            end_x: 220,
+                            end_y: 70,
+                            duration_ms: 200,
+                            motion: SwipeMotion::Place,
+                            edge: DigitizerEdge::Bottom,
+                        },
+                    ]),
+                )
+                .await
+        });
+
+        // Wait deterministically until act_batch's initial capability probe hits srv1.
+        tokio::time::timeout(Duration::from_secs(2), srv1.status_rx.recv())
+            .await
+            .expect("timed out waiting for act_batch capability probe on srv1")
+            .unwrap();
+        // Yield so act_batch finishes caching srv1's peer and parks on device_recovery_lock.
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+
+        // Replace srv1 with srv2 (no atomicSwipeSecureScreening, active secure box at 50..170,50..90).
+        drop(srv1);
+        let _ = std::fs::remove_file(&sock);
+        let srv2 = spawn_fake_sidecar_at(
+            sock.clone(),
+            None,
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: true,
+                atomic_swipe: true,
+                atomic_swipe_secure_screening: false,
+                background_observe: true,
+            },
+            true,
+        );
+        srv2.state.include_secure_box.store(true, Ordering::SeqCst);
+
+        // Release the lock: act_batch sees peer mismatch vs swipe_atomic_peer and falls back stepwise.
+        drop(held_guard);
+        let batch_res = tokio::time::timeout(Duration::from_secs(3), batch_task)
+            .await
+            .expect("act_batch task timed out")
+            .unwrap();
+        assert_eq!(batch_res.final_verdict, CommandVerdict::Refused);
+        assert_eq!(batch_res.completed_steps, 1);
+        assert_eq!(
+            batch_res.receipts[1].error_code.as_deref(),
+            Some("policy_denied")
+        );
+        assert!(
+            srv2.state.batch_calls.lock().unwrap().is_empty(),
+            "daemon B without atomicSwipeSecureScreening must never receive an unscreened raw batch"
+        );
+        assert!(
+            !srv2
+                .state
+                .act_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|a| a["command"]["type"] == "swipe"),
+            "stepwise fallback must block crossing swipe before hitting daemon B"
+        );
+    }
+
+    // 4) Fake sidecar live_input segment screening: endpoints (20,70) and (220,70) are BOTH outside
+    //    secure box (50..170, 50..90), yet the single move segment crosses it and MUST be denied.
+    {
+        let srv_live = spawn_fake_sidecar(
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: true,
+                atomic_swipe: false,
+                atomic_swipe_secure_screening: true,
+                background_observe: true,
+            },
+            true,
+        );
+        let live_adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv_live.sock);
+        assert_eq!(
+            live_adapter.observe(target.clone()).await.verdict,
+            CommandVerdict::Confirmed
+        );
+        srv_live
+            .state
+            .include_secure_box
+            .store(true, Ordering::SeqCst);
+        let crossing = live_adapter
+            .swipe_with_options(
+                target,
+                SwipeRequest {
+                    start_x: 20.0,
+                    start_y: 70.0,
+                    end_x: 220.0,
+                    end_y: 70.0,
+                    duration_ms: 20, // single move step: (20,70) -> (220,70), both endpoints outside box
+                    motion: SwipeMotion::Place,
+                    edge: DigitizerEdge::None,
+                },
+            )
+            .await;
+        assert_eq!(crossing.verdict, CommandVerdict::Unverifiable);
+        assert!(
+            crossing
+                .detail
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("secure box"),
+            "expected segment secure-box denial in live_input, got {:?}",
+            crossing.detail
+        );
+        assert!(live_adapter.is_tainted(DEVICE).await.unwrap());
+    }
 }

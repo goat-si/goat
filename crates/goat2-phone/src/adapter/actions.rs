@@ -488,11 +488,20 @@ impl Goat2PhoneAdapter {
                 .steps
                 .iter()
                 .any(|s| matches!(s, PhoneCommand::Swipe { .. }));
-            let needs_stepwise_swipe_screening = has_swipe_step
-                && !self
-                    .sidecar_capabilities()
-                    .await
-                    .atomic_swipe_secure_screening;
+            // Capture the exact peer verified to support atomic trajectory screening so a daemon
+            // replacement before foreground verification cannot slip an unscreened swipe batch
+            // through to a less capable daemon.
+            let swipe_atomic_peer = if has_swipe_step {
+                let (caps, peer) = self.sidecar_capabilities_with_peer().await;
+                if caps.atomic_swipe_secure_screening {
+                    peer
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let needs_stepwise_swipe_screening = has_swipe_step && swipe_atomic_peer.is_none();
             if request.steps.iter().any(is_wait_step) || needs_stepwise_swipe_screening {
                 // Waits cannot run unguarded in one daemon batch, and swipes on a sidecar without
                 // atomic trajectory screening must probe fresh secure boxes before each swipe step
@@ -506,7 +515,7 @@ impl Goat2PhoneAdapter {
                 return batch;
             }
             let dev_lock = has_effect.then(|| self.device_recovery_lock(&target.device_id));
-            let _recovery_guard = match &dev_lock {
+            let recovery_guard = match &dev_lock {
                 Some(lock) => Some(lock.lock().await),
                 None => None,
             };
@@ -554,13 +563,14 @@ impl Goat2PhoneAdapter {
                     .steps
                     .iter()
                     .any(|s| s.is_mutating() && !matches!(s, PhoneCommand::OpenApp { .. }));
-                let has_swipe = request
-                    .steps
-                    .iter()
-                    .any(|s| matches!(s, PhoneCommand::Swipe { .. }));
                 if has_non_open_mutation {
                     match self
-                        .verify_sidecar_mutation_foreground(&target, "phone.batch", None, has_swipe)
+                        .verify_sidecar_mutation_foreground(
+                            &target,
+                            "phone.batch",
+                            None,
+                            has_swipe_step,
+                        )
                         .await
                     {
                         Ok(fg) => Some(fg),
@@ -582,6 +592,19 @@ impl Goat2PhoneAdapter {
             };
             let batch_expected_fg = batch_verified.as_ref().and_then(|v| v.bundle.as_deref());
             let batch_expected_peer = batch_verified.as_ref().and_then(|v| v.expected_peer);
+            if has_swipe_step && batch_expected_peer != swipe_atomic_peer {
+                // Daemon changed between the atomic-screening check and foreground verification:
+                // drop the batch-level recovery lock and run stepwise so every swipe step is
+                // freshly screened against the active daemon's capabilities and secure boxes.
+                drop(recovery_guard);
+                let mut batch =
+                    crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
+                        self.act(target.clone(), step)
+                    })
+                    .await;
+                redact_batch_receipts(&mut batch);
+                return batch;
+            }
             let mut batch = match self
                 .sidecar
                 .batch_with_foreground_bound(
