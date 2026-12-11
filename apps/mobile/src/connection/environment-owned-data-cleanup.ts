@@ -47,6 +47,10 @@ export const layerEnvironmentOwnedDataCleanup = Layer.succeed(
               await import("../features/agent-awareness/penPushRuntime");
             await forgetPenPushEnvironment(environmentId);
           }),
+          settle("offline-outbox", async () => {
+            const { clearEncryptedOfflineDataForEnvironment } = await import("./revocation-wipe");
+            await clearEncryptedOfflineDataForEnvironment(environmentId);
+          }),
           Effect.ignore(mobileThreadTriageOutboxStore.clearEnvironment(environmentId)),
         ],
         { concurrency: "unbounded", discard: true },
