@@ -688,7 +688,7 @@ impl Goat2PhoneAdapter {
     /// action keeps targeting the snapshot the caller saw, and the daemon checks every snapshot ID
     /// it receives (`stale_snapshot` once it no longer holds it). The host cannot tell whether a
     /// sidecar that does not advertise `backgroundObserve` honored `background: true`, and the
-    /// pinned agent-iphone (v0.1.0-alpha.13) honors it without advertising it, so clearing the
+    /// pinned agent-iphone (v0.1.0-alpha.14) honors it without advertising it, so clearing the
     /// snapshot there refused every ref tap and fill.
     fn merge_background_probe_into_cache(
         &self,
