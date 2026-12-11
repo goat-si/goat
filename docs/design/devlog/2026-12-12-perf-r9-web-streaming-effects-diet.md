@@ -69,14 +69,22 @@ Compiler bailout and no new `useRenderPhase` call. TS-only; no change under `app
 | goat2_perf-r9-web-streaming-effects-diet | Perf-R9 lane | this slice | see PR (2026-12-12) |
 
 ## Verification Proofs
-On the branch (2026-12-12, observed):
+On the branch, rebased on `origin/goat2` 5f0bf3c5672 (2026-12-12, observed):
 - `vitest --project browser src/perf/timelineStreamingRenders.browser.test.tsx`: 3 passed; on the baseline sources the
   same file fails all 3 (counts in the table above).
-- `vitest --project unit --project unit-compiled src/composer src/threads src/bot-home src/app/BotChat`: 148 files,
-  1064 passed, 1 skipped.
-- `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0 (react-effect-hooks 139 / 139, manual-memo-hooks 25 / 25,
-  use-render-phase-calls 35 / 35, react-compiler-bailouts 0 / 0).
+- `vitest --project unit --project unit-compiled` (all of apps/web): 1086 files, 7477 passed, 1 skipped, 3 failed. The 3
+  (`src/remainingHexTokens.test.ts`, `src/paper/parts.test.ts` x2) fail the same way on 5f0bf3c5672 without this slice.
+- `vitest --project browser` on `src/timeline src/changes src/bot-home src/composer`, `threadsScreenRenders` and the new
+  file: 39 files, 120 passed, 2 failed (`BotChatGrokRhythm` dark bubbles, `ComposerPrimaryActionPolish` pinned bot
+  tile); both fail the same way on 5f0bf3c5672 without this slice.
+- `pnpm -r typecheck`, `pnpm check:i18n`, `node scripts/check-discipline.ts origin/goat2 HEAD`: exit 0.
+  `pnpm check:ratchets`: exit 0 (react-effect-hooks 139 / 139, manual-memo-hooks 25 / 25, use-render-phase-calls
+  35 / 35, react-compiler-bailouts 0 / 0).
 - `node scripts/react-compiler-bailouts.ts` on every touched file: CLEAN.
+- Independent review (Codex gpt-6.1-terra, high): round 1 BLOCK (P1: `WorkerPanel.test.tsx` still spied on
+  `clearInterval`; P2: the diff test's stream waited for words the first test had drawn), both fixed; round 2 APPROVE,
+  no P0-P3.
+- NOT RUN: Electron dev build, a manual pass in the packaged app, the `browser-perf` project (frame-rate gates).
 
 ## Open Gaps
 - `V1ChangesSurface` still renders once per streamed delta (`useThread` / `useThreadView` for the log revision); what
