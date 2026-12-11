@@ -792,6 +792,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         // The demo host never advertises host_status.slackChannel, so the web never sends this.
         return this.unavailable("not_available", "unavailable", "Slack is not available on the demo host.");
       case "bot_channel":
+        if (!this.botChannelsServed) {
+          return this.unavailable("not_available", "unavailable", "Bot channels are not available on the demo host.");
+        }
         return this.ok({ botChannel: runFakeBotChannelOp(this, frame.request, now) });
       case "proactive_action": {
         const outcome = this.proactiveStore.handleAction(frame.action, this.proactiveSettings(), this.proactiveNowMs(), this.proactiveMainBotId(), this.proactiveDemoThreadId());

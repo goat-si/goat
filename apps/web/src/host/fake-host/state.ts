@@ -45,6 +45,8 @@ export abstract class FakeHostState {
   /** Whether <dataDir>/keybindings.json exists (any save creates it, even of an empty list). */
   protected keybindingsFileExists = false;
   protected keybindingsServed = true;
+  /** Opt-in demo scene (`?fake=bot-channels` or `enableBotChannelsScene()`): off by default, matching `slackChannel`. */
+  protected botChannelsServed = false;
   protected worktreeRemovalAvailable = true;
   /** The worktree-cleanup scenes serve C5-37 storage cleanup with a preview; every other scene refuses it (not_available). */
   protected cleanupServed = false;

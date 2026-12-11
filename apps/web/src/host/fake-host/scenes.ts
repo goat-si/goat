@@ -41,6 +41,12 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
   }
 
+  /** Tests & `?fake=bot-channels`: advertise `host_status.botChannels` and serve fake `bot_channel` commands. */
+  enableBotChannelsScene(served = true): void {
+    this.botChannelsServed = served;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+
   /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
   setKeybindingsServed(served: boolean): void {
     this.keybindingsServed = served;
@@ -274,7 +280,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       botChatTabs: true,
-      botChannels: true,
+      ...(this.botChannelsServed ? { botChannels: true } : {}),
       ...(this.world.forgePullRequests
         ? {
             forge: true,
