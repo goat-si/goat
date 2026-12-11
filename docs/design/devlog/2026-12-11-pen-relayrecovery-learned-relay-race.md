@@ -31,6 +31,10 @@ time, with the production recovery behavior unchanged.
   [r1, r2] for both.
 - The test also waits until r1 drops `b`'s cancelled uplink (`waitOffline`) before `a` pushes, so "b is no longer on
   r1" holds when the push runs (a cancelled uplink stays registered at the relay until its socket ends).
+- Review (Codex gpt-6.1-terra, high): 0 P0, 0 P1. P2 fixed: an uplink shows `up` once it answered the relay's
+  challenge, before the relay holds it, so the test waits for r2 to hold `a` before closing r1, and for r2 to drop the
+  stopped `a` before restarting it. P2 kept: `a` may learn r2 because `b` reached it there (accept side) instead of
+  from `b`'s answer to its own push; both are the learned-relay rule this test covers.
 
 ## Active Branches/SHAs
 
@@ -40,7 +44,17 @@ time, with the production recovery behavior unchanged.
 
 ## Verification Proofs
 
-See the PR description for the commands and results on the branch head.
+Observed on this branch (Linux, 16 cores):
+
+- Forced-order probe (wait for `b` online on r1, then `a` pushes): 5/5 FAIL on `25770db0518`; with the fix and
+  `b.d.noteMemberRelay(r1)` called directly, 50/50 pass under `-race` and 30/30 under 16 busy loops (probe not
+  committed).
+- `go test -race -count=30 -run TestANodeLearnsTheRelayAMemberAnsweredOnAndKeepsItWhenItsOwnRelayDies
+  ./internal/daemon/...`: ok.
+- Both recovery tests `-race -count=30` with 16 busy loops (load average about 15): ok.
+- `go test -race ./...` and `go vet ./...` in `pen`: ok. `node scripts/check-discipline.ts`: 0 findings.
+
+NOT RUN: `pnpm check:ratchets` (no TypeScript or ratcheted surface changed).
 
 ## Open Gaps
 

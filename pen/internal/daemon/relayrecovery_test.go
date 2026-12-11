@@ -189,6 +189,10 @@ func TestANodeLearnsTheRelayAMemberAnsweredOnAndKeepsItWhenItsOwnRelayDies(t *te
 		t.Fatalf("a's push to b: %q, want taken", got)
 	}
 	waitRelay(t, ctx, a, r2.URL, relaySourceLearned)
+	// The uplink shows up once it answered the relay's challenge; r2 holds it a moment later.
+	if err := r2.WaitOnline(ctx, a.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
 	r1.Close()
 	if got := pushOutcome(t, b, "a"); got != "taken" {
 		t.Fatalf("b's push to a after r1 died: %q, want taken", got)
@@ -197,6 +201,8 @@ func TestANodeLearnsTheRelayAMemberAnsweredOnAndKeepsItWhenItsOwnRelayDies(t *te
 	a.d.Stop()
 	err := <-a.done
 	a.done <- err
+	// Until r2 dropped the stopped daemon's uplink, startWith's wait would take that one for the restarted daemon's.
+	waitOffline(t, ctx, r2, a)
 	a2 := startWith(t, ctx, r2, a.st, recoveryOpts(time.Hour, r1.URL, r2.URL))
 	waitRelay(t, ctx, a2, r2.URL, relaySourceLearned)
 	if got := pushOutcome(t, b, "a"); got != "taken" {
