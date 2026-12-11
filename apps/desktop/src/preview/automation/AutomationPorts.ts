@@ -3,7 +3,7 @@
 // dispose() ends only one port's subscriptions; the ledger and tabs survive across reconnects.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { agentInputOptionsForCdp } from "../Input.ts";
-import { createDocIdentityReader, createSecretFence, filterDraftElements, filterObservationByQuery, liveOriginOf } from "./AutomationSecretFence.ts";
+import { createDocIdentityReader, createSecretFence, filterDraftElements, filterObservationByQuery } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
@@ -189,7 +189,7 @@ export function createAutomationPorts(deps: {
     tab.remoteHumanTakeover = false;
     emulation.drop(tab);
     clearLiveControlTab(runtimeTabId);
-    fence.onTabClosed(runtimeTabId); sessions.onTabClosed(tab.threadKey, runtimeTabId);
+    fence.onTabClosed(runtimeTabId);
     collabGuards.clearTab(runtimeTabId);
     tab.logs?.stop();
     tab.logs = undefined;
@@ -804,8 +804,7 @@ export function createAutomationPorts(deps: {
         let draft = stitched ? stitched.draft : initialDraft;
         const sensitiveValues = stitched && stitched.sensitiveValues.length > 0 ? [...baseSensitiveValues, ...stitched.sensitiveValues] : baseSensitiveValues;
         const allCookies = stitched?.cookies && stitched.cookies.length > 0 ? [...sources.cookies, ...stitched.cookies] : sources.cookies;
-        const obsOrigin = liveOriginOf(recheck.state, recheck.tab.url);
-        if (!sessions.remember(threadKey, sensitiveValues, allCookies, { tabId: ref.tabId, ...(obsOrigin ? { origin: obsOrigin } : {}) }))
+        if (!sessions.remember(threadKey, sensitiveValues, allCookies))
           return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
         const masking = sessions.masking(threadKey);
         if ("kind" in masking) return masking;

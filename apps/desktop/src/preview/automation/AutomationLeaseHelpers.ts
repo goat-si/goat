@@ -12,7 +12,6 @@ import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { scrubPopupObservationDraft } from "./AutomationPopupBridge.ts";
 import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, observationSlots, type Observation, type ObservationDraft, type ObservationLimits, type ObservationMasking } from "./Observation.ts";
 import type { Delivery } from "./DeliverySession.ts";
-import { liveOriginOf } from "./AutomationSecretFence.ts";
 
 export interface SanitizedDragData {
   readonly items: ReadonlyArray<{ readonly mimeType: string; readonly data: string; readonly title: string }>;
@@ -109,8 +108,7 @@ export async function observeOpenDialogFastPath(input: {
 }): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal> {
   if (typeof input.readCookies === "function") {
     const cookies = await input.readCookies().catch(() => null);
-    const origin = liveOriginOf(input.state, input.fallbackUrl);
-    if (cookies && cookies.length > 0 && !input.sessions.remember(input.threadKey, [], cookies, { tabId: input.ref.tabId, ...(origin ? { origin } : {}) })) {
+    if (cookies && cookies.length > 0 && !input.sessions.remember(input.threadKey, [], cookies)) {
       return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
     }
   }

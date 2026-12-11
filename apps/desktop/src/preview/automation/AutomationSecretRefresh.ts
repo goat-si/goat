@@ -6,7 +6,6 @@ import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { refusal, type AgentTabRef, type AutomationRefusal } from "./AutomationPort.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
-import { liveOriginOf } from "./AutomationSecretFence.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 
 export function createSecretRefresher(ctx: {
@@ -31,8 +30,7 @@ export function createSecretRefresher(ctx: {
       frameTree: sources.frameTree,
       isSensitiveField,
     });
-    const origin = liveOriginOf(stillLive.state, null);
-    if (!ctx.sessions.remember(ctx.threadKey, sensitiveValues, sources.cookies, { tabId: ref.tabId, ...(origin ? { origin } : {}) })) {
+    if (!ctx.sessions.remember(ctx.threadKey, sensitiveValues, sources.cookies)) {
       return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
     }
     return null;
