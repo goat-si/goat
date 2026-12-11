@@ -24,7 +24,7 @@ describe("thread baseline index", () => {
     expect(parseThreadBaselineIndex(serializeThreadBaselineIndex(next), 0)).toEqual(next);
   });
 
-  it("drops a bot conversation only when bots alone exceed the budget, oldest first", () => {
+  it("makes room with ordinary threads and never drops a pinned bot conversation", () => {
     const { index, evicted } = touchThreadBaselineIndex(
       [
         { key: "e:channel-bot:old", bytes: 400, bot: true },
@@ -34,8 +34,13 @@ describe("thread baseline index", () => {
       { key: "e:channel-member-bot:latest", bytes: 400, bot: true },
       { maxOrdinary: 40, maxTotalBytes: 1_000 },
     );
-    expect(evicted).toEqual(["e:thr-1", "e:channel-bot:old"]);
-    expect(index.map((entry) => entry.key)).toEqual(["e:channel-bot:new", "e:channel-member-bot:latest"]);
+    // Bots alone are over the budget: every one of them stays, only the ordinary thread goes.
+    expect(evicted).toEqual(["e:thr-1"]);
+    expect(index.map((entry) => entry.key)).toEqual([
+      "e:channel-bot:old",
+      "e:channel-bot:new",
+      "e:channel-member-bot:latest",
+    ]);
   });
 });
 

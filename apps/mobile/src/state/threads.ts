@@ -294,7 +294,7 @@ export const steadyNavigationThreadShellsAtom = Atom.make(
     if (cachedAtom === undefined) return shells;
     const cached = get(cachedAtom);
     const unread = new Set<EnvironmentId>();
-    if (shells.length > 0 && cached.length > 0) {
+    if (cached.length > 0) {
       for (const environmentId of enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom))) {
         if (get(steadyShells.snapshotAtom(environmentId)) === null) unread.add(environmentId);
       }

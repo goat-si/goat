@@ -21,7 +21,11 @@ export interface PullRefreshDeps {
   readonly viewedId: () => EnvironmentId | null;
   /** Machines in active demand (home and the focused one); null when every machine is. */
   readonly demandIds: () => Promise<ReadonlySet<EnvironmentId> | null>;
-  readonly checkNow: (environmentId: EnvironmentId) => Promise<EnvironmentCheckOutcome>;
+  /** Aborting the signal stops the check (probe and wait) at once. */
+  readonly checkNow: (
+    environmentId: EnvironmentId,
+    signal: AbortSignal,
+  ) => Promise<EnvironmentCheckOutcome>;
   readonly catchUp: (
     environmentId: EnvironmentId,
     threadId: string,
@@ -70,7 +74,7 @@ export async function runHomePullRefresh(
   if (ids.size === 0) return "unavailable";
   if (signal.aborted) return "timeout";
   const outcomes = await Promise.all(
-    [...ids].map((id) => deps.checkNow(id).catch((): EnvironmentCheckOutcome => "failed")),
+    [...ids].map((id) => deps.checkNow(id, signal).catch((): EnvironmentCheckOutcome => "failed")),
   );
   return combineCheckOutcomes(outcomes);
 }
@@ -85,7 +89,9 @@ export async function runThreadPullRefresh(
   threadId: string,
   signal: AbortSignal,
 ): Promise<PullRefreshOutcome> {
-  const check = await deps.checkNow(environmentId).catch((): EnvironmentCheckOutcome => "failed");
+  const check = await deps
+    .checkNow(environmentId, signal)
+    .catch((): EnvironmentCheckOutcome => "failed");
   if (check !== "live" && check !== "reconnected") return check;
   if (signal.aborted) return "timeout";
   return deps

@@ -87,5 +87,23 @@ describe("Home rows of machines whose shell is not read yet", () => {
       "b-2",
     ]);
   });
+
+  it("does not bring back a machine's last thread once its read shell holds none", () => {
+    // Machine A read its shell and the host deleted its only thread; B is disabled, so not unread.
+    expect(titles(withCachedRowsForUnreadMachines([], cached, new Set()))).toEqual([]);
+  });
+
+  it("shows cached rows only for unread machines, so a disabled machine stays hidden", () => {
+    expect(titles(withCachedRowsForUnreadMachines([], cached, new Set([machineA])))).toEqual([
+      "a-cached",
+    ]);
+  });
+
+  it("never brings back a cached row the host archived or deleted", () => {
+    const archived = { ...row(machineB, "b-archived"), archivedAt: "2026-12-01T12:00:00.000Z" };
+    expect(
+      titles(withCachedRowsForUnreadMachines([], [...cached, archived], new Set([machineB]))),
+    ).toEqual(["b-1", "b-2"]);
+  });
 });
 

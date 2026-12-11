@@ -3,7 +3,9 @@ import { isGoatBotConversationThreadId } from "@goat2/contracts";
 /**
  * Which persisted thread baselines the phone keeps. Bot conversations (the main bot, each member
  * bot and their chat sessions) are pinned; ordinary threads are an LRU of the most recently
- * opened ones. All of them together stay under one byte budget.
+ * opened ones and give way first whenever the total passes the byte budget. Pinned bot
+ * conversations are never evicted for space: each is capped per thread, and there are only as
+ * many as the person has bots and bot chats.
  */
 
 /** Ordinary (non-bot) thread baselines kept. */
@@ -88,8 +90,8 @@ export function serializeThreadBaselineIndex(
 
 /**
  * Moves `entry` to the most recent end and returns the keys that no longer fit: the oldest
- * ordinary threads past `maxOrdinary`, then, while the total is over budget, the oldest ordinary
- * threads and only after them the oldest bot conversations. `entry` itself is never evicted.
+ * ordinary threads past `maxOrdinary`, then, while the total is over budget, more of the oldest
+ * ordinary threads. Bot conversations and `entry` itself are never evicted.
  */
 export function touchThreadBaselineIndex(
   index: ReadonlyArray<ThreadBaselineIndexEntry>,
@@ -124,7 +126,6 @@ export function touchThreadBaselineIndex(
     total -= item.bytes;
   };
   evictWhile(false, () => total > limits.maxTotalBytes, shrink);
-  evictWhile(true, () => total > limits.maxTotalBytes, shrink);
   return { index: next, evicted };
 }
 
