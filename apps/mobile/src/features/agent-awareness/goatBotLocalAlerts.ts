@@ -15,11 +15,124 @@ import { serverEnvironment } from "../../state/server";
 import { channelEnvironment } from "../../state/channels";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
+import { environmentShell } from "../../state/shell";
+import { environmentThreadShells } from "../../state/threads";
 import { postAndroidLocalAlert } from "./androidNotifications";
+import { readHostNotificationSettings } from "./hostNotificationSettingsReader";
+import {
+  allowsLiveThreadAlert,
+  createLiveThreadAlertTracker,
+  liveAlertChannelId,
+  liveAlertCopy,
+  liveAlertNotification,
+  type LiveThreadShellLike,
+} from "./liveThreadAlerts";
+import { promptForNotificationsOnce, type PromptOutcome } from "./notificationPermissionPrompt";
+
+const localAlertsOn = (registry: AtomRegistry.AtomRegistry) => {
+  const preferences = registry.get(mobilePreferencesAtom);
+  return AsyncResult.isSuccess(preferences) && preferences.value.goatBotLocalAlerts !== false;
+};
+
+/**
+ * Asks for notification permission once, the first time a paired computer is connected while the app is in front and
+ * bot alerts on this device are on (notificationPermissionPrompt.ts). Stops once the phone has an answer.
+ */
+function startFirstNotificationPrompt(registry: AtomRegistry.AtomRegistry): () => void {
+  let settled = false;
+  let stopped = false;
+  const done = (outcome: PromptOutcome) => outcome !== "channels-missing";
+  const check = () => {
+    if (settled || stopped) return;
+    if (AppState.currentState !== "active") return;
+    if (registry.get(connectedEnvironmentIdsAtom).length === 0 || !localAlertsOn(registry)) return;
+    void promptForNotificationsOnce().then(
+      (outcome) => {
+        if (done(outcome)) settled = true;
+      },
+      (cause) => console.warn("Could not ask for notification permission", cause),
+    );
+  };
+  const stopConnected = registry.subscribe(connectedEnvironmentIdsAtom, check, { immediate: true });
+  const stopPreferences = registry.subscribe(mobilePreferencesAtom, check, { immediate: true });
+  const appState = AppState.addEventListener("change", (state) => {
+    if (state === "active") check();
+  });
+  return () => {
+    stopped = true;
+    stopConnected();
+    stopPreferences();
+    appState.remove();
+  };
+}
+
+/**
+ * Local alerts from a GOAT 2 computer, read from its live thread list (liveThreadAlerts.ts). Computers that serve the
+ * older bot attention feed keep that feed alone, so the phone never alerts twice for one bot event.
+ */
+function watchLiveThreadAlerts(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  locale: () => string,
+): () => void {
+  const tracker = createLiveThreadAlertTracker();
+  const ready = Atom.make((get) => {
+    const config = get(environmentPresentations.presentationAtom(environmentId))?.serverConfig;
+    if (config == null || config.environment.capabilities.goatBotAttention === true) return false;
+    return get(environmentShell.stateValueAtom(environmentId)).status === "live";
+  });
+  let stopped = false;
+  const present = async (shells: ReadonlyArray<LiveThreadShellLike>) => {
+    const alerts = tracker.observe(environmentId, shells);
+    if (alerts.length === 0 || !localAlertsOn(registry)) return;
+    if (!(await Notifications.getPermissionsAsync()).granted || stopped) return;
+    const settings = await readHostNotificationSettings(registry, environmentId);
+    const copy = liveAlertCopy(locale());
+    for (const alert of alerts) {
+      if (stopped || !allowsLiveThreadAlert(alert, settings, new Date())) continue;
+      const notification = liveAlertNotification(alert, copy);
+      await Notifications.scheduleNotificationAsync({
+        identifier: notification.identifier,
+        content: { title: notification.title, body: notification.body, data: notification.data },
+        trigger: Platform.OS === "android" ? { channelId: liveAlertChannelId(alert.kind) } : null,
+      });
+    }
+  };
+  const shellsNow = () =>
+    registry
+      .get(environmentThreadShells.quietThreadShellsAtom)
+      .filter((shell) => shell.environmentId === environmentId) as unknown as ReadonlyArray<LiveThreadShellLike>;
+  let stopShells = () => {};
+  const stopReady = registry.subscribe(
+    ready,
+    (live) => {
+      stopShells();
+      tracker.forget(environmentId);
+      if (!live) {
+        stopShells = () => {};
+        return;
+      }
+      stopShells = registry.subscribe(
+        environmentThreadShells.quietThreadShellsAtom,
+        () => {
+          void present(shellsNow()).catch((cause) => console.warn("GOAT could not post an alert", cause));
+        },
+        { immediate: true },
+      );
+    },
+    { immediate: true },
+  );
+  return () => {
+    stopped = true;
+    stopReady();
+    stopShells();
+  };
+}
 
 export function startMobileBotAttention(
   registry: AtomRegistry.AtomRegistry,
   focused: (target: ChannelAttentionTarget) => boolean,
+  locale: () => string = () => "en",
 ) {
   const watches = new Map<EnvironmentId, () => void>();
   const watch = (environmentId: EnvironmentId) => {
@@ -51,12 +164,7 @@ export function startMobileBotAttention(
               writeCursor: (value) => secureStore.setItem(key, String(value)),
               present: async (event, mode, active) => {
                 if (!allowsGoatBotAlert(mode, event)) return;
-                const preferences = registry.get(mobilePreferencesAtom);
-                if (
-                  !AsyncResult.isSuccess(preferences) ||
-                  preferences.value.goatBotLocalAlerts === false
-                )
-                  return;
+                if (!localAlertsOn(registry)) return;
                 if (!(await Notifications.getPermissionsAsync()).granted || !active()) return;
                 if (AppState.currentState === "active" && focused(event)) return;
                 const data = {
@@ -68,7 +176,7 @@ export function startMobileBotAttention(
                   ...(event.request === undefined ? {} : { request: event.request }),
                   ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
                 };
-                const identifier = `${environmentId}:${event.eventId}`;
+                const identifier = environmentId + ":" + event.eventId;
                 const title = goatBotAttentionTitle(event);
                 if (Platform.OS === "android" && postAndroidLocalAlert(identifier, title, data))
                   return;
@@ -83,12 +191,15 @@ export function startMobileBotAttention(
       },
       { immediate: true },
     );
+    const stopLive = watchLiveThreadAlerts(registry, environmentId, locale);
     return () => {
       unsubscribe();
       stop();
+      stopLive();
     };
   };
   const releasePreferences = registry.mount(mobilePreferencesAtom);
+  const stopPrompt = startFirstNotificationPrompt(registry);
   const unsubscribe = registry.subscribe(
     connectedEnvironmentIdsAtom,
     (ids) => {
@@ -106,6 +217,7 @@ export function startMobileBotAttention(
   );
   return () => {
     unsubscribe();
+    stopPrompt();
     releasePreferences();
     for (const stop of watches.values()) stop();
     watches.clear();

@@ -3308,5 +3308,12 @@
   "288fec09f90f552f": "Não foi possível copiar o texto.",
   "a5898433f9ec13ae": "Não foi possível salvar o arquivo.",
   "d8b0c1af2cbad0b4": "Artefato excluído",
-  "33eef0a69af81792": "Artefato"
+  "33eef0a69af81792": "Artefato",
+  "895b248bf8e2600b": "Notificação de teste do GOAT",
+  "80b724e1cb690eb6": "Os alertas dos seus computadores aparecerão assim.",
+  "a0b0b2aa773f5e90": "Não foi possível enviar uma notificação de teste.",
+  "85bbf706c798213b": "Permitir notificações",
+  "c3b0093c47df8840": "O GOAT ainda não pediu permissão de notificação neste dispositivo.",
+  "71aa75aa77703c6b": "Enviar notificação de teste",
+  "6aa6bd8ff592a7fe": "Notificação de teste enviada."
 }

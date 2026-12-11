@@ -50,6 +50,8 @@ export function useAgentNotificationNavigation(
   const deepLinkOnScreen = useRef<string | null>(null);
   const routeKindRef = useRef<"decisions" | "home" | "other">("other");
   const locale = useFormattingLocale();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   useLayoutEffect(() => {
     activeTask.current = screenTask(navigationState);
     const thread = threadDeepLinkOnScreen(pathname);
@@ -145,7 +147,7 @@ export function useAgentNotificationNavigation(
           (task?.botId ?? MAIN_BOT_ID) === target.botId &&
           task?.taskId === target.taskId
         );
-      }),
+      }, () => localeRef.current),
     [registry],
   );
 

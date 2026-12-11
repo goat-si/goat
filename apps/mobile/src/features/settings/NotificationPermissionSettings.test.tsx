@@ -47,7 +47,7 @@ vi.mock("../../persistence/namespaced-secure-store", () => ({
     setItem: async (key: string, value: string) => void mocks.store.set(key, value),
   },
 }));
-vi.mock("../agent-awareness/penPushRuntime", () => ({ pushChannelsReadyWithin: async () => true }));
+vi.mock("../agent-awareness/pushChannelsReady", () => ({ pushChannelsReadyWithin: async () => true }));
 vi.mock("../agent-awareness/hostNotificationSettingsReader", () => ({
   callGoat2NotificationsCommand: {},
   forgetHostNotificationSettings: () => {},

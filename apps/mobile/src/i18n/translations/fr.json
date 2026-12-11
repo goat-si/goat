@@ -3308,5 +3308,12 @@
   "288fec09f90f552f": "Impossible de copier le texte.",
   "a5898433f9ec13ae": "Impossible d’enregistrer le fichier.",
   "d8b0c1af2cbad0b4": "Artefact supprimé",
-  "33eef0a69af81792": "Artefact"
+  "33eef0a69af81792": "Artefact",
+  "895b248bf8e2600b": "Notification de test GOAT",
+  "80b724e1cb690eb6": "Les alertes de vos ordinateurs ressembleront à ceci.",
+  "a0b0b2aa773f5e90": "Impossible d'envoyer une notification de test.",
+  "85bbf706c798213b": "Autoriser les notifications",
+  "c3b0093c47df8840": "GOAT n'a pas encore demandé l'autorisation de notifications sur cet appareil.",
+  "71aa75aa77703c6b": "Envoyer une notification de test",
+  "6aa6bd8ff592a7fe": "Notification de test envoyée."
 }

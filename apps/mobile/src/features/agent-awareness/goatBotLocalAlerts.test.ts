@@ -58,7 +58,7 @@ vi.mock("../../persistence/namespaced-secure-store", () => ({
   },
 }));
 vi.mock("./androidNotifications", () => ({ postAndroidLocalAlert: mocks.postAndroidLocalAlert }));
-vi.mock("./penPushRuntime", () => ({ pushChannelsReadyWithin: () => mocks.channels.ready }));
+vi.mock("./pushChannelsReady", () => ({ pushChannelsReadyWithin: () => mocks.channels.ready }));
 vi.mock("./hostNotificationSettingsReader", () => ({
   readHostNotificationSettings: async () => mocks.hostSettings.value,
 }));
