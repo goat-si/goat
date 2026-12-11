@@ -906,4 +906,45 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
       expect(String(result.cause)).not.toContain("branch");
     }
   });
+
+  it("blocks Cmd+K over a generic modal dialog, toggles closed when unobstructed, and blocks when an overlay sits above the palette", async () => {
+    renderPalette();
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+
+    let blockedEvent!: KeyboardEvent;
+    await act(async () => {
+      blockedEvent = dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
+    });
+    expect(blockedEvent.defaultPrevented).toBe(true);
+    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+
+    // Once the generic modal closes, Cmd+K opens the palette.
+    modal.remove();
+    await act(async () => {
+      dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
+    });
+    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(1);
+
+    // While a separate overlay sits above the open palette, Cmd+K must not close the palette underneath.
+    const topOverlay = document.createElement("div");
+    topOverlay.setAttribute("role", "dialog");
+    topOverlay.setAttribute("aria-modal", "true");
+    document.body.appendChild(topOverlay);
+    let stackedEvent!: KeyboardEvent;
+    await act(async () => {
+      stackedEvent = dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
+    });
+    expect(stackedEvent.defaultPrevented).toBe(true);
+    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(1);
+
+    // Removing the upper overlay lets Cmd+K close the palette cleanly.
+    topOverlay.remove();
+    await act(async () => {
+      dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
+    });
+    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+  });
 });
