@@ -61,6 +61,13 @@ Baseline `origin/goat2` 4a069f08b8 (2026-12-11).
 - `node --test apps/web/scripts/check-web-flat.test.mjs`: 10 pass; without `@tailwindcss/postcss` 9 pass, 1 skipped, and
   the check prints `NOT RUN: Tailwind @source coverage`.
 - `pnpm check:ratchets`: `v1-seam-pkg-v1-imports 79 / 79`, exit 0.
+- On the merged head (origin/goat2 51e344a81a merged in): `themeImportCss.browser.test.tsx` 20/20 runs with 8 of 16 cores
+  busy; `pnpm -r typecheck` exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- Review (Codex gpt-6.1-terra, high, read-only) of 1dee3444e5: 0 P0 / 0 P1. Two P2s fixed in 66cb63e881: the portal
+  guard skipped any line starting with `*` (a multi-line import continued by `* as X from "@base-ui/react"` got through;
+  comments are now blanked by a scanner that keeps line numbers), and the Tailwind check took a selector's longest class,
+  which can be an ancestor (it now takes the last class outside parentheses). Both covered in `check-web-flat.test.mjs`.
+- NOT RUN: the check script on Windows; a local reproduction of what triggered the re-read during the held save in CI.
 
 ## Open Gaps
 
