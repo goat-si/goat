@@ -37,9 +37,47 @@ pub fn normalize_lf(input: &str) -> String {
     input.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Longest run of digits a generated id may hold. Generated ids are written into memory files and
+/// scanned with the person's text: the payment-card rules need 13 or more digits in a row (or
+/// digit groups split by spaces or dashes, which generated ids never have), so an id within this
+/// limit is never refused as a card number.
+const MAX_GENERATED_DIGIT_RUN: usize = 12;
+
+fn has_long_digit_run(id: &str) -> bool {
+    id.as_bytes()
+        .split(|b| !b.is_ascii_digit())
+        .any(|run| run.len() > MAX_GENERATED_DIGIT_RUN)
+}
+
+/// A random id: `prefix` followed by 32 hex digits, never with a card-like digit run.
+pub fn generated_hex_id(prefix: &str) -> String {
+    generated_hex_id_from(prefix, || Uuid::new_v4().simple().to_string())
+}
+
+/// [generated_hex_id] with the random part drawn from `next` (tests script it). A candidate
+/// with a run of more than 12 digits is drawn again (under 2% of 32-hex-digit candidates).
+pub fn generated_hex_id_from(prefix: &str, mut next: impl FnMut() -> String) -> String {
+    loop {
+        let id = format!("{prefix}{}", next());
+        if !has_long_digit_run(&id) {
+            return id;
+        }
+    }
+}
+
 /// Generates a 26-character Crockford Base32 ULID combining 48-bit `now_ms()`
 /// with 80 bits of randomness from `Uuid::new_v4()`.
 pub fn generate_ulid() -> String {
+    loop {
+        let ulid = draw_ulid();
+        // Written into frontmatter and scanned like the text: no card-like digit run.
+        if !has_long_digit_run(&ulid) {
+            return ulid;
+        }
+    }
+}
+
+fn draw_ulid() -> String {
     let ts = now_ms() & 0x0000_FFFF_FFFF_FFFF;
     let u = *Uuid::new_v4().as_bytes();
     // Pick 10 purely random bytes from UUIDv4 (skipping version byte 6 and variant byte 8).
