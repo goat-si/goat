@@ -131,6 +131,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   show_permission_guide: true,
   storage_cleanup_report: true,
   storage_cleanup_run: true,
+  temporary_web_session_alert: true,
   terminal_exited: true,
   terminal_output: true,
   terminal_resized: true,
@@ -248,9 +249,9 @@ export function decodePhoneHello(value: unknown): DecodedPhoneHello | undefined 
     if (capability === undefined) return undefined;
     capabilities.push(capability);
   }
-  let trustLevel: "owner" | undefined;
+  let trustLevel: "owner" | "temporary_web_session" | undefined;
   if ("trustLevel" in v) {
-    if (v.trustLevel !== "owner") return undefined;
+    if (v.trustLevel !== "owner" && v.trustLevel !== "temporary_web_session") return undefined;
     trustLevel = v.trustLevel;
   }
   let scopes: Array<string> | undefined;

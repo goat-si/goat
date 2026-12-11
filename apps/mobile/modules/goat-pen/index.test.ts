@@ -53,6 +53,22 @@ const mock = vi.hoisted(() => ({
   sealSleepEnvelope: vi.fn().mockResolvedValue("c2VhbGVk"),
   sealSleepEnvelopeSigned: vi.fn().mockResolvedValue("c2lnbmVk"),
   stopSleepIngress: vi.fn().mockResolvedValue(undefined),
+  getApprovalSigningKeyStatus: vi.fn().mockResolvedValue({
+    provisioned: true,
+    signPub: "S".repeat(43),
+    biometricAvailable: true,
+    biometricProtection: "ios_keychain_biometry",
+  }),
+  provisionApprovalSigningKey: vi.fn().mockResolvedValue({
+    signPub: "S".repeat(43),
+    biometricProtection: "ios_keychain_biometry",
+  }),
+  signApprovalTranscript: vi.fn().mockResolvedValue({
+    signature: "G".repeat(86),
+    signPub: "S".repeat(43),
+    biometricProtection: "ios_keychain_biometry",
+  }),
+  resetApprovalSigningKey: vi.fn().mockResolvedValue(undefined),
   listeners: new Map<string, (event: unknown) => void>(),
 }));
 vi.mock("expo", () => ({ requireNativeModule: () => {
@@ -95,6 +111,7 @@ import {
   exportSleepIngressState,
   fetchToSink,
   forgetDirectAddrs,
+  getApprovalSigningKeyStatus,
   getPenErrorCloseCode,
   getSocketBackpressure,
   lanDiscoveryStatus,
@@ -115,11 +132,13 @@ import {
   openSocket,
   pair,
   postSealedSleepEnvelope,
+  provisionApprovalSigningKey,
   publishAccountRoomPresence,
   pullSleepIngressFromRelay,
   registerMediaProxyRoute,
   registerPushDevice,
   releaseSleepIngressLease,
+  resetApprovalSigningKey,
   restoreSleepIngress,
   restoreSleepIngressState,
   sealSleepEnvelope,
@@ -128,6 +147,7 @@ import {
   setEnforceMachineSocketCap,
   setSleepIngressRequireAuth,
   setSleepIngressLeaseDuration,
+  signApprovalTranscript,
   signPubFromKey,
   stopAccountRoom,
   stopSleepIngress,
@@ -953,5 +973,26 @@ describe("Pen native wrapper", () => {
       mock.registerMediaProxyRoute = savedReg;
       mock.unregisterMediaProxyRoute = savedUnreg;
     }
+  });
+
+  it("wraps native biometric approval signing key lifecycle and validates inputs", async () => {
+    const status = await getApprovalSigningKeyStatus();
+    expect(status).toEqual({
+      provisioned: true,
+      signPub: "S".repeat(43),
+      biometricAvailable: true,
+      biometricProtection: "ios_keychain_biometry",
+    });
+
+    const prov = await provisionApprovalSigningKey("Bind approval key");
+    expect(prov.signPub).toBe("S".repeat(43));
+    await expect(provisionApprovalSigningKey("   ")).rejects.toThrow(TypeError);
+
+    const signed = await signApprovalTranscript("aGVsbG8", "Approve device");
+    expect(signed.signature).toBe("G".repeat(86));
+    await expect(signApprovalTranscript("not base64!", "Approve device")).rejects.toThrow(TypeError);
+    await expect(signApprovalTranscript("aGVsbG8", " ")).rejects.toThrow(TypeError);
+
+    await expect(resetApprovalSigningKey()).resolves.toBeUndefined();
   });
 });

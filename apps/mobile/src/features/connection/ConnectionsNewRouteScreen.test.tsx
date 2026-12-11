@@ -288,6 +288,10 @@ vi.mock("../../connection/penPairingPlatform", () => ({
   getMobilePenMachines: () => harness.getMobilePenMachines(),
   subscribePenNetworkPath: vi.fn(() => () => undefined),
 }));
+vi.mock("../../connection/penHttpTunnel", () => ({
+  PEN_HTTP_HOST: "pen.invalid",
+  penAwareFetch: vi.fn(),
+}));
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
 import {

@@ -15104,11 +15104,20 @@
       "type": "object"
     },
     "PhoneTrustLevel": {
-      "description": "Trust level recorded by the host on a paired Pen device.\n\nToday GOAT 2 host only creates `owner` pairings (a person pairing their own phone, iPad, or\nMac); guest/share invites and isolated-bot pairings do not exist in the host pairing flow yet.",
-      "enum": [
-        "owner"
-      ],
-      "type": "string"
+      "description": "Trust level recorded by the host on a paired Pen device or ephemeral temporary web session.",
+      "oneOf": [
+        {
+          "enum": [
+            "owner"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "temporary_web_session",
+          "description": "Ephemeral QR-approved temporary browser session (`temporary_web_session`): strictly\nread-only scopes, non-extendable short TTL, instant remote revocation.",
+          "type": "string"
+        }
+      ]
     },
     "PlanId": {
       "description": "A plan id carried by plan and todo TurnItems.",
@@ -26589,6 +26598,54 @@
         }
       ]
     },
+    "TemporaryWebSessionAlert": {
+      "additionalProperties": false,
+      "description": "Real-time alert emitted to Desktop UI and connected Owner phones whenever a temporary web\nsession starts on this host, enabling immediate review and 1-tap remote revocation.",
+      "properties": {
+        "browserLabel": {
+          "maxLength": 96,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "expiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "ipRegion": {
+          "maxLength": 96,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "maxLength": 256,
+          "minLength": 8,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 64,
+          "minLength": 12,
+          "pattern": "^[A-Za-z0-9_-]{12,64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "origin",
+        "createdAt",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -32927,6 +32984,23 @@
         "threadId",
         "reason",
         "threadOpenAsks"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Real-time alert emitted to Desktop UI and connected Owner phones when an ephemeral\nQR-approved temporary web session starts on this host (never sent to temporary web\nsessions themselves).",
+      "properties": {
+        "alert": {
+          "$ref": "#/$defs/TemporaryWebSessionAlert"
+        },
+        "type": {
+          "const": "temporary_web_session_alert",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "alert"
       ],
       "type": "object"
     },

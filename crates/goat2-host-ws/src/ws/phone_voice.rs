@@ -43,10 +43,14 @@ fn spawn_phone_cancel_watcher(
 
 pub(super) async fn phone_speech_upgrade(
     State(app): State<PhoneApp>,
-    ConnectInfo(PhoneAddr(client)): ConnectInfo<PhoneAddr>,
+    ConnectInfo(PhoneAddr(delivery)): ConnectInfo<PhoneAddr>,
     Path(session_id): Path<String>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let PhoneDeliveryClient::Client(client) = delivery.as_ref() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let client = Arc::new(client.clone());
     if app.gate.is_closed() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -174,10 +178,17 @@ struct VoiceTranscribeRequest {
 
 pub(super) async fn phone_voice_transcribe(
     State(app): State<PhoneApp>,
-    ConnectInfo(PhoneAddr(client)): ConnectInfo<PhoneAddr>,
+    ConnectInfo(PhoneAddr(delivery)): ConnectInfo<PhoneAddr>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let PhoneDeliveryClient::Client(client) = delivery.as_ref() else {
+        return voice_json_error(
+            StatusCode::FORBIDDEN,
+            "Temporary web sessions cannot use host speech transcription.",
+        );
+    };
+    let client = Arc::new(client.clone());
     if let Some(content_length) = headers
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

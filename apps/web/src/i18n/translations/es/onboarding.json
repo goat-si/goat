@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "La coordinación activa se detiene hasta que tu equipo Home se reactive, o puedes cambiar este equipo para que asuma el control.",
   "onboarding.j5.title": "{homeName} está sin conexión",
   "onboarding.j5.wakeHint": "Reactiva {homeName} y deja GOAT en ejecución en su barra de menús para reconectar automáticamente.",
+  "onboarding.signKeyBind.approveAction": "Aprobar",
+  "onboarding.signKeyBind.declineAction": "Rechazar",
+  "onboarding.signKeyBind.eyebrow": "Clave de aprobación móvil",
+  "onboarding.signKeyBind.keyLabel": "Clave de firma",
+  "onboarding.signKeyBind.phoneLabel": "Teléfono vinculado",
+  "onboarding.signKeyBind.subtitle": "Confirma la vinculación de la clave biométrica de este teléfono para aprobar accesos a la flota y sesiones web temporales.",
+  "onboarding.signKeyBind.title": "Confirmar clave de aprobación para {phoneName}",
   "onboarding.stepProgress": "Paso {current} de {total}"
 }

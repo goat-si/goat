@@ -73,6 +73,7 @@ import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
 import type { SignInChangeKind } from "./SignInChangeKind.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { StorageCleanupRun } from "./StorageCleanupRun.ts";
+import type { TemporaryWebSessionAlert } from "./TemporaryWebSessionAlert.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
@@ -543,7 +544,7 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */

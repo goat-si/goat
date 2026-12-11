@@ -70,6 +70,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "phone_row",
         "phone_invite",
         "phone_trust_level",
+        "temporary_web_session_row",
+        "temporary_web_session_alert",
         "attachment_upload_request",
         "attachment_upload_url",
         "computer_use_permissions",

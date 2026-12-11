@@ -4,8 +4,9 @@
 //! AND verify the local `ui_token` Bearer credential in constant time before reading request bodies.
 //! Raw JWTs / entitlement tokens / assertions are NEVER returned to the browser.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -30,6 +31,8 @@ mod manage;
 mod oauth_handoff;
 #[path = "account_pending_http.rs"]
 mod pending_http;
+#[path = "account_qr_http.rs"]
+mod qr_http;
 #[path = "account_status_http.rs"]
 mod status_http;
 
@@ -49,6 +52,30 @@ const PEN_ANSWER_CAP: u64 = 64 * 1024;
 const PEN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const PEN_MUTATION_TIMEOUT: Duration = Duration::from_secs(15);
 const PEN_LOGIN_COMPLETE_TIMEOUT: Duration = Duration::from_secs(180);
+
+static DATA_DIR_TEMP_WEB_SESSIONS: OnceLock<
+    Mutex<HashMap<PathBuf, Weak<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>>,
+> = OnceLock::new();
+
+/// Returns a process-shared [`TemporaryWebSessions`] registry for `data_dir` so local UI,
+/// `phone_router`, WS alert forwarders, and Pen service delivery dispatch share one authoritative
+/// live registry and durable revocation fence.
+pub fn shared_temp_web_sessions_for_data_dir(
+    data_dir: &Path,
+) -> Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions> {
+    let key = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let map_lock = DATA_DIR_TEMP_WEB_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut map) = map_lock.lock() else {
+        return goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::load(data_dir);
+    };
+    map.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let created = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::load(data_dir);
+    map.insert(key, Arc::downgrade(&created));
+    created
+}
 
 /// Parse a boolean env-var value (`1`, `true`, `yes`, `on`, case-insensitive).
 pub fn env_truthy_str(raw: Option<&str>) -> bool {
@@ -461,6 +488,30 @@ pub fn router_with_client_and_host(
             post(pending_http::post_join_cancel).options(preflight_post),
         )
         .route(
+            "/api/account/join/qr-refresh",
+            post(pending_http::post_join_qr_refresh).options(preflight_post),
+        )
+        .route(
+            "/api/account/web-sessions",
+            get(qr_http::get_web_sessions_local).options(preflight_get),
+        )
+        .route(
+            "/api/account/web-sessions/revoke",
+            post(qr_http::post_web_sessions_revoke_local).options(preflight_post),
+        )
+        .route(
+            "/api/account/phone/bind-sign-key/pending",
+            get(qr_http::get_phone_bind_pending_local).options(preflight_get),
+        )
+        .route(
+            "/api/account/phone/bind-sign-key/approve",
+            post(qr_http::post_phone_bind_approve_local).options(preflight_post),
+        )
+        .route(
+            "/api/account/phone/bind-sign-key/deny",
+            post(qr_http::post_phone_bind_deny_local).options(preflight_post),
+        )
+        .route(
             "/api/account/phone-admits",
             get(pending_http::get_phone_admits).options(preflight_get),
         )
@@ -596,6 +647,10 @@ async fn preflight_post(State(state): State<AccountHttpState>, headers: HeaderMa
 #[cfg(test)]
 #[path = "account_manage_http_tests.rs"]
 mod manage_tests;
+
+#[cfg(test)]
+#[path = "account_qr_http_tests.rs"]
+mod qr_tests;
 
 #[cfg(test)]
 #[path = "account_http_tests.rs"]

@@ -12,6 +12,7 @@ import {
   cancelCloudSignIn,
   isBlockingMeshJoinState,
   refreshCloudAccountStatus,
+  refreshCloudMeshJoinQr,
   signOutCloudAccount,
   submitCloudInviteRedeem,
   toAccountSessionState,
@@ -41,6 +42,7 @@ import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { AccountDangerZoneCard } from "./AccountDangerZoneCard.tsx";
 import { AccountDeletionDialog } from "./AccountDeletionDialog.tsx";
 import { AccountDeletionPendingCard } from "./AccountDeletionPendingCard.tsx";
+import { ActiveWebSessionsCard } from "./ActiveWebSessionsCard.tsx";
 import {
   AccountProfileCard,
   getAccountInitials,
@@ -732,10 +734,16 @@ export function AccountSettingsMain({
           <AccountMeshJoinPanel
             meshJoin={cloudAccount.data.meshJoin}
             busy={cloudAccount.busyAction !== null}
+            nowMs={cloudAccount.nowMs}
             onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
+            onRefreshQr={() => void refreshCloudMeshJoinQr()}
             onRetrySignIn={(provider) => void beginCloudSignIn(provider)}
             onCancel={() => void cancelCloudMeshJoin()}
           />
+        ) : null}
+
+        {!resolvedDeletionPending && !hostedOrigin && (useLiveCloudAccount || effectiveSession.status === "signed_in") ? (
+          <ActiveWebSessionsCard />
         ) : null}
 
         {(resolvedEarlyAccess !== undefined || effectiveOnRedeemEarlyAccessCode !== undefined) &&

@@ -48,6 +48,14 @@ export interface CloudAccountMeshJoinInfo {
   readonly canRetry: boolean;
   readonly requiresSignIn: boolean;
   readonly registrationPending: boolean;
+  readonly qrRequestId?: string | null;
+  readonly qrChallenge?: string | null;
+  readonly qrExpiresAt?: number | null;
+  readonly qrVerifyCode?: string | null;
+  readonly devicePubKeyHash?: string | null;
+  readonly accountId?: string | null;
+  readonly qrApproverNodeId?: string | null;
+  readonly approverNodeId?: string | null;
 }
 
 export interface CloudAccountStatusPayload {
@@ -189,6 +197,13 @@ export function parseMeshJoinInfo(raw: unknown): CloudAccountMeshJoinInfo | null
   ) {
     return null;
   }
+  const qrRequestId = asString(rec.qrRequestId);
+  const qrChallenge = asString(rec.qrChallenge);
+  const qrExpiresAt = asNullableNumber(rec.qrExpiresAt) ?? asNullableNumber(rec.qrExpiresAtMs);
+  const qrVerifyCode = asString(rec.qrVerifyCode);
+  const devicePubKeyHash = asString(rec.devicePubKeyHash) ?? asString(rec.qrPubKeyHash);
+  const accountId = asString(rec.accountId);
+  const qrApproverNodeId = asString(rec.qrApproverNodeId) ?? asString(rec.approverNodeId);
   return {
     state: rawState,
     meshId: asString(rec.meshId),
@@ -203,6 +218,13 @@ export function parseMeshJoinInfo(raw: unknown): CloudAccountMeshJoinInfo | null
     canRetry: rec.canRetry === true,
     requiresSignIn: rec.requiresSignIn === true,
     registrationPending: rec.registrationPending === true,
+    ...(qrRequestId !== null ? { qrRequestId } : {}),
+    ...(qrChallenge !== null ? { qrChallenge } : {}),
+    ...(qrExpiresAt !== null ? { qrExpiresAt } : {}),
+    ...(qrVerifyCode !== null ? { qrVerifyCode } : {}),
+    ...(devicePubKeyHash !== null ? { devicePubKeyHash } : {}),
+    ...(accountId !== null ? { accountId } : {}),
+    ...(qrApproverNodeId !== null ? { qrApproverNodeId, approverNodeId: qrApproverNodeId } : {}),
   };
 }
 

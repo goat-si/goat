@@ -367,6 +367,34 @@ interface NativePen {
   networkPathSummary?(): Promise<string | null>;
   // LAN discovery diagnostics; absent on native builds older than this JS.
   lanDiscoveryStatus?(nodeId: string): Promise<Partial<LanDiscoveryStatus>>;
+  getApprovalSigningKeyStatus?(): Promise<ApprovalSigningKeyStatus>;
+  provisionApprovalSigningKey?(reason: string): Promise<ProvisionApprovalSigningKeyResult>;
+  signApprovalTranscript?(transcriptBase64Url: string, reason: string): Promise<SignApprovalTranscriptResult>;
+  resetApprovalSigningKey?(): Promise<void>;
+}
+
+export type ApprovalBiometricProtection =
+  | "ios_keychain_biometry"
+  | "android_keystore_biometric_aes"
+  | "simulator_memory"
+  | "unavailable";
+
+export interface ApprovalSigningKeyStatus {
+  provisioned: boolean;
+  signPub?: string;
+  biometricAvailable: boolean;
+  biometricProtection: ApprovalBiometricProtection;
+}
+
+export interface ProvisionApprovalSigningKeyResult {
+  signPub: string;
+  biometricProtection: ApprovalBiometricProtection;
+}
+
+export interface SignApprovalTranscriptResult {
+  signature: string;
+  signPub: string;
+  biometricProtection: ApprovalBiometricProtection;
 }
 const native = requireNativeModule<NativePen>("GoatPen");
 
@@ -1435,4 +1463,57 @@ export async function fetchAccountRoomKeyNative(
     timeoutMs,
   });
   return JSON.parse(raw) as AccountRoomKeyFetchResult;
+}
+
+/**
+ * Queries native OS storage status for the dedicated biometric-gated Ed25519 approval signing key.
+ * Never prompts for biometrics or exposes private key material to JS.
+ */
+export async function getApprovalSigningKeyStatus(): Promise<ApprovalSigningKeyStatus> {
+  if (!native.getApprovalSigningKeyStatus) {
+    return {
+      provisioned: false,
+      biometricAvailable: false,
+      biometricProtection: "unavailable",
+    };
+  }
+  return native.getApprovalSigningKeyStatus();
+}
+
+/**
+ * Provisions a fresh dedicated Ed25519 approval signing key isolated inside native OS biometric storage
+ * (iOS Keychain `.biometryCurrentSet` + CryptoKit, Android Keystore AES-256-GCM + BiometricPrompt).
+ */
+export async function provisionApprovalSigningKey(
+  reason: string,
+): Promise<ProvisionApprovalSigningKeyResult> {
+  const trimmed = reason.trim();
+  if (!trimmed) throw new TypeError("biometric prompt reason is required");
+  if (!native.provisionApprovalSigningKey) {
+    throw new Error("biometric approval key signing requires an updated native Pen bridge");
+  }
+  return native.provisionApprovalSigningKey(trimmed);
+}
+
+/**
+ * Signs a canonical length-prefixed approval transcript inside native code after OS biometric confirmation.
+ * Plaintext seed bytes are zeroed in native memory and never cross into JS.
+ */
+export async function signApprovalTranscript(
+  transcriptBase64Url: string,
+  reason: string,
+): Promise<SignApprovalTranscriptResult> {
+  checkBase64Url(transcriptBase64Url, "transcriptBase64Url");
+  const trimmed = reason.trim();
+  if (!trimmed) throw new TypeError("biometric prompt reason is required");
+  if (!native.signApprovalTranscript) {
+    throw new Error("biometric approval key signing requires an updated native Pen bridge");
+  }
+  return native.signApprovalTranscript(transcriptBase64Url, trimmed);
+}
+
+/** Deletes the dedicated biometric approval signing key (e.g. for re-pairing rotation). */
+export async function resetApprovalSigningKey(): Promise<void> {
+  if (!native.resetApprovalSigningKey) return;
+  await native.resetApprovalSigningKey();
 }

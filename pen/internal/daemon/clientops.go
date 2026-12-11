@@ -80,6 +80,31 @@ type opClients struct {
 type opClient struct {
 	ID       string `json:"id"`
 	NoisePub string `json:"noisePub"`
+	SignPub  string `json:"signPub,omitempty"`
+}
+
+func decodeOpClient(b []byte) (opClient, error) {
+	var c opClient
+	if err := strictjson.Unmarshal(b, &c); err != nil {
+		return opClient{}, err
+	}
+	keys, err := strictjson.Keys(b)
+	if err != nil {
+		return opClient{}, err
+	}
+	var hasID, hasNoise bool
+	for _, k := range keys {
+		switch k {
+		case "id":
+			hasID = true
+		case "noisePub":
+			hasNoise = true
+		}
+	}
+	if !hasID || !hasNoise {
+		return opClient{}, errors.New("a client must include id and noisePub")
+	}
+	return c, nil
 }
 
 type opVouch struct {
@@ -293,12 +318,13 @@ func (d *Daemon) opClients(ctx context.Context, reg *serviceReg, b []byte, extra
 	if len(o.Clients) > maxClients {
 		return refuse("a list holds at most 8 clients")
 	}
-	list := map[string]string{}
+	list := map[string]serviceClientEntry{}
 	ids := map[string]bool{}
+	signPubs := map[string]bool{}
 	for _, raw := range o.Clients {
-		var c opClient
-		if err := exact(raw, &c); err != nil {
-			return refuse("a client is not exactly id and noisePub")
+		c, err := decodeOpClient(raw)
+		if err != nil {
+			return refuse("a client must have id, noisePub, and optional signPub")
 		}
 		if !validID(c.ID) || ids[c.ID] {
 			return refuse("a client id is not 26 base32 characters, or repeats")
@@ -309,7 +335,21 @@ func (d *Daemon) opClients(ctx context.Context, reg *serviceReg, b []byte, extra
 		if _, dup := list[c.NoisePub]; dup {
 			return refuse("a client key repeats")
 		}
-		ids[c.ID], list[c.NoisePub] = true, c.ID
+		if c.SignPub != "" {
+			if _, ok := decodeKey32(c.SignPub); !ok {
+				return refuse("a client signPub is not canonical base64url")
+			}
+			if signPubs[c.SignPub] {
+				return refuse("a client signPub repeats")
+			}
+			signPubs[c.SignPub] = true
+		}
+		ids[c.ID] = true
+		list[c.NoisePub] = serviceClientEntry{
+			ID:       c.ID,
+			NoisePub: c.NoisePub,
+			SignPub:  c.SignPub,
+		}
 	}
 	// The view is read under d.mu, which the member sweep also holds, right before the swap (contract "Admission of
 	// client keys": a key that is a member, or was one, is never a client).
@@ -346,10 +386,11 @@ func (d *Daemon) opClients(ctx context.Context, reg *serviceReg, b []byte, extra
 
 // notClientKeyLocked says why a key in list cannot be a client: this node's key, a member's, or a revoked member's.
 // d.mu is held.
-func (d *Daemon) notClientKeyLocked(list map[string]string) string {
+func (d *Daemon) notClientKeyLocked(list map[string]serviceClientEntry) string {
 	v := d.view()
 	self := ident.B64.EncodeToString(d.id.NoisePub)
-	for key := range list {
+	selfSign := ident.B64.EncodeToString(d.id.SignPub)
+	for key, entry := range list {
 		pub, _ := ident.DecodeKey(key)
 		if key == self {
 			return "a client key is this node's key"
@@ -362,6 +403,17 @@ func (d *Daemon) notClientKeyLocked(list map[string]string) string {
 				return "a client key is a revoked member's"
 			}
 		}
+		if entry.SignPub != "" {
+			if entry.SignPub == selfSign {
+				return "a client signPub is this node's key"
+			}
+			if _, member := v.Members[entry.SignPub]; member {
+				return "a client signPub is a member's"
+			}
+			if _, revoked := v.Revoked[entry.SignPub]; revoked {
+				return "a client signPub is a revoked member's"
+			}
+		}
 	}
 	return ""
 }
@@ -369,7 +421,7 @@ func (d *Daemon) notClientKeyLocked(list map[string]string) string {
 // setClients replaces reg's list when gen rises, reserving the answer's place in the holder's order. It also returns
 // the unconfirmed client handshakes of keys the list dropped, to close, the done signals of every client handshake
 // of a dropped key to wait for, and the sorted client IDs removed from reg's previous list.
-func (b *serviceBook) setClients(reg *serviceReg, gen uint64, list map[string]string) (*holderEntry, bool, string, []relay.Conn, []chan struct{}, []string) {
+func (b *serviceBook) setClients(reg *serviceReg, gen uint64, list map[string]serviceClientEntry) (*holderEntry, bool, string, []relay.Conn, []chan struct{}, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if reg.ended || b.byName[reg.name] != reg {
@@ -383,13 +435,17 @@ func (b *serviceBook) setClients(reg *serviceReg, gen uint64, list map[string]st
 		return nil, false, "", nil, nil, nil
 	}
 	var droppedIDs []string
-	for k, id := range reg.clients {
-		if _, kept := list[k]; !kept && id != "" {
-			droppedIDs = append(droppedIDs, id)
+	for k, entry := range reg.clients {
+		if _, kept := list[k]; !kept && entry.ID != "" {
+			droppedIDs = append(droppedIDs, entry.ID)
 		}
 	}
 	sort.Strings(droppedIDs)
-	reg.gen, reg.clients = gen, list
+	byID := make(map[string]serviceClientEntry, len(list))
+	for _, entry := range list {
+		byID[entry.ID] = entry
+	}
+	reg.gen, reg.clients, reg.clientsByID = gen, list, byID
 	unconfirmed, done := reg.handshakesLocked(func(hs *handshake) bool {
 		_, kept := list[hs.key]
 		return !hs.pairing && !kept

@@ -176,6 +176,21 @@ describe("shouldHandleAppLink", () => {
       expect(shouldHandleAppLink(url, true)).toBe(false);
     },
   );
+
+  it.each([
+    "goat2-approve:mesh/v1?c=abcdefghijklmnopqrstuv&p=dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI&m=m1&a=a1&r=req_1234567890ab&e=2000000000",
+    "goat2-approve:web/v1?s=sess_1234567890&n=abcdefghijklmnopqrstuv&p=dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI&o=https%3A%2F%2Fapp.trygoat.ai&e=2000000000",
+    "goat2://approve?c=abc",
+    "goat2-dev://approve/v1?c=abc",
+    "goat2://mesh-join?c=abc",
+    "goat2-dev://mesh-join/v1?c=abc",
+    "goat2://web-login?s=abc",
+    "goat2-preview://web-login/v1?s=abc",
+    "exp://192.168.1.2:8081/--/approve?c=abc",
+  ])("drops external approval deep link %s (Quishing T2)", (url) => {
+    expect(shouldHandleAppLink(url, true)).toBe(false);
+    expect(shouldHandleAppLink(url, false)).toBe(false);
+  });
 });
 
 describe("cloud-only deep links", () => {

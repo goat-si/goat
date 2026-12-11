@@ -17,7 +17,10 @@ export function formatPenChannelMismatch(
 }
 
 export function formatRejectedPairingInput(
-  classified: Exclude<ClassifiedPairingInput, { readonly kind: "pen-link" | "hub-link" }>,
+  classified: Exclude<
+    ClassifiedPairingInput,
+    { readonly kind: "pen-link" | "hub-link" | "mesh-join-approve" | "temp-web-approve" }
+  >,
   gt: SafeGTFn = fallbackTranslate,
 ): string {
   switch (classified.kind) {
@@ -27,6 +30,12 @@ export function formatRejectedPairingInput(
       return gt(
         "That looks like a 6-digit verification code. Scan the QR code or paste the pairing link first. The 6-digit code appears after connecting.",
       );
+    case "approve-qr-expired":
+      return classified.target === "web"
+        ? gt("This temporary web login QR code expired. Request a new QR code in the browser and scan again.")
+        : gt("This device approval QR code expired. Refresh the QR code on the new computer and scan again.");
+    case "approve-qr-invalid":
+      return gt("This approval QR code is invalid or was rejected for security reasons. Show a fresh QR code and scan again.");
     case "unrecognized":
       switch (classified.reason) {
         case "missing-pen-param":

@@ -216,6 +216,8 @@ type Options struct {
 	AccountJoinRetry       time.Duration
 	AccountJoinPatience    time.Duration
 	AccountJoinInitialWait time.Duration
+	// AllowLoopbackTempWebOrigin allows loopback HTTP origins for TempWebGrantV1 in tests / dev mode.
+	AllowLoopbackTempWebOrigin bool
 }
 
 // Daemon is one running node.
@@ -234,8 +236,10 @@ type Daemon struct {
 	// cfgSave, versionsSave and acctSave serialize persistence of config.json, versions.json, and
 	// account_state.json/entitlement.token from snapshot to file.
 	cfgSave, versionsSave, acctSave sync.Mutex
-	// acctGen counts sign-ins on this node (signInEndsRequestLocked); acctSave guards it.
-	acctGen uint64
+	// acctGen counts sign-ins/logouts/mesh changes on this node; acctSave guards writes and
+	// acctGenAtomic mirrors it for lock-free reads inside mesh store callbacks.
+	acctGen       uint64
+	acctGenAtomic atomic.Uint64
 	// logoutMu runs account sign-outs one at a time (accountLogout); taken before acctSave.
 	logoutMu sync.Mutex
 	// loginFlights runs one completion per device code (login_flight.go).
@@ -286,6 +290,8 @@ type Daemon struct {
 	// roomKeys is the mesh-replicated account room key with its phone and member revocations
 	// (account_room_key.go).
 	roomKeys *roomKeyBook
+	// tempWeb tracks ephemeral temporary web sessions and durable revocations/replay guards (temp_web.go).
+	tempWeb *tempWebBook
 
 	// accept receives the sessions of every uplink; slots holds one uplink per relay.
 	accept chan relay.Conn
@@ -459,6 +465,9 @@ type live struct {
 	// (not listed in reg.clients); clientID is its derived "web-acct:<16 hex>" identifier.
 	accountVerified bool
 	clientID        string
+	// tempWeb marks an ephemeral temporary web session admitted via a mobile-signed TempWebGrantV1
+	// (mutually exclusive with accountVerified and listed phones).
+	tempWeb *TempWebSession
 	// gate orders a client delivery's commit and identity line before its close; closing, closed and conn are
 	// guarded by d.mu (clients.go).
 	gate    sync.Mutex
@@ -556,6 +565,7 @@ func New(opt Options) (*Daemon, error) {
 	d := &Daemon{
 		opt: opt, st: st, id: id, nodeID: id.NodeID(), cfg: cfg, store: store, invites: invites, pending: pending, forgets: forgets,
 		roomKeys: loadRoomKeyBook(st, id.NodeID(), opt.Logf),
+		tempWeb:  loadTempWebBook(st, opt.Logf),
 		sessions: map[uint64]*live{}, watchers: map[chan []byte]struct{}{}, snapWatchers: map[chan []byte]struct{}{}, snapGen: 1,
 		seen:     map[string]seenInfo{},
 		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
@@ -681,6 +691,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			d.capLog()
 			d.pruneInvites()
 			d.retrySave()
+			d.expireTempWebSessions()
 		})
 	})
 	d.spawn(func() { d.hostKeysLoop(ctx) })

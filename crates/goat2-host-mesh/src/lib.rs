@@ -42,9 +42,11 @@ pub mod pen_links;
 pub mod pen_node;
 pub mod pen_snapshot;
 pub mod phones;
+pub mod qr_crypto;
 pub mod remote_links;
 pub mod send_trace;
 pub mod tailnet;
+pub mod temp_web_sessions;
 pub mod vcs_refs;
 
 /// The dream leader oracle (`HostDreamLeaderOracle`), next to the dreaming engine it re-exports from

@@ -173,6 +173,8 @@ pub(super) fn clear_host_account_caches(state: &AccountHttpState) {
     state.pending_handoffs.clear();
     if let Some(dir) = &state.data_dir {
         let _ = std::fs::remove_file(dir.join("account").join("state.json"));
+        let temp_web = super::shared_temp_web_sessions_for_data_dir(dir);
+        let _ = temp_web.revoke_all();
     }
 }
 
@@ -770,6 +772,30 @@ pub fn phone_account_router_with_client(
         .route("/api/account/logout", post(phone_post_logout))
         .route("/api/account/unbind", post(phone_post_unbind))
         .route("/api/account/delete", post(phone_post_delete))
+        .route(
+            "/api/account/phone/bind-sign-key",
+            post(super::qr_http::phone_post_bind_sign_key),
+        )
+        .route(
+            "/api/account/qr/mesh-join/inspect",
+            post(super::qr_http::phone_post_qr_mesh_join_inspect),
+        )
+        .route(
+            "/api/account/qr/mesh-join/approve",
+            post(super::qr_http::phone_post_qr_mesh_join_approve),
+        )
+        .route(
+            "/api/account/devices/revoke",
+            post(super::qr_http::phone_post_devices_revoke),
+        )
+        .route(
+            "/api/account/web-sessions",
+            get(super::qr_http::phone_get_web_sessions),
+        )
+        .route(
+            "/api/account/web-sessions/revoke",
+            post(super::qr_http::phone_post_web_sessions_revoke),
+        )
         .with_state(state)
 }
 
@@ -827,6 +853,7 @@ mod room_key_tests {
 
     fn owner() -> Option<VerifiedOwnerPhone> {
         Some(VerifiedOwnerPhone {
+            phone_id: "phone_test_00000000000001".into(),
             noise_pub: "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY".into(),
             paired_at: "2026-11-30T09:00:00Z".into(),
         })

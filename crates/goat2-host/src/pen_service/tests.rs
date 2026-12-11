@@ -472,6 +472,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
             .collect(),
     );
 
+    let temp_web = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::in_memory();
     let (pairings, mut pairing_rx) = mpsc::channel(4);
     let (phone_streams, mut phone_rx) = mpsc::channel(4);
     let (peers, mut peer_rx) = mpsc::channel(4);
@@ -486,6 +487,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
         delivery,
         &access,
         &phones,
+        &temp_web,
         &pairings,
         &phone_streams,
         &peers,
@@ -493,7 +495,10 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
     let (_, client) = phone_rx
         .try_recv()
         .expect("listed client routed to phone_streams");
-    assert_eq!(client.id, phone_id);
+    assert!(matches!(
+        client,
+        PhoneDeliveryClient::Client(ref c) if c.id == phone_id
+    ));
     assert!(peer_rx.try_recv().is_err(), "client must never enter peers");
     assert!(pairing_rx.try_recv().is_err());
 
@@ -514,6 +519,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
         delivery,
         &access,
         &phones,
+        &temp_web,
         &pairings,
         &phone_streams,
         &peers,
@@ -531,6 +537,7 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
         delivery,
         &access,
         &phones,
+        &temp_web,
         &pairings,
         &phone_streams,
         &peers,
@@ -538,6 +545,31 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
     let (_, peer) = peer_rx.try_recv().expect("member routed to peers");
     assert_eq!(peer.node_id, member_id);
     assert!(phone_rx.try_recv().is_err());
+
+    // 4. TemporaryWeb v2 delivery -> routed to phone_streams as TemporaryWeb, never peers
+    let future_exp = u64::try_from(chrono::Utc::now().timestamp_millis() + 3_600_000).unwrap();
+    let temp_j = format!(
+        r#"{{"v":2,"mesh":"{mesh}","self":"{self_id}","tempWeb":{{"sessionId":"tws_0123456789abcdef","noisePub":"{other_key}","origin":"https://app.trygoat.ai","expiresAtMs":{future_exp},"idleTimeoutMs":1800000,"approverPhoneId":"{phone_id}"}},"stream":"{SERVICE}"}}"#
+    );
+    let _s4 = prove_loopback(listener.port, PenChannel::Release, &key, SERVICE, &temp_j).await;
+    let delivery = listener.deliveries.recv().await.unwrap();
+    dispatch_delivery(
+        delivery,
+        &access,
+        &phones,
+        &temp_web,
+        &pairings,
+        &phone_streams,
+        &peers,
+    );
+    let (_, temp_client) = phone_rx
+        .try_recv()
+        .expect("tempWeb delivery routed to phone_streams");
+    assert!(matches!(
+        temp_client,
+        PhoneDeliveryClient::TemporaryWeb(ref t) if t.session_id == "tws_0123456789abcdef"
+    ));
+    assert!(peer_rx.try_recv().is_err());
 }
 
 #[test]

@@ -77,10 +77,25 @@ function defaultFetch(input: string, init?: RequestInit): Promise<Response> {
 }
 
 /**
- * Builds the exact Noise_IK message 1 payload JSON for same-account browser admission on service `goat2`.
- * Strictly keeps `assertion` to `{ body, sig }` (no outer `kid`, matching Go `login.Assertion` strictjson).
+ * Builds the exact Noise_IK message 1 payload JSON for browser admission on service `goat2`.
+ * - For `temporary_web_session`, emits `{ v: 1, stream: "service", name: "goat2", tempWebGrant }`
+ *   (NEVER sending an owner `assertion`; Pen `session.Respond` requires `v: 1` on Noise msg 1 and
+ *   then emits the mutually exclusive `v: 2` `"tempWeb"` identity line to Rust).
+ * - For standard account sessions, strictly keeps `assertion` to `{ body, sig }` (no outer `kid`,
+ *   matching Go `login.Assertion` strictjson).
  */
 export function buildHostedNoiseSessionPayload(session: HostedAuthSession): Readonly<Record<string, unknown>> {
+  if (session.mode === "temporary_web_session" && session.tempWebGrant) {
+    return {
+      v: 1,
+      stream: "service",
+      name: "goat2",
+      tempWebGrant: session.tempWebGrant,
+    };
+  }
+  if (!session.assertion) {
+    throw new Error("hosted_session_missing_credential");
+  }
   return {
     v: 1,
     stream: "service",
@@ -263,7 +278,11 @@ export class HostedPenTransport implements Transport {
   }
 
   private isEntitlementExpired(session: HostedAuthSession): boolean {
-    return Number.isFinite(session.entitlementExpiresAt) && this.clock.now() >= session.entitlementExpiresAt;
+    const now = this.clock.now();
+    if (typeof session.sessionExpiresAtMs === "number" && Number.isFinite(session.sessionExpiresAtMs) && now >= session.sessionExpiresAtMs) {
+      return true;
+    }
+    return Number.isFinite(session.entitlementExpiresAt) && now >= session.entitlementExpiresAt;
   }
 
   private handleSessionRevoked(reason: AccessRefusal): void {

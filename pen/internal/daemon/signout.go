@@ -74,6 +74,6 @@ func (d *Daemon) signInEndsRequestLocked() {
 	if !d.signedIn() {
 		return
 	}
-	d.acctGen++
+	d.bumpAcctGenLocked()
 	d.dropSignOutRequest()
 }

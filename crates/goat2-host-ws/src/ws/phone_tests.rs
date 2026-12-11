@@ -1322,7 +1322,9 @@ async fn phone_speech_upgrade_enforces_ws_concurrency_cap_and_duplicate_conflict
             move |mut req: axum::extract::Request, next: axum::middleware::Next| {
                 let client = client.clone();
                 async move {
-                    req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                    req.extensions_mut().insert(ConnectInfo(PhoneAddr(Arc::new(
+                        PhoneDeliveryClient::Client((*client).clone()),
+                    ))));
                     next.run(req).await
                 }
             },
@@ -1481,7 +1483,13 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         noise_pub: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI".into(),
         account_verified: false,
     });
-    assert!(!still_active(&gate.subscribe(), &phones, &unlisted));
+    let temp_web_check = TemporaryWebSessions::in_memory();
+    assert!(!still_active(
+        &gate.subscribe(),
+        &phones,
+        &temp_web_check,
+        &PhoneDeliveryClient::Client((*unlisted).clone()),
+    ));
     let unlisted_router = phone_router(
         host.clone(),
         phones.clone(),
@@ -1493,7 +1501,9 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         move |mut req: axum::extract::Request, next: axum::middleware::Next| {
             let client = client.clone();
             async move {
-                req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                req.extensions_mut().insert(ConnectInfo(PhoneAddr(Arc::new(
+                    PhoneDeliveryClient::Client((*client).clone()),
+                ))));
                 next.run(req).await
             }
         }
@@ -1516,19 +1526,28 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     unlisted_srv.abort();
 
     // 2. Same-account verified browser client (unlisted in Phones) is admitted on /ws with Owner scopes.
-    let verified = Arc::new(ServiceClient {
+    let verified = Arc::new(PhoneDeliveryClient::Client(ServiceClient {
         id: "web-acct:0123456789abcdef".into(),
         noise_pub: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE".into(),
         account_verified: true,
-    });
-    assert!(still_active(&gate.subscribe(), &phones, &verified));
+    }));
+    let temp_web = TemporaryWebSessions::in_memory();
+    assert!(still_active(
+        &gate.subscribe(),
+        &phones,
+        &temp_web,
+        &verified
+    ));
     let session = PhoneSession {
         client: verified.clone(),
         phones: phones.clone(),
+        temp_web: temp_web.clone(),
         membership: phones.watch_membership(),
+        temp_web_rev: temp_web.watch_revocations(),
         gate: gate.subscribe(),
         mobile_live_view: MobileLiveView::Off,
         _guard: None,
+        _temp_guard: None,
     };
     assert!(session.is_still_active());
     let allowed_frame: ClientFrame =

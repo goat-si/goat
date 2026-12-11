@@ -1,0 +1,329 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use goat2_host_mesh::phones::Phones;
+use goat2_host_mesh::qr_crypto::phone_bind_session_v1;
+use goat2_host_mesh::temp_web_sessions::TempWebAdmission;
+use ring::signature::{Ed25519KeyPair, KeyPair as _};
+use serde_json::{Value, json};
+
+use super::{
+    AccountHttpEnv, PenAccountClient, PenAccountError, phone_account_router_with_client,
+    router_with_client_and_host, shared_temp_web_sessions_for_data_dir,
+};
+use crate::http_guard::HttpGuard;
+use crate::ws::phone::VerifiedOwnerPhone;
+
+const PHONE_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PHONE_NOISE_PUB: &str = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+
+type ReplyFn = Box<dyn Fn(&Value) -> Result<Value, PenAccountError> + Send + Sync>;
+
+struct MockPen {
+    calls: Mutex<Vec<Value>>,
+    reply: ReplyFn,
+}
+
+impl MockPen {
+    fn new(
+        f: impl Fn(&Value) -> Result<Value, PenAccountError> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            reply: Box::new(f),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl PenAccountClient for MockPen {
+    async fn call(&self, request: Value, _timeout: Duration) -> Result<Value, PenAccountError> {
+        self.calls.lock().unwrap().push(request.clone());
+        (self.reply)(&request)
+    }
+}
+
+fn verified_owner() -> VerifiedOwnerPhone {
+    VerifiedOwnerPhone {
+        phone_id: PHONE_ID.into(),
+        noise_pub: PHONE_NOISE_PUB.into(),
+        paired_at: "2026-12-01T00:00:00Z".into(),
+    }
+}
+
+#[tokio::test]
+async fn web_sessions_list_and_revoke_report_revoked_vs_pending_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = shared_temp_web_sessions_for_data_dir(dir.path());
+    let future_exp = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+        + 3_600_000;
+    let _guard = sessions
+        .connect(TempWebAdmission {
+            session_id: "tws_0123456789abcdef".into(),
+            noise_pub: PHONE_NOISE_PUB.into(),
+            origin: "https://app.trygoat.ai".into(),
+            browser_label: Some("Safari 19 on macOS".into()),
+            ip_region: Some("Seoul, KR".into()),
+            approver_phone_id: PHONE_ID.into(),
+            expires_at_ms: future_exp,
+            idle_timeout_ms: 1_800_000,
+        })
+        .unwrap();
+
+    // Case 1: Pen is reachable -> status == "revoked"
+    let pen_ok = MockPen::new(|req| match req["op"].as_str().unwrap_or("") {
+        "temp_web.list" => Ok(json!({ "sessions": [] })),
+        "temp_web.revoke" => Ok(json!({ "revoked": true })),
+        other => Err(PenAccountError::Refused(format!("unexpected {other}"))),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = router_with_client_and_host(
+        pen_ok.clone(),
+        Some(dir.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+        "ui-tok".into(),
+        HttpGuard::for_server(port),
+    );
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let http = reqwest::Client::new();
+    let list_resp = http
+        .get(format!("http://127.0.0.1:{port}/api/account/web-sessions"))
+        .bearer_auth("ui-tok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), reqwest::StatusCode::OK);
+    let list_body: Value = list_resp.json().await.unwrap();
+    assert_eq!(list_body["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list_body["sessions"][0]["sessionId"],
+        "tws_0123456789abcdef"
+    );
+
+    let rev_resp = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/account/web-sessions/revoke"
+        ))
+        .bearer_auth("ui-tok")
+        .json(&json!({ "sessionId": "tws_0123456789abcdef" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rev_resp.status(), reqwest::StatusCode::OK);
+    let rev_body: Value = rev_resp.json().await.unwrap();
+    assert_eq!(rev_body["status"], "revoked");
+    assert_eq!(rev_body["durableLocalFence"], true);
+    assert_eq!(rev_body["penAcknowledged"], true);
+    assert!(sessions.is_revoked("tws_0123456789abcdef"));
+    srv.abort();
+
+    // Case 2: Pen is unreachable (partition) -> local fence persists and status == "pending_revoke"
+    let pen_down = MockPen::new(|_| Err(PenAccountError::Unavailable("partitioned".into())));
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port2 = listener2.local_addr().unwrap().port();
+    let app2 = router_with_client_and_host(
+        pen_down,
+        Some(dir.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+        "ui-tok".into(),
+        HttpGuard::for_server(port2),
+    );
+    let srv2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app2).await;
+    });
+    let rev2 = http
+        .post(format!(
+            "http://127.0.0.1:{port2}/api/account/web-sessions/revoke"
+        ))
+        .bearer_auth("ui-tok")
+        .json(&json!({ "sessionId": "tws_9876543210fedcba" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rev2.status(), reqwest::StatusCode::OK);
+    let rev2_body: Value = rev2.json().await.unwrap();
+    assert_eq!(rev2_body["status"], "pending_revoke");
+    assert_eq!(rev2_body["durableLocalFence"], true);
+    assert_eq!(rev2_body["penAcknowledged"], false);
+    assert!(sessions.is_revoked("tws_9876543210fedcba"));
+    srv2.abort();
+}
+
+#[tokio::test]
+async fn qr_mesh_join_approve_requires_pinned_sign_pub_and_inspect_never_leaks_verify_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    phones.add_phone_for_test(PHONE_ID, PHONE_NOISE_PUB);
+    // Persist the test phone so phone_account_router's Phones::load sees it.
+    let mesh_dir = dir.path().join("mesh");
+    std::fs::create_dir_all(&mesh_dir).unwrap();
+    std::fs::write(
+        mesh_dir.join("phones.json"),
+        serde_json::to_vec(&json!({
+            "phones": [{
+                "id": PHONE_ID,
+                "noisePub": PHONE_NOISE_PUB,
+                "name": "Owner iPhone",
+                "platform": "ios",
+                "pairedAt": "2026-12-01T00:00:00Z",
+                "trustLevel": "owner",
+                "scopes": ["orchestration:read", "orchestration:operate", "settings:write"]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let kp = Ed25519KeyPair::from_seed_unchecked(&[0x42; 32]).unwrap();
+    let sign_pub_b64 = URL_SAFE_NO_PAD.encode(kp.public_key().as_ref());
+    let noise_pub_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(PHONE_NOISE_PUB)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let sign_pub_bytes: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+
+    let pen = MockPen::new(|req| match req["op"].as_str().unwrap_or("") {
+        "account.qr.inspect" => Ok(json!({
+            "requestId": "req_0123456789abcdef01",
+            "meshId": "mesh_golden_1",
+            "accountId": "acct_golden_1",
+            "approverNodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "deviceName": "New MacBook",
+            "os": "macOS 15",
+            "observedIp": "203.0.113.42",
+            "region": "Seoul, KR",
+            "email": "owner@trygoat.ai",
+            "hostFingerprint": "8D65 E213 933E 02A1",
+            "devicePubKeyHash": "dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI",
+            "verifyCode": "999999"
+        })),
+        "account.qr.approve" => Ok(json!({ "state": "approved" })),
+        "revoke" => Ok(json!({ "results": [] })),
+        other => Err(PenAccountError::Refused(format!("unexpected {other}"))),
+    });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let phone_app = phone_account_router_with_client(
+        pen.clone(),
+        Some(dir.path().to_path_buf()),
+        AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+        None,
+    )
+    .layer(axum::Extension(verified_owner()));
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, phone_app).await;
+    });
+    let http = reqwest::Client::new();
+
+    // 1. Inspect projects safe metadata and NEVER leaks verifyCode even if Pen returned it.
+    let inspect_resp = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/account/qr/mesh-join/inspect"
+        ))
+        .json(&json!({
+            "requestId": "req_0123456789abcdef01",
+            "challenge": "abcdefghijklmnopqrstuv",
+            "devicePubKeyHash": "dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI",
+            "targetMeshId": "mesh_golden_1",
+            "accountId": "acct_golden_1"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inspect_resp.status(), reqwest::StatusCode::OK);
+    let inspect_text = inspect_resp.text().await.unwrap();
+    assert!(
+        !inspect_text.contains("999999"),
+        "inspect must never leak verifyCode"
+    );
+    assert!(!inspect_text.contains("verifyCode"));
+
+    // 2. Approve BEFORE pinning sign_pub is refused with 403 approval_sign_key_required.
+    let sig_b64 = URL_SAFE_NO_PAD.encode([0x11u8; 64]);
+    let deny_approve = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/account/qr/mesh-join/approve"
+        ))
+        .json(&json!({
+            "requestId": "req_0123456789abcdef01",
+            "challenge": "abcdefghijklmnopqrstuv",
+            "verifyCode": "482913",
+            "devicePubKeyHash": "dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI",
+            "signature": sig_b64,
+            "approvedAtMs": 1_765_497_642_123u64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deny_approve.status(), reqwest::StatusCode::FORBIDDEN);
+    let deny_body: Value = deny_approve.json().await.unwrap();
+    assert_eq!(deny_body["error"], "approval_sign_key_required");
+
+    // 3. Phone requests sign-key bind with valid PhoneBindSessionV1 proof -> 202 pending_owner_confirmation (NOT bound yet!).
+    let bind_msg = phone_bind_session_v1(
+        "mesh_golden_1",
+        PHONE_ID,
+        0,
+        &noise_pub_bytes,
+        &sign_pub_bytes,
+    );
+    let bind_sig = URL_SAFE_NO_PAD.encode(kp.sign(&bind_msg).as_ref());
+    let bind_resp = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/account/phone/bind-sign-key"
+        ))
+        .json(&json!({
+            "meshId": "mesh_golden_1",
+            "pairingGen": 0,
+            "signPub": sign_pub_b64,
+            "proof": bind_sig
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bind_resp.status(), reqwest::StatusCode::ACCEPTED);
+
+    // 4. Phone CANNOT self-approve its own bind (LocalUiOnly routes do not exist on phone router -> 404).
+    let self_approve = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/account/phone/bind-sign-key/approve"
+        ))
+        .json(&json!({ "bindId": "any" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(self_approve.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // 5. Device revoke forwards Pen `revoke` op for mesh member.
+    let revoke_resp = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/account/devices/revoke"
+        ))
+        .json(&json!({ "nodeId": "node_victim_0001", "compromised": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoke_resp.status(), reqwest::StatusCode::OK);
+    let calls = pen.calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["op"] == "revoke" && c["subject"] == "node_victim_0001")
+    );
+    srv.abort();
+}

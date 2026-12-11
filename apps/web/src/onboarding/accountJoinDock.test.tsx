@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { AccountJoinDock } from "./AccountJoinDock.tsx";
+import { phoneSignKeyBindsStore } from "./phoneSignKeyBindsStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,7 +18,9 @@ let unmount: (() => void) | null = null;
 afterEach(() => {
   unmount?.();
   unmount = null;
+  phoneSignKeyBindsStore.__resetForTests();
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
 });
 
 async function settle() {
@@ -123,5 +126,56 @@ describe("AccountJoinDock", () => {
       id: "1569 57A1",
       accept: false,
     });
+  });
+
+  it("renders LocalUiOnly phone approval signing-key confirmation card and posts approve/deny", async () => {
+    const calls: Array<{ url: string; body: string }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, body: typeof init?.body === "string" ? init.body : "" });
+      if (url.endsWith("/api/account/phone/bind-sign-key/pending")) {
+        return new Response(
+          JSON.stringify({
+            requests: [
+              {
+                bindId: "bind_001",
+                phoneId: "phone_demo_001",
+                phoneName: "Jun's iPhone",
+                noisePub: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                signPub: "BBBBBBBB111111111111111111111111111ZZZZZZZZ",
+                pairingGen: 42,
+                createdAtMs: 1_797_000_000_000,
+                expiresAtMs: 1_797_000_300_000,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ bindId: "bind_001", state: "bound" }), { status: 200 });
+    });
+
+    phoneSignKeyBindsStore.__resetForTests({
+      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const { container } = mountDock();
+    await settle();
+
+    const card = container.querySelector('[data-phone-sign-key-bind-card="bind_001"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("Jun's iPhone");
+    expect(card?.querySelector("[data-phone-sign-key-fingerprint]")?.textContent).toBe("BBBBBBBB…ZZZZZZZZ");
+
+    const approveBtn = container.querySelector<HTMLButtonElement>('[data-phone-sign-key-approve="bind_001"]');
+    expect(approveBtn).not.toBeNull();
+    act(() => {
+      approveBtn?.click();
+    });
+    await settle();
+
+    expect(calls.some((c) => c.url.endsWith("/api/account/phone/bind-sign-key/approve"))).toBe(true);
+    expect(container.querySelector('[data-phone-sign-key-bind-card="bind_001"]')).toBeNull();
   });
 });

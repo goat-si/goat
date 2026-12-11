@@ -65,6 +65,10 @@ import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cl
 import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin, resolveRuntimeSurfaceProfile, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
 import { HostedConnectionPill, HostedHostSwitcher, HostedUpdatePill, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
+import { HostedTempSessionBanner } from "../hosted/HostedTempSessionBanner.tsx";
+
+const FAKE_TEMP_SESSION_NOW_MS = Date.now();
+const FAKE_TEMP_SESSION_EXPIRES_AT_MS = FAKE_TEMP_SESSION_NOW_MS + 2 * 60 * 60 * 1000;
 import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
 import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
@@ -814,9 +818,20 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     scene === "auth-gate-mesh-pending" ||
     scene === "auth-gate-mesh-waiting" ||
     scene === "auth-gate-mesh-conflict";
+  const isHostedQrFake = scene === "hosted-qr";
+  const isHostedTempFake = scene === "hosted-temp-session";
   const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;
   const hostedAuthSnap = useHostedAuthStore();
-  const hostedAuthGateSnap: CloudAccountStoreSnapshot | null = hostedAuthGateSnapshot(isHostedLive, hostedAuthSnap);
+  const hostedAuthGateSnap: CloudAccountStoreSnapshot | null = hostedAuthGateSnapshot(
+    isHostedLive || isHostedQrFake,
+    isHostedQrFake ? { status: "unauthenticated", session: null, activeNodeId: null, error: null } : hostedAuthSnap,
+  );
+  const hostedTempSessionExpiresAt =
+    hostedAuthSnap.session?.mode === "temporary_web_session" && typeof hostedAuthSnap.session.sessionExpiresAtMs === "number"
+      ? hostedAuthSnap.session.sessionExpiresAtMs
+      : isHostedTempFake
+        ? FAKE_TEMP_SESSION_EXPIRES_AT_MS
+        : null;
   const hostedAuthBlocking = hostedAuthGateSnap !== null;
   const hostedTierGated = isHostedLive && hostedAuthSnap.status === "tier_gated";
   const authGateEligible = !isHostedLive && ((!client.getSnapshot().demo && !scene) || isForcedAuthGate);
@@ -879,6 +894,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           <V1Boundary style={{ display: "contents" }}>
             <UpdateRecoveryBanner />
           </V1Boundary>
+        ) : null}
+        {hostedTempSessionExpiresAt !== null ? (
+          <HostedTempSessionBanner
+            expiresAtMs={hostedTempSessionExpiresAt}
+            nowMs={hostedAuthSnap.nowMs ?? FAKE_TEMP_SESSION_NOW_MS}
+            onEndSession={() => signOutHostedAuth()}
+          />
         ) : null}
         {hostedSnap.active && hostedSnap.gate === "ready" ? (
           <PrimaryHubOfflineBanner

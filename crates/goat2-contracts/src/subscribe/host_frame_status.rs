@@ -713,6 +713,12 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 badge_count: Option<u32>,
             },
+            /// Real-time alert emitted to Desktop UI and connected Owner phones when an ephemeral
+            /// QR-approved temporary web session starts on this host (never sent to temporary web
+            /// sessions themselves).
+            TemporaryWebSessionAlert {
+                alert: crate::TemporaryWebSessionAlert,
+            },
         }
     };
 }

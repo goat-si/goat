@@ -1173,6 +1173,8 @@ export type * from "./TailnetOs.ts";
 export type * from "./TailnetPeer.ts";
 export type * from "./TailnetPeerList.ts";
 export type * from "./TailscaleState.ts";
+export type * from "./TemporaryWebSessionAlert.ts";
+export type * from "./TemporaryWebSessionRow.ts";
 export type * from "./TerminalCursor.ts";
 export type * from "./TerminalExitReason.ts";
 export type * from "./TerminalStatusQuality.ts";

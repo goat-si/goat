@@ -133,13 +133,15 @@ pub fn dispatch_raft_delivery(
 /// Routes one proved Pen delivery strictly by its `ServiceFrom` variant:
 /// - `Pairing` -> pairing router only,
 /// - `Client` -> listed-phone check -> dedicated phone router only (never `peer_router`),
+/// - `TemporaryWeb` -> revocation/TTL check -> dedicated phone router as read-only `TemporaryWeb`,
 /// - `Member` -> member check (`accept_delivery`) -> peer router only.
 pub fn dispatch_delivery(
     delivery: goat2_mesh::pen::Delivery,
     access: &PeerAccess,
     phones: &crate::phones::Phones,
+    temp_web: &goat2_host_mesh::temp_web_sessions::TemporaryWebSessions,
     pairings: &mpsc::Sender<(PeerIo, goat2_mesh::pen::ServicePairing)>,
-    phone_streams: &mpsc::Sender<(PeerIo, goat2_mesh::pen::ServiceClient)>,
+    phone_streams: &mpsc::Sender<(PeerIo, PhoneDeliveryClient)>,
     peers: &mpsc::Sender<(PeerIo, Peer)>,
 ) {
     match &delivery.identity.from {
@@ -154,10 +156,18 @@ pub fn dispatch_delivery(
         }
         goat2_mesh::pen::ServiceFrom::Client(client) => {
             let client = client.clone();
-            if let Some(phone) =
+            if let Some((io, client)) =
                 accept_phone_delivery(phones, client, delivery.rest, delivery.stream)
             {
-                let _ = phone_streams.try_send(phone);
+                let _ = phone_streams.try_send((io, PhoneDeliveryClient::Client(client)));
+            }
+        }
+        goat2_mesh::pen::ServiceFrom::TemporaryWeb(client) => {
+            let client = client.clone();
+            if let Some(temp) =
+                accept_temp_web_delivery(temp_web, client, delivery.rest, delivery.stream)
+            {
+                let _ = phone_streams.try_send(temp);
             }
         }
         goat2_mesh::pen::ServiceFrom::Member(_) => {

@@ -22,9 +22,13 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use futures_util::SinkExt;
 use goat2_contracts::{
-    AgentSurfaceErrorCode, ClientFrame, CommandError, HostFrame, MeshHello, limits,
+    AgentSurfaceErrorCode, ClientFrame, CommandError, HostFrame, MeshHello, PhoneTrustLevel,
+    TEMPORARY_WEB_SESSION_SCOPES, limits,
 };
-use goat2_mesh::pen::{LiveStream, ServiceClient};
+use goat2_host_mesh::temp_web_sessions::{
+    TempWebAdmission, TemporaryWebSessionGuard, TemporaryWebSessions,
+};
+use goat2_mesh::pen::{LiveStream, ServiceClient, ServiceTempWeb};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
@@ -120,30 +124,94 @@ impl Default for PhoneGate {
     }
 }
 
+/// Mutually exclusive client identity admitted on the dedicated phone router:
+/// either a listed owner phone / same-account OAuth browser (`v: 1`) OR an ephemeral QR-approved
+/// temporary web session (`v: 2` `"tempWeb"`). Mutually exclusive by type so temporary web can
+/// never downgrade or fall back to `Owner`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhoneDeliveryClient {
+    Client(ServiceClient),
+    TemporaryWeb(ServiceTempWeb),
+}
+
+impl From<ServiceClient> for PhoneDeliveryClient {
+    fn from(c: ServiceClient) -> Self {
+        Self::Client(c)
+    }
+}
+
+impl From<ServiceTempWeb> for PhoneDeliveryClient {
+    fn from(t: ServiceTempWeb) -> Self {
+        Self::TemporaryWeb(t)
+    }
+}
+
+impl PhoneDeliveryClient {
+    fn log_id(&self) -> &str {
+        match self {
+            Self::Client(c) => &c.id,
+            Self::TemporaryWeb(t) => &t.session_id,
+        }
+    }
+
+    fn is_temporary_web(&self) -> bool {
+        matches!(self, Self::TemporaryWeb(_))
+    }
+}
+
 /// Whether a Pen `ServiceFrom::Client` delivery is admitted: either cryptographically verified by
 /// local Pen against this mesh's bound account (`account_verified == true`) or listed in [Phones].
 fn client_admitted(phones: &Phones, client: &ServiceClient) -> bool {
     client.account_verified || phones.lists(&client.id, &client.noise_pub)
 }
 
-/// Authoritative `HostFrame::PhoneHello.phone_id` (`^[a-z2-7]{26}$`): paired phones already hold a
-/// 26-char lowercase base32 id; same-account verified browser clients (`web-acct:<16 hex>`) derive
-/// a deterministic 26-char lowercase RFC 4648 base32 id from their 32-byte Noise static key so
-/// `PhoneHello` always conforms to the strict `goat2-contracts` wire schema.
-fn phone_hello_id(client: &ServiceClient) -> String {
-    if !client.account_verified {
-        return client.id.clone();
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn delivery_admitted(
+    phones: &Phones,
+    temp_web: &TemporaryWebSessions,
+    client: &PhoneDeliveryClient,
+    allow_initial_temp_web: bool,
+) -> bool {
+    match client {
+        PhoneDeliveryClient::Client(c) => client_admitted(phones, c),
+        PhoneDeliveryClient::TemporaryWeb(t) => {
+            if temp_web.is_revoked(&t.session_id) {
+                return false;
+            }
+            let now_ms = now_unix_ms();
+            if now_ms >= i64::try_from(t.expires_at_ms).unwrap_or(i64::MAX) {
+                return false;
+            }
+            if allow_initial_temp_web {
+                true
+            } else {
+                temp_web.is_active(&t.session_id, &t.noise_pub)
+            }
+        }
     }
+}
+
+/// Authoritative `HostFrame::PhoneHello.phone_id` (`^[a-z2-7]{26}$`): paired phones already hold a
+/// 26-char lowercase base32 id; same-account verified browser clients (`web-acct:<16 hex>`) and
+/// temporary web sessions derive a deterministic 26-char lowercase RFC 4648 base32 id from their
+/// 32-byte Noise static key so `PhoneHello` always conforms to the strict `goat2-contracts` schema.
+fn synthetic_base32_id(id: &str, noise_pub: &str) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut seed = [0u8; 16];
-    if let Some(key) = goat2_mesh::pen::decode_key32(&client.noise_pub) {
+    if let Some(key) = goat2_mesh::pen::decode_key32(noise_pub) {
         seed.copy_from_slice(&key[..16]);
     } else {
-        for (idx, b) in client.id.bytes().enumerate() {
+        for (idx, b) in id.bytes().enumerate() {
             seed[idx % 16] ^= b;
         }
     }
-    // 16 bytes = 128 bits -> 26 base32 chars (26 * 5 = 130 bits, 2 zero pad bits).
     let mut out = String::with_capacity(26);
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
@@ -161,20 +229,42 @@ fn phone_hello_id(client: &ServiceClient) -> String {
     out
 }
 
-/// Authoritative trust level and workspace scopes for an admitted client.
-/// Same-account verified browser clients receive owner workspace scopes (still gated by
-/// [phone_frame_allowed_for_scopes], keeping desktop-only control-plane ops blocked).
-fn client_session_grant(
-    phones: &Phones,
-    client: &ServiceClient,
-) -> Option<(goat2_contracts::PhoneTrustLevel, Vec<String>)> {
-    if client.account_verified {
-        return Some((
-            goat2_contracts::PhoneTrustLevel::Owner,
-            crate::phones::default_owner_scopes(),
-        ));
+fn phone_hello_id_for_delivery(client: &PhoneDeliveryClient) -> String {
+    match client {
+        PhoneDeliveryClient::Client(c) if !c.account_verified => c.id.clone(),
+        PhoneDeliveryClient::Client(c) => synthetic_base32_id(&c.id, &c.noise_pub),
+        PhoneDeliveryClient::TemporaryWeb(t) => synthetic_base32_id(&t.session_id, &t.noise_pub),
     }
-    phones.session_grant(&client.id, &client.noise_pub)
+}
+
+/// Authoritative trust level and workspace scopes for an admitted client.
+/// - Listed phones receive their `phones.json` grant.
+/// - Same-account OAuth browsers receive owner workspace scopes (desktop-only control-plane ops
+///   stay blocked).
+/// - Temporary web sessions ALWAYS receive strictly read-only `PhoneTrustLevel::TemporaryWeb` +
+///   `TEMPORARY_WEB_SESSION_SCOPES` (zero agent execution, zero writes).
+fn delivery_session_grant(
+    phones: &Phones,
+    client: &PhoneDeliveryClient,
+) -> Option<(PhoneTrustLevel, Vec<String>)> {
+    match client {
+        PhoneDeliveryClient::Client(c) => {
+            if c.account_verified {
+                return Some((
+                    PhoneTrustLevel::Owner,
+                    crate::phones::default_owner_scopes(),
+                ));
+            }
+            phones.session_grant(&c.id, &c.noise_pub)
+        }
+        PhoneDeliveryClient::TemporaryWeb(_) => Some((
+            PhoneTrustLevel::TemporaryWeb,
+            TEMPORARY_WEB_SESSION_SCOPES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        )),
+    }
 }
 
 /// Verifies a Pen `ServiceFrom::Client` delivery against this host's current phone list (or
@@ -201,11 +291,40 @@ pub fn accept_phone_delivery(
     Some((peer_io(rest, stream), client))
 }
 
+/// Verifies a Pen `ServiceFrom::TemporaryWeb` (`v: 2` `"tempWeb"`) delivery against durable
+/// revocations and expiry before handing it to the phone router.
+pub fn accept_temp_web_delivery(
+    temp_web: &TemporaryWebSessions,
+    client: ServiceTempWeb,
+    rest: Vec<u8>,
+    stream: LiveStream,
+) -> Option<(PeerIo, PhoneDeliveryClient)> {
+    let now_ms = now_unix_ms();
+    if temp_web.is_revoked(&client.session_id)
+        || now_ms >= i64::try_from(client.expires_at_ms).unwrap_or(i64::MAX)
+    {
+        tracing::info!(
+            session = %client.session_id,
+            "temporary web stream refused: revoked or expired"
+        );
+        return None;
+    }
+    tracing::info!(
+        session = %client.session_id,
+        origin = %client.origin,
+        "temporary web stream accepted"
+    );
+    Some((
+        peer_io(rest, stream),
+        PhoneDeliveryClient::TemporaryWeb(client),
+    ))
+}
+
 #[derive(Debug, Clone)]
-struct PhoneAddr(Arc<ServiceClient>);
+struct PhoneAddr(Arc<PhoneDeliveryClient>);
 
 struct PhoneListener {
-    rx: mpsc::Receiver<(PeerIo, ServiceClient)>,
+    rx: mpsc::Receiver<(PeerIo, PhoneDeliveryClient)>,
 }
 
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, PhoneListener>>
@@ -228,17 +347,20 @@ impl axum::serve::Listener for PhoneListener {
     }
 
     fn local_addr(&self) -> std::io::Result<PhoneAddr> {
-        Ok(PhoneAddr(Arc::new(ServiceClient {
-            id: String::new(),
-            noise_pub: String::new(),
-            account_verified: false,
-        })))
+        Ok(PhoneAddr(Arc::new(PhoneDeliveryClient::Client(
+            ServiceClient {
+                id: String::new(),
+                noise_pub: String::new(),
+                account_verified: false,
+            },
+        ))))
     }
 }
 
 #[derive(Clone)]
 struct PhoneAuth {
     phones: Arc<Phones>,
+    temp_web: Arc<TemporaryWebSessions>,
     gate: PhoneGate,
 }
 
@@ -246,6 +368,7 @@ struct PhoneAuth {
 struct PhoneApp {
     host: Arc<dyn WsHost>,
     phones: Arc<Phones>,
+    temp_web: Arc<TemporaryWebSessions>,
     gate: PhoneGate,
     options: WsOptions,
     inbox_wires: Arc<InboxWires>,
@@ -320,13 +443,28 @@ pub fn phone_router_with_services_and_mode(
     services: PhoneServices,
     mobile_live_view: MobileLiveView,
 ) -> Router {
+    let temp_web = services.temp_web_sessions.clone().unwrap_or_else(|| {
+        services
+            .account_data_dir
+            .as_deref()
+            .map(crate::account_http::shared_temp_web_sessions_for_data_dir)
+            .unwrap_or_else(TemporaryWebSessions::in_memory)
+    });
     let auth = PhoneAuth {
         phones: phones.clone(),
+        temp_web: temp_web.clone(),
         gate: gate.clone(),
     };
     let assets_router = services.assets.clone().map(crate::assets::router);
-    let uploads_router = services.uploads.clone().map(crate::assets::upload_router);
-    let artifacts_router = services.artifacts.clone();
+    // Uploads are write operations: strictly forbidden on read-only TemporaryWeb sessions.
+    let uploads_router = services.uploads.clone().map(|u| {
+        crate::assets::upload_router(u).route_layer(axum::middleware::from_fn(forbid_temporary_web))
+    });
+    // Artifacts are read-only (GET/HEAD only) for TemporaryWeb sessions.
+    let artifacts_router = services
+        .artifacts
+        .clone()
+        .map(|r| r.route_layer(axum::middleware::from_fn(temporary_web_read_only_http)));
     let account_routes = services
         .account_router
         .clone()
@@ -356,6 +494,7 @@ pub fn phone_router_with_services_and_mode(
     let app = PhoneApp {
         host,
         phones,
+        temp_web,
         gate,
         options,
         inbox_wires: Arc::default(),
@@ -420,8 +559,56 @@ async fn require_paired_phone(
     else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if !client_admitted(&auth.phones, client) {
+    let is_ws_upgrade = req.uri().path() == PHONE_WS_PATH;
+    if !delivery_admitted(&auth.phones, &auth.temp_web, client, is_ws_upgrade) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
+
+/// Denies any write/upload HTTP endpoint on `phone_router` for `PhoneDeliveryClient::TemporaryWeb`.
+async fn forbid_temporary_web(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if req
+        .extensions()
+        .get::<ConnectInfo<PhoneAddr>>()
+        .is_some_and(|ConnectInfo(PhoneAddr(client))| client.is_temporary_web())
+    {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "temporary_web_forbidden",
+                "message": "Temporary web sessions are read-only and cannot upload or mutate host data."
+            }),
+        );
+    }
+    next.run(req).await
+}
+
+/// Restricts HTTP methods on read-capable sub-routers (`/api/artifacts/*`) to GET/HEAD for
+/// `PhoneDeliveryClient::TemporaryWeb`.
+async fn temporary_web_read_only_http(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if req
+        .extensions()
+        .get::<ConnectInfo<PhoneAddr>>()
+        .is_some_and(|ConnectInfo(PhoneAddr(client))| client.is_temporary_web())
+        && !matches!(
+            *req.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        )
+    {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "temporary_web_read_only",
+                "message": "Temporary web sessions are restricted to read-only GET/HEAD requests."
+            }),
+        );
     }
     next.run(req).await
 }
@@ -436,7 +623,7 @@ async fn require_phone_speech_scope(
     let allowed = req
         .extensions()
         .get::<ConnectInfo<PhoneAddr>>()
-        .and_then(|ConnectInfo(PhoneAddr(client))| client_session_grant(&auth.phones, client))
+        .and_then(|ConnectInfo(PhoneAddr(client))| delivery_session_grant(&auth.phones, client))
         .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == PHONE_SPEECH_SCOPE));
     if !allowed {
         return voice_json_error(
@@ -447,32 +634,37 @@ async fn require_phone_speech_scope(
     next.run(req).await
 }
 
-/// The listed owner phone [require_owner_phone_account_access] admitted: its Noise key and when it
-/// was paired here (the account room key route asks Pen with both).
+/// The listed owner phone [require_owner_phone_account_access] admitted: its phone id, Noise key,
+/// and when it was paired here.
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedOwnerPhone {
+    pub(crate) phone_id: String,
     pub(crate) noise_pub: String,
     pub(crate) paired_at: String,
 }
 
 /// Runs after [require_paired_phone] on the owner-paired mobile account management routes
-/// (`/api/account/{status,logout,unbind,delete,room-key}`).
+/// (`/api/account/{status,logout,unbind,delete,room-key,qr/*,devices/*,web-sessions*,phone/*}`).
 ///
-/// Uses [Phones::session_grant] directly (NEVER [client_session_grant]): an unlisted
-/// `account_verified` browser session is rejected with 403, and a listed pairing must have
-/// `PhoneTrustLevel::Owner` plus both `settings:write` and `orchestration:operate`.
+/// Uses [Phones::session_grant] directly on `PhoneDeliveryClient::Client` ONLY: unlisted
+/// `account_verified` browsers AND `TemporaryWeb` sessions are rejected with 403, and a listed
+/// pairing must have `PhoneTrustLevel::Owner` plus both `settings:write` and `orchestration:operate`.
 async fn require_owner_phone_account_access(
     State(auth): State<PhoneAuth>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let verified = req.extensions().get::<ConnectInfo<PhoneAddr>>().and_then(
-        |ConnectInfo(PhoneAddr(client))| {
+        |ConnectInfo(PhoneAddr(delivery))| {
+            let PhoneDeliveryClient::Client(client) = delivery.as_ref() else {
+                return None;
+            };
             let (trust_level, scopes) = auth.phones.session_grant(&client.id, &client.noise_pub)?;
-            let owner = trust_level == goat2_contracts::PhoneTrustLevel::Owner
+            let owner = trust_level == PhoneTrustLevel::Owner
                 && scopes.iter().any(|s| s == "settings:write")
                 && scopes.iter().any(|s| s == "orchestration:operate");
             owner.then(|| VerifiedOwnerPhone {
+                phone_id: client.id.clone(),
                 noise_pub: client.noise_pub.clone(),
                 paired_at: auth
                     .phones
@@ -497,6 +689,29 @@ async fn require_owner_phone_account_access(
 /// Serves paired phone streams (Pen `ServiceFrom::Client` deliveries) with [phone_router] until
 /// dropped.
 pub async fn serve_phones(streams: mpsc::Receiver<(PeerIo, ServiceClient)>, router: Router) {
+    let (tx, rx) = mpsc::channel(128);
+    let forward = tokio::spawn(async move {
+        let mut streams = streams;
+        while let Some((io, client)) = streams.recv().await {
+            if tx
+                .send((io, PhoneDeliveryClient::Client(client)))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let _abort = AbortOnDrop(forward);
+    serve_phones_and_temp_web(rx, router).await;
+}
+
+/// Serves both paired phone (`ServiceFrom::Client`) and ephemeral temporary web
+/// (`ServiceFrom::TemporaryWeb`) streams with [phone_router] until dropped.
+pub async fn serve_phones_and_temp_web(
+    streams: mpsc::Receiver<(PeerIo, PhoneDeliveryClient)>,
+    router: Router,
+) {
     let listener = PhoneListener { rx: streams };
     let _ = axum::serve(
         listener,
@@ -505,74 +720,139 @@ pub async fn serve_phones(streams: mpsc::Receiver<(PeerIo, ServiceClient)>, rout
     .await;
 }
 
-/// Live state held by [super::connection] for an authenticated phone stream.
+/// Live state held by [super::connection] for an authenticated phone or temporary web stream.
 pub(super) struct PhoneSession {
-    client: Arc<ServiceClient>,
+    client: Arc<PhoneDeliveryClient>,
     phones: Arc<Phones>,
+    temp_web: Arc<TemporaryWebSessions>,
     membership: watch::Receiver<u64>,
+    temp_web_rev: watch::Receiver<u64>,
     gate: watch::Receiver<bool>,
     mobile_live_view: MobileLiveView,
     _guard: Option<PhoneConnectionGuard>,
+    _temp_guard: Option<TemporaryWebSessionGuard>,
 }
 
-/// The client is still admitted (account-verified or listed in [Phones]) and its Pen service session is still up.
-fn still_active(gate: &watch::Receiver<bool>, phones: &Phones, client: &ServiceClient) -> bool {
-    !*gate.borrow() && client_admitted(phones, client)
+/// The client is still admitted and its Pen service session is still up.
+fn still_active(
+    gate: &watch::Receiver<bool>,
+    phones: &Phones,
+    temp_web: &TemporaryWebSessions,
+    client: &PhoneDeliveryClient,
+) -> bool {
+    !*gate.borrow() && delivery_admitted(phones, temp_web, client, false)
 }
 
 impl PhoneSession {
     /// Live membership, gate, and host-authoritative scope check.
     pub(super) fn frame_allowed(&self, frame: &ClientFrame) -> bool {
-        if *self.gate.borrow() {
+        if !self.is_still_active() {
             return false;
         }
-        let Some((_trust_level, scopes)) = client_session_grant(&self.phones, &self.client) else {
-            return false;
-        };
-        if !self
-            .mobile_live_view
-            .admits_for_client(frame, self.client.account_verified)
-        {
-            return false;
+        match self.client.as_ref() {
+            PhoneDeliveryClient::TemporaryWeb(t) => {
+                // Touch idle timer ONLY — never extends hard absolute expires_at_ms.
+                self.temp_web.touch_activity(&t.session_id);
+                temporary_web_frame_allowed(frame)
+            }
+            PhoneDeliveryClient::Client(c) => {
+                let Some((_trust_level, scopes)) =
+                    delivery_session_grant(&self.phones, &self.client)
+                else {
+                    return false;
+                };
+                if !self
+                    .mobile_live_view
+                    .admits_for_client(frame, c.account_verified)
+                {
+                    return false;
+                }
+                phone_frame_allowed_for_scopes(frame, &scopes)
+            }
         }
-        phone_frame_allowed_for_scopes(frame, &scopes)
     }
 
-    /// Synchronous membership and gate check so a frame racing with revocation or Pen session end
-    /// can never execute (even if the socket arm wins a `tokio::select!` poll).
+    /// Synchronous membership and gate check so a frame racing with revocation, expiry, or Pen
+    /// session end can never execute.
     pub(super) fn is_still_active(&self) -> bool {
-        still_active(&self.gate, &self.phones, &self.client)
+        still_active(&self.gate, &self.phones, &self.temp_web, &self.client)
     }
 
-    /// The same check as [Self::is_still_active], readable by the command this phone sent while it runs (GOAT 1
-    /// #3148): a message to another machine reads it again right before it leaves this host.
+    /// The same check as [Self::is_still_active], readable by the command while it runs.
     pub(super) fn authority(&self) -> goat2_host_mesh::caller_authority::CallerAuthority {
         let gate = self.gate.clone();
         let phones = self.phones.clone();
+        let temp_web = self.temp_web.clone();
         let client = self.client.clone();
         goat2_host_mesh::caller_authority::CallerAuthority::new(move || {
-            still_active(&gate, &phones, &client)
+            still_active(&gate, &phones, &temp_web, &client)
         })
     }
 
-    /// Resolves immediately when the Pen service session ends or this phone is removed/replaced
-    /// in [Phones]. Cancel-safe for use inside `tokio::select!`.
+    /// Returns the host's [`TemporaryWebSessions`] alert hub ONLY if this connection belongs to a
+    /// listed `PhoneTrustLevel::Owner` phone (never `TemporaryWeb` or unlisted web sessions).
+    pub(super) fn owner_temp_web_sessions(&self) -> Option<Arc<TemporaryWebSessions>> {
+        let PhoneDeliveryClient::Client(c) = self.client.as_ref() else {
+            return None;
+        };
+        if c.account_verified {
+            return None;
+        }
+        let (trust, _) = self.phones.session_grant(&c.id, &c.noise_pub)?;
+        (trust == PhoneTrustLevel::Owner).then(|| self.temp_web.clone())
+    }
+
+    /// Resolves immediately when the Pen service session ends, this phone/session is revoked,
+    /// or a temporary web session reaches its hard absolute or idle TTL deadline.
     pub(super) async fn wait_closed(&mut self) {
         loop {
-            if *self.gate.borrow() {
-                tracing::info!(phone = %self.client.id, "pen service session ended: closing phone stream");
+            if !self.is_still_active() {
+                tracing::info!(
+                    client = %self.client.log_id(),
+                    "pen client session closed: gate, revocation, or TTL"
+                );
                 return;
             }
+            let deadline_sleep = match self.client.as_ref() {
+                PhoneDeliveryClient::TemporaryWeb(t) => {
+                    let now_ms = now_unix_ms();
+                    let target_ms = self
+                        .temp_web
+                        .effective_deadline_ms(&t.session_id)
+                        .unwrap_or(now_ms);
+                    let rem_ms = target_ms.saturating_sub(now_ms).max(0) as u64;
+                    Some(tokio::time::Instant::now() + Duration::from_millis(rem_ms))
+                }
+                PhoneDeliveryClient::Client(_) => None,
+            };
             tokio::select! {
                 res = self.gate.changed() => {
                     if res.is_err() || *self.gate.borrow() {
-                        tracing::info!(phone = %self.client.id, "pen service session ended: closing phone stream");
+                        tracing::info!(client = %self.client.log_id(), "pen service session ended: closing stream");
                         return;
                     }
                 }
                 res = self.membership.changed() => {
-                    if res.is_err() || !client_admitted(&self.phones, &self.client) {
-                        tracing::info!(phone = %self.client.id, "phone revoked: closing phone stream");
+                    if res.is_err() || !still_active(&self.gate, &self.phones, &self.temp_web, &self.client) {
+                        tracing::info!(client = %self.client.log_id(), "phone revoked: closing stream");
+                        return;
+                    }
+                }
+                res = self.temp_web_rev.changed() => {
+                    if res.is_err() || !still_active(&self.gate, &self.phones, &self.temp_web, &self.client) {
+                        tracing::info!(client = %self.client.log_id(), "temporary web session revoked: closing stream");
+                        return;
+                    }
+                }
+                () = async {
+                    if let Some(at) = deadline_sleep {
+                        tokio::time::sleep_until(at).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    if !self.is_still_active() {
+                        tracing::info!(client = %self.client.log_id(), "temporary web session TTL elapsed: closing stream");
                         return;
                     }
                 }
@@ -589,7 +869,7 @@ async fn upgrade(
 ) -> Response {
     if let Err(rejection) = crate::phone_pairing::validate_origin(&headers) {
         tracing::warn!(
-            phone = %client.id,
+            phone = %client.log_id(),
             reason = rejection.reason(),
             "phone WebSocket upgrade rejected due to untrusted origin"
         );
@@ -600,18 +880,18 @@ async fn upgrade(
     }
     if headers.contains_key(axum::http::header::ORIGIN) {
         tracing::warn!(
-            phone = %client.id,
+            phone = %client.log_id(),
             "phone stream refused: browser Origin header is not allowed"
         );
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !client_admitted(&app.phones, &client) {
+    if !delivery_admitted(&app.phones, &app.temp_web, &client, true) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some((environment_id, label)) = crate::phone_pairing::phone_machine(app.host.as_ref())
     else {
         tracing::warn!(
-            phone = %client.id,
+            phone = %client.log_id(),
             "phone stream refused: this host's machine identity is not known yet"
         );
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -626,7 +906,7 @@ async fn upgrade(
 async fn phone_connection(
     mut socket: WebSocket,
     app: PhoneApp,
-    client: Arc<ServiceClient>,
+    client: Arc<PhoneDeliveryClient>,
     environment_id: String,
     label: String,
 ) {
@@ -634,66 +914,103 @@ async fn phone_connection(
     // racing with the WebSocket upgrade cannot be missed.
     let gate = app.gate.subscribe();
     let membership = app.phones.watch_membership();
+    let temp_web_rev = app.temp_web.watch_revocations();
     if *gate.borrow() {
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
-    let guard = if client.account_verified {
-        None
-    } else {
-        let Some(guard) = app.phones.connect(&client.id, &client.noise_pub) else {
-            let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
-            return;
-        };
-        Some(guard)
+    let (guard, temp_guard) = match client.as_ref() {
+        PhoneDeliveryClient::Client(c) if c.account_verified => (None, None),
+        PhoneDeliveryClient::Client(c) => {
+            let Some(guard) = app.phones.connect(&c.id, &c.noise_pub) else {
+                let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+                return;
+            };
+            (Some(guard), None)
+        }
+        PhoneDeliveryClient::TemporaryWeb(t) => {
+            let adm = TempWebAdmission {
+                session_id: t.session_id.clone(),
+                noise_pub: t.noise_pub.clone(),
+                origin: t.origin.clone(),
+                browser_label: None,
+                ip_region: None,
+                approver_phone_id: t.approver_phone_id.clone(),
+                expires_at_ms: i64::try_from(t.expires_at_ms).unwrap_or(0),
+                idle_timeout_ms: i64::try_from(t.idle_timeout_ms).unwrap_or(0),
+            };
+            let Ok(temp_guard) = app.temp_web.connect(adm) else {
+                let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+                return;
+            };
+            (None, Some(temp_guard))
+        }
     };
-    let Some((trust_level, scopes)) = client_session_grant(&app.phones, &client) else {
+    let Some((trust_level, scopes)) = delivery_session_grant(&app.phones, &client) else {
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     };
     let mut session = PhoneSession {
         client: client.clone(),
         phones: app.phones.clone(),
+        temp_web: app.temp_web.clone(),
         membership,
+        temp_web_rev,
         gate,
         mobile_live_view: app.mobile_live_view,
         _guard: guard,
+        _temp_guard: temp_guard,
     };
+    let is_account_verified_owner = matches!(
+        client.as_ref(),
+        PhoneDeliveryClient::Client(c) if c.account_verified
+    );
     let hello = HostFrame::PhoneHello {
-        push: app
-            .services
-            .push_target
-            .as_ref()
-            .and_then(|target| target()),
+        push: if client.is_temporary_web() {
+            None
+        } else {
+            app.services
+                .push_target
+                .as_ref()
+                .and_then(|target| target())
+        },
         hello: {
-            let mut hello = phone_hello_for_live_view(
-                &app.services,
-                app.options.push,
-                app.host.serves_slack_channel(),
-                app.mobile_live_view,
-            );
-            // This host enforces its remote live access on the phone's live views (live_access.rs).
-            if app.host.live_access().is_some() {
+            let mut hello = if client.is_temporary_web() {
+                phone_mesh_hello()
+            } else {
+                let mut h = phone_hello_for_live_view(
+                    &app.services,
+                    app.options.push,
+                    app.host.serves_slack_channel(),
+                    app.mobile_live_view,
+                );
+                if app.host.live_access().is_some() {
+                    h.capabilities
+                        .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
+                }
+                if is_account_verified_owner
+                    && app.mobile_live_view == MobileLiveView::BrowserView
+                    && !h.capabilities.iter().any(|c| c == "live_view_control")
+                {
+                    h.capabilities.push("live_view_control".to_owned());
+                }
+                h
+            };
+            if client.is_temporary_web() {
                 hello
                     .capabilities
-                    .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
-            }
-            if client.account_verified
-                && app.mobile_live_view == MobileLiveView::BrowserView
-                && !hello.capabilities.iter().any(|c| c == "live_view_control")
-            {
-                hello.capabilities.push("live_view_control".to_owned());
+                    .push("temporary_web_read_only".to_owned());
             }
             hello
         },
         environment_id,
         label,
-        phone_id: phone_hello_id(&client),
+        phone_id: phone_hello_id_for_delivery(&client),
         trust_level: Some(trust_level),
         scopes: Some(scopes),
     };
     let Ok(hello_text) = serde_json::to_string(&hello) else {
-        tracing::error!(phone = %client.id, "phone_hello failed to serialize; closing stream");
+        tracing::error!(phone = %client.log_id(), "phone_hello failed to serialize; closing stream");
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     };

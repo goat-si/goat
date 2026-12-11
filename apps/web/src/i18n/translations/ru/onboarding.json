@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "Активная координация приостановлена, пока машина Home не проснётся. Либо переключите эту машину, чтобы она взяла роль на себя.",
   "onboarding.j5.title": "{homeName} сейчас не в сети",
   "onboarding.j5.wakeHint": "Разбудите {homeName} и оставьте GOAT запущенным в её строке меню, чтобы подключение восстановилось автоматически.",
+  "onboarding.signKeyBind.approveAction": "Подтвердить",
+  "onboarding.signKeyBind.declineAction": "Отклонить",
+  "onboarding.signKeyBind.eyebrow": "Ключ подтверждения телефона",
+  "onboarding.signKeyBind.keyLabel": "Ключ подписи",
+  "onboarding.signKeyBind.phoneLabel": "Привязанный телефон",
+  "onboarding.signKeyBind.subtitle": "Подтвердите привязку биометрического ключа этого телефона, чтобы одобрять подключение к флоту и временные веб-сессии.",
+  "onboarding.signKeyBind.title": "Подтвердите ключ для {phoneName}",
   "onboarding.stepProgress": "Шаг {current} из {total}"
 }

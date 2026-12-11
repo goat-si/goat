@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "Die aktive Koordination pausiert, bis dein Heimatcomputer aufwacht. Alternativ kannst du diese Maschine zur Übernahme umstellen.",
   "onboarding.j5.title": "{homeName} ist derzeit offline",
   "onboarding.j5.wakeHint": "Wecke {homeName} und lass GOAT in der Menüleiste laufen, um dich automatisch neu zu verbinden.",
+  "onboarding.signKeyBind.approveAction": "Genehmigen",
+  "onboarding.signKeyBind.declineAction": "Ablehnen",
+  "onboarding.signKeyBind.eyebrow": "Telefon-Genehmigungsschlüssel",
+  "onboarding.signKeyBind.keyLabel": "Signaturschlüssel",
+  "onboarding.signKeyBind.phoneLabel": "Gekoppeltes Telefon",
+  "onboarding.signKeyBind.subtitle": "Bestätigen Sie die Verknüpfung des biometrischen Genehmigungsschlüssels dieses Telefons für Flottenbeitritte und temporäre Web-Sitzungen.",
+  "onboarding.signKeyBind.title": "Genehmigungsschlüssel für {phoneName} bestätigen",
   "onboarding.stepProgress": "Schritt {current} von {total}"
 }

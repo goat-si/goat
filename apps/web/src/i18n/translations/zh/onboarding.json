@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "在主节点设备唤醒前，协调工作会暂停；你也可以将这台设备切换为主节点接管。",
   "onboarding.j5.title": "{homeName} 当前处于离线状态",
   "onboarding.j5.wakeHint": "唤醒 {homeName} 并让 GOAT 常驻其菜单栏，即可自动重新连接。",
+  "onboarding.signKeyBind.approveAction": "批准",
+  "onboarding.signKeyBind.declineAction": "拒绝",
+  "onboarding.signKeyBind.eyebrow": "手机审批密钥",
+  "onboarding.signKeyBind.keyLabel": "签名密钥",
+  "onboarding.signKeyBind.phoneLabel": "已配对手机",
+  "onboarding.signKeyBind.subtitle": "确认绑定此手机的生物识别审批密钥，使其能够批准机群加入和临时网页会话。",
+  "onboarding.signKeyBind.title": "确认 {phoneName} 的审批密钥",
   "onboarding.stepProgress": "第 {current} 步，共 {total} 步"
 }

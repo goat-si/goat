@@ -37,6 +37,8 @@ type clientAdmission struct {
 	// accountVerified marks a same-account browser client admitted via a verified login.Assertion in message 1.
 	accountVerified bool
 	clientID        string
+	// tempWeb marks an ephemeral temporary web session admitted via a verified TempWebGrantV1 in message 1.
+	tempWeb *TempWebSession
 }
 
 // handshake is an admitted client or pairing handshake of a registration, tracked from before message 2 until its
@@ -155,6 +157,10 @@ func (d *Daemon) verifySameAccountClientAssertion(remote []byte, a *login.Assert
 
 // admitClient decides on a kind 0x01 service stream from a key that is not a member, before message 2.
 func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) (clientAdmission, error) {
+	// Mutually exclusive wire discriminator: NEVER accept both Assertion and TempWebGrant (C4 T6).
+	if p.Assertion != nil && p.TempWebGrant != nil {
+		return clientAdmission{}, errNotAdmitted
+	}
 	key := ident.B64.EncodeToString(remote)
 	if p.Stream != "service" || !ValidServiceName(p.Name) || memberOrRevoked(d.view(), key) {
 		return clientAdmission{}, errNotAdmitted
@@ -172,6 +178,10 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 		return clientAdmission{}, errNotAdmitted
 	}
 	if _, listed := reg.clients[key]; listed {
+		if p.TempWebGrant != nil {
+			d.svc.mu.Unlock()
+			return clientAdmission{}, errNotAdmitted
+		}
 		slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
 		if !ok {
 			d.svc.mu.Unlock()
@@ -180,6 +190,30 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 		adm := clientAdmission{reg: reg, slot: slot, hs: reg.trackLocked(conn, key, false), roam: slot.over}
 		d.svc.mu.Unlock()
 		return adm, nil
+	}
+	if p.TempWebGrant != nil {
+		d.svc.mu.Unlock()
+		sess, ok := d.admitTempWeb(remote, p.TempWebGrant)
+		if !ok {
+			return clientAdmission{}, errNotAdmitted
+		}
+		d.svc.mu.Lock()
+		defer d.svc.mu.Unlock()
+		reg = d.svc.byName[p.Name]
+		if reg == nil || reg.ended || reg.name != clientsService || memberOrRevoked(d.view(), key) {
+			return clientAdmission{}, errNotAdmitted
+		}
+		slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
+		if !ok {
+			return clientAdmission{}, errNoPhoneSlot
+		}
+		return clientAdmission{
+			reg:     reg,
+			slot:    slot,
+			hs:      reg.trackLocked(conn, key, false),
+			roam:    slot.over,
+			tempWeb: &sess,
+		}, nil
 	}
 	if p.Assertion == nil {
 		if reg.gen > 0 && reg.vouched == reg.gen {
@@ -277,7 +311,10 @@ func (d *Daemon) registerClient(l *live) bool {
 	now := d.now() // read under the lock, right before the burn's expiry decision
 	ok := !l.reg.ended && d.svc.byName[l.reg.name] == l.reg
 	if l.inv == nil {
-		if l.accountVerified {
+		if l.tempWeb != nil {
+			ok = ok && !d.isAccountDeleting() && d.view().Account != nil &&
+				d.tempWeb.isActive(l.tempWeb.SessionID, l.remote, now)
+		} else if l.accountVerified {
 			ok = ok && !d.isAccountDeleting() && d.view().Account != nil
 		} else {
 			_, listed := l.reg.clients[l.remote]
@@ -469,7 +506,7 @@ func (k *liveLink) Close(code uint16) error {
 // serveClient delivers a confirmed client session to the program of the registration that admitted it.
 func (d *Daemon) serveClient(ctx context.Context, sec *session.Secure, a clientAdmission) {
 	l := &live{remote: ident.B64.EncodeToString(sec.RemoteStatic), sec: sec, client: true, reg: a.reg, inv: a.inv,
-		slot: a.slot, accountVerified: a.accountVerified, clientID: a.clientID, closed: make(chan struct{})}
+		slot: a.slot, accountVerified: a.accountVerified, clientID: a.clientID, tempWeb: a.tempWeb, closed: make(chan struct{})}
 	if !d.registerClient(l) {
 		sec.Close(wire.CodeNotAdmitted)
 		if a.slot != nil {
@@ -503,7 +540,14 @@ func (d *Daemon) serveClient(ctx context.Context, sec *session.Secure, a clientA
 	defer d.svc.uncommit(l.reg, conn)
 	releaseSlot()
 	link := &liveLink{d: d, l: l}
-	err = stream.Splice(ctx, link, conn, conn, conn.CloseWrite)
+	var spliceLink stream.Link = link
+	if l.tempWeb != nil {
+		spliceDone := make(chan struct{})
+		defer close(spliceDone)
+		d.spawn(func() { d.watchTempWebDeadline(ctx, l, spliceDone) })
+		spliceLink = &tempWebLink{liveLink: link}
+	}
+	err = stream.Splice(ctx, spliceLink, conn, conn, conn.CloseWrite)
 	if err == nil || stream.Delivered(err) {
 		// The phone's stream reached the program up to its FIN: it may end normally (commitClient set a reset).
 		conn.SetLinger(-1)
@@ -536,11 +580,16 @@ func (d *Daemon) commitClient(reg *serviceReg, tc net.Conn, l *live) ([]byte, er
 	var listed bool
 	if l.inv != nil {
 		listed = true // a pairing session belongs to its burned invite, never to the list
+	} else if l.tempWeb != nil {
+		listed = !d.isAccountDeleting() && v.Account != nil &&
+			d.tempWeb.isActive(l.tempWeb.SessionID, l.remote, d.now())
 	} else if l.accountVerified {
 		id = l.clientID
 		listed = !d.isAccountDeleting() && v.Account != nil
 	} else {
-		id, listed = reg.clients[l.remote]
+		var entry serviceClientEntry
+		entry, listed = reg.clients[l.remote]
+		id = entry.ID
 	}
 	current := !reg.ended && d.svc.byName[reg.name] == reg
 	if listed && current {
@@ -558,6 +607,9 @@ func (d *Daemon) commitClient(reg *serviceReg, tc net.Conn, l *live) ([]byte, er
 	if l.inv != nil {
 		sas := ident.B64.EncodeToString(session.PairSAS(l.sec.HandshakeHash))
 		j, err = pairingIdentityLine(v.MeshID, d.nodeID, l.inv.id, l.remote, sas, reg.name)
+	} else if l.tempWeb != nil {
+		j, err = tempWebIdentityLine(v.MeshID, d.nodeID, l.tempWeb.SessionID, l.remote, l.tempWeb.Origin,
+			l.tempWeb.ExpiresAtMs, l.tempWeb.IdleTimeoutMs, l.tempWeb.ApproverPhoneID, reg.name)
 	} else {
 		j, err = clientIdentityLine(v.MeshID, d.nodeID, id, l.remote, reg.name, l.accountVerified)
 	}
@@ -570,10 +622,21 @@ func (d *Daemon) commitClient(reg *serviceReg, tc net.Conn, l *live) ([]byte, er
 }
 
 // dropClientsLocked claims the client sessions of reg whose keys list no longer names; d.mu is held.
-func (d *Daemon) dropClientsLocked(reg *serviceReg, list map[string]string) ([]*live, []chan struct{}) {
+func (d *Daemon) dropClientsLocked(reg *serviceReg, list map[string]serviceClientEntry) ([]*live, []chan struct{}) {
 	return d.selectLocked(func(l *live) bool {
 		if l.accountVerified {
 			return false
+		}
+		if l.tempWeb != nil {
+			if l.reg != reg {
+				return false
+			}
+			for _, entry := range list {
+				if entry.ID == l.tempWeb.ApproverPhoneID {
+					return false
+				}
+			}
+			return true
 		}
 		_, kept := list[l.remote]
 		return l.reg == reg && l.inv == nil && !kept
@@ -586,4 +649,21 @@ func (d *Daemon) closeAccountVerifiedClients() {
 	mine, waits := d.selectLocked(func(l *live) bool { return l.accountVerified })
 	d.mu.Unlock()
 	d.closeAndWait(mine, waits)
+}
+
+// closeTempWebClients closes every live temporary web session matching match (or all when match is nil) with 4401.
+func (d *Daemon) closeTempWebClients(match func(*TempWebSession) bool) int {
+	d.mu.Lock()
+	mine, waits := d.selectLocked(func(l *live) bool {
+		if l.tempWeb == nil {
+			return false
+		}
+		if match == nil {
+			return true
+		}
+		return match(l.tempWeb)
+	})
+	d.mu.Unlock()
+	d.closeAndWait(mine, waits)
+	return len(waits)
 }

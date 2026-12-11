@@ -35,6 +35,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PhoneRow>(&cfg)?;
         export::<PhoneInvite>(&cfg)?;
         export::<PhoneTrustLevel>(&cfg)?;
+        export::<TemporaryWebSessionRow>(&cfg)?;
+        export::<TemporaryWebSessionAlert>(&cfg)?;
         export::<AttachmentImageMimeType>(&cfg)?;
         export::<AttachmentUploadRequest>(&cfg)?;
         export::<AttachmentUploadUrl>(&cfg)?;

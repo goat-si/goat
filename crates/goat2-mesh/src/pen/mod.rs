@@ -13,8 +13,9 @@ mod snapshot;
 
 pub use control::{
     ControlError, ControlStream, DirectSetAnswer, InviteWas, OpError, Registration,
-    RegistrationEvent, ReportError, TrafficReport, connect, register, register_on, relay_bytes_24h,
-    report_traffic, set_code_join_relay, set_direct, taken_list_answer,
+    RegistrationEvent, ReportError, ServiceClientEntry, TrafficReport, connect, register,
+    register_on, relay_bytes_24h, report_traffic, set_code_join_relay, set_direct,
+    taken_list_answer,
 };
 pub use dial::{
     DirectClass, OpenError, PATH_LINE_CAP, PathWatch, PenPath, READY_DEADLINE, ServiceStream,
@@ -31,8 +32,8 @@ pub use listener::{Delivery, DeliveryListener, LiveStream, listen_deliveries};
 pub use proof::{DELIVERY_DEADLINE, DeliveryPin, ProofError, ProvenDelivery, prove_delivery};
 pub use service::{
     SERVICE_LINE1_CAP, SERVICE_LINE3_CAP, ServiceCaller, ServiceClient, ServiceFrom,
-    ServiceIdentity, ServiceLineError, ServicePairing, ServicePin, parse_service_hello,
-    service_answer, verify_service_identity,
+    ServiceIdentity, ServiceLineError, ServicePairing, ServicePin, ServiceTempWeb,
+    parse_service_hello, service_answer, verify_service_identity,
 };
 pub use snapshot::{
     SNAPSHOT_LINE_CAP, Snapshot, SnapshotMember, SnapshotRelay, SnapshotRevoked, SnapshotWatch,

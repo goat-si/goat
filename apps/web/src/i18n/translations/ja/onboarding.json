@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "ホームのマシンが復帰するまで、アクティブな調整は一時停止します。このマシンに切り替えて引き継ぐこともできます。",
   "onboarding.j5.title": "{homeName} は現在オフラインです",
   "onboarding.j5.wakeHint": "{homeName} をスリープから復帰させ、メニューバーで GOAT を実行したままにすると、自動で再接続されます。",
+  "onboarding.signKeyBind.approveAction": "承認",
+  "onboarding.signKeyBind.declineAction": "拒否",
+  "onboarding.signKeyBind.eyebrow": "モバイル承認キー",
+  "onboarding.signKeyBind.keyLabel": "署名キー",
+  "onboarding.signKeyBind.phoneLabel": "ペアリング済み端末",
+  "onboarding.signKeyBind.subtitle": "この端末がフリート参加と一時Webセッションを承認できるよう、生体認証承認キーの紐付けを確認してください。",
+  "onboarding.signKeyBind.title": "{phoneName} の承認キーを確認",
   "onboarding.stepProgress": "ステップ {current} / {total}"
 }

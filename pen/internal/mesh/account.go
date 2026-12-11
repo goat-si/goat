@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
@@ -38,6 +39,17 @@ type Claim struct {
 // signature: the request goes to the locked path.
 var errLockedNow = errors.New("mesh: locked")
 
+// QueuedQR carries the short-lived QR challenge minted when a locked mesh queues or refreshes a
+// join request over E2EE KindAccount.
+type QueuedQR struct {
+	ID               string
+	QRRequestID      string
+	QRChallenge      string
+	QRExpiresAt      int64
+	QRApproverNodeID string
+	QRVerifyCode     string
+}
+
 // AccountAdmission is what a member needs to serve one account join.
 type AccountAdmission struct {
 	ID    *ident.Identity
@@ -51,6 +63,12 @@ type AccountAdmission struct {
 	Check func(raw json.RawMessage, v *View) (Claim, error)
 	// Queue keeps a request while the mesh is locked and returns its id.
 	Queue func(card *Card, c Claim) (string, error)
+	// QueueWithQR, when set, replaces Queue and also mints a short-lived QR challenge and independent
+	// 6-digit verifyCode sent over E2EE KindAccount only to the joining machine.
+	QueueWithQR func(card *Card, c Claim, deviceOS string) (QueuedQR, error)
+	// RefreshQR, when set, rotates the short-lived QR challenge for an already-pending joiner whose
+	// Noise static key is remoteNoisePub.
+	RefreshQR func(remoteNoisePub string, v *View) (QueuedQR, error)
 	// OnAdmit is called with the admit record after it is stored.
 	OnAdmit func(admit *Record)
 	// Refresh, when set, syncs with the other reachable members before the decision, so a lock,
@@ -93,9 +111,49 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 		}
 		return AccountResult{}, serveCheck(ctx, c, remoteStatic, a, m.Assertion)
 	}
+	if m.T == "refresh-qr" {
+		if a.RefreshQR == nil {
+			return AccountResult{}, refuse(c, "qr refresh not supported")
+		}
+		if !IsMember(a.Store, a.ID) {
+			return AccountResult{}, refuseNotMember(c)
+		}
+		if a.Asserted != nil {
+			a.Asserted()
+		}
+		var qr QueuedQR
+		var name string
+		err := a.Store.DoAsMember(a.ID, func(v *View) error {
+			name = v.Members[ident.B64.EncodeToString(a.ID.SignPub)].Name
+			var rerr error
+			qr, rerr = a.RefreshQR(ident.B64.EncodeToString(remoteStatic), v)
+			return rerr
+		})
+		if errors.Is(err, ErrNotMember) {
+			return AccountResult{}, refuseNotMember(c)
+		}
+		if err != nil {
+			return AccountResult{}, refuse(c, err.Error())
+		}
+		if err := c.Write(Msg{
+			T:                "qr-refreshed",
+			ID:               qr.ID,
+			Member:           name,
+			QRRequestID:      qr.QRRequestID,
+			QRChallenge:      qr.QRChallenge,
+			QRExpiresAt:      qr.QRExpiresAt,
+			QRApproverNodeID: qr.QRApproverNodeID,
+			QRVerifyCode:     qr.QRVerifyCode,
+		}); err != nil {
+			return AccountResult{}, err
+		}
+		l.Close(wire.CodeNormal)
+		return AccountResult{QueuedID: qr.ID}, nil
+	}
 	if m.T != "assertion" || len(m.Assertion) == 0 {
 		return AccountResult{}, refuse(c, "expected an assertion")
 	}
+	deviceOS := m.DeviceOS
 	// A machine that is not a member (revoked, or its admit never took effect) admits nobody; it
 	// still answers the check above, which only reads its records. Checked again after the refresh.
 	if !IsMember(a.Store, a.ID) {
@@ -154,14 +212,20 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 		}
 	}
 	queue := func() (AccountResult, error) {
-		var id, name string
+		var qr QueuedQR
+		var name string
 		err := a.Store.DoAsMember(a.ID, func(v *View) error {
 			claim, err := a.Check(assertion, v)
 			if err != nil {
 				return err
 			}
 			name = v.Members[ident.B64.EncodeToString(a.ID.SignPub)].Name
-			id, err = a.Queue(m.Card, claim)
+			if a.QueueWithQR != nil {
+				qr, err = a.QueueWithQR(m.Card, claim, deviceOS)
+				return err
+			}
+			id, err := a.Queue(m.Card, claim)
+			qr = QueuedQR{ID: id}
 			return err
 		})
 		if errors.Is(err, ErrNotMember) {
@@ -170,11 +234,20 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 		if err != nil {
 			return AccountResult{}, refuse(c, err.Error())
 		}
-		if err := c.Write(Msg{T: "queued", ID: id, Member: name}); err != nil {
+		if err := c.Write(Msg{
+			T:                "queued",
+			ID:               qr.ID,
+			Member:           name,
+			QRRequestID:      qr.QRRequestID,
+			QRChallenge:      qr.QRChallenge,
+			QRExpiresAt:      qr.QRExpiresAt,
+			QRApproverNodeID: qr.QRApproverNodeID,
+			QRVerifyCode:     qr.QRVerifyCode,
+		}); err != nil {
 			return AccountResult{}, err
 		}
 		l.Close(wire.CodeNormal)
-		return AccountResult{QueuedID: id}, nil
+		return AccountResult{QueuedID: qr.ID}, nil
 	}
 	if v.Locked {
 		return queue()
@@ -256,14 +329,19 @@ type AccountOutcome struct {
 	MeshID  string
 	Records []*Record
 	// QueuedID and QueuedBy are set when a locked mesh queued the request on member QueuedBy.
-	QueuedID string
-	QueuedBy string
+	QueuedID         string
+	QueuedBy         string
+	QRRequestID      string
+	QRChallenge      string
+	QRExpiresAt      int64
+	QRApproverNodeID string
+	QRVerifyCode     string
 }
 
 // AccountJoin runs the joiner side of a confirmed kind 0x04 session with assertion (its JSON form).
 func AccountJoin(ctx context.Context, l Link, id *ident.Identity, name string, assertion json.RawMessage) (AccountOutcome, error) {
 	c := &Lines{L: l}
-	if err := c.Write(Msg{T: "assertion", Assertion: assertion}); err != nil {
+	if err := c.Write(Msg{T: "assertion", Assertion: assertion, DeviceOS: runtime.GOOS}); err != nil {
 		return AccountOutcome{}, err
 	}
 	m, err := c.Read(ctx)
@@ -295,6 +373,11 @@ func AccountJoin(ctx context.Context, l Link, id *ident.Identity, name string, a
 			return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember}
 		case "queued":
 			out.QueuedID, out.QueuedBy = m.ID, m.Member
+			out.QRRequestID = m.QRRequestID
+			out.QRChallenge = m.QRChallenge
+			out.QRExpiresAt = m.QRExpiresAt
+			out.QRApproverNodeID = m.QRApproverNodeID
+			out.QRVerifyCode = m.QRVerifyCode
 			return out, nil
 		case "records":
 			out.Records = append(out.Records, m.Records...)
@@ -310,6 +393,35 @@ func AccountJoin(ctx context.Context, l Link, id *ident.Identity, name string, a
 			return out, nil
 		}
 	}
+}
+
+// RefreshAccountQR asks a locked member over a confirmed kind 0x04 session to rotate this
+// joining machine's short-lived QR challenge and independent 6-digit verifyCode.
+func RefreshAccountQR(ctx context.Context, l Link) (AccountOutcome, error) {
+	c := &Lines{L: l}
+	if err := c.Write(Msg{T: "refresh-qr"}); err != nil {
+		return AccountOutcome{}, err
+	}
+	m, err := c.Read(ctx)
+	if err != nil {
+		return AccountOutcome{}, err
+	}
+	if m.T == "refused" {
+		return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember}
+	}
+	if m.T != "qr-refreshed" || m.QRRequestID == "" || m.QRChallenge == "" || m.QRVerifyCode == "" {
+		l.Close(wire.CodeCrypto)
+		return AccountOutcome{}, errors.New("account join: expected qr-refreshed")
+	}
+	return AccountOutcome{
+		QueuedID:         m.ID,
+		QueuedBy:         m.Member,
+		QRRequestID:      m.QRRequestID,
+		QRChallenge:      m.QRChallenge,
+		QRExpiresAt:      m.QRExpiresAt,
+		QRApproverNodeID: m.QRApproverNodeID,
+		QRVerifyCode:     m.QRVerifyCode,
+	}, nil
 }
 
 // SameKey reports whether a base64url key names b.

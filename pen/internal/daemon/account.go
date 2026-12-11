@@ -142,7 +142,7 @@ func (d *Daemon) queueRequest(card *mesh.Card, c mesh.Claim) (string, error) {
 	return p.ID, nil
 }
 
-func (d *Daemon) serveAccount(ctx context.Context, sec *session.Secure, slot *acctSlot) {
+func (d *Daemon) serveAccount(ctx context.Context, sec *session.Secure, slot *acctSlot, observedAddr string) {
 	// Counted before the second read of joiningOut, so an outgoing join that starts meanwhile waits for this session.
 	if d.joiningOut.Load() != 0 {
 		sec.Close(wire.CodeNotAdmitted)
@@ -166,6 +166,10 @@ func (d *Daemon) serveAccount(ctx context.Context, sec *session.Secure, slot *ac
 		},
 		Check: d.checkAssertion,
 		Queue: d.queueRequest,
+		QueueWithQR: func(card *mesh.Card, c mesh.Claim, deviceOS string) (mesh.QueuedQR, error) {
+			return d.queueRequestWithQR(card, c, deviceOS, observedAddr)
+		},
+		RefreshQR: d.refreshPendingQR,
 		Refresh: func() {
 			rctx, cancel := context.WithTimeout(ctx, accountRefreshTimeout)
 			defer cancel()
@@ -355,7 +359,17 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 		d.syncLocalAccountFromBinding(acct)
 	}
 	if acct == nil || (cur != nil && (cur.AccountID != acct.AccountID || cur.Sub != acct.Sub)) {
+		d.acctSave.Lock()
+		d.bumpAcctGenLocked()
+		_ = d.pending.clearQRChallenges()
+		if d.tempWeb != nil {
+			if _, err := d.tempWeb.revokeAll(d.now()); err != nil {
+				d.opt.Logf("bindAccount revoke temp web sessions: %v", err)
+			}
+		}
+		d.acctSave.Unlock()
 		d.closeAccountVerifiedClients()
+		d.closeTempWebClients(nil)
 		if cur != nil && cur.Sub != "" && (acct == nil || cur.Sub != acct.Sub) {
 			d.ownerGuard.ForceReleaseOwnerLineage(cur.Sub)
 		}
@@ -1795,7 +1809,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 		d.acctSave.Unlock()
 		return AccountLogoutResult{}, false, nil
 	}
-	gen := d.acctGen
+	gen := d.bumpAcctGenLocked()
 	d.mu.Lock()
 	d.clearEntitlementCountsLocked()
 	if prev := d.localAcct; prev != nil {
@@ -1814,6 +1828,11 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	entErr := d.persistEntitlementToken(nil)
 	roomKeyErr := d.roomKeys.clear()
 	d.phoneAdmits.clearAll()
+	qrErr := d.pending.clearQRChallenges()
+	var tempWebErr error
+	if d.tempWeb != nil {
+		_, tempWebErr = d.tempWeb.revokeAll(d.now())
+	}
 	d.setSignedOutMarker(true)
 	// Cancel and mark all live login flights and any background account-join worker BEFORE releasing
 	// acctSave or closing clients so no racing redeemDeviceCode or worker can clear account-signed-out
@@ -1822,7 +1841,8 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.cancelAccountJoinNonBlocking(true)
 	d.acctSave.Unlock()
 	d.closeAccountVerifiedClients()
-	persistErr := errors.Join(acctErr, entErr, roomKeyErr)
+	d.closeTempWebClients(nil)
+	persistErr := errors.Join(acctErr, entErr, roomKeyErr, qrErr, tempWebErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -2036,15 +2056,21 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 	intentSaveErr := d.saveDeleteIntent(intent)
 	d.acctSave.Lock()
+	d.bumpAcctGenLocked()
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
 	d.phoneAdmits.clearAll()
+	var tempWebFreezeErr error
+	if d.tempWeb != nil {
+		_, tempWebFreezeErr = d.tempWeb.revokeAll(d.now())
+	}
 	d.acctSave.Unlock()
+	d.closeTempWebClients(nil)
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())
 	clearedSvcInvites := d.clearServiceInvites()
-	if err := errors.Join(intentLoadErr, intentSaveErr, pendErr, invErr); err != nil {
+	if err := errors.Join(intentLoadErr, intentSaveErr, tempWebFreezeErr, pendErr, invErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "freeze_admissions",
@@ -2242,6 +2268,10 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.cancelAccountJoinNonBlocking(true)
 	entFileErr := d.persistEntitlementToken(nil)
 	roomKeyErr := d.roomKeys.clear()
+	var tempWebClearErr error
+	if d.tempWeb != nil {
+		_, tempWebClearErr = d.tempWeb.revokeAll(d.now())
+	}
 	var loginFileErr error
 	if d.st != nil {
 		if err := os.Remove(d.st.Path("login.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -2249,13 +2279,14 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		}
 	}
 	d.acctSave.Unlock()
+	d.closeTempWebClients(nil)
 	var intentRmErr error
 	// Remove delete_intent.json ONLY once RemoteDeleted is true and local credential files are gone.
 	// Never remove an unfinished intent whose remote delete has not succeeded yet.
 	if intent.RemoteDeleted && acctFileErr == nil && entFileErr == nil {
 		intentRmErr = d.removeDeleteIntent()
 	}
-	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, roomKeyErr, loginFileErr, intentRmErr); err != nil {
+	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, roomKeyErr, tempWebClearErr, loginFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",
@@ -2342,12 +2373,13 @@ func (d *Daemon) revokeAllServiceClientsWithIDs() (clientsRevoked, sessionsClose
 	for _, reg := range d.svc.byName {
 		hadClients := len(reg.clients) > 0
 		clientsRevoked += len(reg.clients)
-		for _, id := range reg.clients {
-			if id != "" {
-				clientIDs = append(clientIDs, id)
+		for _, entry := range reg.clients {
+			if entry.ID != "" {
+				clientIDs = append(clientIDs, entry.ID)
 			}
 		}
 		reg.clients = nil
+		reg.clientsByID = nil
 		if reg.invite != nil {
 			zeroSecretBytes(reg.invite.psk)
 			reg.invite = nil

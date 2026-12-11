@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "La coordination active est suspendue jusqu’à ce que votre machine Home se réveille, ou vous pouvez faire reprendre ce rôle à cette machine.",
   "onboarding.j5.title": "{homeName} est actuellement hors ligne",
   "onboarding.j5.wakeHint": "Réveillez {homeName} et laissez GOAT actif dans sa barre des menus pour vous reconnecter automatiquement.",
+  "onboarding.signKeyBind.approveAction": "Approuver",
+  "onboarding.signKeyBind.declineAction": "Refuser",
+  "onboarding.signKeyBind.eyebrow": "Clé d’approbation mobile",
+  "onboarding.signKeyBind.keyLabel": "Clé de signature",
+  "onboarding.signKeyBind.phoneLabel": "Téléphone jumelé",
+  "onboarding.signKeyBind.subtitle": "Confirmez l’association de la clé biométrique de ce téléphone pour approuver les ajouts à la flotte et les sessions Web temporaires.",
+  "onboarding.signKeyBind.title": "Confirmer la clé d’approbation pour {phoneName}",
   "onboarding.stepProgress": "Étape {current} sur {total}"
 }

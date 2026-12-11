@@ -5,8 +5,21 @@ import { useState, useSyncExternalStore } from "react";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { useWebT } from "../i18n/index.ts";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
+import {
+  disabledStyle,
+  dockCardStyle,
+  dockHeadingStyle,
+  eyebrowStyle,
+  headerStackStyle,
+  insetPanelStyle,
+  primaryButtonStyle,
+  secondaryButtonStyle,
+  subtitleStyle,
+} from "./onboardingStyles.ts";
 import { phoneAccountAdmitsStore } from "./phoneAccountAdmitsStore.ts";
+import { formatSignPubFingerprint, phoneSignKeyBindsStore } from "./phoneSignKeyBindsStore.ts";
 
 const NO_APPROVALS: ReadonlyArray<AccountJoinApprovalRequest> = [];
 type ApprovalsStore = {
@@ -37,6 +50,7 @@ function approvalsStore(client: HostClient): ApprovalsStore {
 }
 
 export function AccountJoinDock() {
+  const webT = useWebT();
   const client = useOptionalHostClient();
   const store = client ? approvalsStore(client) : NONE;
   const requests = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -44,6 +58,11 @@ export function AccountJoinDock() {
     phoneAccountAdmitsStore.subscribe,
     phoneAccountAdmitsStore.getSnapshot,
     phoneAccountAdmitsStore.getSnapshot,
+  );
+  const signKeyBinds = useSyncExternalStore(
+    phoneSignKeyBindsStore.subscribe,
+    phoneSignKeyBindsStore.getSnapshot,
+    phoneSignKeyBindsStore.getSnapshot,
   );
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -85,9 +104,34 @@ export function AccountJoinDock() {
     }
   };
 
+  const answerSignKeyBind = async (bindId: string, accept: boolean) => {
+    const key = `bind:${bindId}`;
+    setAnswered((prev) => ({ ...prev, [key]: accept ? "allow" : "deny" }));
+    const result = await phoneSignKeyBindsStore.answer(bindId, accept);
+    if (!result.ok) {
+      setAnswered((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    } else {
+      setAbsentIds((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+    }
+  };
+
   const visibleRequests = requests.filter((request) => !absentIds.has(request.id));
   const visiblePhoneAdmits = phoneAdmits.filter((request) => !absentIds.has(request.id));
-  if (client === null || (visibleRequests.length === 0 && visiblePhoneAdmits.length === 0)) return null;
+  const visibleSignKeyBinds = signKeyBinds.filter((bind) => !absentIds.has(`bind:${bind.bindId}`));
+  if (
+    client === null ||
+    (visibleRequests.length === 0 && visiblePhoneAdmits.length === 0 && visibleSignKeyBinds.length === 0)
+  ) {
+    return null;
+  }
 
   return (
     <div
@@ -137,6 +181,100 @@ export function AccountJoinDock() {
           onDeny={(id) => void answerPhoneAdmit(id, false)}
         />
       ))}
+      {visibleSignKeyBinds.map((bind) => {
+        const pendingAction = answered[`bind:${bind.bindId}`] ?? null;
+        const busy = pendingAction !== null;
+        return (
+          <section
+            key={`sign-key-bind-${bind.bindId}`}
+            role="region"
+            data-phone-sign-key-bind-card={bind.bindId}
+            aria-label={webT("onboarding.signKeyBind.eyebrow")}
+            aria-busy={busy}
+            style={dockCardStyle}
+          >
+            <header style={headerStackStyle}>
+              <p style={eyebrowStyle}>{webT("onboarding.signKeyBind.eyebrow")}</p>
+              <h2 style={dockHeadingStyle}>
+                {webT("onboarding.signKeyBind.title", { phoneName: bind.phoneName })}
+              </h2>
+              <p style={subtitleStyle}>{webT("onboarding.signKeyBind.subtitle")}</p>
+            </header>
+
+            <dl
+              style={{
+                ...insetPanelStyle,
+                margin: 0,
+                display: "grid",
+                gridTemplateColumns: "auto 1fr",
+                columnGap: 16,
+                rowGap: 6,
+                alignItems: "baseline",
+              }}
+            >
+              <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+                {webT("onboarding.signKeyBind.phoneLabel")}
+              </dt>
+              <dd
+                style={{
+                  margin: 0,
+                  fontSize: 13,
+                  lineHeight: "18px",
+                  fontWeight: 500,
+                  color: "var(--goat2-ink)",
+                  textAlign: "right",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {bind.phoneName}
+              </dd>
+              <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+                {webT("onboarding.signKeyBind.keyLabel")}
+              </dt>
+              <dd
+                data-phone-sign-key-fingerprint=""
+                style={{
+                  margin: 0,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                  fontSize: 12,
+                  lineHeight: "18px",
+                  fontWeight: 500,
+                  fontVariantNumeric: "tabular-nums",
+                  color: "var(--goat2-ink)",
+                  textAlign: "right",
+                }}
+              >
+                {formatSignPubFingerprint(bind.signPub)}
+              </dd>
+            </dl>
+
+            <div style={{ display: "flex", gap: 10 }}>
+              <button
+                type="button"
+                data-phone-sign-key-deny={bind.bindId}
+                disabled={busy}
+                onClick={() => void answerSignKeyBind(bind.bindId, false)}
+                style={{ ...secondaryButtonStyle, flex: "1 1 0%", ...disabledStyle(busy) }}
+              >
+                {pendingAction === "deny"
+                  ? webT("onboarding.j4.working")
+                  : webT("onboarding.signKeyBind.declineAction")}
+              </button>
+              <button
+                type="button"
+                data-phone-sign-key-approve={bind.bindId}
+                disabled={busy}
+                onClick={() => void answerSignKeyBind(bind.bindId, true)}
+                style={{ ...primaryButtonStyle, flex: "1 1 0%", ...disabledStyle(busy) }}
+              >
+                {pendingAction === "allow"
+                  ? webT("onboarding.j4.working")
+                  : webT("onboarding.signKeyBind.approveAction")}
+              </button>
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }

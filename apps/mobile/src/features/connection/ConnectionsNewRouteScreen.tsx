@@ -39,6 +39,7 @@ import { useConnectionsReady } from "../../state/workspace";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { leaveSettingsPage } from "../settings/settings-navigation";
+import { QrApprovalSheet, type QrApprovalRequest } from "../qr-approval/QrApprovalSheet";
 import { workspaceHasColumns } from "../workspace/workspace-selection-store";
 import { confirmHubRemoval } from "./confirmHubRemoval";
 import {
@@ -234,6 +235,7 @@ export function ConnectionsNewRouteScreen({
   const [lastPairingCode, setLastPairingCode] = useState<string | null>(null);
   const [networkPathNotice, setNetworkPathNotice] = useState<string | null>(null);
   const [penLinkInput, setPenLinkInput] = useState("");
+  const [qrApprovalRequest, setQrApprovalRequest] = useState<QrApprovalRequest | null>(null);
   const {
     penMachines,
     penMachinesLoading,
@@ -545,6 +547,20 @@ export function ConnectionsNewRouteScreen({
   const handleClassifiedInput = (raw: string, source: "qr" | "paste" | "pen-field") => {
     const fromManualField = source === "pen-field";
     const classified = classifyPairingInput(raw, { currentChannel: currentPenChannel });
+    if (classified.kind === "mesh-join-approve") {
+      setPenPairingError(null);
+      setScanComplete(true);
+      setScannerLocked(false);
+      setQrApprovalRequest({ kind: "mesh_join", payload: classified.payload });
+      return true;
+    }
+    if (classified.kind === "temp-web-approve") {
+      setPenPairingError(null);
+      setScanComplete(true);
+      setScannerLocked(false);
+      setQrApprovalRequest({ kind: "temp_web", payload: classified.payload });
+      return true;
+    }
     if (classified.kind === "pen-link") {
       if (classified.channelMismatch !== null) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -910,6 +926,7 @@ export function ConnectionsNewRouteScreen({
                   cameraPermission?.granted === true &&
                   screenFocused &&
                   !scanComplete &&
+                  qrApprovalRequest === null &&
                   pairingReady &&
                   !isSubmitting &&
                   !penPairingActive
@@ -992,6 +1009,15 @@ export function ConnectionsNewRouteScreen({
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+      {qrApprovalRequest !== null ? (
+        <QrApprovalSheet
+          request={qrApprovalRequest}
+          onClose={() => {
+            setQrApprovalRequest(null);
+            setScanComplete(false);
+          }}
+        />
+      ) : null}
     </SettingsScreen>
   );
 }

@@ -338,6 +338,24 @@ func (b *roomKeyBook) phoneRevokedLocked(noisePub string, pairedAtMs int64) bool
 	return ok && at >= pairedAtMs
 }
 
+// isPhoneRevoked reports whether noisePub is recorded as revoked in the current mesh/account room
+// key state (fail-closed if the persisted state file is unreadable).
+func (b *roomKeyBook) isPhoneRevoked(accountID, meshID, noisePub string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.broken {
+		return true
+	}
+	if b.cur == nil || !b.cur.matches(accountID, meshID) {
+		return false
+	}
+	_, revoked := b.cur.RevokedPhones[noisePub]
+	return revoked
+}
+
 func randomRoomKey() ([]byte, error) {
 	k := make([]byte, accountRoomKeyBytes)
 	if _, err := rand.Read(k); err != nil {

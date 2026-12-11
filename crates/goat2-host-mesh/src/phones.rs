@@ -97,6 +97,11 @@ pub struct StoredPhone {
     pub id: String,
     /// The phone's Noise key, as Pen admits it (43 base64url characters).
     pub noise_pub: String,
+    /// Optional immutable pinned Ed25519 approval signing key (43 base64url characters), bound
+    /// during interactive pairing or LocalUiOnly Desktop confirmation and forwarded to Pen via
+    /// `service.clients`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_pub: Option<String>,
     pub name: String,
     pub platform: String,
     pub paired_at: String,
@@ -231,10 +236,45 @@ pub enum Decision {
 struct Pending {
     view: PairingView,
     noise_pub: String,
+    sign_pub: Option<String>,
     replaces: Option<String>,
     started_at_ms: u64,
     decided: watch::Sender<Option<Decision>>,
 }
+
+/// Pending LocalUiOnly Desktop confirmation to pin an existing paired phone's Ed25519 approval
+/// signing key without re-pairing (5m TTL, serialized against remove/re-pair).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSignKeyBind {
+    pub bind_id: String,
+    pub phone_id: String,
+    pub phone_name: String,
+    pub noise_pub: String,
+    pub sign_pub: String,
+    pub pairing_gen: u64,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SignKeyBindError {
+    #[error("phone is not listed or not an owner pairing")]
+    NotListed,
+    #[error("invalid approval signing key")]
+    InvalidKey,
+    #[error("approval signing key is already pinned to a different key")]
+    AlreadyBound,
+    #[error("no matching pending approval key bind")]
+    NotFound,
+    #[error("pending approval key bind expired or pairing changed")]
+    ExpiredOrChanged,
+    #[error("phone list could not be saved")]
+    NotSaved,
+}
+
+const SIGN_KEY_BIND_TTL_MS: u64 = 5 * 60 * 1000;
+const MAX_PENDING_SIGN_KEY_BINDS: usize = 8;
 
 struct LiveInvite {
     id: String,
@@ -369,6 +409,9 @@ pub struct Phones {
     room_flush: tokio::sync::Mutex<()>,
     /// A background replay task is running.
     room_rotating: std::sync::atomic::AtomicBool,
+    /// Pending LocalUiOnly Desktop confirmations for first-time approval signPub pinning on
+    /// already-paired phones (eliminating silent TOFU first-bind race).
+    sign_key_binds: Mutex<BTreeMap<String, PendingSignKeyBind>>,
 }
 
 /// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
@@ -545,6 +588,7 @@ impl Phones {
             room_unjournaled: Mutex::new(Default::default()),
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
+            sign_key_binds: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -638,15 +682,20 @@ impl Phones {
         next
     }
 
-    fn client_pairs(&self) -> Vec<(String, String)> {
+    fn client_entries(&self) -> Vec<goat2_mesh::pen::ServiceClientEntry> {
         // Every row, unknown trust levels included: the node keeps admitting the phone's Noise key (a
         // vouched list that dropped it would tell the phone it is no longer paired), and this host refuses
-        // the delivery itself ([Phones::lists]).
+        // the delivery itself ([Phones::lists]). Forward pinned `sign_pub` so Pen holds the authoritative
+        // approval signer pin per phone.
         self.list
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
-            .map(|p| (p.id.clone(), p.noise_pub.clone()))
+            .map(|p| goat2_mesh::pen::ServiceClientEntry {
+                id: p.id.clone(),
+                noise_pub: p.noise_pub.clone(),
+                sign_pub: p.sign_pub.clone(),
+            })
             .collect()
     }
 
@@ -666,7 +715,7 @@ impl Phones {
         };
         let generation = self.next_gen();
         match registration
-            .set_clients(generation, &self.client_pairs())
+            .set_clients_with_pins(generation, &self.client_entries())
             .await
         {
             Ok(()) => {
@@ -804,6 +853,7 @@ impl Phones {
         list.push(StoredPhone {
             id: id.to_owned(),
             noise_pub: noise_pub.to_owned(),
+            sign_pub: None,
             name: "Test Phone".to_owned(),
             platform: "ios".to_owned(),
             paired_at: rfc3339_ms(now_ms()),
@@ -848,6 +898,12 @@ impl Phones {
             before != list.len()
         };
         if removed {
+            let mut binds = self
+                .sign_key_binds
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            binds.retain(|_, b| !ids.contains(&b.phone_id));
+            drop(binds);
             self.flush_room_revocations_later();
         }
         if !removed {
@@ -881,6 +937,154 @@ impl Phones {
         list.iter()
             .find(|p| p.id == id && p.noise_pub == noise_pub)
             .map(|p| p.paired_at.clone())
+    }
+
+    /// Pinned Ed25519 approval signing key for a listed phone, if bound.
+    pub fn sign_pub_for(&self, id: &str, noise_pub: &str) -> Option<String> {
+        let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+        list.iter()
+            .find(|p| p.id == id && p.noise_pub == noise_pub)
+            .and_then(|p| p.sign_pub.clone())
+    }
+
+    /// Current phone-list generation counter (used to bind pending sign-key confirmations).
+    pub fn current_pairing_gen(&self) -> u64 {
+        *self.last_gen.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Queues a LocalUiOnly Desktop confirmation to pin `sign_pub` on an existing owner phone
+    /// (eliminating silent TOFU first-bind substitution). Never auto-binds silently.
+    pub fn request_sign_key_bind(
+        &self,
+        phone_id: &str,
+        noise_pub: &str,
+        sign_pub: String,
+    ) -> Result<PendingSignKeyBind, SignKeyBindError> {
+        if goat2_mesh::pen::decode_key32(&sign_pub).is_none() {
+            return Err(SignKeyBindError::InvalidKey);
+        }
+        let now = now_ms();
+        let phone_name = {
+            let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            let phone = list
+                .iter()
+                .find(|p| {
+                    p.id == phone_id
+                        && p.noise_pub == noise_pub
+                        && p.trust_level.known() == Some(PhoneTrustLevel::Owner)
+                })
+                .ok_or(SignKeyBindError::NotListed)?;
+            if let Some(existing) = &phone.sign_pub {
+                if existing != &sign_pub {
+                    return Err(SignKeyBindError::AlreadyBound);
+                }
+                return Ok(PendingSignKeyBind {
+                    bind_id: String::new(),
+                    phone_id: phone.id.clone(),
+                    phone_name: phone.name.clone(),
+                    noise_pub: phone.noise_pub.clone(),
+                    sign_pub,
+                    pairing_gen: self.current_pairing_gen(),
+                    created_at_ms: now,
+                    expires_at_ms: now,
+                });
+            }
+            phone.name.clone()
+        };
+        let pairing_gen = self.current_pairing_gen();
+        let mut binds = self
+            .sign_key_binds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        binds.retain(|_, b| b.expires_at_ms > now);
+        // Replace any prior pending bind for this same phone_id.
+        binds.retain(|_, b| b.phone_id != phone_id);
+        if binds.len() >= MAX_PENDING_SIGN_KEY_BINDS {
+            let oldest = binds
+                .iter()
+                .min_by_key(|(_, b)| b.created_at_ms)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                binds.remove(&k);
+            }
+        }
+        let entry = PendingSignKeyBind {
+            bind_id: random_id(),
+            phone_id: phone_id.to_owned(),
+            phone_name,
+            noise_pub: noise_pub.to_owned(),
+            sign_pub,
+            pairing_gen,
+            created_at_ms: now,
+            expires_at_ms: now.saturating_add(SIGN_KEY_BIND_TTL_MS),
+        };
+        binds.insert(entry.bind_id.clone(), entry.clone());
+        Ok(entry)
+    }
+
+    /// Lists non-expired pending LocalUiOnly sign-key bind confirmations.
+    pub fn pending_sign_key_binds(&self) -> Vec<PendingSignKeyBind> {
+        let now = now_ms();
+        let mut binds = self
+            .sign_key_binds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        binds.retain(|_, b| b.expires_at_ms > now);
+        let mut out: Vec<_> = binds.values().cloned().collect();
+        out.sort_by_key(|b| b.created_at_ms);
+        out
+    }
+
+    /// LocalUiOnly Desktop approve/deny of a pending approval sign-key pin.
+    /// Serialized under `self.change` against `remove` / re-pair, checks exact `(phone_id,
+    /// noise_pub, pairing_gen)` and immutability, saves durably, and pushes `service.clients`.
+    pub async fn answer_sign_key_bind(
+        self: &Arc<Self>,
+        bind_id: &str,
+        accept: bool,
+    ) -> Result<PendingSignKeyBind, SignKeyBindError> {
+        let _change = self.change.lock().await;
+        let now = now_ms();
+        let pending = {
+            let mut binds = self
+                .sign_key_binds
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            binds.retain(|_, b| b.expires_at_ms > now);
+            binds.remove(bind_id).ok_or(SignKeyBindError::NotFound)?
+        };
+        if !accept {
+            return Ok(pending);
+        }
+        if self.current_pairing_gen() != pending.pairing_gen {
+            return Err(SignKeyBindError::ExpiredOrChanged);
+        }
+        let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut next = previous.clone();
+        let Some(phone) = next.iter_mut().find(|p| {
+            p.id == pending.phone_id
+                && p.noise_pub == pending.noise_pub
+                && p.trust_level.known() == Some(PhoneTrustLevel::Owner)
+        }) else {
+            return Err(SignKeyBindError::ExpiredOrChanged);
+        };
+        if let Some(existing) = &phone.sign_pub {
+            if existing != &pending.sign_pub {
+                return Err(SignKeyBindError::AlreadyBound);
+            }
+            return Ok(pending);
+        }
+        phone.sign_pub = Some(pending.sign_pub.clone());
+        *self.list.lock().unwrap_or_else(|p| p.into_inner()) = next;
+        if let Err(e) = self.save() {
+            *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
+            tracing::warn!(%e, "phone approval sign_pub could not be saved; rolled back");
+            return Err(SignKeyBindError::NotSaved);
+        }
+        if !self.send().await {
+            self.resend_later();
+        }
+        Ok(pending)
     }
 
     /// Whether this host lists the phone now with a trust level it knows (slice 4 checks every phone
@@ -1164,15 +1368,58 @@ impl Phones {
         platform: String,
         replaces: Option<String>,
     ) -> Result<(String, watch::Receiver<Option<Decision>>), StartPairingError> {
-        self.start_pairing_at(invite, noise_pub, code, name, platform, replaces, now_ms())
+        self.start_pairing_with_sign_pub(invite, noise_pub, None, code, name, platform, replaces)
+    }
+
+    /// Starts a pairing carrying an already-verified optional Ed25519 approval `sign_pub`
+    /// (`PhoneBindPairV1` proved over this Noise pairing handshake).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_pairing_with_sign_pub(
+        &self,
+        invite: &str,
+        noise_pub: &str,
+        sign_pub: Option<String>,
+        code: String,
+        name: String,
+        platform: String,
+        replaces: Option<String>,
+    ) -> Result<(String, watch::Receiver<Option<Decision>>), StartPairingError> {
+        self.start_pairing_with_sign_pub_at(
+            invite,
+            noise_pub,
+            sign_pub,
+            code,
+            name,
+            platform,
+            replaces,
+            now_ms(),
+        )
     }
 
     /// Fail-closed pairing start checked against an explicit wall-clock timestamp `now_ms`.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     fn start_pairing_at(
         &self,
         invite: &str,
         noise_pub: &str,
+        code: String,
+        name: String,
+        platform: String,
+        replaces: Option<String>,
+        now_ms: u64,
+    ) -> Result<(String, watch::Receiver<Option<Decision>>), StartPairingError> {
+        self.start_pairing_with_sign_pub_at(
+            invite, noise_pub, None, code, name, platform, replaces, now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_pairing_with_sign_pub_at(
+        &self,
+        invite: &str,
+        noise_pub: &str,
+        sign_pub: Option<String>,
         code: String,
         name: String,
         platform: String,
@@ -1226,6 +1473,7 @@ impl Phones {
                 Pending {
                     view: view.clone(),
                     noise_pub: noise_pub.to_owned(),
+                    sign_pub,
                     replaces,
                     started_at_ms: now_ms,
                     decided,
@@ -1301,8 +1549,9 @@ impl Phones {
                 None => return Err(AnswerError::NotFound),
             }
         };
-        let (noise_pub, view, replaces) = (
+        let (noise_pub, sign_pub, view, replaces) = (
             pending.noise_pub.clone(),
+            pending.sign_pub.clone(),
             pending.view.clone(),
             pending.replaces.clone(),
         );
@@ -1334,6 +1583,7 @@ impl Phones {
         next.push(StoredPhone {
             id: id.clone(),
             noise_pub,
+            sign_pub,
             name: view.name,
             platform: view.platform,
             paired_at: rfc3339_ms(now_ms()),
@@ -1466,6 +1716,7 @@ impl Phones {
         next.push(StoredPhone {
             id: id.clone(),
             noise_pub,
+            sign_pub: None,
             name: clean_name,
             platform: clean_platform,
             paired_at: rfc3339_ms(now_ms()),
@@ -1581,6 +1832,9 @@ fn valid_stored(p: &StoredPhone) -> bool {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
         && goat2_mesh::pen::decode_key32(&p.noise_pub).is_some()
+        && p.sign_pub
+            .as_deref()
+            .is_none_or(|s| goat2_mesh::pen::decode_key32(s).is_some())
         && p.scopes.len() <= MAX_PHONE_SCOPES
         && p.scopes
             .iter()

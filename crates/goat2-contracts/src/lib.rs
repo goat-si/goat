@@ -113,6 +113,7 @@ pub mod usage;
 pub mod vcs;
 pub use pr_checkout::*;
 pub mod vcs_refs;
+pub mod web_session;
 pub mod workspace;
 pub mod workspace_files;
 pub mod worktree_inventory;
@@ -187,7 +188,7 @@ pub use panel::*;
 pub use peer::*;
 pub use phone::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
-    PhonePairingOutcome, PhoneRow, PhoneTrustLevel, valid_scope,
+    PhonePairingOutcome, PhoneRow, PhoneTrustLevel, TEMPORARY_WEB_SESSION_SCOPES, valid_scope,
 };
 pub use pool_brain::{PoolBrainStatus, PoolFailoverNotice, PoolPrimaryResult};
 pub use preview_frames::*;
@@ -224,6 +225,7 @@ pub use turn_item::*;
 pub use usage::*;
 pub use vcs::*;
 pub use vcs_refs::*;
+pub use web_session::*;
 pub use workspace::*;
 pub use workspace_files::*;
 pub use worktree_inventory::*;

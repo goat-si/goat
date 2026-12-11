@@ -441,6 +441,10 @@ export abstract class HostClientFrames extends HostClientConnection {
       this.notifyLiveViewRemoteListeners(frame.state);
       return;
     }
+    if (frame.type === "temporary_web_session_alert") {
+      this.notifyTemporaryWebSessionAlertListeners(frame.alert);
+      return;
+    }
     if (frame.type === "git_action_progress") {
       this.gitActionProgressListeners.get(frame.reqId)?.(frame.event);
       return;

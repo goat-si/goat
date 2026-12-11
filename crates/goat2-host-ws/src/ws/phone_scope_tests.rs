@@ -229,12 +229,12 @@ impl WsHost for NullWsHost {
     }
 }
 
-fn client(id: &str, noise_pub: &str, account_verified: bool) -> Arc<ServiceClient> {
-    Arc::new(ServiceClient {
+fn client(id: &str, noise_pub: &str, account_verified: bool) -> Arc<PhoneDeliveryClient> {
+    Arc::new(PhoneDeliveryClient::Client(ServiceClient {
         id: id.to_owned(),
         noise_pub: noise_pub.to_owned(),
         account_verified,
-    })
+    }))
 }
 
 #[tokio::test]
@@ -253,7 +253,7 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
         goat2_contracts::PhoneTrustLevel::Owner,
         vec!["orchestration:read".into(), "orchestration:operate".into()],
     );
-    let clients: std::collections::HashMap<&'static str, Arc<ServiceClient>> = [
+    let clients: std::collections::HashMap<&'static str, Arc<PhoneDeliveryClient>> = [
         ("owner", client(OWNER.0, OWNER.1, false)),
         ("reader", client(READER.0, READER.1, false)),
         ("operator", client(OPERATOR.0, OPERATOR.1, false)),
@@ -424,7 +424,7 @@ async fn phone_account_routes_require_listed_owner_with_scopes_and_reject_verifi
         goat2_contracts::PhoneTrustLevel::Owner,
         vec!["orchestration:read".into(), "orchestration:operate".into()],
     );
-    let clients: std::collections::HashMap<&'static str, Arc<ServiceClient>> = [
+    let clients: std::collections::HashMap<&'static str, Arc<PhoneDeliveryClient>> = [
         ("owner", client(OWNER.0, OWNER.1, false)),
         ("reader", client(READER.0, READER.1, false)),
         ("operator", client(OPERATOR.0, OPERATOR.1, false)),
@@ -542,5 +542,185 @@ async fn phone_account_routes_require_listed_owner_with_scopes_and_reject_verifi
         .await
         .unwrap();
     assert_eq!(no_oauth.status(), reqwest::StatusCode::NOT_FOUND);
+    srv.abort();
+}
+
+#[tokio::test]
+async fn temporary_web_session_is_strictly_read_only_across_ws_and_http_and_revokes_immediately() {
+    let temp_web = TemporaryWebSessions::in_memory();
+    let future_exp = u64::try_from(now_unix_ms() + 3_600_000).unwrap();
+    let temp_client = ServiceTempWeb {
+        session_id: "tws_0123456789abcdef".into(),
+        noise_pub: VERIFIED_KEY.into(),
+        origin: "https://app.trygoat.ai".into(),
+        approver_phone_id: OWNER.0.into(),
+        expires_at_ms: future_exp,
+        idle_timeout_ms: 1_800_000,
+    };
+
+    // 1. Frame policy: read-only frames allowed; ALL agent execution, terminal, file write,
+    //    settings, mesh, live-view, and account mutation frames MUST be denied!
+    for allowed in [
+        serde_json::json!({ "type": "subscribe_cards", "subId": "s1" }),
+        serde_json::json!({ "type": "subscribe_thread", "subId": "s2", "threadId": "thr_1" }),
+        serde_json::json!({ "type": "subscribe_projects", "subId": "s3" }),
+        serde_json::json!({ "type": "subscribe_host_status", "subId": "s4" }),
+        serde_json::json!({ "type": "subscribe_memory", "subId": "s5" }),
+        serde_json::json!({ "type": "read_page", "reqId": "r1", "threadId": "thr_1", "before": 10, "limit": 20 }),
+        serde_json::json!({ "type": "unsubscribe", "subId": "s1" }),
+        serde_json::json!({ "type": "pong", "at": "2026-12-12T00:00:00Z" }),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(allowed.clone()).unwrap();
+        assert!(
+            temporary_web_frame_allowed(&frame),
+            "expected read-only frame allowed: {allowed}"
+        );
+    }
+
+    for denied in [
+        // Agent execution & turn control (Terra R1 P1 #1)
+        serde_json::json!({ "type": "start_thread", "reqId": "r1", "clientRequestId": "c1", "kind": "bot", "modelSelection": { "instanceId": "codex", "model": "example" }, "runtimeMode": "auto" }),
+        serde_json::json!({ "type": "send_input", "reqId": "r2", "clientRequestId": "c2", "threadId": "thr_1", "mode": "steer", "text": "run shell" }),
+        // Terminals, settings, phones, mesh, live-view
+        serde_json::json!({ "type": "terminal_input", "terminalId": "t1", "data": "ls\n" }),
+        serde_json::json!({ "type": "create_phone_invite", "reqId": "r5", "clientRequestId": "c5" }),
+        serde_json::json!({ "type": "remove_phones", "reqId": "r6", "clientRequestId": "c6", "phoneIds": [OWNER.0] }),
+        serde_json::json!({ "type": "update_settings", "reqId": "r7", "clientRequestId": "c7", "newWorktreesStartFromOrigin": false }),
+        serde_json::json!({ "type": "account_join_answer", "reqId": "r8", "clientRequestId": "c8", "id": "0123456789ABCDEF", "accept": true }),
+        serde_json::json!({ "type": "workspace_write_file", "reqId": "r9", "clientRequestId": "c9", "cwd": "/work/repo", "relativePath": "a.txt", "contents": "x", "expectedVersion": "v1:abc", "textFormat": { "encoding": "utf-8", "bom": false, "lineEnding": "lf" }, "threadId": "thr_1" }),
+        serde_json::json!({ "type": "subscribe_preview_frames", "subId": "p1", "threadId": "thr_1", "bundleId": "com.apple.Notes", "frameIntervalMs": 500, "maxWidth": 480, "target": "Notes" }),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(denied.clone()).unwrap();
+        assert!(
+            !temporary_web_frame_allowed(&frame),
+            "temporary web session MUST deny frame: {denied}"
+        );
+    }
+
+    // 2. HTTP routes on phone_router: account, speech, uploads, and POST artifacts MUST be 403!
+    let _active_guard = temp_web
+        .connect(TempWebAdmission {
+            session_id: temp_client.session_id.clone(),
+            noise_pub: temp_client.noise_pub.clone(),
+            origin: temp_client.origin.clone(),
+            browser_label: Some("Chrome on macOS".into()),
+            ip_region: Some("Seoul, KR".into()),
+            approver_phone_id: temp_client.approver_phone_id.clone(),
+            expires_at_ms: i64::try_from(temp_client.expires_at_ms).unwrap(),
+            idle_timeout_ms: i64::try_from(temp_client.idle_timeout_ms).unwrap(),
+        })
+        .expect("initial temp web admission");
+
+    let phones = Arc::new(Phones::in_memory());
+    let tmp = tempfile::tempdir().unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+        crate::store::LaneAStore::open_unsynced(tmp.path())
+            .unwrap()
+            .0,
+    );
+    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
+    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
+        store,
+        cards_tx,
+        thread_tx,
+    });
+    let speech = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok".into(),
+        Arc::new(NullSpeechBackend),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let artifacts = axum::Router::new().route(
+        "/api/artifacts/render",
+        axum::routing::get(|| async { axum::http::StatusCode::OK })
+            .post(|| async { axum::http::StatusCode::OK }),
+    );
+    let delivery = Arc::new(PhoneDeliveryClient::TemporaryWeb(temp_client.clone()));
+    let router = phone_router_with_services(
+        host,
+        phones,
+        PhoneGate::new(),
+        WsOptions::default(),
+        PhoneServices {
+            speech: Some(speech),
+            artifacts: Some(artifacts),
+            account_data_dir: Some(tmp.path().to_path_buf()),
+            temp_web_sessions: Some(temp_web.clone()),
+            ..PhoneServices::default()
+        },
+    )
+    .layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            let delivery = delivery.clone();
+            async move {
+                req.extensions_mut()
+                    .insert(ConnectInfo(PhoneAddr(delivery)));
+                next.run(req).await
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let http = reqwest::Client::new();
+
+    // GET /api/artifacts/render allowed while active
+    assert_eq!(
+        http.get(format!("http://{addr}/api/artifacts/render"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    // POST /api/artifacts/render denied (read-only HTTP)
+    assert_eq!(
+        http.post(format!("http://{addr}/api/artifacts/render"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    // Account, QR, and speech routes MUST all return 403 for TemporaryWeb
+    for (method, path) in [
+        ("GET", "/api/account/status"),
+        ("GET", "/api/account/room-key"),
+        ("GET", "/api/account/web-sessions"),
+        ("POST", "/api/account/web-sessions/revoke"),
+        ("POST", "/api/account/qr/mesh-join/approve"),
+        ("POST", "/api/account/devices/revoke"),
+        ("POST", "/api/account/delete"),
+        ("POST", PHONE_VOICE_PREWARM_PATH),
+        ("POST", PHONE_VOICE_TRANSCRIBE_PATH),
+    ] {
+        let req = match method {
+            "GET" => http.get(format!("http://{addr}{path}")),
+            _ => http
+                .post(format!("http://{addr}{path}"))
+                .header("content-type", "application/json")
+                .body("{}"),
+        };
+        assert_eq!(
+            req.send().await.unwrap().status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "TemporaryWeb MUST get 403 on {method} {path}"
+        );
+    }
+
+    // 3. Instant revocation flips GET /api/artifacts/render from 200 to 403 immediately.
+    let outcome = temp_web.revoke(&temp_client.session_id);
+    assert!(outcome.was_active);
+    assert_eq!(
+        http.get(format!("http://{addr}/api/artifacts/render"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
     srv.abort();
 }

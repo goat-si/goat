@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { buildMeshJoinQrUri, buildTempWebQrUri } from "@goat2/shared/qrApproval";
 import { classifyPairingInput, penChannelForScheme, penChannelForVariant } from "./pairingClipboard";
 
 const SAMPLE_PEN_TOKEN = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w";
@@ -148,6 +149,77 @@ describe("classifyPairingInput", () => {
     expect(classifyPairingInput("https://example.com/welcome")).toEqual({
       kind: "unrecognized",
       reason: "non-pairing-url",
+    });
+  });
+
+  it("classifies valid, expired, secret-laden, and spoofed approval QR codes", () => {
+    const nowMs = 1_765_497_600_000;
+    const hash43 = "dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI";
+    const meshUri = buildMeshJoinQrUri({
+      joinChallenge: "abcdefghijklmnopqrstuv",
+      newDevicePubKeyHash: hash43,
+      targetMeshId: "mesh_1",
+      approverNodeId: "node_approver_1",
+      requestId: "req_1234567890ab",
+      nowMs,
+      ttlSec: 90,
+    });
+    expect(classifyPairingInput(meshUri, { nowMs })).toMatchObject({
+      kind: "mesh-join-approve",
+      payload: {
+        kind: "mesh_join",
+        joinChallenge: "abcdefghijklmnopqrstuv",
+        newDevicePubKeyHash: hash43,
+        targetMeshId: "mesh_1",
+        approverNodeId: "node_approver_1",
+        requestId: "req_1234567890ab",
+      },
+    });
+    expect(classifyPairingInput(meshUri, { nowMs: nowMs + 91_000 })).toMatchObject({
+      kind: "approve-qr-expired",
+      target: "mesh",
+    });
+
+    const webUri = buildTempWebQrUri({
+      qrSessionId: "sess_1234567890",
+      nonce: "abcdefghijklmnopqrstuv",
+      webPubKeyHash: hash43,
+      origin: "https://app.trygoat.ai",
+      nowMs,
+      ttlSec: 60,
+    });
+    expect(classifyPairingInput(webUri, { nowMs })).toMatchObject({
+      kind: "temp-web-approve",
+      payload: {
+        kind: "temp_web",
+        qrSessionId: "sess_1234567890",
+        nonce: "abcdefghijklmnopqrstuv",
+        webPubKeyHash: hash43,
+        origin: "https://app.trygoat.ai",
+      },
+    });
+    expect(classifyPairingInput(webUri, { nowMs: nowMs + 61_000 })).toMatchObject({
+      kind: "approve-qr-expired",
+      target: "web",
+    });
+
+    // Reject secret-laden QRs, spoofed origins, and external deep-link approval URLs.
+    expect(classifyPairingInput(`${meshUri}&verifyCode=123456`, { nowMs })).toMatchObject({
+      kind: "approve-qr-invalid",
+    });
+    expect(classifyPairingInput(`${meshUri}&token=secret-jwt`, { nowMs })).toMatchObject({
+      kind: "approve-qr-invalid",
+    });
+    expect(
+      classifyPairingInput(
+        `goat2-approve:web/v1?s=sess_1234567890&n=abcdefghijklmnopqrstuv&p=${hash43}&o=https%3A%2F%2Fapp.trygoat.ai.evil.com&e=${Math.floor(nowMs / 1000) + 60}`,
+        { nowMs },
+      ),
+    ).toMatchObject({
+      kind: "approve-qr-invalid",
+    });
+    expect(classifyPairingInput("goat2://approve?c=abc", { nowMs })).toMatchObject({
+      kind: "approve-qr-invalid",
     });
   });
 });

@@ -18,9 +18,7 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{PeerAccess, accept_delivery, peer_router, serve_peers};
-use goat2_host::ws::phone::{
-    PHONE_MIN_PROTOCOL, PHONE_PROTOCOL, PHONE_WS_PATH, PhoneGate, phone_router, serve_phones,
-};
+use goat2_host::ws::phone::{PHONE_MIN_PROTOCOL, PHONE_PROTOCOL, PHONE_WS_PATH, PhoneGate};
 use goat2_mesh::pen::{
     DeliveryPin, PenChannel, ServiceKey, decode_key32, encode_key32, listen_deliveries,
 };
@@ -83,6 +81,7 @@ async fn setup_harness_with_script(script: FakeScript) -> PhoneHarness {
         &[StoredPhone {
             id: PHONE_ID.into(),
             noise_pub: PHONE_KEY.into(),
+            sign_pub: None,
             name: "Jun iPhone".into(),
             platform: "ios".into(),
             paired_at: "2026-12-01T00:00:00Z".into(),
@@ -152,14 +151,22 @@ async fn setup_harness_with_phones(
         peer_router(host.clone(), access.clone(), WsOptions::default()),
     ));
 
+    let temp_web = goat2_host_ws::account_http::shared_temp_web_sessions_for_data_dir(&data_dir);
     let (phone_tx, phone_rx) = mpsc::channel(32);
-    let phone_server = tokio::spawn(serve_phones(
+    let phone_server = tokio::spawn(goat2_host::ws::phone::serve_phones_and_temp_web(
         phone_rx,
-        phone_router(
+        goat2_host::ws::phone::phone_router_with_services(
             host.clone(),
             phones.clone(),
             gate.clone(),
             WsOptions::default(),
+            goat2_host::ws::phone::PhoneServices {
+                assets: host.assets(),
+                uploads: host.uploads(),
+                account_data_dir: Some(data_dir.clone()),
+                temp_web_sessions: Some(temp_web.clone()),
+                ..goat2_host::ws::phone::PhoneServices::default()
+            },
         ),
     ));
 
@@ -167,6 +174,7 @@ async fn setup_harness_with_phones(
 
     let dispatch_access = access.clone();
     let dispatch_phones = phones.clone();
+    let dispatch_temp_web = temp_web.clone();
     let dispatch_task = tokio::spawn(async move {
         // Keep _pin_tx alive for the duration of the listener.
         let _keep_pin = _pin_tx;
@@ -175,6 +183,7 @@ async fn setup_harness_with_phones(
                 delivery,
                 &dispatch_access,
                 &dispatch_phones,
+                &dispatch_temp_web,
                 &pairings_tx,
                 &phone_tx,
                 &peers_tx,
@@ -1957,6 +1966,7 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
         &[StoredPhone {
             id: PHONE_ID.into(),
             noise_pub: PHONE_KEY.into(),
+            sign_pub: None,
             name: "Read-only Tablet".into(),
             platform: "ios".into(),
             paired_at: "2026-12-01T00:00:00Z".into(),
@@ -2076,6 +2086,7 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
         &[StoredPhone {
             id: PHONE_ID.into(),
             noise_pub: PHONE_KEY.into(),
+            sign_pub: None,
             name: "Read-only Phone".into(),
             platform: "ios".into(),
             paired_at: "2026-12-01T00:00:00Z".into(),
@@ -2250,6 +2261,7 @@ async fn phone_workspace_rebind_requires_known_sibling() {
         &[StoredPhone {
             id: PHONE_ID.into(),
             noise_pub: PHONE_KEY.into(),
+            sign_pub: None,
             name: "Test phone".into(),
             platform: "ios".into(),
             paired_at: "2026-12-01T00:00:00Z".into(),
@@ -2483,6 +2495,7 @@ async fn phone_branch_operations_require_source_control_write() {
         &[StoredPhone {
             id: PHONE_ID.into(),
             noise_pub: PHONE_KEY.into(),
+            sign_pub: None,
             name: "Read only".into(),
             platform: "ios".into(),
             paired_at: "2026-12-01T00:00:00Z".into(),

@@ -159,6 +159,14 @@ export abstract class HostClientWatches extends HostClientFeeds {
   protected notifyLiveViewRemoteListeners(state: LiveViewRemoteState): void {
     notifyListeners(this.liveViewRemoteListeners, state, (error) => this.platform.error("live_view_remote_changed listener threw:", error));
   }
+  /** Subscribe to real-time `temporary_web_session_alert` notifications pushed by the host. */
+  subscribeTemporaryWebSessionAlert(cb: (alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void): () => void {
+    this.tempWebAlertListeners.add(cb);
+    return () => { this.tempWebAlertListeners.delete(cb); };
+  }
+  protected notifyTemporaryWebSessionAlertListeners(alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert): void {
+    notifyListeners(this.tempWebAlertListeners, alert, (error) => this.platform.error("temporary_web_session_alert listener threw:", error));
+  }
   /** Read (`status`), pause, resume or cut remote viewers' control here. This machine's own UI only: the host refuses
    * phones and peers. Listeners hear the state the host answers. */
   async liveViewRemoteGuard(action: LiveViewRemoteGuardAction): Promise<CommandResult> {
