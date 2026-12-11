@@ -19,7 +19,7 @@ import { artifactsScopeKey, type ArtifactsScopeList } from "../host/artifacts.ts
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { HubCard } from "../bot-home/ConnectHub.tsx";
 import { ServerChromeIcon } from "../bot-home/BotChromeChips.tsx";
-import { ArtifactKindIcon, ArtifactsIcon } from "./ArtifactIcons.tsx";
+import { ArtifactKindIcon, ArtifactsIcon, ArtifactStarIcon } from "./ArtifactIcons.tsx";
 import { relativeTime } from "./artifactGroups.ts";
 import { filterArtifacts, type ArtifactFilters } from "./artifactFilters.ts";
 import { useArtifactMachines } from "./artifactMachines.ts";
@@ -122,7 +122,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
             >
               <span className="artifact-list-row-icon"><ArtifactKindIcon kind={artifact.kind} /></span>
               <span className="artifact-list-row-text">
-                <span className="artifact-list-row-title">{artifact.title}</span>
+                <span className="artifact-list-row-title-line"><span className="artifact-list-row-title">{artifact.title}</span>{artifact.starred ? <span className="artifact-star-indicator" data-artifact-star-indicator=""><ArtifactStarIcon filled size={12} /></span> : null}</span>
                 <span className="artifact-list-row-meta">{webT("artifacts.list.meta", { version: artifact.latestVersion, when: relativeTime(artifact.updatedAtMs, now, locale) })}</span>
               </span>
             </button>
@@ -243,21 +243,25 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         </div>
         <div className="artifact-list-filters">
           <div className="artifact-kind-filters" role="group" aria-label={webT("artifacts.filters.kind")}>
-            <button type="button" data-artifact-kind-filter="" aria-pressed={!kind} onClick={() => setKind("")}>{webT("artifacts.filters.allKinds")}</button>
-            {(["html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <button type="button" key={value} data-artifact-kind-filter={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{webT(`artifacts.kind.${value}`)}</button>)}
+            <button type="button" data-artifact-kind-filter="" aria-pressed={!kind} onClick={() => setKind("")}>{webT("artifacts.filterKind.all")}</button>
+            {(["html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <button type="button" key={value} data-artifact-kind-filter={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{webT(`artifacts.filterKind.${value}`)}</button>)}
           </div>
+          <div className="artifact-filter-row">
           <select aria-label={webT("artifacts.filters.project")} value={project} onChange={(e) => setProject(e.target.value)}>
-            <option value="">{webT("artifacts.filters.allProjects")}</option>
+            <option value="">{webT("artifacts.filters.project")}</option>
             {projects.map((value) => <option key={value} value={value}>{value}</option>)}
           </select>
           {allMachines.length > 1 ? <select aria-label={webT("artifacts.filters.machine")} value={machineKey} onChange={(e) => setMachineKey(e.target.value)}>
-            <option value="">{webT("artifacts.filters.allMachines")}</option>
+            <option value="">{webT("artifacts.filters.machine")}</option>
             {allMachines.map((machine) => <option key={machine?.nodeId ?? "local"} value={machine?.nodeId ?? "local"}>{machine?.name || machine?.nodeId || webT("artifacts.list.thisMachine")}</option>)}
           </select> : null}
+          </div>
+          <div className="artifact-filter-row">
           <select aria-label={webT("artifacts.filters.sort")} value={sort} onChange={(e) => setSort(e.target.value as ArtifactFilters["sort"])}>
             {(["updated", "created", "title", "kind"] as const).map((value) => <option key={value} value={value}>{webT(`artifacts.filters.${value}`)}</option>)}
           </select>
-          <label><input type="checkbox" checked={starred} onChange={(e) => setStarred(e.target.checked)} /> {webT("artifacts.filters.starred")}</label>
+          <button type="button" className="artifact-filter-star" aria-label={webT("artifacts.filters.starred")} data-tooltip={webT("artifacts.filters.starred")} aria-pressed={starred} onClick={() => setStarred(!starred)}><ArtifactStarIcon filled={starred} /></button>
+          </div>
           {query || kind || project || machineKey || starred || sort !== "updated" ? <button type="button" onClick={() => { setQuery(""); setKind(""); setProject(""); setMachineKey(""); setStarred(false); setSort("updated"); }}>{webT("artifacts.filters.reset")}</button> : null}
         </div>
         <div className="artifact-list-heading">

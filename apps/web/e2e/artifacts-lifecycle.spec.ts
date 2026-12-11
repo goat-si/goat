@@ -3,6 +3,50 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 
+test("compact kind chips use short labels", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const chips = page.locator("[data-artifact-kind-filter]");
+  await expect(chips).toHaveText(["All", "HTML", "Markdown", "SVG", "Mermaid", "Chart", "Code"]);
+  const tops = await chips.evaluateAll((items) => [...new Set(items.map((item) => item.getBoundingClientRect().top))]);
+  expect(tops.length).toBeLessThanOrEqual(2);
+});
+
+test("row overflow icon stays within the selected row", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const row = page.locator(".artifact-list-select-row").filter({ hasText: "Release checklist" });
+  await row.locator("[data-artifact-row]").click();
+  const more = row.locator('[data-artifact-quick-actions] summary[aria-label="More"]');
+  await expect(more.locator("svg")).toBeVisible();
+  const bounds = await row.locator("[data-artifact-row]").boundingBox();
+  const icon = await more.boundingBox();
+  expect(icon!.x + icon!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
+});
+
+test("viewer header exposes named actions and copy feedback", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.locator("[data-artifact-row]").filter({ hasText: "Release checklist" }).click();
+  const header = page.locator(".artifact-viewer-title-row");
+  for (const name of ["Star", "Copy source", "Download", "More"]) await expect(header.getByLabel(name, { exact: true })).toBeVisible();
+  await header.getByLabel("Copy source", { exact: true }).click();
+  await expect(header.getByLabel("Copied", { exact: true })).toBeVisible();
+  await expect(header.getByRole("status")).toHaveText("Copied");
+});
+
+test("starred rows show an indicator and unstarred rows do not", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const row = page.locator("[data-artifact-row]").filter({ hasText: "Release checklist" });
+  await row.click();
+  const viewer = page.locator("[data-artifact-viewer]");
+  await viewer.locator("[data-artifact-star]").click();
+  await expect(row.locator("[data-artifact-star-indicator]")).toBeVisible();
+  await expect(page.locator("[data-artifact-row]").filter({ hasText: "Deploy flow" }).locator("[data-artifact-star-indicator]")).toHaveCount(0);
+});
+
 for (const theme of ["light", "dark"] as const) test(`artifact filters and viewer actions in ${theme}`, async ({ page }) => {
   const destination = join(homedir(), ".cache/goat2/scratch/artifacts-ux");
   await page.emulateMedia({ colorScheme: theme });
@@ -11,10 +55,12 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
   const sidebar = page.locator("[data-artifacts-sidebar]");
   await expect(sidebar).toContainText("Sidebar flicker report");
+  await page.mouse.move(1000, 800);
   await page.screenshot({ path: join(destination, `studio-${theme}.png`), animations: "disabled" });
   await sidebar.getByRole("button", { name: /Release checklist/ }).click();
   const viewer = page.locator("[data-artifact-viewer]");
   await expect(viewer.locator("[data-artifact-title]")).toHaveText("Release checklist");
+  await page.mouse.move(1000, 800);
   await page.screenshot({ path: join(destination, `viewer-${theme}.png`), animations: "disabled" });
   await viewer.locator(".artifact-actions-menu summary").click();
   await viewer.getByRole("button", { name: "Rename", exact: true }).click();
@@ -22,7 +68,23 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   await viewer.locator(".artifact-actions-menu summary").click();
   await viewer.locator("[data-artifact-delete]").click();
   await expect(viewer.locator("[data-artifact-delete-confirm]")).toContainText("Release checklist");
+  await page.mouse.move(1000, 800);
   await page.screenshot({ path: join(destination, `rename-delete-${theme}.png`), animations: "disabled" });
+});
+
+for (const locale of ["ko", "ja"] as const) test(`Studio fits ${locale} text`, async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=artifacts");
+  await page.evaluate((language) => { document.documentElement.lang = language; }, locale);
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const chips = page.locator("[data-artifact-kind-filter]");
+  await expect(chips.first()).toHaveText(locale === "ko" ? "전체" : "すべて");
+  const tops = await chips.evaluateAll((items) => [...new Set(items.map((item) => item.getBoundingClientRect().top))]);
+  expect(tops.length).toBeLessThanOrEqual(2);
+  const overflow = await page.locator("[data-artifacts-sidebar]").evaluate((sidebar) => [...sidebar.querySelectorAll("[data-artifact-kind-filter], [data-artifact-row]")].some((item) => item.getBoundingClientRect().right > sidebar.getBoundingClientRect().right || item.scrollWidth > item.clientWidth));
+  expect(overflow).toBe(false);
+  await page.mouse.move(1000, 800);
+  await page.screenshot({ path: join(homedir(), `.cache/goat2/scratch/artifacts-ux/studio-${locale}-light.png`), animations: "disabled" });
 });
 
 test("bulk selection confirms one delete for selected artifacts", async ({ page }) => {
@@ -172,7 +234,8 @@ test("command palette renames the open artifact", async ({ page }) => {
 test("opens Artifacts with the shortcut outside text inputs", async ({ page }) => {
   await page.goto("/?fake=artifacts");
   await expect(page.locator('[data-rail-dest="artifacts"] .artifact-rail-item')).toBeVisible();
-  await page.keyboard.press("ControlOrMeta+Shift+a");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("ControlOrMeta+Alt+l");
   await expect(page.locator("[data-artifacts-sidebar]")).toBeVisible({ timeout: 3000 });
 });
 

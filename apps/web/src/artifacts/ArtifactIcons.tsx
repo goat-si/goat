@@ -2,6 +2,22 @@
 import type { ReactNode } from "react";
 const STROKE = { fill: "none", stroke: "currentColor", strokeWidth: 1.75, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
+export function ArtifactStarIcon({ filled = false, size = 15 }: { readonly filled?: boolean; readonly size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z" {...STROKE} fill={filled ? "currentColor" : "none"} /></svg>;
+}
+
+export function ArtifactMoreIcon() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1" {...STROKE} /><circle cx="12" cy="12" r="1" {...STROKE} /><circle cx="19" cy="12" r="1" {...STROKE} /></svg>;
+}
+
+export function ArtifactCopyIcon() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2" {...STROKE} /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" {...STROKE} /></svg>;
+}
+
+export function ArtifactDownloadIcon() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3" {...STROKE} /></svg>;
+}
+
 /** The rail and sidebar mark: a stack of sheets. */
 export function ArtifactsIcon(props: { readonly size?: number }) {
   const size = props.size ?? 15;

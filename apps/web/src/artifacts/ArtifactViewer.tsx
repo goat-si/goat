@@ -11,7 +11,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
 import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
-import { ArtifactKindIcon, ArtifactPinIcon } from "./ArtifactIcons.tsx";
+import { ArtifactCopyIcon, ArtifactDownloadIcon, ArtifactKindIcon, ArtifactMoreIcon, ArtifactPinIcon, ArtifactStarIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 import { artifactFilename } from "./artifactDownload.ts";
 import { downloadArtifactPng, serializeRenderedSvg } from "./artifactPng.ts";
@@ -401,12 +401,13 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
             </form>
           )}
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
-          <details className="artifact-actions-menu" onClick={(event) => { if ((event.target as HTMLElement).closest("button")) event.currentTarget.open = false; }}><summary className="artifact-action">{webT("artifacts.actions.more")}</summary>
+          <button className="artifact-action artifact-icon-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} aria-label={webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")} data-tooltip={webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")} disabled={busy} onClick={() => void toggleStar()}><ArtifactStarIcon filled={starOverride ?? current.starred ?? false} /></button>
+          <button className="artifact-action artifact-icon-action" type="button" data-artifact-copy="" aria-label={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} data-tooltip={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} onClick={() => void sourceAction("copy")}><ArtifactCopyIcon /></button>
+          {copied ? <span className="artifact-copy-feedback" role="status">{webT("artifacts.actions.copied")}</span> : null}
+          <button className="artifact-action artifact-icon-action" type="button" data-artifact-download="" aria-label={webT("artifacts.actions.download")} data-tooltip={webT("artifacts.actions.download")} onClick={() => void sourceAction("download")}><ArtifactDownloadIcon /></button>
+          <details className="artifact-actions-menu" onClick={(event) => { if ((event.target as HTMLElement).closest("button")) event.currentTarget.open = false; }}><summary className="artifact-action artifact-icon-action" aria-label={webT("artifacts.actions.more")} data-tooltip={webT("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
           <div className="artifact-actions-menu-items">
           <button className="artifact-action" type="button" onClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{webT("artifacts.actions.rename")}</button>
-          <button className="artifact-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} disabled={busy} onClick={() => void toggleStar()}>{webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
-          <button className="artifact-action" type="button" data-artifact-copy="" onClick={() => void sourceAction("copy")}>{webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
-          <button className="artifact-action" type="button" data-artifact-download="" onClick={() => void sourceAction("download")}>{webT("artifacts.actions.download")}</button>
           {["svg", "mermaid", "chart_json"].includes(kind) ? <><button className="artifact-action" type="button" data-artifact-export-png="" disabled={kind !== "svg" && tab !== "preview"} aria-describedby={kind !== "svg" && tab !== "preview" ? helpId + "-preview" : undefined} onClick={() => void exportPng()}>{webT("artifacts.actions.exportPng")}</button>{kind !== "svg" && tab !== "preview" ? <span id={helpId + "-preview"}>{webT("artifacts.actions.previewForExport")}</span> : null}</> : null}
           <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} aria-describedby={!current.threadId ? helpId + "-thread" : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
           {!current.threadId ? <span id={helpId + "-thread"}>{webT("artifacts.actions.noThread")}</span> : null}

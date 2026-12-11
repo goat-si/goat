@@ -5,6 +5,7 @@ import { useWebT } from "../i18n/index.ts";
 import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, setArtifactStarred } from "./api.ts";
 import { artifactFilename } from "./artifactDownload.ts";
 import { openInArtifacts } from "./navigation.ts";
+import { ArtifactMoreIcon } from "./ArtifactIcons.tsx";
 import "./artifacts.css";
 
 export function ArtifactQuickActions({ client, artifact, machine }: { readonly client: HostClient; readonly artifact: ArtifactRecord; readonly machine: MachineRef | null }) {
@@ -49,7 +50,7 @@ export function ArtifactQuickActions({ client, artifact, machine }: { readonly c
   };
   return <div className="artifact-quick-actions" data-artifact-quick-actions="">
     <details className="artifact-actions-menu">
-      <summary className="artifact-action" aria-label={t("artifacts.actions.more")}>{t("artifacts.actions.more")}</summary>
+      <summary className="artifact-action artifact-icon-action" aria-label={t("artifacts.actions.more")} data-tooltip={t("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
       <div className="artifact-actions-menu-items">
         <button className="artifact-action" type="button" onClick={() => setDraft(artifact.title)}>{t("artifacts.actions.rename")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("star")}>{t(artifact.starred ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
