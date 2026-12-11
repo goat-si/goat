@@ -5001,7 +5001,7 @@ async fn remote_artifact_commands_and_feed_run_on_owner() {
     );
     send(&mut ws, json!({"type":"artifact_save_to_workspace","reqId":"save","clientRequestId":"save","machine":remote(),"artifactId":id,"threadId":"missing","path":"file"})).await;
     let saved = command_result(&mut ws, "save").await;
-    assert_eq!(saved["error"]["reason"], "invalid_path", "{saved}");
+    assert_eq!(saved["error"]["reason"], "no_workspace", "{saved}");
     send(&mut ws, json!({"type":"artifact_delete","reqId":"stale-delete","clientRequestId":"stale-delete","machine":remote(),"artifactId":id,"expectedVersion":3})).await;
     let stale = command_result(&mut ws, "stale-delete").await;
     assert_eq!(stale["error"]["reason"], "version_conflict", "{stale}");
