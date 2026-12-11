@@ -42,7 +42,7 @@ pub(crate) fn gate_target(machine: &MachineRef) -> String {
 /// (authorized remote Pen 2 peer). Refuses invalid, ambiguous, or unknown targets before
 /// authorization or key reservation.
 #[allow(clippy::result_large_err)]
-pub(crate) fn resolve_target(
+pub fn resolve_target(
     host: &Host,
     raw_host: Option<&str>,
 ) -> Result<Option<MachineRef>, SurfaceResult> {
@@ -347,7 +347,7 @@ pub(crate) async fn fetch_remote_providers_with_drivers(
 }
 
 /// Reads current `ServerProviderEntry` list from `target` over `/mesh/rpc`.
-pub(crate) async fn fetch_remote_providers(
+pub async fn fetch_remote_providers(
     host: &Host,
     target: &MachineRef,
 ) -> Result<(Vec<ServerProviderEntry>, MachineRef), SurfaceResult> {

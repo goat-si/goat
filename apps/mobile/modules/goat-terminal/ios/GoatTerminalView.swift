@@ -210,6 +210,10 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   private var appearance = TerminalAppearanceScheme.dark
   private var backgroundColorValue = UIColor(hexString: "#24292e")
   private var inputMirror = TerminalTextInputMirror()
+  private var visibility = TerminalSurfaceVisibilityTracker()
+  /// Output arrived while the surface was occluded; it draws once it shows again.
+  private var drawPending = false
+  private var lifecycleObservers: [NSObjectProtocol] = []
 
   let onInput = EventDispatcher()
   let onResize = EventDispatcher()
@@ -378,6 +382,18 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
     addSubview(terminalViewport)
     addSubview(inputField)
 
+    // A backgrounded app must not render: Metal work from the background is refused and burns battery.
+    _ = visibility.apply { $0.appInBackground = UIApplication.shared.applicationState == .background }
+    let center = NotificationCenter.default
+    lifecycleObservers = [
+      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.updateVisibility { $0.appInBackground = true }
+      },
+      center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.updateVisibility { $0.appInBackground = false }
+      },
+    ]
+
     NSLayoutConstraint.activate([
       terminalViewport.leadingAnchor.constraint(equalTo: leadingAnchor),
       terminalViewport.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -392,7 +408,15 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   }
 
   deinit {
+    lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
     destroySurface()
+  }
+
+  public override var isHidden: Bool {
+    didSet {
+      guard oldValue != isHidden else { return }
+      updateVisibility { $0.hidden = isHidden }
+    }
   }
 
   public override func layoutSubviews() {
@@ -415,6 +439,8 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
+    // A route covering this one, or a closed tab, takes the view off the window.
+    updateVisibility { $0.inWindow = window != nil }
 
     guard window != nil, autoFocus else { return }
     DispatchQueue.main.async { [weak self] in
@@ -565,6 +591,7 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
     app = createdApp
     surface = createdSurface
+    ghostty_surface_set_occlusion(createdSurface, visibility.surfaceCreated())
     ghostty_app_set_color_scheme(createdApp, appearance.ghosttyColorScheme)
     ghostty_surface_set_color_scheme(createdSurface, appearance.ghosttyColorScheme)
     resizeSurface()
@@ -715,7 +742,6 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
         ghostty_surface_set_size(surface, surfaceWidth, surfaceHeight)
       }
     }
-    ghostty_surface_set_occlusion(surface, window != nil)
     configureIOSurfaceLayers(size: CGSize(width: CGFloat(surfaceWidth) / scale, height: CGFloat(surfaceHeight) / scale))
     redrawSurface()
     emitResize(cols: fittedCols, rows: fittedRows)
@@ -723,9 +749,24 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
   private func redrawSurface() {
     guard let surface else { return }
+    // Output still feeds the terminal while occluded; only the draw waits for the surface to show.
+    guard visibility.state.visible else {
+      drawPending = true
+      return
+    }
+    drawPending = false
     ghostty_surface_refresh(surface)
     ghostty_surface_draw(surface)
     markIOSurfaceLayersForDisplay()
+  }
+
+  private func updateVisibility(_ change: (inout TerminalSurfaceVisibility) -> Void) {
+    guard let visible = visibility.apply(change) else { return }
+    guard let surface else { return }
+    ghostty_surface_set_occlusion(surface, visible)
+    if visible && drawPending {
+      redrawSurface()
+    }
   }
 
   private func emitEstimatedResize() {

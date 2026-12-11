@@ -17,13 +17,28 @@ const state = vi.hoisted(() => ({
     readonly headerTitle?: () => ReactNode;
     readonly optionsVersion?: readonly unknown[];
   } | null,
+  demoAllowed: false,
+  sceneReads: 0,
+  appState: "active",
+  appStateListeners: new Set<() => void>(),
 }));
 
 // MUX-4 children render nothing here.
 vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("./NewChatOrTerminalSheet", () => ({ NewChatOrTerminalSheet: () => null }));
+vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
 vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
-vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) =>
+    name === "GoatNativeControls"
+      ? {
+          getShowcaseScene: () => {
+            state.sceneReads += 1;
+            return null;
+          },
+        }
+      : null,
+}));
 vi.mock("expo-linking", () => ({
   getInitialURL: async () => null,
   addEventListener: () => ({ remove: () => {} }),
@@ -32,6 +47,15 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: vi.fn() }),
 }));
 vi.mock("react-native", () => ({
+  AppState: {
+    get currentState() {
+      return state.appState;
+    },
+    addEventListener: (_type: string, listener: () => void) => {
+      state.appStateListeners.add(listener);
+      return { remove: () => state.appStateListeners.delete(listener) };
+    },
+  },
   Platform: { OS: "ios" },
   View: ({ children }: { readonly children?: ReactNode }) => createElement("div", null, children),
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
@@ -97,7 +121,7 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   }),
 }));
 vi.mock("../showcase/mobilePreviewDemo", () => ({
-  isMobilePreviewDemoAllowed: () => false,
+  isMobilePreviewDemoAllowed: () => state.demoAllowed,
   parseDemoDeepLink: () => null,
   parseDemoSceneSpec: () => null,
   setMobilePreviewDemoState: vi.fn(),
@@ -213,6 +237,47 @@ describe("WorkspaceRootScreen V-22 iOS native title localization", () => {
       "GOAT, 탐색",
     );
 
+    await act(async () => root.unmount());
+  });
+});
+
+describe("WorkspaceRootScreen showcase scene poll", () => {
+  const setAppState = (next: string) => {
+    state.appState = next;
+    for (const listener of state.appStateListeners) listener();
+  };
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    state.settingsOpen = false;
+    state.selectedTab = "threads";
+    state.enabledTabs = ["bots", "threads", "inbox", "library"];
+    state.demoAllowed = true;
+    state.sceneReads = 0;
+    state.appState = "active";
+  });
+
+  afterEach(() => {
+    state.demoAllowed = false;
+    vi.useRealTimers();
+  });
+
+  it("stops polling the scene file while the app is not active and resumes on return", async () => {
+    const root = createRoot(document.createElement("div"));
+    await act(async () =>
+      root.render(createElement(SafeGTContext, { value: koGT }, createElement(WorkspaceRootScreen))),
+    );
+    act(() => vi.advanceTimersByTime(900));
+    expect(state.sceneReads).toBe(4);
+
+    act(() => setAppState("background"));
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(state.sceneReads, "scene reads in the background").toBe(4);
+
+    act(() => setAppState("active"));
+    act(() => vi.advanceTimersByTime(300));
+    expect(state.sceneReads).toBe(6);
     await act(async () => root.unmount());
   });
 });

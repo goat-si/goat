@@ -40,10 +40,12 @@ import {
 } from "@goat2/client/scheduled-task-webhook";
 import { scheduleTimeZoneLabel } from "@goat/client-runtime/scheduledTasks";
 import { useRef, useState, type ReactNode } from "react";
-import { useFocusEffect, useNavigation, usePreventRemove } from "@react-navigation/native";
+import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { AppState, Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useScreenActive } from "../../lib/screenActivity";
+import { useLiveClock } from "../../lib/useLiveClock";
 
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -199,19 +201,8 @@ function WebhookFilterRows(props: {
 
 export function SettingsScheduledTasksRouteScreen() {
   const gt = useSafeGT();
-  const [now, setNow] = useState(Date.now);
-  useFocusEffect(() => {
-    const updateNow = () => setNow(Date.now());
-    updateNow();
-    const timer = setInterval(updateNow, 60_000);
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") updateNow();
-    });
-    return () => {
-      clearInterval(timer);
-      subscription.remove();
-    };
-  });
+  // Next-run labels tick each minute only while this screen is focused and the app is active.
+  const [now] = useLiveClock(useScreenActive(), Date.now);
   const { availableTargets, selectedTargets, selectedProjectKey, projectGroups } =
     useSettingsEnvironmentFilter();
   const selectedGroup = projectGroups.find((group) => group.key === selectedProjectKey);

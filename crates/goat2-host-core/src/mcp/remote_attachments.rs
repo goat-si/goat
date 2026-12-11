@@ -78,7 +78,7 @@ struct Transfer {
 /// [crate::mcp::remote_dispatch::PeerRpcBody::AgentAttachmentPrepare]): good for one operation of
 /// one calling thread of one Pen-proved peer, for the files of its manifest only.
 #[derive(Debug, Clone)]
-pub(crate) struct Grant {
+pub struct Grant {
     pub peer: String,
     pub caller: ThreadId,
     pub op: goat2_host_peer::rpc::AgentAttachmentOp,
@@ -214,7 +214,7 @@ impl Receiver {
     }
 
     /// The grant `id` of `peer` (touched), if it is still good.
-    pub(crate) fn grant(&self, peer: &str, id: &str) -> Option<Grant> {
+    pub fn grant(&self, peer: &str, id: &str) -> Option<Grant> {
         let mut grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
         grants.retain(|_, g| g.used.elapsed() < GRANT_IDLE);
         let grant = grants.get_mut(id).filter(|g| g.peer == peer)?;

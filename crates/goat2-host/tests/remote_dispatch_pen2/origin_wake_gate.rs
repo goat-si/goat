@@ -152,7 +152,7 @@ async fn launch_lane(
     .await;
     let mut args = launch_args(remote.then_some("peer-b"), &format!("launch-{key}"));
     adjust(&mut args);
-    let launched = unwrap_ok(peer_a.host.thread_launch(&coord_caller, args).await);
+    let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&coord_caller, args).await);
     let lane_id = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
     (peer_a, peer_b, coord_id, coord_caller, lane_id)
 }
@@ -164,6 +164,7 @@ async fn child_case(remote: bool) {
     let lane = s.lane_peer();
     let child = unwrap_ok(
         lane.host
+            .mcp()
             .task_create(&s.lane_caller, local_task("Check one thing", "child-1"))
             .await,
     );
@@ -202,6 +203,7 @@ async fn report_case(remote: bool) {
     let lane = s.lane_peer();
     unwrap_ok(
         lane.host
+            .mcp()
             .origin_report(
                 &s.lane_caller,
                 OriginReportArgs {
@@ -228,6 +230,7 @@ async fn report_case(remote: bool) {
     unwrap_ok(
         s.peer_a
             .host
+            .mcp()
             .thread_send(
                 &s.coord_caller,
                 ThreadSendArgs {
@@ -275,6 +278,7 @@ async fn failed_case(remote: bool) {
     let lane = s.lane_peer();
     let child = unwrap_ok(
         lane.host
+            .mcp()
             .task_create(&s.lane_caller, local_task("Long check", "child-f"))
             .await,
     );
@@ -389,6 +393,7 @@ async fn opted_out_failure_case(remote: bool, opt: OptOut, key: &str) {
     unwrap_ok(
         s.peer_a
             .host
+            .mcp()
             .thread_send(
                 &s.coord_caller,
                 ThreadSendArgs {
@@ -453,6 +458,7 @@ async fn undelivered_report_then_failure_case(remote: bool, key: &str) {
     let lane = s.lane_peer();
     unwrap_ok(
         lane.host
+            .mcp()
             .origin_report(
                 &s.lane_caller,
                 OriginReportArgs {
@@ -563,6 +569,7 @@ async fn a_lane_waiting_on_its_remote_worker_wakes_its_launcher_once() {
     let task = unwrap_ok(
         s.peer_a
             .host
+            .mcp()
             .task_create(&s.lane_caller, remote_task("Review on peer-b", "rworker-1"))
             .await,
     );

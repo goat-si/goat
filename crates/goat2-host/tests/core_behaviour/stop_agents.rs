@@ -47,6 +47,7 @@ fn statuses(value: &CommandValue) -> Vec<(StopAgentStatus, Option<RunId>)> {
 async fn async_child(t: &T, me: &Caller, task: &str) -> ThreadId {
     let id = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 me,
                 ThreadStartMcpInput {
@@ -285,17 +286,18 @@ async fn an_interrupt_never_stops_wait_mode_children() {
     let me = caller(&t, &bot).await;
     let host = t.host.clone();
     let wait_call = tokio::spawn(async move {
-        host.thread_start(
-            &me,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "wait".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "wait".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("child exists", || {
         t.host
@@ -495,16 +497,17 @@ async fn stop_agents_on_child_stops_wait_mode_and_async_grandchildren_and_holds_
     let host = t.host.clone();
     let me_child_wait = me_child.clone();
     let wait_call = tokio::spawn(async move {
-        host.thread_start(
-            &me_child_wait,
-            ThreadStartMcpInput {
-                capabilities: None,
-                task: "gc-wait".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me_child_wait,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    task: "gc-wait".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("wait grandchild created", || {
         t.host
@@ -599,16 +602,17 @@ async fn stop_agents_mismatched_run_id_leaves_child_and_grandchildren_running() 
     let host = t.host.clone();
     let me_child_wait = me_child.clone();
     let _wait_call = tokio::spawn(async move {
-        host.thread_start(
-            &me_child_wait,
-            ThreadStartMcpInput {
-                capabilities: None,
-                task: "gc-wait".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me_child_wait,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    task: "gc-wait".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("wait grandchild created", || {
         t.host
@@ -826,6 +830,7 @@ async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants(
     let wait_gc_id = wait_gc.clone();
     let gc_wait = tokio::spawn(async move {
         host_gc
+            .mcp()
             .thread_start(
                 &child_caller,
                 ThreadStartMcpInput {
@@ -851,6 +856,7 @@ async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants(
     let host_ggc = t.host.clone();
     let ggc_wait = tokio::spawn(async move {
         host_ggc
+            .mcp()
             .thread_start(
                 &gc_caller,
                 ThreadStartMcpInput {

@@ -8,7 +8,12 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
-import { PEN_UPGRADE_JITTER, PEN_UPGRADE_SCHEDULE_MS, PEN_UPGRADE_TRIGGER_DELAY_MS } from "./connectedLease.ts";
+import {
+  PEN_UPGRADE_IDLE_WAIT_MS,
+  PEN_UPGRADE_JITTER,
+  PEN_UPGRADE_SCHEDULE_MS,
+  PEN_UPGRADE_TRIGGER_DELAY_MS,
+} from "./connectedLease.ts";
 import { Goat2PenConnectionTarget } from "./model.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import { PREPARED_CONNECTION, awaitState, makeHarness, transient } from "./supervisorTestSupport.ts";
@@ -206,6 +211,56 @@ describe("Pen upgrade probe", () => {
         });
       expect(yield* run("direct")).toBeGreaterThan(1);
       expect(yield* run("relay")).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  // Adopting the direct session ends the relay one, and a request still waiting for its reply there fails although the
+  // host may have run it (a command reads as not sent). The upgrade hands over only while nothing waits.
+  const busyRelay = (awaiting: Ref.Ref<boolean>) => {
+    // Frames keep arriving, so a pending request is a slow answer and not an unanswered socket.
+    let frames = 0;
+    return {
+      penPath: (session: number) => (session === 1 ? "relay" as const : "direct" as const),
+      replacement: () => Effect.void,
+      // discipline-allow: test-fixed-sleep TestClock virtual time stands for the dial's connect time; no real wait
+      upgrade: () => Effect.sleep("300 millis"),
+      awaitingReply: Ref.get(awaiting),
+      inboundFrames: Effect.sync(() => ++frames),
+    };
+  };
+
+  it.effect("an upgrade waits for the relay session's pending replies before it takes over", () =>
+    Effect.gen(function* () {
+      const awaiting = yield* Ref.make(true);
+      const h = yield* connectedPen(busyRelay(awaiting));
+      yield* TestClock.adjust(ms(PEN_UPGRADE_SCHEDULE_MS[0] + 300));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(1);
+      yield* TestClock.adjust("1 second");
+      // The direct session is ready, but a reply is still due on the relay session: both stay open.
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
+      expect(yield* openSessions(h)).toBe(2);
+      yield* Ref.set(awaiting, false);
+      yield* TestClock.adjust("200 millis");
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 2 });
+      expect(yield* openSessions(h)).toBe(1);
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("an upgrade whose relay session stays busy gives its direct session up and probes again later", () =>
+    Effect.gen(function* () {
+      const awaiting = yield* Ref.make(true);
+      const h = yield* connectedPen(busyRelay(awaiting));
+      yield* TestClock.adjust(ms(PEN_UPGRADE_SCHEDULE_MS[0] + 300 + PEN_UPGRADE_IDLE_WAIT_MS + 200));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(1);
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
+      expect(yield* openSessions(h)).toBe(1);
+      // Busy is not "no direct path": the next probe comes at the same step, not the longer back-off.
+      yield* Ref.set(awaiting, false);
+      yield* TestClock.adjust(ms(PEN_UPGRADE_SCHEDULE_MS[0] + 300));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(2);
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 2 });
+      expect(yield* openSessions(h)).toBe(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });

@@ -4,6 +4,7 @@
 //! physical phone switch and its peer trust; `fillSecret` never leaves Mac A (INV-4).
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 use std::sync::{Arc, Mutex};
 
@@ -120,7 +121,7 @@ async fn phone_mesh() -> (Mesh, Arc<RecordingEngine>, tempfile::TempDir) {
 
 /// The engine Mac A's screen cells use (the router).
 fn router_of(host: &goat2_host::core::Host) -> Arc<dyn PhoneEngine> {
-    McpHost::screen_supervisor(host)
+    McpHost::screen_supervisor(host.mcp())
         .unwrap()
         .phone_engine()
         .unwrap()

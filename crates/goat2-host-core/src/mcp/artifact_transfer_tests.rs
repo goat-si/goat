@@ -127,7 +127,7 @@ fn a_part_swapped_before_publishing_is_refused() {
 /// retry with other arguments, or of a file that now holds other bytes, is refused.
 #[tokio::test]
 async fn a_transfer_key_is_reserved_with_its_arguments_and_bytes() {
-    let (host, _dir) = crate::core::bot_work_kind_tests::make_host().await;
+    let (host, _dir) = crate::core::test_hosts::make_host().await;
     let caller = Caller {
         thread_id: ThreadId::new("thr_keys"),
         run_id: RunId::new("run-keys"),
@@ -254,7 +254,7 @@ fn an_ended_put_session_removes_its_part() {
 #[tokio::test]
 async fn a_pin_that_cannot_be_written_is_taken_back() {
     use std::os::unix::fs::PermissionsExt;
-    let (host, dir) = crate::core::bot_work_kind_tests::make_host().await;
+    let (host, dir) = crate::core::test_hosts::make_host().await;
     let caller = Caller {
         thread_id: ThreadId::new("thr_pin"),
         run_id: RunId::new("run-pin"),

@@ -4,6 +4,10 @@ import type {
   MediaGenerateImageArgs,
   MediaGenerateVideoArgs,
   MediaGenerationResult,
+  MediaInputUploadResult,
+  MediaLibraryItem,
+  MediaLibraryPage,
+  MediaLibraryUpdateArgs,
   MediaSaveOutputArgs,
   MediaSaveOutputResult,
 } from "@goat2/contracts-rs";
@@ -29,7 +33,8 @@ function resolveEndpoint(): ResolvedEndpoint | null {
   }
   const base = hostHttpBase();
   if (!base) return null;
-  return { base, fetchFn: fetch, token: hostAuthToken() };
+  // Bound: a browser's fetch throws "Illegal invocation" when called as a method of another object.
+  return { base, fetchFn: fetch.bind(globalThis), token: hostAuthToken() };
 }
 
 export function isMediaGenApiAvailable(): boolean {
@@ -38,7 +43,13 @@ export function isMediaGenApiAvailable(): boolean {
 
 async function requestJson<T>(
   path: string,
-  init: { readonly method: "GET" | "POST"; readonly body?: unknown; readonly signal?: AbortSignal },
+  init: {
+    readonly method: "GET" | "POST" | "PATCH" | "DELETE";
+    readonly body?: unknown;
+    /** Sent as-is (an uploaded image) instead of JSON. */
+    readonly raw?: { readonly bytes: Blob; readonly contentType: string } | undefined;
+    readonly signal?: AbortSignal | undefined;
+  },
 ): Promise<T> {
   const endpoint = resolveEndpoint();
   if (!endpoint) {
@@ -53,14 +64,16 @@ async function requestJson<T>(
   if (endpoint.token) {
     headers.Authorization = `Bearer ${endpoint.token}`;
   }
-  if (init.body !== undefined) {
+  if (init.raw) {
+    headers["Content-Type"] = init.raw.contentType;
+  } else if (init.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
   const res = await endpoint.fetchFn(`${endpoint.base}${path}`, {
     method: init.method,
     headers,
     ...(init.signal ? { signal: init.signal } : {}),
-    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    ...(init.raw ? { body: init.raw.bytes } : init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
   });
   const text = await res.text();
   let parsed: unknown = null;
@@ -105,37 +118,37 @@ export function fetchMediaCapabilities(signal?: AbortSignal): Promise<MediaCapab
 }
 
 export function generateImageViaApi(
-  threadId: string,
+  threadId: string | null,
   args: MediaGenerateImageArgs,
   signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestJson<MediaGenerationResult>("/api/media-gen/generate-image", {
     method: "POST",
-    body: { threadId, ...args },
+    body: threadId ? { threadId, ...args } : args,
     ...(signal ? { signal } : {}),
   });
 }
 
 export function editImageViaApi(
-  threadId: string,
+  threadId: string | null,
   args: MediaEditImageArgs,
   signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestJson<MediaGenerationResult>("/api/media-gen/edit-image", {
     method: "POST",
-    body: { threadId, ...args },
+    body: threadId ? { threadId, ...args } : args,
     ...(signal ? { signal } : {}),
   });
 }
 
 export function generateVideoViaApi(
-  threadId: string,
+  threadId: string | null,
   args: MediaGenerateVideoArgs,
   signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestJson<MediaGenerationResult>("/api/media-gen/generate-video", {
     method: "POST",
-    body: { threadId, ...args },
+    body: threadId ? { threadId, ...args } : args,
     ...(signal ? { signal } : {}),
   });
 }
@@ -147,7 +160,71 @@ export function saveMediaOutputViaApi(
 ): Promise<MediaSaveOutputResult> {
   return requestJson<MediaSaveOutputResult>("/api/media-gen/save-output", {
     method: "POST",
-    body: { threadId, ...args },
+    body: threadId ? { threadId, ...args } : args,
     ...(signal ? { signal } : {}),
   });
+}
+
+/** One page of the host's media library (`query` from buildMediaLibraryQuery, leading "?" included). */
+export function fetchMediaLibraryViaApi(query: string, signal?: AbortSignal): Promise<MediaLibraryPage> {
+  return requestJson<MediaLibraryPage>(`/api/media-gen/library${query}`, { method: "GET", signal });
+}
+
+/** The library item recorded for a chat thread's generated attachment, or null when it is not in the library. */
+export async function fetchMediaLibraryItemForAttachment(
+  attachmentId: string,
+  threadId?: string | null,
+  signal?: AbortSignal,
+): Promise<MediaLibraryItem | null> {
+  const params = [`attachmentId=${encodeURIComponent(attachmentId)}`];
+  if (threadId) params.push(`threadId=${encodeURIComponent(threadId)}`);
+  const page = await requestJson<MediaLibraryPage>(`/api/media-gen/library?${params.join("&")}`, { method: "GET", signal });
+  return page.items[0] ?? null;
+}
+
+export function updateMediaLibraryItemViaApi(id: string, args: MediaLibraryUpdateArgs): Promise<MediaLibraryItem> {
+  return requestJson<MediaLibraryItem>(`/api/media-gen/library/${encodeURIComponent(id)}`, { method: "PATCH", body: args });
+}
+
+export async function deleteMediaLibraryItemViaApi(id: string): Promise<void> {
+  await requestJson<unknown>(`/api/media-gen/library/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Keeps a picked or pasted image on the host as a reference/mask input and returns its host path. */
+export function uploadMediaInputViaApi(file: Blob, signal?: AbortSignal): Promise<MediaInputUploadResult> {
+  return requestJson<MediaInputUploadResult>("/api/media-gen/inputs", {
+    method: "POST",
+    raw: { bytes: file, contentType: file.type || "application/octet-stream" },
+    signal,
+  });
+}
+
+/** Absolute URL for a host-relative capability path (`/api/media-gen/file/<token>`); null without a host. */
+export function resolveMediaFileUrl(relative: string | null | undefined): string | null {
+  if (!relative) return null;
+  if (/^(https?:|blob:|data:)/.test(relative)) return relative;
+  const endpoint = resolveEndpoint();
+  return endpoint ? `${endpoint.base}${relative}` : null;
+}
+
+/** Downloads an item's full file under its suggested name (browser download; the desktop shell saves it). */
+export async function downloadMediaItem(item: Pick<MediaLibraryItem, "url" | "fileName">): Promise<void> {
+  const endpoint = resolveEndpoint();
+  const href = resolveMediaFileUrl(item.url);
+  if (!endpoint || !href) throw new Error("No connected host.");
+  const res = await endpoint.fetchFn(href, { method: "GET" });
+  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = item.fileName;
+    anchor.rel = "noopener";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+  }
 }

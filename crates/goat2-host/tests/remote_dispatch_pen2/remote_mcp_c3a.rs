@@ -2,6 +2,7 @@
 //! "host" run on the named machine over Pen 2 (they answered "not_supported" before), with the same
 //! argument checks, keys and scope rules as the local calls.
 
+use goat2_host_mcp_dispatch::HostMcp as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
@@ -109,6 +110,7 @@ async fn remote_task_cancel_runs_on_the_owning_machine_for_its_launcher_only() {
     // A thread the caller did not launch is refused on the owning machine; its run goes on.
     let refused = surface_error(
         a.host
+            .mcp()
             .task_cancel(
                 &other,
                 cancel_args(tid.as_str(), "peer-b", None, Some("k-other")),
@@ -122,7 +124,7 @@ async fn remote_task_cancel_runs_on_the_owning_machine_for_its_launcher_only() {
     );
 
     let args = cancel_args(tid.as_str(), "peer-b", Some("wrong task"), Some("k-cancel"));
-    let cancelled = unwrap_ok(a.host.task_cancel(&coord, args.clone()).await);
+    let cancelled = unwrap_ok(a.host.mcp().task_cancel(&coord, args.clone()).await);
     assert_eq!(cancelled["taskId"], tid.as_str(), "{cancelled}");
     assert_eq!(cancelled["cancelled"], true, "{cancelled}");
     assert_eq!(cancelled["host"], "peer-b", "{cancelled}");
@@ -133,10 +135,11 @@ async fn remote_task_cancel_runs_on_the_owning_machine_for_its_launcher_only() {
     );
     // The same key answers the recorded result (no second cancel), and other arguments under it
     // are refused.
-    let replay = unwrap_ok(a.host.task_cancel(&coord, args).await);
+    let replay = unwrap_ok(a.host.mcp().task_cancel(&coord, args).await);
     assert_eq!(replay, cancelled);
     let mismatch = surface_error(
         a.host
+            .mcp()
             .task_cancel(
                 &coord,
                 cancel_args(tid.as_str(), "peer-b", Some("other"), Some("k-cancel")),
@@ -165,6 +168,7 @@ async fn remote_task_cancel_refuses_bad_input_and_older_peers_before_sending() {
 
     let blank = surface_error(
         a.host
+            .mcp()
             .task_cancel(
                 &coord,
                 cancel_args("t", "peer-b", Some("  "), Some("k-blank")),
@@ -176,6 +180,7 @@ async fn remote_task_cancel_refuses_bad_input_and_older_peers_before_sending() {
 
     let old = surface_error(
         a.host
+            .mcp()
             .task_cancel(&coord, cancel_args("t", "peer-b", None, Some("k-old")))
             .await,
     );
@@ -184,6 +189,7 @@ async fn remote_task_cancel_refuses_bad_input_and_older_peers_before_sending() {
     // The key was released: the same call can run once the peer is updated.
     let again = surface_error(
         a.host
+            .mcp()
             .task_cancel(&coord, cancel_args("t", "peer-b", None, Some("k-old")))
             .await,
     );
@@ -209,7 +215,7 @@ async fn lost_reply_to_a_remote_cancel_keeps_its_key_and_never_sends_twice() {
     )
     .await;
     let args = cancel_args("t", "peer-b", None, Some("k-lost"));
-    let first = surface_error(a.host.task_cancel(&coord, args.clone()).await);
+    let first = surface_error(a.host.mcp().task_cancel(&coord, args.clone()).await);
     assert_eq!(first.code, ErrorCode::UnknownOutcome, "{first:?}");
     assert!(!first.retryable, "{first:?}");
     assert!(
@@ -218,7 +224,7 @@ async fn lost_reply_to_a_remote_cancel_keeps_its_key_and_never_sends_twice() {
         first.message
     );
     assert_eq!(frames.load(Ordering::SeqCst), 1);
-    let retry = surface_error(a.host.task_cancel(&coord, args).await);
+    let retry = surface_error(a.host.mcp().task_cancel(&coord, args).await);
     assert_eq!(retry.reason, "outcome_unknown", "{retry:?}");
     assert_eq!(opens.load(Ordering::SeqCst), 1, "the retry dialed nobody");
     assert_eq!(frames.load(Ordering::SeqCst), 1, "one cancel was sent");
@@ -343,7 +349,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
             serde_json::json!({"query": "kittiwake", "host": "peer-b", "scope": "project"}),
         ),
     ] {
-        let refused = surface_error(a.host.thread_search(caller, search_args(value)).await);
+        let refused = surface_error(a.host.mcp().thread_search(caller, search_args(value)).await);
         assert_eq!(refused.reason, "invalid_params", "{refused:?}");
     }
     assert!(
@@ -353,6 +359,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
 
     let page = unwrap_ok(
         a.host
+            .mcp()
             .thread_search(
                 &user,
                 search_args(serde_json::json!({
@@ -367,7 +374,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
     assert_eq!(page["nextCursor"], "2", "{page}");
     let next = unwrap_ok(
         a.host
-            .thread_search(
+            .mcp().thread_search(
                 &user,
                 search_args(serde_json::json!({
                     "query": "kittiwake", "host": "peer-b", "allProjects": true, "limit": 2, "cursor": "2"
@@ -382,7 +389,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
     // A project of that machine and a bot's default (all projects) are carried as asked.
     unwrap_ok(
         a.host
-            .thread_search(
+            .mcp().thread_search(
                 &user,
                 search_args(serde_json::json!({"query": "kittiwake", "host": "peer-b", "projectId": "proj-b"})),
             )
@@ -390,6 +397,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
     );
     unwrap_ok(
         a.host
+            .mcp()
             .thread_search(
                 &bot,
                 search_args(serde_json::json!({"query": "kittiwake", "host": "peer-b"})),
@@ -414,7 +422,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
     // filters, several hits and context travel too (search_threads.scoped/1).
     let subtree = unwrap_ok(
         a.host
-            .thread_search(
+            .mcp().thread_search(
                 &user,
                 search_args(serde_json::json!({
                     "query": "kittiwake", "host": "peer-b", "scope": "subtree", "threadId": "remote-root"
@@ -427,6 +435,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
     assert!(subtree.get("localOnly").is_none(), "{subtree}");
     unwrap_ok(
         a.host
+            .mcp()
             .thread_search(
                 &user,
                 search_args(serde_json::json!({
@@ -460,7 +469,7 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
 
     let unknown = surface_error(
         a.host
-            .thread_search(
+            .mcp().thread_search(
                 &user,
                 search_args(serde_json::json!({"query": "kittiwake", "host": "peer-z", "allProjects": true})),
             )
@@ -490,7 +499,7 @@ async fn remote_thread_search_on_an_older_peer_asks_for_an_update() {
     .await;
     let old = surface_error(
         a.host
-            .thread_search(
+            .mcp().thread_search(
                 &user,
                 search_args(serde_json::json!({"query": "kittiwake", "host": "peer-b", "allProjects": true})),
             )
@@ -521,6 +530,7 @@ async fn remote_host_diagnostics_reads_the_owning_machine_read_only() {
 
     let remote = unwrap_ok(
         a.host
+            .mcp()
             .mcp_host_diagnostics(
                 &coord,
                 args(serde_json::json!({"host": "peer-b", "logLimit": 5, "minLogLevel": "info"})),
@@ -550,6 +560,7 @@ async fn remote_host_diagnostics_reads_the_owning_machine_read_only() {
 
     let rescan = surface_error(
         a.host
+            .mcp()
             .mcp_host_diagnostics(
                 &coord,
                 args(serde_json::json!({"host": "peer-b", "rescanStrays": true})),
@@ -559,6 +570,7 @@ async fn remote_host_diagnostics_reads_the_owning_machine_read_only() {
     assert_eq!(rescan.reason, "invalid_params", "{rescan:?}");
     let bad_limit = surface_error(
         a.host
+            .mcp()
             .mcp_host_diagnostics(
                 &coord,
                 args(serde_json::json!({"host": "peer-b", "logLimit": 0})),
@@ -571,6 +583,7 @@ async fn remote_host_diagnostics_reads_the_owning_machine_read_only() {
     a.host.set_peer_dialer(older);
     let old = surface_error(
         a.host
+            .mcp()
             .mcp_host_diagnostics(&coord, args(serde_json::json!({"host": "peer-b"})))
             .await,
     );

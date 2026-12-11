@@ -38,7 +38,7 @@ pub(super) fn box_merge_back_admission<'a>(
                             persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-support"))]
                         if !pause_test_merge(&owned_host, &key).await {
                             return;
                         }
@@ -533,7 +533,7 @@ pub(super) async fn merge_back(
     let admitting = receipt::admit(&keys, reserved, boundary)
         .await
         .map_err(|_| Refused::from(unknown()))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let pause = MERGE_TEST_ADMIT_PAUSE
             .lock()
@@ -579,7 +579,7 @@ pub(super) async fn merge_back(
     }
     match rx.await {
         Ok(Ok(ack)) => {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 let mut fail = MERGE_TEST_FAIL_SETTLEMENT.lock().unwrap();
                 if fail.remove(&client_request_id) {

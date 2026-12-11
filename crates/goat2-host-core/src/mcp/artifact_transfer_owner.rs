@@ -231,7 +231,7 @@ pub(crate) async fn owner_put_begin(
 /// What a published push left on the owner, kept for its key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PutReceipt {
+pub struct PutReceipt {
     pub sha256: String,
     pub path: String,
 }

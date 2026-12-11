@@ -366,5 +366,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<MediaGenerationResult>(&mut files, "MediaGenerationResult");
     schema_file::<MediaModelCapability>(&mut files, "MediaModelCapability");
     schema_file::<MediaCapabilitiesResponse>(&mut files, "MediaCapabilitiesResponse");
+    schema_file::<MediaLibraryItem>(&mut files, "MediaLibraryItem");
+    schema_file::<MediaLibraryPage>(&mut files, "MediaLibraryPage");
+    schema_file::<MediaLibraryUpdateArgs>(&mut files, "MediaLibraryUpdateArgs");
+    schema_file::<MediaInputUploadResult>(&mut files, "MediaInputUploadResult");
     files
 }

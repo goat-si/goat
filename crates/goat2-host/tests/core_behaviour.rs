@@ -2,6 +2,7 @@
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 #[path = "core_behaviour/agent_attachments.rs"]
@@ -986,11 +987,11 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
             _ => None,
         })
         .expect("engine started");
-    let grant = t.host.grant(&token).expect("token valid");
+    let grant = t.host.mcp().grant(&token).expect("token valid");
     // The engine turn starts a moment before the host records the run as active.
     let start = Instant::now();
     loop {
-        match t.host.caller(&grant).await {
+        match t.host.mcp().caller(&grant).await {
             Ok(caller) => return caller,
             Err(err) if start.elapsed() < WAIT => {
                 let _ = err;
@@ -1434,6 +1435,7 @@ async fn child_cap_depth_and_child_wake_order() {
     for i in 0..4 {
         let r = t
             .host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -1448,6 +1450,7 @@ async fn child_cap_depth_and_child_wake_order() {
     }
     let fifth = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -1475,6 +1478,7 @@ async fn child_cap_depth_and_child_wake_order() {
     assert_eq!(worker.kind, ThreadKind::Worker);
     match t
         .host
+        .mcp()
         .thread_start(
             &worker,
             ThreadStartMcpInput {
@@ -1527,6 +1531,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     let me = caller(&t, &bot).await;
     let async_child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -1541,17 +1546,18 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     let host = t.host.clone();
     let me2 = me.clone();
     let wait_call = tokio::spawn(async move {
-        host.thread_start(
-            &me2,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "wait".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me2,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "wait".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("two children", || {
         t.host
@@ -1626,6 +1632,7 @@ async fn stop_stops_a_promoted_wait_child_and_keeps_async_children() {
     let me = caller(&t, &bot).await;
     let async_child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -1639,16 +1646,17 @@ async fn stop_stops_a_promoted_wait_child_and_keeps_async_children() {
     let host = t.host.clone();
     let me2 = me.clone();
     let wait_call = tokio::spawn(async move {
-        host.thread_start(
-            &me2,
-            ThreadStartMcpInput {
-                interaction_mode: None,
-                task: "wait".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me2,
+                ThreadStartMcpInput {
+                    interaction_mode: None,
+                    task: "wait".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("two children", || {
         t.host
@@ -1709,17 +1717,18 @@ async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
     let me = caller(&t, &bot).await;
     let host = t.host.clone();
     let call = tokio::spawn(async move {
-        host.thread_start(
-            &me,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "quick".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "quick".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("child exists", || {
         t.host
@@ -1768,6 +1777,7 @@ async fn mcp_caller_needs_an_active_run_and_a_current_process() {
         .unwrap();
     assert!(
         t.host
+            .mcp()
             .user_send(
                 &me,
                 UserSendArgs {
@@ -1780,6 +1790,7 @@ async fn mcp_caller_needs_an_active_run_and_a_current_process() {
     );
     let again = t
         .host
+        .mcp()
         .user_send(
             &me,
             UserSendArgs {
@@ -1791,12 +1802,12 @@ async fn mcp_caller_needs_an_active_run_and_a_current_process() {
     assert!(matches!(again, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
     t.fake.finish_turn(&id, "bye");
     eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
-    let grant = t.host.grant(&token).unwrap();
-    let refused = t.host.caller(&grant).await.unwrap_err();
+    let grant = t.host.mcp().grant(&token).unwrap();
+    let refused = t.host.mcp().caller(&grant).await.unwrap_err();
     assert_eq!(refused.reason, "no_active_run");
     // Crash -> token revoked.
     t.fake.crash(&id, "boom");
-    eventually("revoked", || t.host.grant(&token).is_none()).await;
+    eventually("revoked", || t.host.mcp().grant(&token).is_none()).await;
 }
 
 #[tokio::test]
@@ -2029,6 +2040,7 @@ async fn restart_settles_runs_and_wakes_parents() {
             let me = caller(&t, &bot).await;
             let child = child_id(
                 &t.host
+                    .mcp()
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
@@ -2194,17 +2206,18 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
     t.fake.hold_starts(true);
     let host = t.host.clone();
     let call = tokio::spawn(async move {
-        host.thread_start(
-            &me,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "slow".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "slow".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("child exists", || {
         t.host
@@ -2258,16 +2271,17 @@ async fn parallel_child_starts_cannot_pass_the_cap() {
         .map(|i| {
             let (host, me) = (t.host.clone(), me.clone());
             tokio::spawn(async move {
-                host.thread_start(
-                    &me,
-                    ThreadStartMcpInput {
-                        capabilities: None,
-                        interaction_mode: None,
-                        task: format!("t{i}"),
-                        ..thread_start_input("")
-                    },
-                )
-                .await
+                host.mcp()
+                    .thread_start(
+                        &me,
+                        ThreadStartMcpInput {
+                            capabilities: None,
+                            interaction_mode: None,
+                            task: format!("t{i}"),
+                            ..thread_start_input("")
+                        },
+                    )
+                    .await
             })
         })
         .collect();
@@ -2298,15 +2312,16 @@ async fn parallel_bot_starts_queue_in_the_work_ledger_before_the_cap() {
         .map(|i| {
             let (host, me) = (t.host.clone(), me.clone());
             tokio::spawn(async move {
-                host.thread_start(
-                    &me,
-                    ThreadStartMcpInput {
-                        interaction_mode: None,
-                        task: format!("t{i}"),
-                        ..thread_start_input("")
-                    },
-                )
-                .await
+                host.mcp()
+                    .thread_start(
+                        &me,
+                        ThreadStartMcpInput {
+                            interaction_mode: None,
+                            task: format!("t{i}"),
+                            ..thread_start_input("")
+                        },
+                    )
+                    .await
             })
         })
         .collect();
@@ -2345,17 +2360,18 @@ async fn four_parents_waiting_on_children_do_not_starve_them() {
         let me = caller(&t, p).await;
         let host = t.host.clone();
         calls.push(tokio::spawn(async move {
-            host.thread_start(
-                &me,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "child".into(),
-                    mode: Some(StartMode::Wait),
-                    ..thread_start_input("")
-                },
-            )
-            .await
+            host.mcp()
+                .thread_start(
+                    &me,
+                    ThreadStartMcpInput {
+                        capabilities: None,
+                        interaction_mode: None,
+                        task: "child".into(),
+                        mode: Some(StartMode::Wait),
+                        ..thread_start_input("")
+                    },
+                )
+                .await
         }));
     }
     eventually("four children running", || {
@@ -2444,6 +2460,7 @@ async fn child_report_and_wake_input_are_written_together() {
     let me = caller(&t, &bot).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -2501,17 +2518,18 @@ async fn a_wait_result_lost_in_a_crash_wakes_the_parent_after_restart() {
             let me = caller(&t, &bot).await;
             let host = t.host.clone();
             let call = tokio::spawn(async move {
-                host.thread_start(
-                    &me,
-                    ThreadStartMcpInput {
-                        capabilities: None,
-                        interaction_mode: None,
-                        task: "c".into(),
-                        mode: Some(StartMode::Wait),
-                        ..thread_start_input("")
-                    },
-                )
-                .await
+                host.mcp()
+                    .thread_start(
+                        &me,
+                        ThreadStartMcpInput {
+                            capabilities: None,
+                            interaction_mode: None,
+                            task: "c".into(),
+                            mode: Some(StartMode::Wait),
+                            ..thread_start_input("")
+                        },
+                    )
+                    .await
             });
             eventually("child", || {
                 t.host
@@ -2558,6 +2576,7 @@ async fn mcp_keys_survive_a_restart() {
             let me = caller(&t, &bot).await;
             let child = child_id(
                 &t.host
+                    .mcp()
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
@@ -2572,6 +2591,7 @@ async fn mcp_keys_survive_a_restart() {
             );
             let sent = t
                 .host
+                .mcp()
                 .thread_send(
                     &me,
                     goat2_host::api::ThreadSendArgs {
@@ -2599,6 +2619,7 @@ async fn mcp_keys_survive_a_restart() {
     let me = caller(&t, &bot).await;
     let again = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -2622,6 +2643,7 @@ async fn mcp_keys_survive_a_restart() {
     );
     let resent = t
         .host
+        .mcp()
         .thread_send(
             &me,
             goat2_host::api::ThreadSendArgs {
@@ -2690,6 +2712,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
         .unwrap();
     let retry = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -2728,17 +2751,18 @@ async fn recovery_cut_short_by_a_crash_is_finished_by_the_next_start() {
             let me = caller(&t, &bot).await;
             let host = t.host.clone();
             let call = tokio::spawn(async move {
-                host.thread_start(
-                    &me,
-                    ThreadStartMcpInput {
-                        capabilities: None,
-                        interaction_mode: None,
-                        task: "c".into(),
-                        mode: Some(StartMode::Wait),
-                        ..thread_start_input("")
-                    },
-                )
-                .await
+                host.mcp()
+                    .thread_start(
+                        &me,
+                        ThreadStartMcpInput {
+                            capabilities: None,
+                            interaction_mode: None,
+                            task: "c".into(),
+                            mode: Some(StartMode::Wait),
+                            ..thread_start_input("")
+                        },
+                    )
+                    .await
             });
             eventually("child", || {
                 t.host
@@ -2789,6 +2813,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
     let me = caller(&t, &bot).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -2802,6 +2827,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
     );
     let first = t
         .host
+        .mcp()
         .thread_send(
             &me,
             goat2_host::api::ThreadSendArgs {
@@ -2828,6 +2854,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
     }
     let again = t
         .host
+        .mcp()
         .thread_send(
             &me,
             goat2_host::api::ThreadSendArgs {
@@ -2864,6 +2891,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
             let me = caller(&t, &bot).await;
             let child = child_id(
                 &t.host
+                    .mcp()
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
@@ -2946,6 +2974,7 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     // First attempt: wait mode, its wait times out (the reply was lost to the agent).
     let first = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -2965,18 +2994,19 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     let host = t.host.clone();
     let me2 = me.clone();
     let retry = tokio::spawn(async move {
-        host.thread_start(
-            &me2,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "c".into(),
-                mode: Some(StartMode::Wait),
-                client_request_id: Some("wait-key".into()),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me2,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "c".into(),
+                    mode: Some(StartMode::Wait),
+                    client_request_id: Some("wait-key".into()),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     eventually("the retry is waiting on the child", || {
         t.host.waiting_on(&child)
@@ -3004,6 +3034,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
     let me = caller(&t, &bot).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -3034,6 +3065,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
     std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
     let sent = t
         .host
+        .mcp()
         .thread_send(
             &me,
             goat2_host::api::ThreadSendArgs {
@@ -3295,6 +3327,7 @@ async fn part2_fields_carry_what_the_host_knows() {
     );
     let asked = t
         .host
+        .mcp()
         .request_ask(
             &me,
             goat2_host::api::RequestAskArgs {
@@ -3328,6 +3361,7 @@ async fn part2_fields_carry_what_the_host_knows() {
     assert!(context.starts_with('d'));
     // user.send by the agent is recorded as written by its session.
     t.host
+        .mcp()
         .user_send(
             &me,
             UserSendArgs {
@@ -6480,6 +6514,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
     let me = caller(&t, &parent).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -6519,6 +6554,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
 
     let SurfaceResult::Ok { value: list, .. } = t
         .host
+        .mcp()
         .thread_list(&me, goat2_host::api::ThreadListArgs::default())
         .await
     else {
@@ -6534,6 +6570,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
     assert_eq!(row["fenced"]["reason"], "log_write_failed", "{row}");
     let SurfaceResult::Ok { value: read, .. } = t
         .host
+        .mcp()
         .thread_read(
             &me,
             goat2_host::api::ThreadReadArgs {
@@ -8034,6 +8071,7 @@ async fn a_parent_hears_at_once_that_its_child_was_fenced() {
     let me = caller(&t, &bot).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -8461,6 +8499,7 @@ async fn direct_child_followup_registers_before_restart() {
             let me = caller(&t, &parent).await;
             let child = child_id(
                 &t.host
+                    .mcp()
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
@@ -8915,6 +8954,7 @@ async fn mcp_child(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
     let me = caller(t, parent).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -9483,9 +9523,10 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
             _ => None,
         })
         .unwrap();
-    let grant = t.host.grant(&token).expect("token valid");
+    let grant = t.host.mcp().grant(&token).expect("token valid");
     let me = t
         .host
+        .mcp()
         .caller(&grant)
         .await
         .expect("the run is published before start_turn answers");
@@ -9500,6 +9541,7 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
     );
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -9549,17 +9591,18 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     let me = caller(&t, &bot).await;
     let host = t.host.clone();
     tokio::spawn(async move {
-        host.thread_start(
-            &me,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "waited".into(),
-                mode: Some(StartMode::Wait),
-                ..thread_start_input("")
-            },
-        )
-        .await
+        host.mcp()
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "waited".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                },
+            )
+            .await
     });
     let child = || {
         t.host
@@ -9609,6 +9652,7 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     let me = caller(&t, &bot).await;
     let asked = t
         .host
+        .mcp()
         .request_ask(
             &me,
             goat2_host::api::RequestAskArgs {
@@ -9660,6 +9704,7 @@ async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     let me = caller(&t, &bot).await;
     let asked = t
         .host
+        .mcp()
         .request_ask(
             &me,
             goat2_host::api::RequestAskArgs {
@@ -9716,6 +9761,7 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
             let me = caller(&t, &bot).await;
             let asked = t
                 .host
+                .mcp()
                 .request_ask(
                     &me,
                     goat2_host::api::RequestAskArgs {
@@ -9992,9 +10038,9 @@ async fn a_call_ahead_of_turn_started_waits_and_is_bound_to_the_run() {
     t.fake.hold_turn_started(&bot, true);
     send(&t, &bot, "bind", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let grant = t.host.mcp().grant(&latest_token(&t, &bot)).unwrap();
     let host = t.host.clone();
-    let call = tokio::spawn(async move { host.caller(&grant).await });
+    let call = tokio::spawn(async move { host.mcp().caller(&grant).await });
     held_at_gate(&t, &bot).await;
     assert!(!call.is_finished(), "held until TurnStarted");
     t.fake.hold_turn_started(&bot, false);
@@ -10021,9 +10067,9 @@ async fn a_call_waiting_for_a_start_the_engine_declines_is_refused() {
         t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let grant = t.host.mcp().grant(&latest_token(&t, &bot)).unwrap();
     let host = t.host.clone();
-    let call = tokio::spawn(async move { host.caller(&grant).await });
+    let call = tokio::spawn(async move { host.mcp().caller(&grant).await });
     held_at_gate(&t, &bot).await;
     assert!(!call.is_finished(), "held while the start is in flight");
     let released = Instant::now();
@@ -10046,9 +10092,9 @@ async fn a_call_early_in_a_long_start_guard_is_refused_and_a_later_one_is_bound(
     t.fake.hold_turn_started(&bot, true);
     send(&t, &bot, "guard", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let grant = t.host.mcp().grant(&latest_token(&t, &bot)).unwrap();
     let asked = Instant::now();
-    let refused = t.host.caller(&grant).await.unwrap_err();
+    let refused = t.host.mcp().caller(&grant).await.unwrap_err();
     assert_eq!(refused.reason, "no_active_run");
     assert!(
         asked.elapsed() >= t.host.options().turn_started_hold,
@@ -10062,6 +10108,7 @@ async fn a_call_early_in_a_long_start_guard_is_refused_and_a_later_one_is_bound(
     .await;
     let me = t
         .host
+        .mcp()
         .caller(&grant)
         .await
         .expect("bound after TurnStarted");
@@ -10081,9 +10128,9 @@ async fn a_turn_that_finishes_without_turn_started_refuses_the_waiting_call() {
     let bot = main_bot(&t);
     send(&t, &bot, "never-ran", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let grant = t.host.mcp().grant(&latest_token(&t, &bot)).unwrap();
     let host = t.host.clone();
-    let call = tokio::spawn(async move { host.caller(&grant).await });
+    let call = tokio::spawn(async move { host.mcp().caller(&grant).await });
     held_at_gate(&t, &bot).await;
     assert!(!call.is_finished());
     let finished = Instant::now();
@@ -10107,9 +10154,10 @@ async fn turn_started_before_the_answer_binds_a_call_while_start_turn_is_in_flig
         t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let grant = t.host.mcp().grant(&latest_token(&t, &bot)).unwrap();
     let me = t
         .host
+        .mcp()
         .caller(&grant)
         .await
         .expect("bound by the early TurnStarted");
@@ -10127,6 +10175,7 @@ async fn turn_started_before_the_answer_binds_a_call_while_start_turn_is_in_flig
     .await;
     let again = t
         .host
+        .mcp()
         .caller(&grant)
         .await
         .expect("still bound after Accepted");
@@ -10144,9 +10193,9 @@ async fn a_turn_started_for_another_run_binds_nothing() {
     t.fake.hold_turn_started(&bot, true);
     send(&t, &bot, "stray", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let grant = t.host.mcp().grant(&latest_token(&t, &bot)).unwrap();
     let host = t.host.clone();
-    let call = tokio::spawn(async move { host.caller(&grant).await });
+    let call = tokio::spawn(async move { host.mcp().caller(&grant).await });
     held_at_gate(&t, &bot).await;
     assert!(t.fake.emit(
         &bot,
@@ -10217,8 +10266,9 @@ async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_on
         t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let grant = t.host.mcp().grant(&latest_token(&t, &bot)).unwrap();
     t.host
+        .mcp()
         .caller(&grant)
         .await
         .expect("published when the continuation starts");
@@ -11214,6 +11264,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
     let me = caller(&t, &bot).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -11238,6 +11289,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
     // The parent stops its child through MCP: interrupted, no stoppedBy.
     let stopped = t
         .host
+        .mcp()
         .thread_stop(
             &me,
             goat2_host::api::ThreadStopArgs {
@@ -11345,6 +11397,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
             let me = caller(&t, &bot).await;
             let async_child = child_id(
                 &t.host
+                    .mcp()
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
@@ -11358,17 +11411,18 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
             );
             let host = t.host.clone();
             let wait_call = tokio::spawn(async move {
-                host.thread_start(
-                    &me,
-                    ThreadStartMcpInput {
-                        capabilities: None,
-                        interaction_mode: None,
-                        task: "wait".into(),
-                        mode: Some(StartMode::Wait),
-                        ..thread_start_input("")
-                    },
-                )
-                .await
+                host.mcp()
+                    .thread_start(
+                        &me,
+                        ThreadStartMcpInput {
+                            capabilities: None,
+                            interaction_mode: None,
+                            task: "wait".into(),
+                            mode: Some(StartMode::Wait),
+                            ..thread_start_input("")
+                        },
+                    )
+                    .await
             });
             eventually("two children", || {
                 t.host
@@ -11476,6 +11530,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
     let me = caller(&t, &bot).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -11491,6 +11546,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
     t.fake.hold_interrupts(true);
     let stopped = t
         .host
+        .mcp()
         .thread_stop(
             &me,
             goat2_host::api::ThreadStopArgs {
@@ -11610,7 +11666,7 @@ async fn fail_before_send_wakes_waiting_parent_immediately_with_reason() {
     });
     let started = tokio::time::timeout(
         Duration::from_secs(5),
-        t.host.thread_start(
+        t.host.mcp().thread_start(
             &me,
             ThreadStartMcpInput {
                 capabilities: None,
@@ -11652,6 +11708,7 @@ async fn after_run_preserves_run_finished_reason_in_child_report() {
     let me = caller(&t, &bot).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -11882,6 +11939,7 @@ async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_a
     let me = caller(&t, &bot).await;
     let started = t
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -11897,6 +11955,7 @@ async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_a
     let child_caller = caller(&t, &child).await;
     let reported = t
         .host
+        .mcp()
         .report_result(
             &child_caller,
             goat2_host::api::ReportResultArgs {
@@ -11942,7 +12001,7 @@ async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_a
         .expect("child start token");
     assert!(t.fake.crash(&child, "session gone"));
     eventually("child session dropped", || {
-        t.host.grant(&child_token).is_none()
+        t.host.mcp().grant(&child_token).is_none()
     })
     .await;
     t.fake.set_script(FakeScript {
@@ -12029,19 +12088,20 @@ async fn operation_handoff_reads_store_without_an_active_run() {
         .unwrap();
     assert!(!running(&t, &id), "handoff is read with no active run");
     assert_eq!(
-        t.host.handoff_read(&id, "r-pending").await.unwrap(),
+        t.host.mcp().handoff_read(&id, "r-pending").await.unwrap(),
         HandoffObservation::Pending
     );
     assert_eq!(
-        t.host.handoff_read(&id, "r-denied").await.unwrap(),
+        t.host.mcp().handoff_read(&id, "r-denied").await.unwrap(),
         HandoffObservation::Cancelled
     );
     assert_eq!(
-        t.host.handoff_read(&id, "r-approved").await.unwrap(),
+        t.host.mcp().handoff_read(&id, "r-approved").await.unwrap(),
         HandoffObservation::Unknown
     );
     let missing = t
         .host
+        .mcp()
         .handoff_read(&id, "does-not-exist")
         .await
         .unwrap_err();
@@ -12052,14 +12112,17 @@ async fn operation_handoff_reads_store_without_an_active_run() {
         .store()
         .append(&busy, vec![opened("r-busy")])
         .unwrap();
-    let observed =
-        tokio::time::timeout(Duration::from_secs(1), t.host.handoff_read(&busy, "r-busy"))
-            .await
-            .unwrap()
-            .unwrap();
+    let observed = tokio::time::timeout(
+        Duration::from_secs(1),
+        t.host.mcp().handoff_read(&busy, "r-busy"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(observed, HandoffObservation::Pending);
     assert_eq!(
         t.host
+            .mcp()
             .handoff_read(&busy, "r-pending")
             .await
             .unwrap_err()
@@ -12146,7 +12209,11 @@ async fn operation_handoff_pages_past_unknown_only_events() {
         goat2_host::store::ThreadStore::read_page_cursor(&wrapper, &id, before, 256).unwrap();
     assert!(lines.is_empty() && has_more && first_seq.is_some());
     assert_eq!(
-        t.host.handoff_read(&id, "older-approval").await.unwrap(),
+        t.host
+            .mcp()
+            .handoff_read(&id, "older-approval")
+            .await
+            .unwrap(),
         HandoffObservation::Cancelled
     );
 }
@@ -12206,6 +12273,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
     let me = caller(&t, &parent).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -12239,6 +12307,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
     {
         let res = t
             .host
+            .mcp()
             .thread_send(
                 &me,
                 ThreadSendArgs {
@@ -12268,6 +12337,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
     {
         let res = t
             .host
+            .mcp()
             .thread_send(
                 &me,
                 ThreadSendArgs {
@@ -12310,6 +12380,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
     // Unknown mode is still rejected with invalid_params before coercion.
     let invalid = t
         .host
+        .mcp()
         .thread_send(
             &me,
             ThreadSendArgs {
@@ -12333,6 +12404,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
     // Explicit Interrupt still interrupts (recorded as InputMode::Interrupt).
     let interrupted = t
         .host
+        .mcp()
         .thread_send(
             &me,
             ThreadSendArgs {
@@ -12385,6 +12457,7 @@ async fn child_wake_steers_into_running_followup_parent_and_degrades_without_ste
         let me = caller(&t, &parent).await;
         let child = child_id(
             &t.host
+                .mcp()
                 .thread_start(
                     &me,
                     ThreadStartMcpInput {
@@ -12435,6 +12508,7 @@ async fn child_wake_steers_into_running_followup_parent_and_degrades_without_ste
         let me = caller(&t, &parent).await;
         let child = child_id(
             &t.host
+                .mcp()
                 .thread_start(
                     &me,
                     ThreadStartMcpInput {

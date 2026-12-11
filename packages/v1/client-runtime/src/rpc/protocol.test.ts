@@ -102,3 +102,56 @@ it.effect.each([15, 30] as const)("logs slow after %s seconds of credited silenc
     }),
   ),
 );
+const pingSocket = Effect.fnUntraced(function* () {
+  const started = yield* Deferred.make<void>();
+  const frames = yield* Queue.unbounded<readonly [string]>();
+  const writes: Array<unknown> = [];
+  const socket = Socket.make({
+    reader: Deferred.succeed(started, undefined).pipe(
+      Effect.as({ pull: Queue.take(frames), upgrade: () => Effect.void }),
+    ),
+    writer: Effect.succeed({
+      write: (chunk: unknown) => Effect.sync(() => void writes.push(chunk)),
+      writeAll: () => Effect.void,
+    }),
+  });
+  const protocol = yield* makeWsRpcSocketProtocol(
+    Effect.void,
+    undefined,
+    Effect.void,
+    "45 seconds",
+  ).pipe(Effect.provideService(Socket.Socket, socket), Effect.provide(RpcSerialization.layerJson));
+  yield* protocol.run(1, () => Effect.void).pipe(Effect.forkScoped);
+  yield* Deferred.await(started);
+  const pings = () => writes.filter((chunk) => String(chunk).includes('"Ping"')).length;
+  return { frames, pings };
+});
+
+it.effect("skips keepalive pings while frames keep arriving within the interval", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { frames, pings } = yield* pingSocket();
+      // A streaming thread: a frame every 10 s for 5 minutes (before: a ping every 45 s, 6 in 5 minutes).
+      for (let second = 10; second <= 300; second += 10) {
+        yield* TestClock.adjust("10 seconds");
+        yield* Queue.offer(frames, ['{"_tag":"Pong"}']);
+        yield* Effect.yieldNow;
+      }
+      expect(pings()).toBe(0);
+    }),
+  ),
+);
+
+it.effect("still pings once per interval when the socket is silent", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { pings } = yield* pingSocket();
+      yield* TestClock.adjust("44 seconds");
+      expect(pings()).toBe(0);
+      yield* TestClock.adjust("1 second");
+      expect(pings()).toBe(1);
+      yield* TestClock.adjust("45 seconds");
+      expect(pings()).toBe(2);
+    }),
+  ),
+);

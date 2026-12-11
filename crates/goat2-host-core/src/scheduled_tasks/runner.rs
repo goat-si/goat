@@ -168,7 +168,7 @@ impl ScheduledTaskService {
 
     /// Mark a child or launched thread spawned during a scheduled task run so it cannot bypass
     /// the recursive scheduling hard-block.
-    pub(crate) fn mark_scheduled_descendant(&self, thread_id: ThreadId) {
+    pub fn mark_scheduled_descendant(&self, thread_id: ThreadId) {
         let mut guard = self
             .scheduled_descendants
             .lock()
@@ -373,7 +373,7 @@ impl ScheduledTaskService {
     /// [Self::delete_task] that also returns the stored, unfinished firings of the deleted task
     /// (its records go with it); the caller hands them to [Self::purge_wakes] after letting go of
     /// any thread fence it holds.
-    pub(crate) fn delete_task_with_wakes(
+    pub fn delete_task_with_wakes(
         &self,
         id: &str,
         caller_project_id: Option<&str>,

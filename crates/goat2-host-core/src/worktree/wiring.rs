@@ -23,7 +23,7 @@ pub use goat2_host_worktree::thread_cwd::{
 
 /// Reserve a target on its owning host until handoff (including setup and continuation)
 /// or switching to an existing checkout finishes. Independent hosts may reuse thread IDs.
-pub(crate) struct WorkspaceChangeGuard {
+pub struct WorkspaceChangeGuard {
     key: (PathBuf, ThreadId),
 }
 
@@ -32,7 +32,7 @@ static WORKSPACE_CHANGES: std::sync::LazyLock<
 > = std::sync::LazyLock::new(Default::default);
 
 impl WorkspaceChangeGuard {
-    pub(crate) fn acquire(host: &crate::core::Host, id: &ThreadId) -> Option<Self> {
+    pub fn acquire(host: &crate::core::Host, id: &ThreadId) -> Option<Self> {
         let key = (host.options().data_dir.clone(), id.clone());
         let acquired = WORKSPACE_CHANGES
             .lock()
@@ -117,7 +117,7 @@ pub(crate) fn rollback_staged_workspace(host: &crate::core::Host, id: &ThreadId)
 /// Records a new thread's workspace before its first input, so the actor prepares it before the
 /// first run (`start_thread`, MCP `thread.start`, a fork). The strategy is kept first: a card
 /// seen `preparing` without one was interrupted by a host stop.
-pub(crate) fn record_workspace(
+pub fn record_workspace(
     host: &crate::core::Host,
     card: &ThreadCard,
     strategy: WorkspaceStrategy,

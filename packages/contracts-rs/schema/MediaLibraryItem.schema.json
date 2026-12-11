@@ -1,0 +1,214 @@
+{
+  "$defs": {
+    "MediaKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaLibraryOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "studio",
+            "thread"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaOperation": {
+      "anyOf": [
+        {
+          "enum": [
+            "generate_image",
+            "edit_image",
+            "generate_video",
+            "edit_video",
+            "extend_video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One generated image or video recorded in the host's persistent media library.",
+  "properties": {
+    "aspectRatio": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "attachmentId": {
+      "description": "Thread attachment id of the item's blob (`origin = thread`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "createdAtMs": {
+      "description": "Unix time in milliseconds when the item was recorded.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "durationMs": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "fileName": {
+      "description": "Suggested download file name (`goat-image-20261211-073000.png`).",
+      "type": "string"
+    },
+    "hasAudio": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "height": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "Stable library id (`ml_<hex>`).",
+      "type": "string"
+    },
+    "inputPath": {
+      "description": "Host path accepted as a reference, mask or first-frame input by the next request.",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/MediaKind"
+    },
+    "mimeType": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "operation": {
+      "$ref": "#/$defs/MediaOperation"
+    },
+    "origin": {
+      "$ref": "#/$defs/MediaLibraryOrigin"
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "revisedPrompt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "saved": {
+      "description": "Kept by the person (the Saved filter); unsaved studio items may be pruned past the library cap.",
+      "type": "boolean"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "sizeBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sourceItemId": {
+      "description": "Library item an edit started from, when known.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "threadId": {
+      "description": "Thread that produced the item (`origin = thread`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "thumbUrl": {
+      "description": "Short-lived host-relative capability URL for a small preview (images only).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "description": "Short-lived host-relative capability URL for the full file (minted per listing, never stored).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "urlsExpireAtMs": {
+      "description": "Unix time in milliseconds when `url` and `thumbUrl` stop working.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "width": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "operation",
+    "origin",
+    "provider",
+    "model",
+    "prompt",
+    "mimeType",
+    "sizeBytes",
+    "sha256",
+    "createdAtMs",
+    "saved",
+    "inputPath",
+    "fileName"
+  ],
+  "title": "MediaLibraryItem",
+  "type": "object"
+}

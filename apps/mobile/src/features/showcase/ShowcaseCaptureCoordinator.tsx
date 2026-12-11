@@ -7,6 +7,7 @@ import { requireOptionalNativeModule } from "expo";
 import { useConnectionController } from "../connection/useConnectionController";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { MobileThemeId } from "../../lib/mobileTheme";
+import { useAppActive } from "../../lib/appState";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { holdEditingQueuedMessage } from "../../state/use-thread-outbox";
@@ -58,7 +59,10 @@ export function ShowcaseCaptureCoordinator(props: { readonly pathname: string })
 
 function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string }) {
   const navigation = useNavigation();
+  // Capture runs in the foreground; the 250 ms and 1 s polls below stop while the app is not active.
+  const appActive = useAppActive();
   useEffect(() => {
+    if (!appActive) return;
     const menu = requireOptionalNativeModule<{
       closeMenu(): void;
       setToolsButtonVisible(visible: boolean): void;
@@ -69,7 +73,7 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
       menu?.setToolsButtonVisible(false);
     }, 1_000);
     return () => clearInterval(timer);
-  }, []);
+  }, [appActive]);
   const { connectPairingUrl } = useConnectionController();
   const {
     isReady: appearancePreferencesReady,
@@ -103,7 +107,7 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
   );
 
   useEffect(() => {
-    if (pairingUrls.length > 0) return;
+    if (pairingUrls.length > 0 || !appActive) return;
 
     const readLaunchRequest = () => {
       const values = getNativeShowcasePairingUrls();
@@ -115,7 +119,7 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
     readLaunchRequest();
     const interval = setInterval(readLaunchRequest, 250);
     return () => clearInterval(interval);
-  }, [pairingUrls.length]);
+  }, [pairingUrls.length, appActive]);
 
   useEffect(() => {
     if (orientationSettled) return;
@@ -138,6 +142,7 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
   }, [orientationSettled]);
 
   useEffect(() => {
+    if (!appActive) return;
     const readRequestedScene = () => {
       const value = getNativeShowcaseScene();
       if (!value || requestedSceneRef.current === value) return;
@@ -150,7 +155,7 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
     readRequestedScene();
     const interval = setInterval(readRequestedScene, 250);
     return () => clearInterval(interval);
-  }, []);
+  }, [appActive]);
 
   const themeApplied =
     requestedTheme === null

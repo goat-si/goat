@@ -1,4 +1,5 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
@@ -73,8 +74,8 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
                 } if thread_id == parent => Some(mcp_token),
                 _ => None,
             });
-            if let Some(grant) = token.as_deref().and_then(|token| host.grant(token))
-                && let Ok(caller) = host.caller(&grant).await
+            if let Some(grant) = token.as_deref().and_then(|token| host.mcp().grant(token))
+                && let Ok(caller) = host.mcp().caller(&grant).await
             {
                 break caller;
             }
@@ -84,6 +85,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     .await
     .unwrap();
     let result = host
+        .mcp()
         .thread_start(
             &caller,
             ThreadStartMcpInput {
@@ -126,6 +128,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
         kind: caller.kind.clone(),
     };
     match host
+        .mcp()
         .thread_interrupt(&ended, args(child.clone(), run.clone()))
         .await
     {
@@ -138,6 +141,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
         "the child's run must keep going"
     );
     let result = host
+        .mcp()
         .thread_interrupt(&caller, args(child.clone(), run.clone()))
         .await;
     match result {
@@ -150,6 +154,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
         other => panic!("{other:?}"),
     }
     let result = host
+        .mcp()
         .thread_interrupt(&caller, args(child.clone(), run.clone()))
         .await;
     match result {
@@ -160,6 +165,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     // expired; the direct host call has no receipt) must leave the later run alone: the
     // required runId binds the request to the run it named (final approval review P1).
     match host
+        .mcp()
         .thread_send(
             &caller,
             ThreadSendArgs {
@@ -192,6 +198,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     .await
     .unwrap();
     match host
+        .mcp()
         .thread_interrupt(&caller, args(child.clone(), run.clone()))
         .await
     {
@@ -204,6 +211,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
         "a retry must never interrupt a later run"
     );
     let error = host
+        .mcp()
         .authorize_thread_interrupt(&caller, &args(parent.clone(), run))
         .await
         .unwrap_err();

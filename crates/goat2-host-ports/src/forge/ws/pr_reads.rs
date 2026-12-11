@@ -158,6 +158,7 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             commit,
             path,
             revision,
+            merge_proof,
             ..
         } => (
             req_id,
@@ -170,6 +171,7 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
                 commit,
                 path,
                 revision,
+                merge_proof,
             }),
         ),
         ClientFrame::PullRequestDiffFileContents {

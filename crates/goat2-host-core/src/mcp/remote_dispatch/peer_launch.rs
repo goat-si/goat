@@ -397,7 +397,7 @@ pub(super) async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard,
 }
 
 /// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6).
-pub(crate) fn place_project(
+pub fn place_project(
     host: &Host,
     explicit: Option<ProjectId>,
     cwd: Option<&str>,

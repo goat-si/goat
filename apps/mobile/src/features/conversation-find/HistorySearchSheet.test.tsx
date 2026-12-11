@@ -16,7 +16,9 @@ vi.mock("react-native", () => ({
   TextInput: (props: { accessibilityLabel: string; value: string; onChangeText: (t: string) => void }) => (
     <input aria-label={props.accessibilityLabel} value={props.value} onChange={(e) => props.onChangeText(e.target.value)} />
   ),
-  FlatList: (props: { data: ReadonlyArray<unknown>; renderItem: (info: { item: unknown }) => ReactNode }) => (
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: (props: { data: ReadonlyArray<unknown>; renderItem: (info: { item: unknown }) => ReactNode }) => (
     <div>{props.data.map((item, index) => <div key={index}>{props.renderItem({ item })}</div>)}</div>
   ),
 }));

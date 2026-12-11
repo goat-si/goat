@@ -140,6 +140,15 @@ impl AcpEngineFactory {
                 message,
             )));
         }
+        let fork_backed = crate::capabilities::native_fork_backed(&init);
+        if fork_backed {
+            self.fork_advertised.store(true, Ordering::SeqCst);
+        }
+        if self.fork.is_some() && !fork_backed {
+            return Err(HandshakeFailure::permanent(EngineError::Unsupported(
+                "fork: this agent does not advertise a session fork it can reopen".into(),
+            )));
+        }
         // Layer-1 capability probe (`D-2026-12-01-R` §9.5 #4): always emit after `initialize`
         // so the host's 2-second probe waiter resolves immediately even when the flag is absent.
         let (has_native_code_mode, source) = match init.native_code_mode {
@@ -260,6 +269,9 @@ impl AcpEngineFactory {
                     spec.mcp.url.clone(),
                     crate::mcp::authorization(spec),
                 )));
+        }
+        if let Some(run) = &self.fork {
+            return self.fork_session(run, shared, spec, &mcp_servers).await;
         }
 
         // P0-01.8: the session/new, load or resume that carries the instructions (a system prompt

@@ -4,7 +4,7 @@ import { installPermissionUpdateNotice } from "./features/connection/permissionU
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -16,10 +16,9 @@ import {
 } from "@react-navigation/native";
 
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
-import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
+import { ThreadArrangementHost } from "./features/threads/ThreadArrangementHost";
 import * as Dialog from "./components/ui/Dialog";
 import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";
-import { prepareNativeShowcaseCapture } from "./features/showcase/nativeShowcaseScene";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { AppProviders } from "./AppProviders";
@@ -34,6 +33,7 @@ import {
 } from "./state/use-composer-drafts";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { environmentShell, installHotShellPersistence } from "./state/shell";
+import "./connection/cache-persistence-flush";
 import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import {
@@ -53,7 +53,6 @@ import {
 } from "./lib/foundation-fast-refresh";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
 import { useUiRuntimeMemoryWarningGc } from "./lib/useUiRuntimeMemoryWarningGc";
-import { SubscriptionUsageCoordinator } from "./widgets/SubscriptionUsageCoordinator";
 import { VoiceInputProvider } from "./features/voice-input/VoiceInputProvider";
 import { GlobalVoiceInputControl } from "./features/voice-input/GlobalVoiceInputControl";
 import {
@@ -79,11 +78,13 @@ import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 
 import { attachRootNavigation, rootNavigationRef as navigationRef } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
-import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
+import { pruneNewTaskBranchCheckouts } from "./features/threads/new-task-branch-checkout-store";
 import "../global.css";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
-  prepareNativeShowcaseCapture();
+  const showcase =
+    require("./features/showcase/nativeShowcaseScene") as typeof import("./features/showcase/nativeShowcaseScene");
+  showcase.prepareNativeShowcaseCapture();
 }
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -143,6 +144,16 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 // Defer non-critical widget publishing past Frame-0 first paint.
 const SUBSCRIPTION_USAGE_DEFER_MS = 150;
 
+type SubscriptionUsageCoordinatorModule = typeof import("./widgets/SubscriptionUsageCoordinator");
+
+// The widget coordinator (usage snapshot atoms, widget theme, native publish) loads with its mount.
+let subscriptionUsageModule: SubscriptionUsageCoordinatorModule | undefined;
+function loadSubscriptionUsageCoordinator() {
+  subscriptionUsageModule ??=
+    require("./widgets/SubscriptionUsageCoordinator") as SubscriptionUsageCoordinatorModule;
+  return subscriptionUsageModule.SubscriptionUsageCoordinator;
+}
+
 function ActiveSplashScreenCoordinator({ onHidden }: { readonly onHidden: () => void }) {
   const { isReady } = useAppearancePreferences();
   const homeRowsPending = useLaunchSplashHomeRowsPending();
@@ -189,7 +200,7 @@ function DeferredSubscriptionUsageCoordinator() {
     return () => clearTimeout(timer);
   }, []);
 
-  return mounted ? <SubscriptionUsageCoordinator /> : null;
+  return mounted ? createElement(loadSubscriptionUsageCoordinator()) : null;
 }
 
 export default function App() {

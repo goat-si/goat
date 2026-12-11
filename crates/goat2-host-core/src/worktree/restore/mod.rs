@@ -404,7 +404,7 @@ pub async fn restore_thread_workspace(
 /// The thread's actor calls it with the start waiting, so the person-only busy checks (queued
 /// inputs, an open resend) do not apply and the actor stops its own session; it also refuses a
 /// symlinked path and a folder that holds other files.
-pub(crate) async fn restore_missing_for_start(
+pub async fn restore_missing_for_start(
     host: &crate::core::Host,
     thread_id: &ThreadId,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {

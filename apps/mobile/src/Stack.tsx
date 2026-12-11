@@ -3,6 +3,7 @@ import { isDraftThreadRoute } from "./features/threads/thread-route-state";
 import { createWorkspaceStackNavigator } from "./features/layout/createWorkspaceStackNavigator";
 import {
   createPathConfigForStaticNavigation,
+  CommonActions,
   getPathFromState,
   NavigationState,
   StackActions,
@@ -33,9 +34,11 @@ import {
   HardwareKeyboardCommandOverlay,
   HardwareKeyboardCommandProvider,
 } from "./features/keyboard/HardwareKeyboardCommandProvider";
-import { ExistingThreadSettingsRouteProvider } from "./features/threads/ThreadSettingsSheet";
+import { ExistingThreadSettingsRouteProvider } from "./features/threads/existing-thread-settings-route";
 import { draftRouteFlowProps } from "./draft-route-flow";
 import * as Deferred from "./deferred-route-screens";
+import { registerMobileMediaStudioNavigation } from "./features/media-gen/events";
+import { rootNavigationRef } from "./lib/rootNavigation";
 import { NewTaskFlowProvider } from "./features/threads/new-task-flow-provider";
 import { MobileGoatBotHomeWorker } from "./features/goat-bot/MobileGoatBotHomeWorker";
 import { goatSettingsScreens } from "./features/settings/goat-settings-screens";
@@ -50,7 +53,7 @@ import { ShowcaseCaptureCoordinator } from "./features/showcase/ShowcaseCaptureC
 import {
   SettingsLegalDocumentCloseHeaderButton,
   SettingsLegalDocumentExternalHeaderButton,
-} from "./features/settings/components/SettingsLegalDocumentRouteScreen";
+} from "./features/settings/components/SettingsLegalDocumentHeaderButtons";
 import { useAppShortcuts } from "./features/shortcuts/useAppShortcuts";
 import { useIncomingShare } from "./features/sharing/IncomingShareProvider";
 import {
@@ -67,6 +70,9 @@ import {
   workspaceDetailRouter,
 } from "./features/workspace/workspace-detail-selection";
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
+registerMobileMediaStudioNavigation((environmentId) => {
+  if (rootNavigationRef.isReady()) rootNavigationRef.dispatch(CommonActions.navigate("MediaStudio", { environmentId }));
+});
 // Keep Android 15 Material 3 sheet corners consistent across every routed formSheet.
 const ANDROID_FORM_SHEET_OPTIONS = {
   ...HORIZONTAL_FORM_SHEET_OPTIONS,
@@ -548,6 +554,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
         headerBackVisible: false,
         ...getCompactBrandHeaderOptions(),
       },
+    }),
+    MediaStudio: createNativeStackScreen({
+      screen: Deferred.MobileMediaStudioScreen,
+      linking: "media/:environmentId",
+      options: { headerShown: false },
     }),
     Notes: createNativeStackScreen({
       screen: Deferred.NotesRouteScreen,

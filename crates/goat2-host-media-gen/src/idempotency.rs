@@ -9,6 +9,11 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::error::MediaGenError;
+use crate::providers::ProviderMediaOutput;
+
+/// How long a paid provider output that could not be stored waits for its retry.
+const RECOVERY_TTL: Duration = Duration::from_secs(60 * 60);
+const MAX_RECOVERY: usize = 16;
 
 const IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_ENTRIES: usize = 512;
@@ -30,6 +35,41 @@ enum Entry {
 #[derive(Debug, Default)]
 pub struct IdempotencyCache {
     entries: Mutex<HashMap<String, Entry>>,
+    /// Provider outputs that were generated (and paid for) but not stored, by request key: a retry
+    /// with the same key and payload stores them again instead of calling the provider twice.
+    recovery: Mutex<HashMap<String, (String, ProviderMediaOutput, Instant)>>,
+}
+
+impl IdempotencyCache {
+    /// Keeps a generated output whose storage failed for the next attempt with the same key.
+    pub fn stash_output(&self, key: &str, fingerprint: &str, output: ProviderMediaOutput) {
+        let mut stash = self.recovery.lock().unwrap_or_else(|p| p.into_inner());
+        stash.retain(|_, (_, _, at)| at.elapsed() < RECOVERY_TTL);
+        if stash.len() >= MAX_RECOVERY && !stash.contains_key(key) {
+            let oldest = stash
+                .iter()
+                .min_by_key(|(_, (_, _, at))| *at)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                stash.remove(&oldest);
+            }
+        }
+        stash.insert(
+            key.to_owned(),
+            (fingerprint.to_owned(), output, Instant::now()),
+        );
+    }
+
+    /// The stored-failed output for this key when the payload matches (taken once).
+    pub fn take_output(&self, key: &str, fingerprint: &str) -> Option<ProviderMediaOutput> {
+        let mut stash = self.recovery.lock().unwrap_or_else(|p| p.into_inner());
+        match stash.get(key) {
+            Some((fp, _, at)) if fp == fingerprint && at.elapsed() < RECOVERY_TTL => {
+                stash.remove(key).map(|(_, output, _)| output)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub enum Begin<'a> {

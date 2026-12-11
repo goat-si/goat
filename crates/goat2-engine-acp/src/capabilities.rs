@@ -116,14 +116,21 @@ pub fn negotiated_capabilities(
     let mut caps = base.clone();
     caps.sessions.supports_model_switch_in_session = can_switch_model;
     caps.threads.can_read_thread_snapshot = init.load_session;
-    // ACP does not implement Engine::fork / session/fork yet; stay false so host fork uses portable fork.
-    caps.threads.can_fork_thread = false;
+    // Native fork is backed by session/fork (src/engine/fork.rs) only when the agent advertises
+    // it and can reopen the forked session; ACP has no turn-level fork.
+    caps.threads.can_fork_thread = native_fork_backed(init);
     caps.threads.can_fork_from_turn = false;
     caps.turns.supports_active_steering = base.turns.supports_active_steering || steers_with_prompt;
     // v1: the stdio bridge makes the GOAT MCP toolkit available regardless of http/sse support.
     caps.tools.supports_mcp_tools = true;
     caps.checkpointing.provider_can_read_conversation_snapshot = init.load_session;
     caps
+}
+
+/// Whether this agent can back GOAT's native fork: it advertises session/fork and can reopen
+/// the forked session later (session/load or session resume).
+pub fn native_fork_backed(init: &InitializeInfo) -> bool {
+    init.session_fork && (init.load_session || init.session_resume)
 }
 
 /// v1 `ACP_PROMPT_ACTIVITY_UPDATES` (capabilities.ts:208-223).
@@ -170,8 +177,19 @@ mod tests {
         assert!(caps.sessions.supports_model_switch_in_session);
         assert!(caps.threads.can_read_thread_snapshot);
         assert!(
-            !caps.threads.can_fork_thread,
-            "ACP engine does not implement Engine::fork yet; must stay false so portable fork runs"
+            caps.threads.can_fork_thread,
+            "an advertised fork the agent can reopen backs native fork"
+        );
+        assert!(!caps.threads.can_fork_from_turn);
+        let unreopenable = InitializeInfo {
+            session_fork: true,
+            ..InitializeInfo::default()
+        };
+        assert!(
+            !negotiated_capabilities(&base, &unreopenable, true, true)
+                .threads
+                .can_fork_thread,
+            "a fork without session/load or resume cannot be resumed, so portable fork runs"
         );
         assert!(caps.turns.supports_active_steering);
         assert!(caps.tools.supports_mcp_tools);

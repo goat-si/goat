@@ -142,6 +142,8 @@ vi.mock("../../state/threads", async () => {
     childThreadApprovalsAtom: () => emptyChildApprovals,
     launchSubagentRowsAtom: Atom.make([]),
     environmentThreadShells: { quietThreadShellsAtom: Atom.make([]) },
+    // The sidebar reads its roster through this atom; each test sets fixture.threads before rendering.
+    steadyNavigationThreadShellsAtom: Atom.make(() => fixture.threads).pipe(Atom.setIdleTTL(0)),
   };
 });
 vi.mock("../../state/session", () => ({

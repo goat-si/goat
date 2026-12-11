@@ -18,6 +18,8 @@ import type { HubCandidate } from "./hubFailover";
 import type { MobileSocketGovernor, MobileSocketRole } from "./mobile-socket-governor";
 import type { MobileOneHopDemand, MobilePeerRef } from "./one-hop-demand";
 
+export const MOBILE_BACKGROUND_PEER_RELEASE_MS = 10_000;
+
 export interface MobileDemandState {
   homeEnvironmentId: EnvironmentId | null;
   focusedEnvironmentId: EnvironmentId | null;
@@ -197,6 +199,7 @@ export function runMobileOneHopDemand(
     readonly state?: MobileDemandState;
     /** Calls the listener each time the app returns to the foreground; returns unsubscribe. */
     readonly subscribeForeground?: (listener: () => void) => () => void;
+    readonly subscribeBackground?: (listener: (state: "background" | "active") => void) => () => void;
   } = {},
 ): Effect.Effect<never, never, EnvironmentRegistry.EnvironmentRegistry | Scope.Scope> {
   return Effect.gen(function* () {
@@ -215,6 +218,29 @@ export function runMobileOneHopDemand(
       yield* Effect.acquireRelease(
         Effect.sync(() => subscribeForeground(() => demand.resumeForeground())),
         (unsubscribe) => Effect.sync(unsubscribe),
+      );
+    }
+    let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+    const subscribeBackground = options.subscribeBackground;
+    if (subscribeBackground !== undefined) {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => subscribeBackground((state) => {
+          if (backgroundTimer !== null) clearTimeout(backgroundTimer);
+          backgroundTimer = null;
+          if (state === "active") {
+            demand.resumeForeground();
+            return;
+          }
+          backgroundTimer = setTimeout(() => {
+            backgroundTimer = null;
+            const peer = demand.activePeer();
+            if (peer !== null) demand.releasePeer(peer);
+          }, MOBILE_BACKGROUND_PEER_RELEASE_MS);
+        })),
+        (unsubscribe) => Effect.sync(() => {
+          if (backgroundTimer !== null) clearTimeout(backgroundTimer);
+          unsubscribe();
+        }),
       );
     }
     yield* SubscriptionRef.changes(registry.entries).pipe(
