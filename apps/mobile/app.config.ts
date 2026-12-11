@@ -18,6 +18,8 @@ Object.assign(process.env, repoEnv);
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.GOAT_IOS_PERSONAL_TEAM === "1";
+const isIosWatchCompanionEnabled =
+  repoEnv.GOAT_IOS_WATCH_COMPANION === "1" && !isIosPersonalTeamBuild;
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -225,6 +227,11 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       multipleShareMimeTypes: ["*/*"],
     },
   },
+];
+
+const watchCompanionPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
+  "./plugins/withAppleWatchCompanion.cjs",
+  { enabled: true },
 ];
 
 const config: ExpoConfig = {
@@ -436,6 +443,8 @@ const config: ExpoConfig = {
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
+    // Opt-in Apple Watch companion wiring: disabled by default so existing builds never change.
+    ...(isIosWatchCompanionEnabled ? [watchCompanionPlugin] : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidReleasePerf.cjs",
