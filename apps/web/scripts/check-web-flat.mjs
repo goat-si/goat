@@ -46,9 +46,38 @@ export const BASE_UI_PORTAL_PARTS = Object.freeze([
 export const PORTAL_SHIM_DIR = "apps/web/src/popup/base-ui/";
 const WEB_SRC = "apps/web/src/";
 const CODE = /\.(?:[cm]?[jt]sx?)$/;
-const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
 const BASE_UI_SPECIFIER = /["'\x60]@base-ui\/react(?:\/([a-z-]+))?(?:\/[^"'\x60]*)?["'\x60]/g;
 const BASE_UI_FILE_PATH = /node_modules\/@base-ui\/react\/([a-z-]+)\//g;
+
+/** A JS/TS source with its comments blanked out (newlines kept, so line numbers stay); strings are left as they are. */
+export function withoutComments(text) {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") {
+        out += " ";
+        i++;
+      }
+    } else if (ch === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      out += text.slice(i, stop).replace(/[^\n]/g, " ");
+      i = stop;
+    } else if (ch === '"' || ch === "'" || ch === "\x60") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== ch && (ch === "\x60" || text[j] !== "\n")) j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
 
 /** Problems with Base UI portal parts on one line of a source file under apps/web/src outside the shim folder. */
 function portalProblems(file, line, lineNumber) {
@@ -88,8 +117,8 @@ export function findProblems({ files, read, exists, installedPortalParts = null 
     text.split("\n").forEach((line, index) => {
       if (OLD_SPECIFIER.test(line)) problems.push(file + ":" + (index + 1) + ": imports an old v1 alias module; import the file by path or ~/");
       else if (OLD_PATH.test(line)) problems.push(file + ":" + (index + 1) + ": names a path in the old lift folder; the lift lives in apps/web/src");
-      if (checkPortals && !COMMENT_LINE.test(line)) problems.push(...portalProblems(file, line, index + 1));
     });
+    if (checkPortals) withoutComments(text).split("\n").forEach((line, index) => problems.push(...portalProblems(file, line, index + 1)));
   }
   if (!exists(LOCKFILE)) problems.push(LOCKFILE + " is missing, so the Base UI portal pin cannot be checked");
   else {
@@ -171,11 +200,34 @@ export function unlistedSourceFiles(files, manifest) {
     .filter((file) => !listed.has(file));
 }
 
-/** The class a generated selector styles: its longest class token, unescaped. */
+/**
+ * The class a generated selector styles, unescaped: the last class outside parentheses (the selector's subject; group,
+ * peer and :has() classes sit inside parentheses), or the longest class when every class is inside parentheses.
+ */
 export function selectorClass(selector) {
-  const tokens = selector.match(/\.(?:\\.|[^\s.:#()[\]>+~,\\])+/g) ?? [];
-  const longest = tokens.reduce((best, token) => (token.length > best.length ? token : best), "");
-  return longest.slice(1).replace(/\\(.)/g, "$1");
+  const outside = [];
+  const all = [];
+  let depth = 0;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (ch === "\\") i++;
+    else if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    else if (ch === ".") {
+      let j = i + 1;
+      let name = "";
+      while (j < selector.length && (selector[j] === "\\" || !/[\s.:#()[\]>+~,]/.test(selector[j]))) {
+        if (selector[j] === "\\") {
+          name += selector[j + 1] ?? "";
+          j += 2;
+        } else name += selector[j++];
+      }
+      all.push(name);
+      if (depth === 0) outside.push(name);
+      i = j - 1;
+    }
+  }
+  return outside.at(-1) ?? all.reduce((best, name) => (name.length > best.length ? name : best), "");
 }
 
 /** The contents of a JS/TS source's string and template literals, comments left out. */

@@ -78,6 +78,10 @@ test("a Base UI part that renders a Portal is imported only through its shim in 
       'const lazy = () => import("@base-ui/react/tooltip");',
       'import { Switch } from "@base-ui/react/switch";',
       '// import { Select } from "@base-ui/react/select";',
+      "/* import { Popover } from \"@base-ui/react/popover\";",
+      ' * import { Menu } from "@base-ui/react/menu"; */',
+      "import",
+      '  * as Root from "@base-ui/react";',
       "",
     ].join("\n"),
     "apps/web/src/popup/base-ui/dialog.parts.ts": 'export * from "../../../node_modules/@base-ui/react/dialog/index.parts.mjs";\n',
@@ -89,6 +93,7 @@ test("a Base UI part that renders a Portal is imported only through its shim in 
     "apps/web/src/c.tsx:3: imports the @base-ui/react root, which bypasses the portal shims; import the part (@base-ui/react/<part>)",
     "apps/web/src/c.tsx:4: reaches @base-ui/react/popover by file path outside apps/web/src/popup/base-ui/; import ~/popup/base-ui/popover.ts",
     "apps/web/src/c.tsx:5: imports @base-ui/react/tooltip directly; import ~/popup/base-ui/tooltip.ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)",
+    "apps/web/src/c.tsx:11: imports the @base-ui/react root, which bypasses the portal shims; import the part (@base-ui/react/<part>)",
   ]);
 });
 
@@ -113,6 +118,8 @@ test("Tailwind coverage reads the class a selector styles and the classes a file
   assert.equal(selectorClass("[data-v1] .max-w-\\[32rem\\]"), "max-w-[32rem]");
   assert.equal(selectorClass(".group-hover\\/agent\\:block:is(:where(.group\\/agent):hover *)"), "group-hover/agent:block");
   assert.equal(selectorClass("html:has(.dark) .\\[html\\:has\\(\\.dark\\)_\\&\\]\\:opacity-100"), "[html:has(.dark)_&]:opacity-100");
+  assert.equal(selectorClass(".dark-mode-extraordinary .block"), "block");
+  assert.equal(selectorClass(":is(.\\*\\:flex > *)"), "*:flex");
   const source = [
     "// a comment naming w-11/12 is not a class",
     "/* nor is min-w-4 here */",
