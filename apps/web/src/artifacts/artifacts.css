@@ -11,15 +11,19 @@
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  /* A light sheet in both color modes for drawings authored on white (an SVG's dark strokes vanish on a dark well). */
+  --artifact-paper: var(--fg-on-primary);
 }
+html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 
 .artifact-viewer-header {
+  background: var(--surface-well);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  gap: 8px;
-  padding: 10px 14px;
+  gap: 6px;
+  padding: 10px 16px;
 }
 
 .artifact-viewer-title-row {
@@ -61,6 +65,7 @@
 .artifact-viewer-title {
   font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.005em;
   line-height: 20px;
   margin: 0;
   min-width: 0;
@@ -268,16 +273,6 @@
   padding: 12px 14px;
 }
 
-.artifact-viewer-svg {
-  align-items: flex-start;
-  display: flex;
-  justify-content: center;
-}
-
-.artifact-viewer-svg img {
-  max-width: 100%;
-}
-
 .artifact-viewer-empty {
   color: var(--fg-muted);
   font-size: 13px;
@@ -338,43 +333,56 @@
 .artifact-diff {
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-collapse: collapse;
+  border-collapse: separate;
   border-radius: 10px;
+  border-spacing: 0;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.55;
+  overflow: hidden;
   width: 100%;
 }
 
 .artifact-diff-num {
   color: var(--fg-faint);
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  padding: 0 6px;
+  min-width: 3ch;
+  padding: 0 8px;
   text-align: right;
   user-select: none;
   vertical-align: top;
+  white-space: nowrap;
   width: 1%;
 }
 
 .artifact-diff-sign {
   color: var(--fg-muted);
-  padding: 0 4px;
+  padding: 0 6px 0 2px;
   user-select: none;
+  vertical-align: top;
   width: 1%;
 }
 
 .artifact-diff-text {
+  padding-right: 12px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
+.artifact-diff tr:first-child td { padding-top: 6px; }
+.artifact-diff tr:last-child td { padding-bottom: 6px; }
+
 .artifact-diff tr[data-diff="added"] {
-  background: color-mix(in srgb, var(--diff-addition) 11%, transparent);
+  background: color-mix(in srgb, var(--diff-addition) 9%, transparent);
 }
 
 .artifact-diff tr[data-diff="removed"] {
-  background: color-mix(in srgb, var(--diff-deletion) 10%, transparent);
+  background: color-mix(in srgb, var(--diff-deletion) 8%, transparent);
 }
+
+.artifact-diff tr[data-diff="added"] .artifact-diff-sign { color: var(--diff-addition); }
+.artifact-diff tr[data-diff="removed"] .artifact-diff-sign { color: var(--diff-deletion); }
 
 .artifact-sr-only {
   border: 0;
@@ -446,8 +454,8 @@
 [data-artifact-body="preview"][data-artifact-kind="markdown"] [data-artifact-text] {
   box-sizing: border-box;
   margin-inline: auto;
-  max-width: 47.5rem;
-  padding: 2.5rem 1.5rem;
+  max-width: 46rem;
+  padding: 3rem 2rem 5rem;
   width: 100%;
 }
 
@@ -458,21 +466,18 @@
   overflow: hidden;
 }
 
-[data-artifact-body="preview"]:not([data-artifact-kind="markdown"]) > .artifact-viewer-scroll {
-  background: var(--surface-code-well);
-  border: 0.0625rem solid var(--border-subtle);
-  border-radius: 0.5rem;
-  margin: 1rem;
-  padding: 1.5rem;
+/* A chart sits on the open canvas in one frame (its own card), never a card inside a box. */
+[data-artifact-body="preview"][data-artifact-kind="chart_json"] > .artifact-viewer-scroll {
+  padding: 2.5rem 2rem;
+}
+[data-artifact-body="preview"][data-artifact-kind="chart_json"] [data-artifact-text] {
+  margin-inline: auto;
+  max-width: 60rem;
 }
 
 /* Code: the source's own code well on the open canvas (one frame, never a card inside a card). */
 [data-artifact-body="code"] > .artifact-viewer-scroll { padding: 1rem 1.5rem; }
-
-.artifact-code-bar {
-  display: flex;
-  justify-content: flex-end;
-}
+[data-artifact-body="preview"][data-artifact-kind="code"] > .artifact-viewer-scroll { padding: 1rem 1.5rem; }
 
 .artifact-list-filters {
   display: grid;
@@ -1116,3 +1121,345 @@
   flex-shrink: 0;
   padding: 0 8px;
 }
+
+/* Viewer polish (owner 2026-12-12): a calm header (kind badge, version stepper), one slim toolbar row for the view's own
+   controls, an editorial reading column for Markdown, a numbered Code view, a canvas for drawings, a phone-width HTML
+   preview and a side-by-side Compare. Tokens only; hover is pure CSS (0ms enter, 90ms leave). */
+
+.artifact-kind-badge {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--fg-muted);
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+.artifact-version-stepper {
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  display: inline-flex;
+  flex: none;
+  height: 26px;
+  padding: 0 1px;
+}
+.artifact-version-stepper .artifact-version-picker select {
+  border: 0;
+  height: 24px;
+  padding: 0 2px;
+}
+.artifact-version-step {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  height: 22px;
+  justify-content: center;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  width: 20px;
+}
+.artifact-version-step:hover:not(:disabled) {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+.artifact-version-step:disabled { cursor: default; opacity: 0.35; }
+.artifact-version-step:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: -1px;
+}
+
+@container artifact-viewer (max-width: 30rem) {
+  .artifact-kind-badge { display: none; }
+}
+
+.artifact-viewer-toolbar {
+  align-items: center;
+  color: var(--fg-muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 8px;
+  line-height: 16px;
+  min-height: 26px;
+}
+
+.artifact-segmented-small .artifact-segment { padding: 2px 9px; }
+.artifact-segment[aria-checked="true"] {
+  background: var(--surface-bevel-inner);
+  border-color: var(--border-bevel-inner);
+  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
+  color: var(--fg-primary);
+}
+
+.artifact-language-pill {
+  background: var(--surface-bevel-outer);
+  border: 1px solid var(--border-bevel-outer);
+  border-radius: 6px;
+  color: var(--fg-secondary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 16px;
+  padding: 1px 6px;
+}
+.artifact-toolbar-meta { font-variant-numeric: tabular-nums; }
+.artifact-viewer-toolbar .artifact-version-picker select {
+  line-height: 24px;
+  padding-block: 0;
+}
+
+/* Markdown: an editorial reading column (measure ~70ch), calm headings, soft callouts without a side bar. */
+[data-artifact-kind="markdown"] [data-artifact-text] :is(p, li) {
+  font-size: 15px;
+  line-height: 1.7;
+}
+[data-artifact-kind="markdown"] [data-artifact-text] h1 {
+  font-size: 1.75rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 2.25rem;
+  margin: 0 0 1rem;
+}
+[data-artifact-kind="markdown"] [data-artifact-text] h2 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.75rem;
+  margin: 2.25rem 0 0.75rem;
+}
+[data-artifact-kind="markdown"] [data-artifact-text] h3 {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+  margin: 1.75rem 0 0.5rem;
+}
+[data-artifact-kind="markdown"] [data-artifact-text] blockquote {
+  background: var(--surface-code-well);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--fg-secondary);
+  margin: 1.25rem 0;
+  padding: 0.75rem 1rem;
+}
+[data-artifact-kind="markdown"] [data-artifact-text] blockquote > :first-child { margin-top: 0; }
+[data-artifact-kind="markdown"] [data-artifact-text] blockquote > :last-child { margin-bottom: 0; }
+[data-artifact-kind="markdown"] [data-artifact-text] hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 2rem 0;
+}
+
+/* Code: the source in one quiet well with a numbered gutter; the language and Edit live in the toolbar row. */
+.artifact-code .chat-markdown-codeblock {
+  border-color: var(--border-subtle);
+  border-radius: 10px;
+  margin: 0;
+}
+.artifact-code .chat-markdown-codeblock-header { display: none; }
+.artifact-code .chat-markdown-codeblock pre {
+  overflow-x: auto;
+  padding: 12px 16px 12px 0;
+  white-space: pre;
+}
+.artifact-code .chat-markdown-codeblock[data-wrap="true"] pre {
+  overflow-wrap: normal;
+  white-space: pre;
+}
+.artifact-code pre code { counter-reset: artifact-line; }
+/* The highlighter ends a source that ends with a newline with one empty line: no number for it. */
+.artifact-code pre .line:last-child:empty::before { content: none; }
+.artifact-code pre .line::before {
+  color: var(--fg-faint);
+  content: counter(artifact-line);
+  counter-increment: artifact-line;
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+  margin-right: 16px;
+  min-width: 4ch;
+  opacity: 0.75;
+  text-align: right;
+  user-select: none;
+}
+
+/* Drawings (SVG, Mermaid): centered on a canvas with an optional dot grid; zoom and pan move the stage only. */
+.artifact-canvas {
+  align-items: center;
+  background-color: var(--surface-code-well);
+  cursor: grab;
+  display: flex;
+  flex: 1 1 0%;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  touch-action: none;
+}
+.artifact-canvas:active { cursor: grabbing; }
+.artifact-canvas[data-grid="true"] {
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--fg-faint) 38%, transparent) 1px, transparent 1.25px);
+  background-position: center;
+  background-size: 20px 20px;
+}
+.artifact-canvas:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: -2px;
+}
+.artifact-canvas-stage {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  max-height: calc(100% - 96px);
+  max-width: calc(100% - 64px);
+  transform-origin: center;
+}
+.artifact-canvas-stage > .artifact-svg,
+.artifact-compare-pane-body > .artifact-svg {
+  background: var(--artifact-paper);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px var(--bevel-contact-shadow), 0 8px 24px var(--bevel-contact-shadow);
+  display: block;
+  max-height: 100%;
+  max-width: 100%;
+  padding: 20px;
+  user-select: none;
+}
+.artifact-canvas-stage [data-artifact-text] { min-width: 20rem; }
+.artifact-canvas-stage .chat-markdown-codeblock,
+.artifact-canvas-stage [data-language="mermaid"] { margin: 0; }
+
+.artifact-canvas-controls {
+  align-items: center;
+  background: var(--surface-popover, var(--surface-well));
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  bottom: 14px;
+  box-shadow: 0 1px 2px var(--bevel-contact-shadow), 0 4px 14px var(--bevel-contact-shadow);
+  cursor: default;
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  position: absolute;
+  right: 14px;
+}
+.artifact-canvas-controls button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  height: 26px;
+  justify-content: center;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  width: 26px;
+}
+.artifact-canvas-controls button:hover {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+.artifact-canvas-controls button[aria-pressed="true"] { color: var(--fg-primary); }
+.artifact-canvas-controls button[aria-pressed="false"] { color: var(--fg-faint); }
+.artifact-canvas-controls button:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: -2px;
+}
+.artifact-canvas-level {
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  min-width: 3.25rem;
+  text-align: center;
+}
+.artifact-canvas-divider {
+  background: var(--border-subtle);
+  height: 16px;
+  margin: 0 3px;
+  width: 1px;
+}
+
+/* HTML: the pane's width, or a phone's width centered on the code well. */
+.artifact-viewport {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+}
+.artifact-viewport[data-viewport="mobile"] {
+  align-items: center;
+  background: var(--surface-code-well);
+}
+.artifact-viewport[data-viewport="mobile"] .artifact-frame-stack {
+  border-radius: 18px;
+  box-shadow: 0 1px 2px var(--bevel-contact-shadow), 0 10px 28px var(--bevel-contact-shadow);
+  flex: 1 1 0%;
+  margin: 1.25rem auto;
+  max-height: 52rem;
+  width: min(390px, calc(100% - 2rem));
+}
+
+/* Compare side by side: two equal panes, each with its version chip; on a narrow viewer they stack. */
+.artifact-compare {
+  display: grid;
+  flex: 1 1 0%;
+  gap: 1px;
+  grid-template-columns: 1fr 1fr;
+  min-height: 0;
+  background: var(--border-subtle);
+}
+.artifact-compare-pane {
+  background: var(--surface-well);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.artifact-compare-pane-head {
+  align-items: center;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--fg-muted);
+  display: flex;
+  flex: none;
+  font-size: 12px;
+  gap: 8px;
+  padding: 8px 16px;
+}
+.artifact-version-chip {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--fg-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 0 7px;
+}
+.artifact-compare-pane-body {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: 1.5rem 1.75rem;
+}
+.artifact-compare-pane-body > .artifact-viewport { margin: -1.5rem -1.75rem; }
+.artifact-compare-pane-body > .artifact-svg { align-self: center; }
+@container artifact-viewer (max-width: 40rem) {
+  .artifact-compare { grid-template-columns: 1fr; grid-auto-rows: minmax(0, 1fr); }
+}
+
+/* Scrollbars: thin and quiet in the viewer's own scroll areas. */
+:is(.artifact-viewer-scroll, .artifact-compare-pane-body, .artifact-code pre) {
+  scrollbar-color: color-mix(in srgb, var(--fg-faint) 45%, transparent) transparent;
+  scrollbar-width: thin;
+}
+

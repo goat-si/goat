@@ -36,6 +36,8 @@ import {
   ARTIFACT_MAX_PINNED_VERSIONS,
   artifactSource,
   artifactSymbol,
+  artifactLanguage,
+  artifactLineNumbers,
   groupArtifacts,
   hasPinnedVersion,
   pinToggle,
@@ -131,7 +133,36 @@ function SourceBadge(props: { readonly source: ArtifactSource; readonly gt: Safe
   );
 }
 
-function ArtifactRow(props: { readonly record: ArtifactRecord; readonly onOpen: () => void; readonly onActions?: () => void; readonly gt: SafeGTFn }) {
+function kindLabel(kind: string, gt: SafeGTFn): string {
+  switch (kind) {
+    case "html": return gt("HTML");
+    case "markdown": return gt("Markdown");
+    case "svg": return gt("SVG");
+    case "mermaid": return gt("Mermaid");
+    case "chart_json": return gt("Chart");
+    case "code": return gt("Code");
+    default: return kind;
+  }
+}
+
+function ArtifactSourceText(props: { text: string; kind: string; title: string; gt: SafeGTFn }) {
+  const language = artifactLanguage(props.kind, props.title);
+  return (
+    <View className="gap-3">
+      <View className="self-start rounded-full bg-grouped-card px-3 py-1">
+        <Text className="text-xs text-foreground-muted">{language === props.kind ? kindLabel(props.kind, props.gt) : language}</Text>
+      </View>
+      <ScrollView horizontal>
+        <View className="flex-row gap-4">
+          <Text accessibilityElementsHidden importantForAccessibility="no-hide-descendants" className="font-mono text-xs leading-[18px] text-foreground-muted">{artifactLineNumbers(props.text)}</Text>
+          <Text testID="artifact-source-text" selectable className="font-mono text-xs leading-[18px] text-foreground">{props.text}</Text>
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+function ArtifactRow(props: { readonly record: ArtifactRecord; readonly source: ArtifactSource; readonly onOpen: () => void; readonly onActions?: () => void; readonly gt: SafeGTFn }) {
   const { record, gt } = props;
   return (
     <View className="flex-row items-center rounded-2xl border border-border bg-card">
@@ -142,15 +173,16 @@ function ArtifactRow(props: { readonly record: ArtifactRecord; readonly onOpen: 
       onPress={props.onOpen}
       className="min-h-[48px] flex-1 flex-row items-center gap-3 px-3.5 py-2.5 active:opacity-80"
     >
-      <SymbolView name={artifactSymbol(record.kind)} size={17} tintColorClassName="accent-icon" />
+      <View className="h-10 w-10 items-center justify-center rounded-xl bg-grouped-card"><SymbolView name={artifactSymbol(record.kind)} size={17} tintColorClassName="accent-icon" /></View>
       <View className="min-w-0 flex-1">
         <Text numberOfLines={1} className="font-goat-medium text-[15px] text-foreground">
           {record.title}
         </Text>
         <Text numberOfLines={1} className="text-xs text-foreground-muted">
-          {gt("Version {version} · {date}", {
+          {gt("v{version} · {kind} · {source}", {
             version: record.latestVersion,
-            date: new Date(record.updatedAtMs).toLocaleDateString(),
+            kind: kindLabel(record.kind, gt),
+            source: props.source.kind === "live" ? gt("Live") : props.source.kind === "cached" ? gt("Cached copy") : gt("Not available offline"),
           })}
         </Text>
       </View>
@@ -450,10 +482,17 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           </Pressable>
           {viewer.text.phase === "ready" ? <SourceBadge source={viewer.text.source} gt={gt} /> : null}
         </View>
-        <Text className="font-goat-semibold text-[17px] leading-[22px] text-foreground">{viewer.artifact.title}</Text>
+        <View className="gap-2">
+          <Text numberOfLines={1} className="font-goat-semibold text-[17px] leading-[22px] text-foreground">{viewer.artifact.title}</Text>
+          <View className="flex-row flex-wrap items-center gap-2">
+            <View className="rounded-full bg-grouped-card px-2 py-1"><Text className="text-xs text-foreground-muted">{kindLabel(viewer.artifact.kind, gt)}</Text></View>
+            <Text className="text-xs text-foreground-muted">{gt("v{version} of {count}", { version: viewer.version ?? viewer.artifact.latestVersion, count: viewer.artifact.versionCount ?? versions.length })}{viewer.version === viewer.artifact.latestVersion ? " · " + gt("Latest") : ""} {" · " + props.machineLabel}</Text>
+          </View>
+        </View>
 
         {versions.length > 0 ? (
-          <View testID="artifact-versions" className="flex-row flex-wrap gap-1.5">
+          <ScrollView testID="artifact-versions" horizontal showsHorizontalScrollIndicator={false}>
+          <View className="flex-row gap-1 rounded-xl bg-grouped-card p-1">
             {versions.map((v) => {
               const active = v.version === viewer.version;
               return (
@@ -466,8 +505,8 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
                   onPress={() => void showVersion(viewer.artifact, viewer.detail, v.version)}
                   className={
                     active
-                      ? "flex-row items-center gap-1 rounded-full bg-primary px-3 py-1"
-                      : "flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-3 py-1"
+                      ? "flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1"
+                      : "flex-row items-center gap-1 rounded-lg px-3 py-1"
                   }
                 >
                   {v.pinned ? (
@@ -480,6 +519,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
               );
             })}
           </View>
+          </ScrollView>
         ) : null}
 
         {current !== null && toggle !== null ? (
@@ -524,6 +564,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           </View>
         ) : null}
 
+        <View className={mode === "chart" && !showSource ? "py-4" : "rounded-2xl bg-card p-4"}>
         {viewer.text.phase === "loading" ? (
           <View className="flex-row items-center gap-2 py-6">
             <AppActivityIndicator size="small" />
@@ -540,7 +581,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
             </Text>
           </View>
         ) : showSource ? (
-          <Text testID="artifact-source-text" selectable className="font-mono text-xs leading-[18px] text-foreground">{viewer.text.text}</Text>
+          <ArtifactSourceText text={viewer.text.text} kind={viewer.artifact.kind} title={viewer.artifact.title} gt={gt} />
         ) : mode === "sandboxed_html" ? (
           <Suspense fallback={<AppActivityIndicator size="small" />}>
             <LazyLiveVisualWebView
@@ -563,23 +604,23 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
             visualScopeId={"artifact:" + (current?.versionId ?? viewer.artifact.artifactId)}
           />
         ) : (
-          <Text testID="artifact-source-text" selectable className="font-mono text-xs leading-[18px] text-foreground">
-            {viewer.text.text}
-          </Text>
+          <ArtifactSourceText text={viewer.text.text} kind={viewer.artifact.kind} title={viewer.artifact.title} gt={gt} />
         )}
+        </View>
         </ScrollView>
-        <View className="flex-row flex-wrap justify-around gap-2 border-t border-border p-3">
-          <Pressable testID="artifact-source-toggle" accessibilityRole="button" onPress={() => setShowSource((value) => !value)} className="rounded-full border border-border px-3 py-2">
-            <Text className="text-sm text-foreground">{showSource ? gt("Preview") : gt("Source")}</Text>
+        <View className="flex-row flex-wrap items-center justify-around gap-2 border-t border-border p-3">
+          <Pressable testID="artifact-source-toggle" accessibilityRole="button" accessibilityLabel={showSource ? gt("Preview") : gt("Source")} onPress={() => setShowSource((value) => !value)} className="min-h-[44px] flex-row items-center rounded-xl bg-grouped-card p-1">
+            <Text className={showSource ? "rounded-lg px-2 py-2 text-xs text-foreground-muted" : "rounded-lg bg-primary px-2 py-2 text-xs text-primary-foreground"}>{gt("Preview")}</Text>
+            <Text className={showSource ? "rounded-lg bg-primary px-2 py-2 text-xs text-primary-foreground" : "rounded-lg px-2 py-2 text-xs text-foreground-muted"}>{gt("Source")}</Text>
           </Pressable>
-          <Pressable testID="artifact-versions-button" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("versions"); }} className="rounded-full border border-border px-4 py-2">
-            <Text className="text-sm text-foreground">{gt("Versions")}</Text>
+          <Pressable testID="artifact-versions-button" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("versions"); }} className="min-h-[44px] min-w-[44px] items-center justify-center gap-1">
+            <SymbolView name="list.bullet" size={16} tintColorClassName="accent-icon-muted" /><Text className="text-xs text-foreground-muted">{gt("Versions")}</Text>
           </Pressable>
-          <Pressable testID="artifact-share" disabled={viewer.text.phase !== "ready"} accessibilityRole="button" onPress={() => { setActionError(null); setSheet("share"); }} className="rounded-full border border-border px-3 py-2">
-            <Text className="text-sm text-foreground">{gt("Share")}</Text>
+          <Pressable testID="artifact-share" disabled={viewer.text.phase !== "ready"} accessibilityRole="button" onPress={() => { setActionError(null); setSheet("share"); }} className="min-h-[44px] min-w-[44px] items-center justify-center gap-1">
+            <SymbolView name="square.and.arrow.up" size={16} tintColorClassName="accent-icon-muted" /><Text className="text-xs text-foreground-muted">{gt("Share")}</Text>
           </Pressable>
-          <Pressable testID="artifact-more" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("more"); }} className="rounded-full border border-border px-4 py-2">
-            <Text className="text-sm text-foreground">{gt("More")}</Text>
+          <Pressable testID="artifact-more" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("more"); }} className="min-h-[44px] min-w-[44px] items-center justify-center gap-1">
+            <SymbolView name="ellipsis" size={16} tintColorClassName="accent-icon-muted" /><Text className="text-xs text-foreground-muted">{gt("More")}</Text>
           </Pressable>
         </View>
         {sheet === "share" && viewer.text.phase === "ready" ? (
@@ -711,7 +752,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         <View testID="artifacts-pinned" className="gap-2">
           <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Pinned")}</Text>
           {groups.pinned.map((record) => (
-            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} onActions={props.onOpenActions ? () => props.onOpenActions!(record) : undefined} />
+            <ArtifactRow key={record.artifactId} record={record} source={list.source} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} onActions={props.onOpenActions ? () => props.onOpenActions!(record) : undefined} />
           ))}
         </View>
       ) : null}
@@ -719,7 +760,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         <View testID="artifacts-recent" className="gap-2">
           <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Recent")}</Text>
           {groups.recent.map((record) => (
-            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} onActions={props.onOpenActions ? () => props.onOpenActions!(record) : undefined} />
+            <ArtifactRow key={record.artifactId} record={record} source={list.source} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} onActions={props.onOpenActions ? () => props.onOpenActions!(record) : undefined} />
           ))}
         </View>
       ) : null}
