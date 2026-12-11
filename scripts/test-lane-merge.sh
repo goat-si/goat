@@ -51,7 +51,7 @@ fixture() {
   (
     cd "$d/seed"
     git checkout -q -b goat2
-    echo base > base.txt; mkdir -p apps/web crates/k/src; printf '1
+    echo base > base.txt; mkdir -p apps/web crates/k/src scripts; cp "$ROOT/scripts/check-discipline.ts" scripts/; printf '1
 2
 3
 4
@@ -62,7 +62,7 @@ fixture() {
 3
 4
 5
-' > crates/k/src/lib.rs; cp apps/web/shared.ts apps/web/more.ts; git add base.txt apps crates; git commit -q -m base
+' > crates/k/src/lib.rs; cp apps/web/shared.ts apps/web/more.ts; git add base.txt apps crates scripts; git commit -q -m base
     git push -q origin goat2
     lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
     lane goat2_a sh -c 'echo a > a.txt && git add a.txt && git commit -q -m a1 && echo a2 >> a.txt && git commit -qam a2'
@@ -98,9 +98,9 @@ fixture() {
     git checkout -q -b goat2_rlock goat2; echo '# lock' > Cargo.lock; git add Cargo.lock; git commit -q -m rlock
     git checkout -q -b goat2_hpkg goat2; mkdir -p apps/forge-helper; echo '{}' > apps/forge-helper/package.json
     git add apps/forge-helper/package.json; git commit -q -m hpkg
-    # A data-only scripts/ path (the v1 lift lists) next to a TS edit: no Rust input changes.
+    # Another web path next to a TS edit: no Rust input changes.
     git checkout -q -b goat2_v1d goat2; sed -i.bak 's/^5$/five/' apps/web/more.ts; rm apps/web/more.ts.bak
-    mkdir -p scripts/v1-lift.d; echo lifted > scripts/v1-lift.d/lift.txt; git add -A; git commit -q -m v1d
+    echo web > apps/web/extra.ts; git add -A; git commit -q -m v1d
   )
   git clone -q "$d/origin.git" "$d/desk" 2>/dev/null
   git -C "$d/desk" checkout -q goat2
@@ -272,11 +272,11 @@ expect "manifests: package.json train vs Cargo.lock move takes the fast path" 0 
 RTOOL=$(sha "$D" goat2_rtool); G11=$(sha "$D" goat2); land_on_goat2 goat2_hpkg
 GOAT2_MERGE_TEST_BASE=$G11 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rtool@$RTOOL" "rtool"
 expect "manifests: rust-toolchain.toml train vs forge-helper package.json move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
-# goat2 moved in a TS file the train also edits plus scripts/v1-lift.d/: the re-gate skips cargo.
+# goat2 moved in a TS file the train also edits plus apps/web/extra.ts: the re-gate skips cargo.
 TSM2=$(sha "$D" goat2_tsm2); G9=$(sha "$D" goat2); land_on_goat2 goat2_v1d
 GOAT2_MERGE_TEST_BASE=$G9 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm2@$TSM2" "tsm2"
-expect "overlap: TS + scripts/v1-lift.d/ move re-gates without cargo" 0 "re-gating on the new goat2 without cargo"
-expect "overlap: TS + v1-lift.d re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm2@$TSM2\)"
+expect "overlap: TS + apps/web/extra.ts move re-gates without cargo" 0 "re-gating on the new goat2 without cargo"
+expect "overlap: TS + extra web file re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm2@$TSM2\)"
 
 # ---- gate budget (P1 backlog: host-test OOM kills on 48/64 GB Macs) ---------------------------------------------
 # The real gate runs against a fake cargo and pnpm that record what they were given. A Rust squash (crates/k) must reach
@@ -525,26 +525,23 @@ expect "publish: a refused withdrawal is retried at exit" 0 "^note: could not wi
 expect "publish: the exit retry withdraws it" 0 "^candidate withdrawn: refs/goat2-candidates/deskA$"
 [ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after the retry" || fail "publish: candidate ref left after a refused withdrawal"
 
-# ---- a check this machine cannot run blames no squash (cc-12 replay 2026-12-05: GOAT 1 not fetchable there) -------
-D=$WORK/v1env; mkdir -p "$D"; fixture "$D"
+# ---- a failing v1 graph check blocks and identifies the offending squash ----------------------------------------
+D=$WORK/v1graph; mkdir -p "$D"; fixture "$D"
 (
   cd "$D/seed"
-  git checkout -q goat2; mkdir -p scripts; printf 'V1_REF = "%s"\n' 0123456789abcdef0123456789abcdef01234567 > scripts/v1-lift.py
-  git add scripts; git commit -q -m v1lift; git push -q origin goat2
+  git checkout -q goat2; mkdir -p apps/web/scripts
+  printf 'console.log("fixture graph check failed"); process.exit(1);\n' > apps/web/scripts/check-v1-graph.mjs
+  git add apps/web/scripts; git commit -q -m graph-check; git push -q origin goat2
   git checkout -q -b goat2_v1 goat2; mkdir -p apps/web/src/v1; echo x > apps/web/src/v1/x.ts; git add apps; git commit -q -m v1; git push -q origin HEAD
 )
 git -C "$D/desk" fetch -q origin
 C=$(sha "$D" goat2_c); V1=$(sha "$D" goat2_v1); G0=$(sha "$D" goat2)
-PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT_V1_LIFT_SOURCE="$D/no-goat1" \
+PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" \
   run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_v1@$V1" "v1"
-expect "env: v1 lift source missing -> GATE COULD NOT RUN, exit 1" 1 "^GATE COULD NOT RUN on "
-expect "env: the reason is printed" 1 "^cheap check could not run on this machine: v1 lift check$"
-grep -Eq '^(BROKEN BY|bisect:|GATE FAILED)' <<<"$OUT" && { fail "env: a machine problem was bisected or blamed on a squash"; sed 's/^/    /' <<<"$OUT"; } ||
-  ok "env: nothing bisected, no squash blamed"
-[ "$(sha "$D" goat2)" = "$G0" ] && ok "env: goat2 untouched" || fail "env: goat2 moved"
-PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT_V1_LIFT_SOURCE="$D/no-goat1" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
-  run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_c@$C" "goat2_v1@$V1"
-expect "env: the precheck reports an error, not an offender" 1 "^PRECHECK ERROR: lane-merge.sh --precheck exited 1 without naming a squash"
+expect "graph: checker ran" 1 "^fixture graph check failed$"
+expect "graph: failure blocks the cheap gate" 1 "^cheap check red: v1 graph check$"
+expect "graph: bisect identifies the changed graph" 1 "^BROKEN BY squash 2 of 2: goat2_v1@$V1 "
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "graph: goat2 untouched" || fail "graph: goat2 moved"
 
  # Trailer preservation on both entry points, with duplicate branch and WHAT credit.
 D=$WORK/trailers; mkdir -p "$D"; fixture "$D"

@@ -2,7 +2,6 @@ import ts from "typescript";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { fileURLToPath } from "node:url";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
 import { SPAWN_GUARD_ALLOWLIST } from "./spawn-guard-allowlist.ts";
 
@@ -34,30 +33,11 @@ export function isWebCode(filePath: string): boolean {
 }
 
 /**
- * Seam modules that hold an adapted v1 lift instead of GOAT 2 authored code: a "bridge:<v1 path> <sha256>" line in
- * scripts/v1-lift.d pins the seam module's bytes, and scripts/v1-lift.py --check fails when they drift, as it does for
- * the adapted lifts the web used to keep under apps/web/src/v1/packages/ (devlog
- * 2026-12-08-v1-packages-mirror-cleanup-phase3). isBudgetedFile also requires MIGRATED_LIFT_SEAM_FILES.
- */
-export function pinnedLiftSeamFiles(liftListDir: string): ReadonlySet<string> {
-  const pinned = new Set<string>();
-  if (!NodeFS.existsSync(liftListDir)) return pinned;
-  for (const name of NodeFS.readdirSync(liftListDir).sort()) {
-    if (!name.endsWith(".txt")) continue;
-    for (const raw of NodeFS.readFileSync(NodePath.join(liftListDir, name), "utf8").split("\n")) {
-      const v1Path = /^bridge:(\S+)\s+[0-9a-f]{64}$/u.exec((raw.split("#", 1)[0] ?? "").trim())?.[1];
-      if (v1Path === undefined) continue;
-      const seamPath = v1Path.startsWith("apps/web/src/") ? v1Path.slice("apps/web/src/".length) : v1Path;
-      pinned.add(`apps/web/src/v1/seam/${seamPath}`);
-    }
-  }
-  return pinned;
-}
-
-/**
- * The adapted lifts moved out of the deleted apps/web/src/v1/packages/client-runtime copy (devlog
- * 2026-12-08-v1-packages-mirror-cleanup-phase3). A seam leaves the code budget only when it is listed here, where a
- * reviewer sees the exemption, and its bridge: line pins its bytes; pinning an authored seam alone does not exempt it.
+ * Seam modules that hold an adapted GOAT 1 lift instead of GOAT 2 authored code: the adapted lifts moved out of the deleted
+ * apps/web/src/v1/packages/client-runtime copy (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3). They stay outside the
+ * code budget, as the rest of the lifted tree does; a seam leaves the budget only when it is listed here, where a reviewer
+ * sees the exemption. (Until Stage 3 graduated the lift lock, a "bridge:" line in scripts/v1-lift.d also pinned each
+ * file's bytes: docs/PROVENANCE.md "Lift lock graduated".)
  */
 export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
   "apps/web/src/v1/seam/packages/client-runtime/src/device/frame.ts",
@@ -67,57 +47,30 @@ export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
   "apps/web/src/v1/seam/packages/client-runtime/src/state/decisionInbox.ts",
 ]);
 
-const PINNED_LIFT_SEAM_FILES = pinnedLiftSeamFiles(
-  NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "v1-lift.d"),
-);
-
 /**
- * Seam folders pinned by a "split:<adapted v1 path> <folder> <sha256>" line in scripts/v1-lift.d: they hold the body of
- * an adapted v1 lift split into modules, and scripts/v1-lift.py --check scans them as part of that lift and fails when
- * their bytes drift.
- */
-export function pinnedLiftSplitFolders(liftListDir: string): ReadonlySet<string> {
-  const pinned = new Set<string>();
-  if (!NodeFS.existsSync(liftListDir)) return pinned;
-  for (const name of NodeFS.readdirSync(liftListDir).sort()) {
-    if (!name.endsWith(".txt")) continue;
-    for (const raw of NodeFS.readFileSync(NodePath.join(liftListDir, name), "utf8").split("\n")) {
-      const folder = /^split:\S+\s+(apps\/web\/src\/v1\/seam\/\S+)\s+[0-9a-f]{64}$/u.exec(
-        (raw.split("#", 1)[0] ?? "").trim(),
-      )?.[1];
-      if (folder !== undefined) pinned.add(folder.replace(/\/$/u, "") + "/");
-    }
-  }
-  return pinned;
-}
-
-/**
- * Split lift bodies that leave the code budget, as they did inside their lifted file: a folder leaves it only when it is
- * listed here, where a reviewer sees the exemption, and its split: line pins its bytes (as for MIGRATED_LIFT_SEAM_FILES).
+ * Seam folders holding the body of an adapted GOAT 1 lift split into modules, which leave the code budget as they did
+ * inside their lifted file: a folder leaves it only when it is listed here, where a reviewer sees the exemption. (The
+ * "split:" lines of the retired scripts/v1-lift.d also pinned their bytes.)
  */
 export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
   // MessagesTimeline.logic.ts row logic (devlog 2026-12-08-split-messages-timeline-logic).
   "apps/web/src/v1/seam/goat2/timeline/messages-timeline/",
 ]);
 
-const PINNED_LIFT_SPLIT_FOLDERS = pinnedLiftSplitFolders(
-  NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "v1-lift.d"),
-);
-
 export function isBudgetedFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
   if (!AUTHORED_ROOT_PATTERN.test(file)) return false;
   if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
-  // Verbatim-lifted v1 trees are verified by scripts/v1-lift.py --check / manifest.json;
+  // The lifted GOAT 1 trees (docs/PROVENANCE.md "Lift lock graduated") stay outside the budget;
   // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
   if (file.startsWith("packages/v1/")) return false;
   if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
     return false;
   }
-  if (MIGRATED_LIFT_SEAM_FILES.has(file) && PINNED_LIFT_SEAM_FILES.has(file)) return false;
+  if (MIGRATED_LIFT_SEAM_FILES.has(file)) return false;
   for (const folder of LIFT_SPLIT_SEAM_FOLDERS) {
-    if (file.startsWith(folder) && PINNED_LIFT_SPLIT_FOLDERS.has(folder)) return false;
+    if (file.startsWith(folder)) return false;
   }
   return true;
 }

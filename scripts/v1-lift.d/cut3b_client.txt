@@ -1,9 +1,0 @@
-# Cut 3B: pure client-runtime utilities moved to @goat2/client; v1 keeps compatible exports.
-adapted:packages/client-runtime/src/zip/zipDirectory.ts 0f7820a1eb98cf2756a8f28410a508f39e76c33fce57a2018dd6f9c486c580f5
-adapted:packages/client-runtime/src/imageAttachmentSize.ts de601f5c665bd76e1b30f862167f7e844a90106353cd0ff953d387dcd17d4c2d
-adapted:packages/client-runtime/src/delayedStatus.ts 14ce776cff00eef900688bc99e28d3aa320a6d7f6f8d3a79cf502a243f934ada
-adapted:packages/client-runtime/src/textPaste.ts a21f559e88e54e6f1b08e482c9021c63e8f206f9374d712382392d2af62fb5dd
-adapted:packages/client-runtime/src/clock.ts 9676445789af84f49f1ecec0db5379bf44a0de11308dd1b0fe6f3d24ba0562a5
-adapted:packages/client-runtime/src/filePreview.ts 5ed107fdce8ad309a640dd1c0c93ca56bfb0e34e06ed1d9696d39690fb0ca360
-adapted:packages/client-runtime/src/queuedRunEdit.ts f5f14bc08e3147fe2f9995a4b6e04419fc8ffd0516e446a9a504dda6b28f234b
-adapted:packages/client-runtime/src/filePreview.test.ts 7bb20a72a78258b56a64172d5f18f82a97a8e2cbc7ce065e45a2d7766637bfcd

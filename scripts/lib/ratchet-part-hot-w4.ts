@@ -48,7 +48,7 @@ const WEB_V1_SEAM = `${WEB_V1}/seam`;
  * browser tests that render v1 surfaces load the same CSS as the app. The rule names import targets, not importers.
  */
 export const WEB_V1_INWARD_ALLOWED_TARGETS: ReadonlySet<string> = new Set([`${WEB_V1}/index.css`, `${WEB_V1_SEAM}/v1-entry.css`]);
-/** The gt.config.json mirror pinned by scripts/v1-lift.d/i18n.txt (PART_HOT_W4.md §6 allow-list). */
+/** GOAT 1's lifted locale list, which imports the apps/web/src/gt.config.json mirror (PART_HOT_W4.md §6 allow-list). */
 export const WEB_V1_OUTWARD_ALLOWLIST: ReadonlySet<string> = new Set([`${WEB_V1}/i18n/locales.ts`]);
 
 export interface InnerField {

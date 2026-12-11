@@ -2,6 +2,33 @@
 
 Historical references below to the retired `apps/forge-helper` and `packages/v1/source-control-*` trees resolve at GOAT 2 commit `82fda87602`.
 
+Historical references below to `scripts/v1-lift.py`, `scripts/v1-lift.d/*.txt` (the lift lists with their `adapted:`,
+`bridge:` and `split:` SHA-256 pins), `scripts/test-v1-lift.sh` and `docs/v1-lift-inventory.md` resolve at GOAT 2 commit
+`96178d5f2f` (`git show 96178d5f2f:scripts/v1-lift.d/<list>.txt`); see "Lift lock graduated" below.
+
+## Lift lock graduated (Stage 3 PR-1, 2026-12-11)
+
+Every file under `apps/web/src/v1/` and the in-place `packages/v1/{contracts,shared,client-runtime}` files came from GOAT 1
+(`goat-si/goat`) at `V1_REF` `916b5ccc1b2` (full `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`), verbatim or as a recorded
+adaptation. Until this change `scripts/v1-lift.py --check` held each one to GOAT 1's bytes or its pinned adaptation. Stage 3
+graduates that lock: the tree is GOAT 2 code and is edited in place, and the per-file history above stays the record of
+where each file came from.
+
+| Retired | Last changed in | Readable at | Replacement |
+|---|---|---|---|
+| `scripts/v1-lift.py` (`V1_REF = "916b5ccc1b2"`) | `3a26fb44951` | `96178d5f2f` | `apps/web/scripts/check-v1-graph.mjs` (structural rules only; no GOAT 1 checkout) |
+| `scripts/test-v1-lift.sh` | `3a26fb44951` | `96178d5f2f` | `apps/web/scripts/check-v1-graph.test.mjs` |
+| `scripts/v1-lift.d/*.txt` (58 lift lists) | `0d48946567d` | `96178d5f2f` | none: the files are GOAT 2 code; this file keeps their provenance |
+| `docs/v1-lift-inventory.md` (1375 lifted files, 244 bridges, 57 externals) | `3a26fb44951` | `96178d5f2f` | none |
+
+`apps/web/src/v1/aliases.json`, `apps/web/src/v1/workspace-bridges.json` and `apps/web/tsconfig.v1.paths.json` were written by
+the lift; they are now hand-maintained config, and `check-v1-graph.mjs` checks that `tsconfig.v1.paths.json` equals what
+`aliases.json` + `seam/npm-aliases.json` produce, that alias and bridge targets exist, that every import of the v1 graph
+resolves under `apps/web/vite-plugin-v1.ts`'s rules (side-effect imports and CSS `@import` / `url()` included), that no
+Base UI part with a Portal is imported without its `seam/base-ui` shim, and that no bridge re-export is stale or orphaned.
+The code-budget and i18n exemptions the lift lists fed now name their files directly: `MIGRATED_LIFT_SEAM_FILES` and
+`LIFT_SPLIT_SEAM_FOLDERS` in `scripts/lib/ratchet-source.ts`, `LIFT_SPLIT_FOLDERS` in `scripts/lib/web-i18n-hardcoded.ts`.
+
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
 | `apps/forge-helper/src/drivers/github-token-diagnostics.ts` | Orca `src/main/github/accounts/auth-diagnose.ts:5-132` @ `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e` (MIT, Copyright 2026 Lovecast Inc.) | Independently implements the scope comparison idea for repo, read:org and workflow. GitHub header probing, token-kind classification, unavailable-scope handling and host validation are GOAT 2 additions; no substantial source text was copied. |

@@ -1,5 +1,5 @@
 // Typechecks the lifted v1 tree (tsconfig.v1.json, or the project named as the first argument) with the module graph the
-// web bundle has. scripts/v1-lift.py lists in src/v1/workspace-bridges.json the modules of the in-place workspace packages
+// web bundle has. src/v1/workspace-bridges.json (hand-maintained) lists the modules of the in-place workspace packages
 // (packages/v1/<pkg>) that the web answers from the seam, and vite-plugin-v1.ts hands that seam module to every relative
 // import of them from inside those packages. tsc cannot redirect a relative import, so it would type those imports
 // against the packages/v1 originals and pull in GOAT 2 package code the web never loads; this driver resolves them the
