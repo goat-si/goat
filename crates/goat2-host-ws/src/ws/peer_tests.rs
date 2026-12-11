@@ -1794,3 +1794,65 @@ async fn peer_rpc_and_mux_bad_frame_preserve_req_id() {
     assert!(!resp.ok, "{resp:?}");
     assert_eq!(resp.req_id, "", "{resp:?}");
 }
+
+/// Perf-R6d: the thread stream's hello advertises zstd; a viewer that opts in gets a large frame
+/// as one binary zstd message, and a viewer that does not gets text only.
+#[tokio::test]
+async fn large_thread_frames_are_compressed_only_for_a_viewer_that_opted_in() {
+    use crate::ws::peer::compression;
+
+    async fn next_message(ws: &mut PeerSocket) -> (bool, Value) {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("a frame within 5 s")
+                .expect("stream open")
+                .expect("frame");
+            let (binary, frame): (bool, Value) = match msg {
+                ClientMessage::Text(t) => (false, serde_json::from_str(&t).unwrap()),
+                ClientMessage::Binary(b) => (true, serde_json::from_str(&compression::decode(&b).unwrap()).unwrap()),
+                other => panic!("unexpected {other:?}"),
+            };
+            if !test_ping::answered_ping(ws, &frame).await {
+                return (binary, frame);
+            }
+        }
+    }
+
+    let (_dir, inner, _url) = setup().await;
+    let host = Arc::new(ThreadPeerHost {
+        inner: inner.clone(),
+        binding: std::sync::Mutex::new(Some("device-p".into())),
+    });
+    assert!(
+        crate::ws::peer::thread_hello(host.as_ref())
+            .capabilities
+            .iter()
+            .any(|c| c == compression::PEER_WS_ZSTD),
+        "the thread stream's hello advertises zstd"
+    );
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(rx, peer_router(host.clone(), access.clone(), WsOptions::default())));
+    let id = ThreadId::from("t");
+    // A busy thread's page: a hundred lines in one frame, well over MIN_COMPRESS_BYTES.
+    for _ in 0..100 {
+        inner.store.append(&id, vec![LogEvent::ThreadChanged(Box::default())]).unwrap();
+    }
+    let page = json!({"type":"read_page","reqId":"p","threadId":"t","before":1_000,"limit":100}).to_string();
+
+    let mut legacy = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
+    legacy.send(ClientMessage::Text(page.clone().into())).await.unwrap();
+    let (binary, frame) = next_message(&mut legacy).await;
+    assert!(!binary, "a viewer that did not opt in gets text");
+    assert_eq!(frame["type"], "page");
+
+    let mut ws = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
+    ws.send(ClientMessage::Text(compression::opt_in_message().into())).await.unwrap();
+    ws.send(ClientMessage::Text(page.into())).await.unwrap();
+    let (binary, frame) = next_message(&mut ws).await;
+    assert!(binary, "a viewer that opted in gets the large page compressed");
+    assert_eq!(frame["type"], "page");
+    assert_eq!(frame["lines"].as_array().unwrap().len(), 100);
+}
