@@ -10,12 +10,14 @@ import type { Cookie } from "./pageSecrets.ts";
 
 /** Values (and forms) of 3 characters or more are tracked for Tier 1 sensitive fields and filledSecrets. */
 export const COVERAGE_MIN_VALUE = 3;
-/** Minimum non-HttpOnly non-secret-named ambient cookie value length eligible for masking/coverage. */
+/** Reference length for long-form cookie tokens (matches prior DeliverySession constant). */
 export const COVERAGE_MIN_COOKIE_VALUE = 12;
+/** Minimum generic non-HttpOnly cookie value length eligible for token classification (matches cookieValues.ts MIN_SECRET_LENGTH). */
+const MIN_GENERIC_COOKIE_VALUE = 6;
 
-const MIN_COOKIE_UNIQUE_CHARS = 6;
+const MIN_COOKIE_UNIQUE_CHARS = 5;
 const MIN_COOKIE_ENTROPY_BITS = 2.5;
-const MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS = 3.0;
+const MIN_LONG_NON_HTTPONLY_COOKIE_ENTROPY_BITS = 3.0;
 const HIGH_ENTROPY_SINGLE_CLASS_BITS = 3.5;
 const LOW_ENTROPY_COVERAGE_TOKENS: ReadonlySet<string> = new Set(["on", "off", "true", "false", "yes", "no"]);
 const ISO_CURRENCY_CODES: ReadonlySet<string> = new Set([
@@ -188,12 +190,15 @@ export function shouldRedactCookie(
     return true;
   }
 
-  if (value.length < COVERAGE_MIN_COOKIE_VALUE) return false;
+  if (value.length < MIN_GENERIC_COOKIE_VALUE) return false;
   const uniqueChars = new Set(value).size;
   const entropy = shannonEntropy(value);
   if (uniqueChars < MIN_COOKIE_UNIQUE_CHARS || entropy < MIN_COOKIE_ENTROPY_BITS) return false;
   if (isLowEntropyPreferenceValue(value, entropy, uniqueChars)) return false;
-  if (entropy < MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS) return false;
+  if (value.length < COVERAGE_MIN_COOKIE_VALUE) {
+    return hasTokenCharacterDiversity(value);
+  }
+  if (entropy < MIN_LONG_NON_HTTPONLY_COOKIE_ENTROPY_BITS) return false;
   if (hasTokenCharacterDiversity(value)) return true;
   return /^[A-Za-z0-9_-]+$/.test(value) && uniqueChars >= 10 && entropy >= HIGH_ENTROPY_SINGLE_CLASS_BITS;
 }

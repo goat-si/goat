@@ -372,6 +372,8 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
       { name: "locale", value: "Xk9pQ2mN7vR4wZ8t", httpOnly: true },
       { name: "locale", value: "Mn8pQ4rS2tV7wX9z", httpOnly: false },
       { name: "k", value: "a9X!k2m", httpOnly: true },
+      { name: "m_tok", value: "a9X!k2mQ", httpOnly: false },
+      { name: "s_tok", value: "k9X!2m", httpOnly: false },
       { name: "session", value: "AbCdEfGh/IjKlMnOp", httpOnly: true },
       { name: "opaque_tok", value: "QrStUvWx/YzAbCdEf", httpOnly: true },
       { name: "opaque_dot", value: "abc123def.xyzabcdef", httpOnly: true },
@@ -390,7 +392,7 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
   const out = observeWith(
     all,
     draftPage("r1-p1-3", "tab1", "https://app.example/", [
-      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t Mn8pQ4rS2tV7wX9z a9X!k2m AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng qxzm-wplk-jhvf-rtdy Zp8Qr4Wx2Mn7Yv9k b7Q!m4p en-US false 4815 544 abcde",
+      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t Mn8pQ4rS2tV7wX9z a9X!k2m a9X!k2mQ k9X!2m AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng qxzm-wplk-jhvf-rtdy Zp8Qr4Wx2Mn7Yv9k b7Q!m4p en-US false 4815 544 abcde",
     ]),
   );
   assert.ok("delivery" in out, JSON.stringify(out));
@@ -401,6 +403,8 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
     "Xk9pQ2mN7vR4wZ8t",
     "Mn8pQ4rS2tV7wX9z",
     "a9X!k2m",
+    "a9X!k2mQ",
+    "k9X!2m",
     "AbCdEfGh/IjKlMnOp",
     "QrStUvWx/YzAbCdEf",
     "abc123def.xyzabcdef",
@@ -484,6 +488,8 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
         { name: "x_key", value: "qxzmwplkjhvfrtdycbng", httpOnly: false },
         { name: "x_hyp", value: "qxzm-wplk-jhvf-rtdy", httpOnly: false },
         { name: "k", value: "a9X!k2m", httpOnly: true },
+        { name: "m_tok", value: "a9X!k2mQ", httpOnly: false },
+        { name: "s_tok", value: "k9X!2m", httpOnly: false },
         { name: "locale", value: "Mn8pQ4rS2tV7wX9z", httpOnly: false },
         { name: "ui_prefs", value: "theme=dark&k=b7Q!m4p", httpOnly: false },
         { name: "opaque_h", value: "en-US", httpOnly: true },
@@ -513,6 +519,8 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
     "qxzmwplkjhvfrtdycbng",
     "qxzm-wplk-jhvf-rtdy",
     "a9X!k2m",
+    "a9X!k2mQ",
+    "k9X!2m",
     "Mn8pQ4rS2tV7",
     "b7Q!m4p",
     "en-US",
