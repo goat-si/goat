@@ -331,7 +331,7 @@ impl EngineSession for PiSession {
     }
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let _guard = self.command_lock.lock().await;
-        {
+        let abort_gen = {
             let mut state = self.shared.lock().await;
             if state.turn.as_deref() != Some(turn_id) {
                 return Err(EngineError::Transport("Pi turn is not active".into()));
@@ -362,28 +362,67 @@ impl EngineSession for PiSession {
                 return Ok(());
             }
             state.abort_pending = true;
+            state.abort_generation = state.abort_generation.wrapping_add(1);
             state.idle_probe = None;
-        }
+            state.abort_generation
+        };
         struct AbortPendingGuard {
             shared: Arc<Mutex<Shared>>,
+            client: Arc<Client>,
+            events: mpsc::UnboundedSender<EngineEvent>,
+            turn_id: String,
+            abort_gen: u64,
             disarmed: bool,
         }
         impl Drop for AbortPendingGuard {
             fn drop(&mut self) {
-                if !self.disarmed {
-                    if let Ok(mut state) = self.shared.try_lock() {
-                        state.abort_pending = false;
-                    } else {
-                        let shared = Arc::clone(&self.shared);
-                        tokio::spawn(async move {
-                            shared.lock().await.abort_pending = false;
-                        });
+                if self.disarmed {
+                    return;
+                }
+                let mut needs_probe = false;
+                let mut locked = false;
+                if let Ok(mut state) = self.shared.try_lock() {
+                    locked = true;
+                    if state.turn.as_deref() != Some(self.turn_id.as_str())
+                        || state.abort_generation != self.abort_gen
+                    {
+                        return;
                     }
+                    state.abort_pending = false;
+                    needs_probe = state.settled.is_some()
+                        && state.pending_prompts.is_empty()
+                        && state.idle_probe.is_none();
+                }
+                if !locked || needs_probe {
+                    let shared = Arc::clone(&self.shared);
+                    let client = Arc::clone(&self.client);
+                    let events = self.events.clone();
+                    let turn_id = self.turn_id.clone();
+                    let abort_gen = self.abort_gen;
+                    tokio::spawn(async move {
+                        let mut state = shared.lock().await;
+                        if state.turn.as_deref() != Some(turn_id.as_str())
+                            || state.abort_generation != abort_gen
+                        {
+                            return;
+                        }
+                        state.abort_pending = false;
+                        if state.settled.is_some()
+                            && state.pending_prompts.is_empty()
+                            && state.idle_probe.is_none()
+                        {
+                            start_probe(&mut state, shared.clone(), client, events).await;
+                        }
+                    });
                 }
             }
         }
         let mut abort_guard = AbortPendingGuard {
             shared: Arc::clone(&self.shared),
+            client: Arc::clone(&self.client),
+            events: self.events.clone(),
+            turn_id: turn_id.to_owned(),
+            abort_gen,
             disarmed: false,
         };
         if let Err(error) = self.client.call(json!({"type":"abort"})).await {

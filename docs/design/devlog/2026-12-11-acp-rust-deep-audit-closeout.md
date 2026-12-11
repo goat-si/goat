@@ -48,7 +48,7 @@ Audit GOAT 2's Rust engine drivers and host actor lifecycle against protocol spe
 | `OC-05b` | P1 | `goat2-engine-opencode` | V2 MCP capability flag | Set `"supportsMcpTools": true` in `src/v2/capabilities.rs`. |
 | `OC-07` | P1 | `goat2-engine-opencode` | Error fidelity & probe cleanup | Preserved `HttpError::InsecureCredentials` in `src/select.rs` and awaited `child.shutdown().await` on timeout in `src/v1/probe.rs`. |
 | `PI-01` | P1 | `goat2-engine-sdk` | Atomic turn start rollback | Rolled back `state.turn` and `state.pending_prompts` on `send_under` error, deferred `wake.take()` + `ContinuationWithdrawn` until after write succeeds, and mapped `CallError::SendRefused` to `Declined` (`src/pi/session/engine.rs`). |
-| `PI-02` | P1 | `goat2-engine-sdk` | Dropped interrupt `abort_pending` | Added `AbortPendingGuard` around `abort` / `clear_queue` in `PiSession::interrupt` (`src/pi/session/engine.rs`). |
+| `PI-02` | P1 | `goat2-engine-sdk` | Dropped interrupt `abort_pending` | Added turn-scoped `abort_generation` + `AbortPendingGuard` around `abort` / `clear_queue` in `PiSession::interrupt` (`src/pi/session/engine.rs`) that clears `abort_pending` and triggers deferred `start_probe` if `agent_settled` arrived while abort was in flight. |
 | `PI-03` | P1 | `goat2-engine-sdk` | Bounded wake record buffer | Capped `state.wake.1` at `MAX_WAKE_RECORDS = 4_096` while compacting redundant streaming deltas (`*_delta` / `tool_execution_update`), reserving space for `agent_settled` and finalized `*_end` records, and explicitly withdrawing + exiting visibly if non-delta records overflow (`src/pi/session/pump.rs`). |
 | `PI-04` | P1 | `goat2-engine-sdk` | Native resume capability flag | Set `"supportsNativeResume": true` in `src/capabilities/pi.json`. |
 | `PI-05` | P1 (Security/Orphan) | `goat2-engine-sdk` | Extension fail-closed & process group | Changed `runtimeMode()` fallback in `src/pi/pi-goat-mcp-extension.ts` from `"full-access"` to `"approval-required"` and spawned stdio MCP children detached on Unix with `SIGTERM` -> 2s `SIGKILL` process-group escalation independent of leader liveness (cancelling the timer on leader exit only once `process.kill(-pid, 0)` confirms the group is empty). |
@@ -70,8 +70,23 @@ Audit GOAT 2's Rust engine drivers and host actor lifecycle against protocol spe
 
 ## Verification Proofs
 
-- Pending final exact-head verification run after merging `origin/goat2` (`1df34f41d46`) and Terra review round 2.
-- `NOT RUN:` Full `cargo test --workspace` (prohibited by local machine load rules; targeted per-crate test suites and `cargo check -p goat2-host --all-targets` run instead).
+Observed on exact branch tip (merged with `origin/goat2` `1df34f41d46`, after independent review rounds 1 and 2):
+
+- `cargo fmt --check` -> PASS (0 diffs).
+- `cargo clippy -p goat2-engine-codex -p goat2-engine-claude -p goat2-engine-acp -p goat2-engine-opencode -p goat2-engine-sdk -p goat2-host-core --all-targets -- -D warnings` -> PASS (0 warnings, 0 errors).
+- `cargo check -p goat2-host --all-targets` -> PASS (0 errors).
+- `cargo check -p goat2-engine-cursor --all-targets` -> PASS (0 errors; `SubagentSessionEvent::State` kept backwards-compatible via `SubagentSessionEvent::Metadata`).
+- `RUST_TEST_THREADS=4 cargo test -p goat2-engine-codex --lib --test probe --test approvals --test deep_audit_regressions` -> PASS (147 passed: 101 lib, 5 approvals, 3 deep_audit_regressions, 38 probe; 0 failed).
+- `RUST_TEST_THREADS=4 cargo test -p goat2-engine-claude --lib` -> PASS (112 passed, 0 failed).
+- `RUST_TEST_THREADS=4 cargo test -p goat2-engine-acp --lib` -> PASS (642 passed, 0 failed).
+- `RUST_TEST_THREADS=4 cargo test -p goat2-engine-opencode --lib` -> PASS (469 passed, 0 failed).
+- `RUST_TEST_THREADS=4 cargo test -p goat2-engine-sdk --lib --test pi_extension_stdio_mcp --test pi_send_gate --test pi_fake` -> PASS (252 passed: 181 lib, 1 pi_extension_stdio_mcp, 61 pi_fake, 9 pi_send_gate; 0 failed).
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib -- switch_blocker_tests::non_engine_runless_request_refuses_switch_without_interrupting_active_run switch_blocker_tests::the_switch_waits_for_what_the_store_would_refuse switch_blocker_tests::rapid_same_instance_switch_race_preserves_latest_model_selection` -> PASS (3 passed, 0 failed).
+- `python3 scripts/check-layers.py --manifests` -> PASS (52 crates, 0 without a layer, 0 layer violations).
+- `pnpm check:ratchets` -> PASS.
+- `pnpm check:parity` -> PASS (0 findings).
+- `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD` -> PASS.
+- `NOT RUN:` Full `cargo test --workspace` (prohibited by local machine load rules; targeted per-crate test suites and `cargo check -p goat2-host --all-targets` run instead); Windows / Linux CI runners (run by PR fast CI).
 
 ## Open Gaps
 

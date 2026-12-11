@@ -320,6 +320,7 @@ fn test_session_with_launch(
         compacting: false,
         deferred_failure: None,
         abort_pending: false,
+        abort_generation: 0,
         barriers: HashMap::new(),
         translator,
     };
@@ -795,6 +796,7 @@ async fn uncertain_steer_releases_settlement_after_idle_probe() {
         compacting: false,
         deferred_failure: None,
         abort_pending: false,
+        abort_generation: 0,
         barriers: HashMap::new(),
         translator: Translator::new(ThreadId::from("test"), "engine".into(), "pi", "test".into()),
     }));
@@ -1615,8 +1617,16 @@ fn detects_plan_mode_from_runtime_mode_or_model_options() {
 }
 
 #[tokio::test]
-async fn dropped_interrupt_clears_abort_pending_via_guard() {
-    let (session, mut outbound) = test_session();
+async fn dropped_interrupt_clears_abort_pending_and_finishes_deferred_settlement() {
+    let (session, mut outbound, mut events) = test_session_with_events();
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(pump(
+        in_rx,
+        VecDeque::new(),
+        session.shared.clone(),
+        session.events.clone(),
+        session.client.clone(),
+    ));
     {
         let mut interrupt = Box::pin(session.interrupt("turn"));
         let msg = tokio::select! {
@@ -1628,11 +1638,64 @@ async fn dropped_interrupt_clears_abort_pending_via_guard() {
         };
         assert_eq!(req["type"], "abort");
         assert!(session.shared.lock().await.abort_pending);
+
+        // Agent settles while abort is still in flight; pump stores `settled` and defers probing.
+        in_tx
+            .send(Inbound::Record(json!({"type": "agent_settled"})))
+            .unwrap();
+        let (barrier_tx, barrier_rx) = oneshot::channel();
+        session
+            .shared
+            .lock()
+            .await
+            .barriers
+            .insert("abort-settle-sync".into(), barrier_tx);
+        in_tx
+            .send(Inbound::Record(json!({
+                "type": "response",
+                "id": "abort-settle-sync",
+                "success": true,
+                "data": {"isStreaming": false}
+            })))
+            .unwrap();
+        barrier_rx.await.unwrap();
+        assert!(session.shared.lock().await.settled.is_some());
+        assert!(session.shared.lock().await.idle_probe.is_none());
+        // Dropping `interrupt` here must clear `abort_pending` AND trigger the deferred idle probe.
     }
     assert!(
         !session.shared.lock().await.abort_pending,
         "dropping interrupt future must clear abort_pending"
     );
+    let Inbound::Record(probe) = tokio::time::timeout(Duration::from_secs(3), outbound.recv())
+        .await
+        .expect("dropped interrupt must trigger deferred idle probe")
+        .expect("probe record")
+    else {
+        panic!("expected get_state probe record");
+    };
+    assert_eq!(probe["type"], "get_state");
+    in_tx
+        .send(Inbound::Record(json!({
+            "type": "response",
+            "id": probe["id"],
+            "success": true,
+            "data": {"isStreaming": false, "isCompacting": false, "pendingMessageCount": 0}
+        })))
+        .unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .expect("TurnFinished after deferred probe")
+            .expect("event")
+        {
+            EngineEvent::TurnFinished { .. } => break,
+            EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+            _ => {}
+        }
+    }
+    drop(in_tx);
+    task.await.unwrap();
     session.shutdown().await;
 }
 
