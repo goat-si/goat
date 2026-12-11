@@ -623,10 +623,12 @@ describe("packagePlatformRelease", () => {
       let sawPubKey = false;
       let removedDefaultAsar = false;
       let buildInfo: Record<string, unknown> | null = null;
+      let appPackage: Record<string, unknown> | null = null;
 
       const runner: CommandRunner = async (program, args) => {
         if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) {
           buildInfo = JSON.parse(await readFile(join(args[1] ?? "", "build-info.json"), "utf8")) as Record<string, unknown>;
+          appPackage = JSON.parse(await readFile(join(args[1] ?? "", "package.json"), "utf8")) as Record<string, unknown>;
           packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
           return { exitCode: 0, stdout: "packed", stderr: "" };
         }
@@ -690,6 +692,9 @@ describe("packagePlatformRelease", () => {
       assert.equal(sawRenamedExe, true);
       assert.equal(sawWrapper, true);
       assert.equal(sawDesktopEntry, true);
+      // Electron takes the app's Linux identity (notification desktop-entry, Wayland app_id, X11 WM_CLASS, launcher
+      // badge) from desktopName; without it the name falls back to "goat-2-nightly.desktop", which nothing ships.
+      assert.equal((appPackage as Record<string, unknown> | null)?.desktopName, "goat2-desktop-nightly.desktop");
       assert.equal(sawPubKey, true);
       assert.equal(removedDefaultAsar, true);
       assert.deepEqual(buildInfo, {
