@@ -8,11 +8,16 @@ use std::sync::Arc;
 async fn evaluate_reports_values_cut_at_the_depth_cap() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(Arc::new(|_| {
-        ("text/html".to_owned(), Vec::new(), "<html><body>deep</body></html>".to_owned())
+        (
+            "text/html".to_owned(),
+            Vec::new(),
+            "<html><body>deep</body></html>".to_owned(),
+        )
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let deep = "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
+    let deep =
+        "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
     let (_, value) = ok_parts(
         send(
             &port,

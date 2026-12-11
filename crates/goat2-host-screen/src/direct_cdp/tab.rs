@@ -182,13 +182,24 @@ pub(crate) struct TabHandle {
 impl TabHandle {
     /// One CDP call on the tab's session, bounded by the op deadline.
     pub(crate) async fn cdp(&self, method: &str, params: Value) -> Result<Value, OpError> {
-        if Instant::now() >= self.deadline {
+        self.cdp_until(method, params, self.deadline).await
+    }
+
+    /// One CDP call on the tab's session, bounded by `until` (never later than the op deadline).
+    pub(crate) async fn cdp_until(
+        &self,
+        method: &str,
+        params: Value,
+        until: Instant,
+    ) -> Result<Value, OpError> {
+        let until = until.min(self.deadline);
+        if Instant::now() >= until {
             return Err(OpError::Expired);
         }
         Ok(self
             .browser
             .conn
-            .call(Some(&self.session_id), method, params, self.deadline)
+            .call(Some(&self.session_id), method, params, until)
             .await?)
     }
 
@@ -273,8 +284,8 @@ impl TabHandle {
         Err(OpError::Failed)
     }
 
-    /// Waits until the main frame fired load (or the deadline). False on timeout or close.
-    pub(crate) async fn wait_loaded(&self) -> bool {
+    /// Waits until the main frame fired load or `until` passed. False on timeout or close.
+    pub(crate) async fn wait_loaded_until(&self, until: Instant) -> bool {
         loop {
             let Some((loaded, changed)) = self.with_tab(|t| (t.load_fired, t.changed.clone()))
             else {
@@ -287,10 +298,7 @@ impl TabHandle {
             if self.with_tab(|t| t.load_fired) == Some(true) {
                 return true;
             }
-            if tokio::time::timeout_at(self.deadline, notified)
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout_at(until, notified).await.is_err() {
                 return false;
             }
         }

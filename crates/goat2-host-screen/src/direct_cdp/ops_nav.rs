@@ -9,6 +9,8 @@ use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 const TITLE_FN: &str = "(function () { return String(document.title || ''); })";
+/// Time kept back before the op deadline so a navigation's answer (and a stop) still fits in it.
+const NAV_REPLY_RESERVE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// What a navigation ended as.
 enum Nav {
@@ -18,6 +20,12 @@ enum Nav {
 }
 
 /// Starts a navigation and waits for it to settle (the load event, or a same-document commit).
+///
+/// The wait never outlives the op deadline: Page.navigate itself answers only once the document's response
+/// arrives, and a slow single-page app with a pending request may not fire load for minutes. Shortly before the
+/// deadline a navigation whose document committed counts as landed (it keeps loading its subresources); one that
+/// never committed is stopped and is lost. A navigation left pending would hold every later page-script call on the
+/// tab (observe, read, status) until its own deadline, so the tab could never be observed back to usable.
 async fn navigate_to(handle: &TabHandle, url: &str) -> Nav {
     let browser = &handle.browser;
     if browser.egress.allow_loopback {
@@ -30,8 +38,19 @@ async fn navigate_to(handle: &TabHandle, url: &str) -> Nav {
     }) else {
         return Nav::Lost;
     };
-    let started = match handle.cdp("Page.navigate", json!({"url": url})).await {
+    let settle_by = handle
+        .deadline
+        .checked_sub(NAV_REPLY_RESERVE)
+        .unwrap_or(handle.deadline);
+    let started = match handle
+        .cdp_until("Page.navigate", json!({"url": url}), settle_by)
+        .await
+    {
         Ok(started) => started,
+        Err(OpError::Expired) => {
+            stop_pending(handle).await;
+            return Nav::Lost;
+        }
         Err(_) => return Nav::Lost,
     };
     if let Some(error) = started.get("errorText").and_then(Value::as_str) {
@@ -51,10 +70,33 @@ async fn navigate_to(handle: &TabHandle, url: &str) -> Nav {
         return Nav::Done;
     }
     let _ = before;
-    if handle.wait_loaded().await {
-        Nav::Done
-    } else {
-        Nav::Lost
+    let loader = started
+        .get("loaderId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if handle.wait_loaded_until(settle_by).await {
+        return Nav::Done;
+    }
+    match handle.with_tab(|t| t.loader_id.is_some() && t.loader_id == loader) {
+        Some(true) => Nav::Done,
+        Some(false) => {
+            stop_pending(handle).await;
+            Nav::Lost
+        }
+        None => Nav::Lost,
+    }
+}
+
+/// Stops a navigation that did not commit by its deadline, within the op's reply reserve, so a later op finds the
+/// tab on its previous document instead of behind a pending navigation.
+async fn stop_pending(handle: &TabHandle) {
+    if handle.cdp("Page.stopLoading", json!({})).await.is_ok() {
+        handle.with_tab(|t| {
+            if t.nav_phase == "loading" {
+                t.nav_phase = "loaded";
+                t.load_fired = true;
+            }
+        });
     }
 }
 
@@ -235,19 +277,43 @@ pub(crate) async fn reload(handle: &TabHandle, request: &Map<String, Value>) -> 
         Some(Value::Bool(b)) => *b,
         Some(_) => return refused("params_not_allowed"),
     };
-    handle.with_tab(|t| {
+    let Some(before) = handle.with_tab(|t| {
         t.load_fired = false;
         t.nav_phase = "loading";
-    });
-    if handle
-        .cdp("Page.reload", json!({"ignoreCache": ignore_cache}))
+        t.loader_id.clone()
+    }) else {
+        return refused("tab_closed");
+    };
+    // Bounded like navigate_to: a reload whose new document committed landed even when a slow page never fires
+    // load; one that never committed is stopped so the tab is not left behind a pending navigation.
+    let settle_by = handle
+        .deadline
+        .checked_sub(NAV_REPLY_RESERVE)
+        .unwrap_or(handle.deadline);
+    match handle
+        .cdp_until(
+            "Page.reload",
+            json!({"ignoreCache": ignore_cache}),
+            settle_by,
+        )
         .await
-        .is_err()
     {
-        return lost_channel();
+        Ok(_) => {}
+        Err(OpError::Expired) => {
+            stop_pending(handle).await;
+            return lost_channel();
+        }
+        Err(_) => return lost_channel(),
     }
-    if !handle.wait_loaded().await {
-        return lost_channel();
+    if !handle.wait_loaded_until(settle_by).await {
+        match handle.with_tab(|t| t.loader_id.is_some() && t.loader_id != before) {
+            Some(true) => {}
+            Some(false) => {
+                stop_pending(handle).await;
+                return lost_channel();
+            }
+            None => return lost_channel(),
+        }
     }
     let title = page_title(handle).await;
     handle.with_tab(|t| {

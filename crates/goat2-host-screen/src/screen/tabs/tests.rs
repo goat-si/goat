@@ -6739,4 +6739,3 @@ async fn evaluate_surfaces_truncation_metadata_and_keeps_raw_value_when_whole() 
         res.frame
     );
 }
-

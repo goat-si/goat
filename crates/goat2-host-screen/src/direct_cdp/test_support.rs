@@ -109,7 +109,10 @@ impl Server {
                         "HTTP/1.0 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
                         bytes.len()
                     );
-                    for (name, value) in headers.into_iter().filter(|(name, _)| !name.starts_with(':')) {
+                    for (name, value) in headers
+                        .into_iter()
+                        .filter(|(name, _)| !name.starts_with(':'))
+                    {
                         response.push_str(&format!("{name}: {value}\r\n"));
                     }
                     response.push_str("\r\n");
