@@ -40,6 +40,7 @@ use goat2_contracts::{
 
 use crate::bot::HostBots as _;
 use crate::core::Host;
+use goat2_host_kit::push::silence::is_no_reply_placeholder;
 
 use super::receipt_lang::ReceiptLang;
 pub use goat2_host_core::bot::guards::GuardOptions;
@@ -866,10 +867,22 @@ pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
 pub const SESSION_FAILED: &str =
     "I couldn't finish that. Open my thread in GOAT to see what happened.";
 
+/// The line for a person's message whose bot run completed without a reply and handed no work
+/// on (no worker, ask, watch or schedule left running): the person hears that the bot finished
+/// without one, never silence, and never a placeholder the model wrote instead ("NO_REPLY",
+/// "No response."). English; [ReceiptLang::session_no_reply] writes it in the person's language.
+pub const SESSION_NO_REPLY: &str = "I finished without writing a reply. Please ask me again.";
+
 /// A bot run ended (inside finish_run, under the fence, after `run.finished`): a final answer
 /// still owed to a message of the run is sent as its result; a run that failed (or whose start
 /// is unknown) without one says so; a run the person or the host stopped sends nothing. The
 /// run's guards end either way, so no working line follows.
+///
+/// A final message that only says "nothing" ([is_no_reply_placeholder]: `NO_REPLY`,
+/// "No response.", a silent marker) is no answer and never reaches the person. A person's
+/// message whose run completed with no answer is never left in silence: with work handed on
+/// ([work_handed_on]) the worker reports later, so only a message nobody acknowledged gets the
+/// working line; with nothing handed on the person hears that the bot finished without a reply.
 pub(crate) fn run_finished(
     host: &Host,
     thread: &ThreadId,
@@ -877,19 +890,43 @@ pub(crate) fn run_finished(
     outcome: &RunOutcome,
     last_answer: &str,
 ) {
-    let state = {
+    let last_answer = if is_no_reply_placeholder(last_answer) {
+        ""
+    } else {
+        last_answer
+    };
+    let (state, unacknowledged, lang, scheduled) = {
         let mut guards = host
             .bot_services()
             .guards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mine = |p: &&Pending| p.run.as_ref() == Some(run);
+        let unacknowledged = guards
+            .pending
+            .values()
+            .filter(mine)
+            .find(|p| p.receipt.is_none())
+            .map(|p| p.lang);
+        let lang = guards
+            .pending
+            .values()
+            .find(mine)
+            .map(|p| p.lang)
+            .unwrap_or_default();
+        let scheduled = guards.scheduled_runs.contains(run);
         guards.pending.retain(|_, p| p.run.as_ref() != Some(run));
         if !last_answer.trim().is_empty() {
             guards
                 .child_reports
                 .retain(|_, report| report.run.as_ref() != Some(run));
         }
-        guards.runs.remove(run).unwrap_or_default()
+        (
+            guards.runs.remove(run).unwrap_or_default(),
+            unacknowledged,
+            lang,
+            scheduled,
+        )
     };
     let owed = if state.inputs.is_empty() {
         state.results == 0
@@ -900,15 +937,42 @@ pub(crate) fn run_finished(
         return;
     }
     let text = final_text(state.ack.as_deref(), last_answer);
-    let (text, source) = if !text.is_empty() {
+    let text = if is_no_reply_placeholder(&text) {
+        String::new()
+    } else {
+        text
+    };
+    let (text, source, kind) = if !text.is_empty() {
         // The bot's own final answer (v1 commit source "session").
-        (text, NotificationSource::Session)
+        (text, NotificationSource::Session, NotifyKind::Result)
     } else {
         match outcome {
-            RunOutcome::Failed | RunOutcome::KnownUnknown => {
-                (SESSION_FAILED.to_owned(), NotificationSource::Fixed)
+            RunOutcome::Failed | RunOutcome::KnownUnknown => (
+                SESSION_FAILED.to_owned(),
+                NotificationSource::Fixed,
+                NotifyKind::Result,
+            ),
+            // A person's message the run completed without answering.
+            RunOutcome::Completed if !state.inputs.is_empty() => {
+                if scheduled || work_handed_on(host, thread) {
+                    let Some(lang) = unacknowledged else {
+                        return;
+                    };
+                    (
+                        lang.session_working().to_owned(),
+                        NotificationSource::Fixed,
+                        NotifyKind::Ack,
+                    )
+                } else {
+                    (
+                        lang.session_no_reply().to_owned(),
+                        NotificationSource::Fixed,
+                        NotifyKind::Result,
+                    )
+                }
             }
-            // Completed with nothing to say, or stopped: no line.
+            // A worker's wake with nothing to say (its child fallback still reports), or stopped:
+            // no line.
             RunOutcome::Completed | RunOutcome::Interrupted | RunOutcome::Unknown(_) => return,
         }
     };
@@ -916,7 +980,7 @@ pub(crate) fn run_finished(
     let event = LogEvent::UserNotified(UserNotified {
         stall: None,
         run_id: Some(run.clone()),
-        kind: NotifyKind::Result,
+        kind,
         text,
         source: Some(source),
     });
@@ -951,6 +1015,36 @@ pub(crate) fn run_finished(
 
 /// How often a bot run's final line is tried again after a failed write.
 const RESULT_RETRIES: usize = 12;
+
+/// Whether the bot's thread still has work it handed on that reports back by itself: a child
+/// thread that has not ended, a running or queued work-ledger entry of its bot, an ask waiting
+/// for the person, or a pull request watch (the obligations [check_promise] counts).
+fn work_handed_on(host: &Host, thread: &ThreadId) -> bool {
+    let Some(fold) = host.store().fold(thread) else {
+        return false;
+    };
+    if !fold.running_child_ids.is_empty()
+        || fold
+            .open_requests
+            .iter()
+            .any(crate::bot::asks::is_agent_ask)
+        || host.pr_watch_count(thread) > 0
+    {
+        return true;
+    }
+    crate::bot::registry::bot_of_thread(host, thread).is_some_and(|bot| {
+        crate::bot::work_ledger::with(host, |ledger| {
+            ledger.entries.iter().any(|e| {
+                e.bot_id == bot.bot_id
+                    && matches!(
+                        e.state,
+                        crate::bot::work_ledger::WorkState::Running
+                            | crate::bot::work_ledger::WorkState::Queued
+                    )
+            })
+        })
+    })
+}
 
 /// How many messages and runs the guards track now (tests).
 #[doc(hidden)]

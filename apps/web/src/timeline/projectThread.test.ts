@@ -824,3 +824,30 @@ describe("bot user.notified multi-bubble projection and dedup", () => {
     ).toEqual(["Hello!", "Next answer."]);
   });
 });
+
+describe("bot placeholder answers (Codex NO_REPLY / No response.)", () => {
+  const notifiedResult = (seq: number, runId: string, text: string): LogLine =>
+    line(seq, at(seq), { type: "user.notified", runId, kind: "result", text, source: "session" } as never);
+  const texts = (p: ReturnType<typeof project>) =>
+    p.visibleTurnItems.flatMap((r) => (r.item.type === "assistant_message" ? [r.item.text] : []));
+
+  it("never shows a whole-reply placeholder as a bot bubble, and keeps an answer that only mentions one", () => {
+    const lines: LogLine[] = [
+      accepted(1, "i-1", "what's next?"),
+      started(2, "r-1", ["i-1"]),
+      answer(3, "r-1", "a-1", "NO_REPLY"),
+      answer(4, "r-1", "a-2", "No response."),
+      answer(5, "r-1", "a-3", "(no response)"),
+      answer(6, "r-1", "a-4", "No response from the staging server yet."),
+      // An older host mirrored the placeholder as the run's result at its end.
+      notifiedResult(7, "r-1", "No response."),
+      finished(8, "r-1"),
+    ];
+    expect(texts(projectGoat2Thread({ threadId: "t", lines, streaming: {}, isBotThread: true }))).toEqual([
+      "No response from the staging server yet.",
+    ]);
+    // Outside a bot thread the model's words show as written.
+    expect(texts(project(lines))).toContain("No response.");
+  });
+});
+

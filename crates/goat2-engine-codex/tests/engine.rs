@@ -1376,6 +1376,59 @@ async fn a_sleep_is_a_tool_wait_and_never_an_item() {
     finish(h).await;
 }
 
+/// v1 CodexAdapterV2.test.ts "suppresses a trailing empty final answer after a non-empty final
+/// answer": Codex can close a turn with a second, empty `final_answer` message after the real one.
+/// Passed on, it replaced the answer the host keeps for the run (a bot then sent no reply at all).
+#[tokio::test]
+async fn a_trailing_empty_final_answer_after_the_answer_is_not_an_item() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let message = |id: &str, text: &str, phase: &str| {
+        emit(
+            json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_000_000_i64, "item": {"type": "agentMessage", "id": id, "text": text, "phase": phase}}}),
+        )
+    };
+    entries.push(message("msg-commentary", "", "commentary"));
+    entries.push(message("msg-answer", "CODEX_RECOVERY_OK", "final_answer"));
+    entries.push(message("msg-empty", "", "final_answer"));
+    entries.push(message("msg-blank", "  \n", "final_answer"));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("trailing-empty-final", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let answers: Vec<(String, String)> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, .. } => {
+                    Some((item.id.as_str().to_string(), text.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        vec![
+            ("msg-commentary".to_string(), String::new()),
+            ("msg-answer".to_string(), "CODEX_RECOVERY_OK".to_string()),
+        ],
+        "{events:#?}"
+    );
+    finish(h).await;
+}
+
 #[tokio::test]
 async fn a_file_change_shows_only_when_done_and_other_turns_show_nothing() {
     let t = load("codex-0.167.0/basic.json");

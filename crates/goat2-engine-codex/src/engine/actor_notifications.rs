@@ -326,6 +326,18 @@ impl Actor {
                 let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
                     return;
                 };
+                if let crate::protocol::server::ThreadItem::AgentMessage { text, phase, .. } =
+                    &n.item
+                    && matches!(phase.as_deref(), None | Some("final_answer"))
+                {
+                    if text.trim().is_empty() {
+                        if owned.answered_turn.as_deref() == Some(n.turn_id.as_str()) {
+                            return;
+                        }
+                    } else {
+                        owned.answered_turn = Some(n.turn_id.clone());
+                    }
+                }
                 let reserved = n.item.id().and_then(|id| owned.positions.remove(id));
                 let ctx = ItemContext {
                     thread_id: &self.spec_thread,
