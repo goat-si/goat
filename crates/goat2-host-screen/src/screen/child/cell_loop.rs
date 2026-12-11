@@ -67,6 +67,10 @@ pub(super) struct PendingBatchCall {
 /// the loop's locals had (last declared first).
 pub(super) struct CellState<'a> {
     pub(super) cell_halted_by: Option<u64>,
+    /// The halting call and the app target whose own fresh read may lift that halt: set only by
+    /// a single app call. A halt from any other call (a batch, a phone) has no entry here, or a
+    /// stale one whose call id no longer matches `cell_halted_by`, so nothing lifts it.
+    pub(super) halt_lift: Option<(u64, String)>,
     pub(super) pending_batch_size: usize,
     pub(super) pending_batch: Vec<PendingBatchCall>,
     pub(super) windows_opened: OpenedWindowsTracker,

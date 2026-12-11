@@ -164,7 +164,12 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
         "app_error: {} | {} | {:?}",
         error.code, error.next_step, error.evidence
     );
-    let detail_pair = error.detail.as_deref().and_then(static_detail_text);
+    let detail_pair = error.detail.as_deref().and_then(|detail| {
+        (error.code == crate::cua::save_panel_refusal::SAVE_PANEL_RESTRICTED)
+            .then(|| crate::cua::save_panel_refusal::save_panel_sub_reason_text(detail))
+            .flatten()
+            .or_else(|| static_detail_text(detail))
+    });
     let (default_msg, default_next) = static_text(error.code);
     let (message, next_step) = match (error.public_message, detail_pair) {
         (Some(msg), Some((_, detail_next))) => (msg, detail_next),

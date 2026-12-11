@@ -116,6 +116,7 @@ mod construct;
 mod cursor_targets;
 mod driver_adapters;
 mod errors_redaction;
+mod expected_change;
 mod gate;
 mod guards;
 mod hover;

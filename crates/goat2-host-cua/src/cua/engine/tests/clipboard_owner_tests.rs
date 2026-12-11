@@ -73,7 +73,7 @@ async fn clipboard_rig() -> ClipboardRig {
             text = json.dumps(args).lower()
             path = args.get("path") or []
             last = str(path[-1]).lower() if path else ""
-            if last == "copy" or (name != "invoke_menu" and ('"c"' in text or "+c\"" in text)):
+            if last == "copy" or last.startswith("copy ") or (name != "invoke_menu" and ('"c"' in text or "+c\"" in text)):
                 count_path = {app_writes:?}
                 try:
                     current = int(open(count_path).read().strip() or "0")
@@ -295,4 +295,47 @@ async fn a_paste_retried_after_session_recovery_checks_the_clipboard_again() {
     assert!(!rig.dead_once.exists(), "the first paste attempt hit the ended session");
     assert_eq!(rig.board.write_on_read.load(Ordering::SeqCst), 0);
     assert_eq!(pastes_sent(&rig.log), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn finder_item_copy_from_the_menu_owns_the_clipboard_for_move_here() {
+    // Live field retro 20261211.1: Finder's Edit > "Copy 3 Items" then alt+cmd+v (Move Item
+    // Here) was refused as clipboard_paste_blocked although the cell made that copy itself.
+    let ClipboardRig {
+        _dir, engine, log, ..
+    } = clipboard_rig().await;
+    let cell = clipboard_cell;
+    assert_paste_blocked(
+        engine
+            .call(cell(), AppMethod::PressKey, json!({"key": "alt+cmd+v"}))
+            .await,
+        "move here without a copy",
+    );
+    engine
+        .call(
+            cell(),
+            AppMethod::InvokeMenu,
+            json!({"path": ["Edit", "Copy 3 Items"]}),
+        )
+        .await
+        .expect("finder item copy");
+    engine
+        .call(cell(), AppMethod::PressKey, json!({"key": "alt+cmd+v"}))
+        .await
+        .expect("move here of the cell's own finder copy");
+    assert_eq!(pastes_sent(&log), 1);
+    engine
+        .call(
+            cell(),
+            AppMethod::InvokeMenu,
+            json!({"path": ["Edit", "Copy \u{201c}report.txt\u{201d}"]}),
+        )
+        .await
+        .expect("finder single item copy");
+    engine
+        .call(cell(), AppMethod::PressKey, json!({"key": "cmd+v"}))
+        .await
+        .expect("paste of the cell's own single item copy");
+    assert_eq!(pastes_sent(&log), 2);
 }

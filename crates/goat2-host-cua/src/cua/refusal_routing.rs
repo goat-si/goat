@@ -218,6 +218,15 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
                 recovery_action: RecoveryAction::UseDifferentTool,
             }
         }
+        // A list or table row (Finder List View) has no press action of its own: clicking it again
+        // or waiting does not help (live field retro 20261211.1), so the step changes route.
+        "element_not_actionable" => PassThroughGuidance {
+            reason: "The target element has no action it can perform, as with a list or table row; nothing was sent.",
+            next_step: "Do not retry the same click. Select rows with the keyboard (Edit > Select All, then Up/Down or shift+Up/Down), act on a control inside the row, or pass an action the observation lists with click(n, { action }).",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "background_unavailable"
         | "background_occluded"
         | "target_occluded"
@@ -247,8 +256,8 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "save_panel_restricted" => PassThroughGuidance {
-            reason: "System Open/Save file dialogs are restricted for safety; nothing was sent.",
-            next_step: "Dismiss with Escape or use app.menu(['File', 'New']); ask the person only if choosing a file path is required.",
+            reason: "The Open/Save panel refused this name, path or step; nothing was sent.",
+            next_step: "Read detail for the rule that fired, then use a visible name and a plain folder path; otherwise dismiss the panel with Escape and ask the person to choose the file.",
             next_call: Some("await app.observe()"),
             playbook: Some("xpc-sheets-dialogs"),
             recovery_action: RecoveryAction::UseDifferentTool,
@@ -619,8 +628,8 @@ pub fn guidance_for(
             "save_panel_restricted",
             "targetRefused",
             "File dialog needs you",
-            "System Open/Save dialogs are restricted for safety; nothing was sent.",
-            "Dismiss with Escape or use app.menu(['File', 'New']), or ask the person to choose the path or file directly.",
+            "The Open/Save panel refused this name, path or step; nothing was sent.",
+            "Use a visible name and a plain folder path, or dismiss the panel with Escape and ask the person to choose the file.",
             true,
         ),
         StructuredDriverRefusal::SecurityPrompt => (
@@ -694,7 +703,7 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
     match code {
         "save_panel_restricted" => Some((
             "File dialog needs you",
-            "System Open/Save dialogs are restricted for safety; nothing was sent. Dismiss with Escape, use app.menu(['File', 'New']), or ask the person to choose the file directly.",
+            "The Open/Save panel refused this name, path or step; nothing was sent. Use a visible name and a plain folder path, or dismiss the panel with Escape and ask the person to choose the file.",
         )),
         "security_prompt" => Some((
             "Security prompt needs you",
@@ -1000,5 +1009,22 @@ mod tests {
         assert_eq!(guidance.playbook, Some("multi-window-appkit"));
         assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
         assert!(guidance.next_step.contains("windowId"));
+    }
+
+    #[test]
+    fn element_not_actionable_rows_switch_route_and_never_retry() {
+        assert_eq!(
+            classify_refusal_tier(Some("element_not_actionable"), "driver_refused"),
+            RefusalTier::PassThrough
+        );
+        let guidance = pass_through_guidance("element_not_actionable");
+        assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
+        assert_ne!(guidance, pass_through_guidance("future_unknown_code_xyz"));
+        assert!(guidance.next_step.contains("Do not retry"));
+        assert!(guidance.next_step.contains("Select All"));
+        assert_eq!(
+            recovery_action_for_refusal_code(Some("element_not_actionable")),
+            RecoveryAction::UseDifferentTool
+        );
     }
 }
