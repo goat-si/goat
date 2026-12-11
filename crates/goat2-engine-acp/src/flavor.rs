@@ -564,6 +564,9 @@ pub struct SubagentIdleWatch {
 pub struct ChildIdle {
     /// That last response's text, scrubbed and bounded.
     pub final_response: Option<String>,
+    /// Where that response's line starts in the record: a record only grows, so a line that starts
+    /// at or after a length taken earlier was written after it.
+    pub step_offset: u64,
 }
 
 /// One ACP agent's handling. Every method has v1's shared-runtime default.
@@ -924,6 +927,13 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// last `DONE` from before the message.
     fn subagent_message_recipients(&self, _tool: &ToolState) -> Vec<String> {
         Vec::new()
+    }
+    /// The current length of the child's own record ([Self::subagent_child_idle] reads it), taken
+    /// when a message wakes the child: an idle answer then counts only from a line written after
+    /// it. Some(0) when the child has no record yet; None when it cannot be told (the child then
+    /// waits for the turn's end). A metadata read, called under the session's state lock.
+    fn subagent_child_record_len(&self, _child_session: &str) -> Option<u64> {
+        None
     }
     /// v1 `extractElicitationForm`: the agent's own question form; None uses the generic mapping.
     fn extract_elicitation_form(&self, _params: &Value) -> Option<NativeElicitationForm> {

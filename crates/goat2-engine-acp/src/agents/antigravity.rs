@@ -975,6 +975,9 @@ impl AcpFlavor for Antigravity {
     fn subagent_message_recipients(&self, tool: &ToolState) -> Vec<String> {
         antigravity_subagent::message_recipients(tool)
     }
+    fn subagent_child_record_len(&self, child_session: &str) -> Option<u64> {
+        super::antigravity_transcript::child_record_len(&self.profile_key(), child_session)
+    }
     fn idle_turn_settlement(&self) -> Option<IdleTurnSettlement> {
         Some(IdleTurnSettlement {
             after_schedule: IDLE_SETTLE_AFTER_SCHEDULE,

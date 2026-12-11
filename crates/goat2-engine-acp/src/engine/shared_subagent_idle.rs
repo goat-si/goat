@@ -100,6 +100,7 @@ impl Shared {
                             child: &child,
                             seen_activity,
                             final_response: idle.final_response,
+                            step_offset: idle.step_offset,
                         },
                         &|text| redaction.replace_all(text),
                         &mut turn,

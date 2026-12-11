@@ -42,6 +42,13 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
 4. Status `Completed` (as the turn-end fallback already writes); `Idle` maps to "unknown" on the web.
 5. No web logic change; a browser test pins that the native transcript draws live rows only while running.
 6. Not reopened: a child the parent wakes again keeps its completed card (documented in `docs/design/subagents-ux.md`).
+7. Review round 1 (P1): the record is read off the lock, so each subagent counts its activity (every child step and every
+   `send_message` naming it) and the watch applies a read only when the turn and that count are unchanged (`IdleRead`).
+8. Review round 2 (P1): restarting the quiet window on a wake was not enough, since agy may take longer than 3 s to start the
+   new work and the old `DONE` would complete a working child. A wake records the child's record length as a floor
+   (`subagent_child_record_len`, a metadata read under the state lock) and drops the old report; the idle probe returns
+   the byte offset of its `DONE` line, and only a line starting at or past the floor counts (the record only grows). An
+   unreadable length sets an unbounded floor: that child waits for the turn's end.
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip |
@@ -52,3 +59,5 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
 - RED first: `cargo test -p goat2-engine-acp --test antigravity an_idle_native_subagent_completes` with the `src/` changes
   stashed: FAILED (`the idle subagent completes while the parent turn is still open: Elapsed(())` after 30 s); with
   them: ok (5.8 s).
+- RED first (round 2): `a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the_wake` with the floor
+  check disabled: FAILED ("the old DONE completed a woken child"); with it: ok.

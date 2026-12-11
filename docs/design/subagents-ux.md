@@ -128,7 +128,12 @@ row of its transcript ("Working for …", "Thinking") follow that one status, so
 - **An idle child does not hold the parent.** A running subagent blocks the parent turn's idle and transcript-`DONE`
   settlement (`engine/idle.rs`), the fallbacks for an agy prompt that never answers; an idle child left "running"
   therefore also kept such a parent run open. Completing the child re-arms those checks.
-- **Not reopened.** An agy child the parent wakes again with `send_message` keeps its completed card; its later steps
+- **Never from a stale record.** The record is read off the session lock, so a read counts only if the child showed no
+  wire step and received no message since it was picked, in the same turn. A `send_message` that names a still-running
+  child (from the parent or a peer) wakes it: its old report is dropped and only a `DONE` line written after the wake
+  (at or past the record length taken at the wake) completes it, however long agy takes to start the new work. A
+  record whose length cannot be read leaves the child to the turn's end.
+- **Not reopened.** An agy child the parent wakes after its card completed keeps its completed card; its later steps
   still show in the transcript detail, which reads the child's record on demand.
 
 ## 5. 멈춤 (Stop / Stop all placement)

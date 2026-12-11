@@ -564,24 +564,51 @@ pub fn child_idle(
     file.take(CHILD_IDLE_TAIL_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
-    parse_child_idle(&bytes, start > 0, scrub)
+    parse_child_idle(&bytes, start, scrub)
 }
 
-/// [child_idle] on the bytes of a transcript tail; `cut`: the tail starts inside the file.
+/// The length of child session `child`'s transcript in `profile`: 0 when the child has none yet,
+/// None when it cannot be told (not a UUID, no profile, a file that cannot be read or resolves
+/// outside the profile). The transcript only grows, so a step that starts at or after this
+/// length was written after it was taken.
+pub fn child_record_len(profile: &Path, child: &str) -> Option<u64> {
+    if profile.as_os_str().is_empty() || !is_uuid(child) {
+        return None;
+    }
+    if let Some(path) = transcript_path(profile, child) {
+        return std::fs::metadata(path).ok().map(|meta| meta.len());
+    }
+    let path = profile
+        .join("antigravity-acp")
+        .join("brain")
+        .join(child.to_ascii_lowercase())
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(0),
+        _ => None,
+    }
+}
+
+/// [child_idle] on the bytes of a transcript tail that starts at byte `start` of the file.
 pub fn parse_child_idle(
     bytes: &[u8],
-    cut: bool,
+    start: u64,
     scrub: Scrub<'_>,
 ) -> Option<crate::flavor::ChildIdle> {
-    let text = String::from_utf8_lossy(bytes);
-    let text = text.trim_end();
-    let last = match text.rfind('\n') {
-        Some(at) => &text[at + 1..],
+    let end = bytes
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(0, |at| at + 1);
+    let trimmed = &bytes[..end];
+    let line_start = match trimmed.iter().rposition(|b| *b == b'\n') {
+        Some(at) => at + 1,
         // One line that may have begun before the tail.
-        None if cut => return None,
-        None => text,
+        None if start > 0 => return None,
+        None => 0,
     };
-    let Ok(Value::Object(step)) = serde_json::from_str::<Value>(last.trim()) else {
+    let Ok(Value::Object(step)) = serde_json::from_slice::<Value>(&trimmed[line_start..]) else {
         return None;
     };
     let done = step.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
@@ -593,6 +620,7 @@ pub fn parse_child_idle(
         };
     done.then(|| crate::flavor::ChildIdle {
         final_response: kept_text(step.get("content"), scrub, false),
+        step_offset: start + line_start as u64,
     })
 }
 
@@ -1300,10 +1328,13 @@ mod tests {
                 output.clone(),
                 answer.clone(),
             ]),
-            false,
+            100,
             &scrub,
         )
         .expect("idle");
+        // The answer's line starts after the three lines before it, counted from the tail's start.
+        let before = lines(&[input.clone(), calling.clone(), output.clone()]).len() as u64;
+        assert_eq!(idle.step_offset, 100 + before);
         assert_eq!(
             idle.final_response.as_deref(),
             Some("Report sent ([token]).")
@@ -1311,30 +1342,30 @@ mod tests {
         // tool_calls absent counts as none.
         let mut bare = answer.clone();
         bare.as_object_mut().unwrap().remove("tool_calls");
-        assert!(parse_child_idle(&lines(&[bare]), false, &scrub).is_some());
+        assert!(parse_child_idle(&lines(&[bare]), 0, &scrub).is_some());
         // Still working: a response that calls tools, a tool's output, a response still streaming.
         assert_eq!(
-            parse_child_idle(&lines(&[input.clone(), calling]), false, &scrub),
+            parse_child_idle(&lines(&[input.clone(), calling]), 0, &scrub),
             None
         );
         assert_eq!(
-            parse_child_idle(&lines(&[input.clone(), output]), false, &scrub),
+            parse_child_idle(&lines(&[input.clone(), output]), 0, &scrub),
             None
         );
         let mut running = answer.clone();
         running["status"] = json!("RUNNING");
-        assert_eq!(parse_child_idle(&lines(&[running]), false, &scrub), None);
+        assert_eq!(parse_child_idle(&lines(&[running]), 0, &scrub), None);
         // A last line still being written is not read as the previous one.
         let mut partial = lines(&[input.clone(), answer.clone()]);
         partial.extend_from_slice(br#"{"step_index": 4, "type": "USER_IN"#);
-        assert_eq!(parse_child_idle(&partial, false, &scrub), None);
+        assert_eq!(parse_child_idle(&partial, 0, &scrub), None);
         // A tail that is one line which began before it cannot be trusted.
         assert_eq!(
-            parse_child_idle(&lines(std::slice::from_ref(&answer)), true, &scrub),
+            parse_child_idle(&lines(std::slice::from_ref(&answer)), 1, &scrub),
             None
         );
-        assert!(parse_child_idle(&lines(&[input, answer]), true, &scrub).is_some());
-        assert_eq!(parse_child_idle(b"", false, &scrub), None);
+        assert!(parse_child_idle(&lines(&[input, answer]), 1, &scrub).is_some());
+        assert_eq!(parse_child_idle(b"", 0, &scrub), None);
     }
 
     #[cfg(unix)]
@@ -1352,6 +1383,18 @@ mod tests {
         assert!(child_idle(&profile, CHILD, &keep).is_some());
         assert!(child_idle(&profile, &CHILD.to_ascii_uppercase(), &keep).is_some());
         assert_eq!(child_idle(&profile, "../escape", &keep), None);
+        // The record's length for a wake floor: its size, 0 before the child wrote one, None when
+        // it cannot be told.
+        let len = std::fs::metadata(logs.join("transcript.jsonl"))
+            .unwrap()
+            .len();
+        assert_eq!(child_record_len(&profile, CHILD), Some(len));
+        assert_eq!(
+            child_record_len(&profile, "1bd56ad6-8454-440f-8cd8-000000000000"),
+            Some(0)
+        );
+        assert_eq!(child_record_len(&profile, "../escape"), None);
+        assert_eq!(child_record_len(Path::new(""), CHILD), None);
         assert_eq!(
             child_idle(&profile, "1bd56ad6-8454-440f-8cd8-000000000000", &keep),
             None
