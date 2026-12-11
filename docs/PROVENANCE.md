@@ -18,7 +18,7 @@ where each file came from.
 |---|---|---|---|
 | `scripts/v1-lift.py` (`V1_REF = "916b5ccc1b2"`) | `3a26fb44951` | `96178d5f2f` | `apps/web/scripts/check-v1-graph.mjs` (structural rules only; no GOAT 1 checkout) |
 | `scripts/test-v1-lift.sh` | `3a26fb44951` | `96178d5f2f` | `apps/web/scripts/check-v1-graph.test.mjs` |
-| `scripts/v1-lift.d/*.txt` (58 lift lists) | `0d48946567d` | `96178d5f2f` | none: the files are GOAT 2 code; this file keeps their provenance |
+| `scripts/v1-lift.d/*.txt` (63 lift lists) | `0d48946567d` | `96178d5f2f` | none: the files are GOAT 2 code; this file keeps their provenance |
 | `docs/v1-lift-inventory.md` (1375 lifted files, 244 bridges, 57 externals) | `3a26fb44951` | `96178d5f2f` | none |
 
 `apps/web/src/v1/aliases.json`, `apps/web/src/v1/workspace-bridges.json` and `apps/web/tsconfig.v1.paths.json` were written by
