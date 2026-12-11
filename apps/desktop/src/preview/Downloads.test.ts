@@ -558,6 +558,40 @@ describe("createBrowserDownloadManager", () => {
       streamTooBig.emitUpdated("progressing", 2_048, 2_048);
       assert.equal(streamTooBig.cancelCalls, 1);
 
+      // Auto-save jumping straight to done("completed") above cap without an updated tick -> removed & cancelled.
+      const removedPaths: string[] = [];
+      const doneCapManager = createBrowserDownloadManager({
+        isAgentOrBackground: () => true,
+        agentDownloadsBaseDir: baseDir,
+        getAgentDownloadsDir: () => resolveAgentDownloadsDir(dataDir, "thr_done_cap"),
+        maxAutoSaveBytes: 1_024,
+        removeFile: (filePath) => removedPaths.push(filePath),
+      });
+      const doneCapSession = makeFakeDownloadSession();
+      doneCapManager.installOnSession(doneCapSession);
+      let doneReceived = 0;
+      const doneTooBig = makeFakeDownloadItem({ url: "https://example.com/burst.bin", filename: "burst.bin", totalBytes: 0 });
+      doneTooBig.getReceivedBytes = () => doneReceived;
+      doneCapSession.emitWillDownload(doneTooBig, { id: 801 });
+      assert.equal(doneTooBig.setSavePathCalls.length, 1);
+      doneReceived = 4_096;
+      doneTooBig.emitDone("completed");
+      assert.equal(doneCapManager.listDownloads()[0]?.state, "cancelled");
+      assert.equal(removedPaths.length, 1);
+
+      // Strict child containment: targeting agentDownloadsBaseDir itself (not a thread child bucket) fails closed.
+      const baseSelfManager = createBrowserDownloadManager({
+        isAgentOrBackground: () => true,
+        agentDownloadsBaseDir: baseDir,
+        getAgentDownloadsDir: () => baseDir,
+      });
+      const baseSelfSession = makeFakeDownloadSession();
+      baseSelfManager.installOnSession(baseSelfSession);
+      const baseSelfItem = makeFakeDownloadItem({ url: "https://example.com/root.txt", filename: "root.txt", totalBytes: 10 });
+      baseSelfSession.emitWillDownload(baseSelfItem, { id: 801 });
+      assert.equal(baseSelfItem.cancelCalls, 1);
+      assert.equal(baseSelfItem.setSavePathCalls.length, 0);
+
       // Person tab exceeding maxAutoSaveBytes keeps native Save dialog without auto-save cancellation.
       const personHuge = makeFakeDownloadItem({ url: "https://example.com/movie.mp4", filename: "movie.mp4", totalBytes: 50_000 });
       session.emitWillDownload(personHuge, { id: 999 });

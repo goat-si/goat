@@ -165,12 +165,69 @@ fn normalized_normal_segments(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Strips Windows `\\?\` / `\\?\UNC\` verbatim prefixes so canonical paths compare cleanly with
+/// ordinary Win32 paths returned by Node/Electron and user inputs.
+pub(crate) fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return rest.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
+fn simplify_path(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(strip_verbatim(&path.to_string_lossy()))
+    } else {
+        path
+    }
+}
+
+fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
+    fs::canonicalize(path).map(simplify_path)
+}
+
 fn components_eq(a: &OsStr, b: &OsStr) -> bool {
     if cfg!(any(target_os = "macos", windows)) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     } else {
         a == b
     }
+}
+
+/// Filesystem-aware prefix stripping (case-insensitive on macOS/Windows, matching `path_inside_fs`).
+fn strip_prefix_fs<'a>(path: &'a Path, root: &Path) -> Option<Vec<&'a OsStr>> {
+    let mut cp = path.components();
+    for cr in root.components() {
+        match (cr, cp.next()) {
+            (Component::Normal(r), Some(Component::Normal(p))) => {
+                if !components_eq(r, p) {
+                    return None;
+                }
+            }
+            (Component::Prefix(r), Some(Component::Prefix(p))) => {
+                if !components_eq(r.as_os_str(), p.as_os_str()) {
+                    return None;
+                }
+            }
+            (r, Some(p)) if r == p => {}
+            _ => return None,
+        }
+    }
+    let mut segments = Vec::new();
+    for comp in cp {
+        match comp {
+            Component::Normal(seg) => segments.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(segments)
 }
 
 fn path_eq_fs(a: &Path, b: &Path) -> bool {
@@ -223,17 +280,17 @@ fn is_raw_temp_root(canonical: &Path) -> bool {
         if path_eq_fs(canonical, p) {
             return true;
         }
-        if let Ok(real) = fs::canonicalize(p)
+        if let Ok(real) = canonicalize_clean(p)
             && path_eq_fs(canonical, &real)
         {
             return true;
         }
     }
-    let sys_tmp = std::env::temp_dir();
+    let sys_tmp = simplify_path(std::env::temp_dir());
     if path_eq_fs(canonical, &sys_tmp) {
         return true;
     }
-    if let Ok(real) = fs::canonicalize(&sys_tmp)
+    if let Ok(real) = canonicalize_clean(&sys_tmp)
         && path_eq_fs(canonical, &real)
     {
         return true;
@@ -241,17 +298,20 @@ fn is_raw_temp_root(canonical: &Path) -> bool {
     false
 }
 
-fn is_too_broad_root(canonical: &Path, home: Option<&Path>) -> bool {
+fn is_too_broad_root(canonical: &Path, home: Option<&Path>, check_personal: bool) -> bool {
     if canonical.parent().is_none() || is_raw_temp_root(canonical) {
         return true;
     }
     let Some(home) = home else {
         return false;
     };
-    let home_real = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let home_real = canonicalize_clean(home).unwrap_or_else(|_| simplify_path(home.to_path_buf()));
     // Home itself or any ancestor of home (e.g. `/Users`, `/home`, `/`).
     if path_inside_fs(&home_real, canonical) {
         return true;
+    }
+    if !check_personal {
+        return false;
     }
     // Private OS/app subtrees under home (`~/Library/**`, `~/AppData/**`).
     for subtree in PRIVATE_HOME_SUBTREES {
@@ -359,7 +419,7 @@ fn verify_non_symlink_dir(path: &Path) -> Option<PathBuf> {
     if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
         return None;
     }
-    let canonical = fs::canonicalize(path).ok()?;
+    let canonical = canonicalize_clean(path).ok()?;
     let meta = fs::metadata(&canonical).ok()?;
     meta.is_dir().then_some(canonical)
 }
@@ -429,12 +489,12 @@ pub fn resolve_safe_upload_roots(
     let canonical_data_dirs: Vec<PathBuf> = policy
         .data_dirs
         .iter()
-        .filter_map(|d| fs::canonicalize(d).ok())
+        .filter_map(|d| canonicalize_clean(d).ok())
         .collect();
     let canonical_worktrees: Vec<PathBuf> = policy
         .managed_worktrees
         .iter()
-        .filter_map(|d| fs::canonicalize(d).ok())
+        .filter_map(|d| canonicalize_clean(d).ok())
         .collect();
 
     let mut out: Vec<PathBuf> = Vec::new();
@@ -442,7 +502,8 @@ pub fn resolve_safe_upload_roots(
         let Some(canonical) = verify_non_symlink_dir(&candidate.path) else {
             continue;
         };
-        if is_too_broad_root(&canonical, policy.home.as_deref())
+        let check_personal = matches!(candidate.kind, UploadRootKind::Workspace);
+        if is_too_broad_root(&canonical, policy.home.as_deref(), check_personal)
             || is_sensitive_upload_path(&canonical)
         {
             continue;
@@ -516,7 +577,7 @@ pub fn resolve_thread_upload_roots(input: ThreadUploadRootInput<'_>) -> Vec<Path
     let mut data_dirs = vec![input.data_dir.to_path_buf()];
     let mut managed_worktrees = vec![input.data_dir.join("worktrees")];
     if let Some(home) = input.home {
-        for name in [".goat", ".goat2", ".goat2-dev"] {
+        for name in [".goat", ".goat2", ".goat2-dev", ".goat2-release"] {
             let dir = home.join(name);
             managed_worktrees.push(dir.join("worktrees"));
             data_dirs.push(dir);
@@ -671,7 +732,7 @@ pub(super) fn validate_upload_file_path(
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf, &'static str> {
     let (_file, _leaf) = open_verified_file(raw, allowed_roots)?;
-    fs::canonicalize(raw).map_err(|_| "canonicalize failed")
+    canonicalize_clean(Path::new(raw)).map_err(|_| "canonicalize failed")
 }
 
 fn open_verified_file(
@@ -686,7 +747,12 @@ fn open_verified_file(
         return Err("upload path is not within an authorized workspace root");
     }
 
-    let path = Path::new(raw);
+    let clean_raw = if cfg!(windows) {
+        strip_verbatim(raw)
+    } else {
+        raw.to_owned()
+    };
+    let path = Path::new(&clean_raw);
     if !path.is_absolute() {
         return Err("upload path must be absolute");
     }
@@ -708,27 +774,13 @@ fn open_verified_file(
             continue;
         }
 
-        let relative = path
-            .strip_prefix(&canonical_root)
-            .or_else(|_| path.strip_prefix(root))
-            .ok();
-        let Some(rel) = relative else {
+        let clean_root = simplify_path(root.clone());
+        let Some(segments) =
+            strip_prefix_fs(path, &canonical_root).or_else(|| strip_prefix_fs(path, &clean_root))
+        else {
             continue;
         };
-
-        let mut segments: Vec<&std::ffi::OsStr> = Vec::new();
-        let mut valid_rel = true;
-        for comp in rel.components() {
-            match comp {
-                Component::Normal(seg) => segments.push(seg),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    valid_rel = false;
-                    break;
-                }
-            }
-        }
-        if !valid_rel || segments.is_empty() {
+        if segments.is_empty() {
             continue;
         }
         let mut canonical_candidate = canonical_root.clone();
@@ -850,7 +902,8 @@ fn final_path_for_open_handle(file: &fs::File) -> Result<PathBuf, &'static str> 
     if written == 0 || written >= needed {
         return Err("handle final path read failed");
     }
-    Ok(PathBuf::from(OsString::from_wide(&buf[..written as usize])))
+    let raw = PathBuf::from(OsString::from_wide(&buf[..written as usize]));
+    Ok(simplify_path(raw))
 }
 
 #[cfg(not(unix))]
@@ -889,7 +942,10 @@ fn open_under_canonical_root(
         }
         // Bind containment directly to the opened handle via GetFinalPathNameByHandleW.
         let handle_final = final_path_for_open_handle(&f)?;
-        if handle_final != joined || !handle_final.starts_with(canonical_root) {
+        if !path_eq_fs(&handle_final, &joined)
+            || !path_inside_fs(&handle_final, canonical_root)
+            || is_sensitive_upload_path(&handle_final)
+        {
             return Err("opened upload handle escaped authorized root");
         }
         f

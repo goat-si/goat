@@ -344,3 +344,78 @@ fn provisioned_root_symlink_escape_is_blocked_fail_closed() {
             .is_err()
     );
 }
+
+#[test]
+fn strip_verbatim_and_case_and_data_dir_edge_cases() {
+    // Windows verbatim prefix stripping (pure, cross-platform).
+    assert_eq!(
+        strip_verbatim(r"\\?\C:\Users\dev\file.csv"),
+        r"C:\Users\dev\file.csv"
+    );
+    assert_eq!(
+        strip_verbatim(r"\\?\UNC\server\share\file.csv"),
+        r"\\server\share\file.csv"
+    );
+    assert_eq!(strip_verbatim("/tmp/demo/file.csv"), "/tmp/demo/file.csv");
+
+    // Sibling `.goat2-release` data dir is blocked as a workspace root.
+    let base = TempDir::new().unwrap();
+    let home = base.path().join("home");
+    let data_dir = home.join(".goat2-dev");
+    let release_dir = home.join(".goat2-release");
+    let appdata_temp = home.join("AppData/Local/Temp/goat2-data");
+    for d in [&data_dir, &release_dir, &appdata_temp] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let release_roots = resolve_thread_upload_roots(ThreadUploadRootInput {
+        thread_id: "thr_rel",
+        workspace_cwd: Some(&release_dir),
+        thread_scratch: None,
+        scratch_parent: None,
+        home: Some(&home),
+        data_dir: &data_dir,
+    });
+    assert_eq!(
+        release_roots.len(),
+        1,
+        ".goat2-release must be blocked as a workspace root: {release_roots:?}"
+    );
+
+    // Provisioned agent-downloads under `~/AppData/Local/Temp/...` (Windows %TEMP% / %LOCALAPPDATA%)
+    // MUST still be admitted, while a Workspace root under `~/AppData` stays blocked.
+    let appdata_roots = resolve_thread_upload_roots(ThreadUploadRootInput {
+        thread_id: "thr_win_temp",
+        workspace_cwd: Some(&appdata_temp),
+        thread_scratch: None,
+        scratch_parent: None,
+        home: Some(&home),
+        data_dir: &appdata_temp,
+    });
+    assert_eq!(
+        appdata_roots.len(),
+        1,
+        "provisioned agent-downloads under AppData must be admitted while Workspace under AppData stays blocked: {appdata_roots:?}"
+    );
+    assert_eq!(
+        appdata_roots[0],
+        canonicalize_clean(&agent_downloads_dir_for_thread(
+            &appdata_temp,
+            "thr_win_temp"
+        ))
+        .unwrap()
+    );
+
+    // On case-insensitive filesystems (macOS / Windows), case-variant root spelling still matches.
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let sub = base.path().join("CaseMix");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("Report.csv");
+        fs::write(&file, "ok").unwrap();
+        let lowered = file.to_string_lossy().replace("CaseMix", "casemix");
+        assert!(
+            validate_upload_file_path(&lowered, &[sub]).is_ok(),
+            "case-variant path inside root should validate on case-insensitive FS"
+        );
+    }
+}

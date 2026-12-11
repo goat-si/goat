@@ -96,6 +96,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
             webContentsId: 91,
           });
         }
+        if (expression.includes("readOnlyCheck")) return { value: "ok", readOnly: true as const };
         return { value: true };
       },
       guestPartition: () => (options.partition ? options.partition() : GOAT2_BROWSER_PARTITION),
@@ -455,6 +456,29 @@ test("waitFor download waits for progressing -> completed transition and works a
   assert.equal(evalVal.download?.["filename"], "from-eval.csv");
   assert.equal(evalVal.download?.["bytes"], 77);
   assert.equal(evalVal.download?.["path"], "/tmp/goat2-agent-downloads/from-eval.csv");
+
+  // A read-only evaluate() between an action and waitForDownload must NOT advance lastEffectStartedAt and drop the pending download.
+  assert.equal((await serveRequest(h.port, reqId(6), { op: "emulate", tabRef, emulation: { colorScheme: "dark" } }, 60_000, () => 0)).kind, "ok");
+  const clickDlStart = Date.now();
+  h.downloads.push({
+    id: "before-readonly-eval",
+    url: "https://app.example.test/files/after-click.csv",
+    filename: "after-click.csv",
+    mimeType: "text/csv",
+    savePath: "/tmp/goat2-agent-downloads/after-click.csv",
+    totalBytes: 33,
+    receivedBytes: 33,
+    state: "completed",
+    startedAt: clickDlStart,
+    completedAt: clickDlStart,
+    webContentsId: 91,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const roEval = await serveRequest(h.port, reqId(7), { op: "evaluate", tabRef, expression: "window.readOnlyCheck" }, 60_000, () => 0);
+  assert.equal(roEval.kind, "ok", JSON.stringify(roEval));
+  const preserved = await serveRequest(h.port, reqId(8), { op: "wait_for_download", tabRef, filename: "after-click.csv", timeoutMs: 500 }, 60_000, () => 0);
+  assert.equal(preserved.kind, "ok", JSON.stringify(preserved));
+  assert.equal((preserved as { value: { met: boolean; download?: Record<string, unknown> } }).value.met, true);
 });
 
 test("openTab in a profile opens on about:blank, reads the partition back and only then loads the page", async () => {

@@ -23,9 +23,9 @@ Unblock end-to-end browser download -> optional edit -> browser upload handoffs 
 - **Popup download retention**: `Manager` records managed popup `webContentsId`s per opener (bounded to 32 per tab, cleared on tab close/destroy) so `downloadsFor(openerTabId)` resolves downloads even when a blank download popup closes immediately.
 
 ## Active Branches/SHAs
-| Branch | Scope | Tip / Status |
-|---|---|---|
-| `feat/cua-b-live-5-file-handoff` | Safe `upload_roots`, isolated agent downloads, deterministic `waitFor({ download })` | In progress (based on `f06fd3072ba`) |
+| Scope | Tip / Status |
+|---|---|
+| Safe `upload_roots`, isolated agent downloads, deterministic `waitFor({ download })` | Round 1 review fixes applied (based on `f06fd3072ba`, R1 reviewed `8bd2f1be946`) |
 
 ## Verification Proofs
 - `scripts/disk-preflight.sh` -> ok (610 GB free, kache 2.4.0 ok).
@@ -40,5 +40,12 @@ Unblock end-to-end browser download -> optional edit -> browser upload handoffs 
 - `pnpm check:ratchets` -> passed (`host-core-src-lines`: 119668 / 119680).
 - `NOT RUN:` Full workspace `cargo test --workspace`, packaged Electron live E2E app run (covered by Fast CI / host unit & desktop harnesses).
 
+- **Round 1 independent review fixes (`8bd2f1be946`)**:
+  - Added Windows verbatim prefix stripping (`strip_verbatim` / `simplify_path`), FS-aware `strip_prefix_fs` (case-insensitive on macOS/Windows), and post-handle sensitive path verification on Windows (`upload_guard.rs`).
+  - Added `.goat2-release` to sibling GOAT data directory exclusions and scoped `PRIVATE_HOME_SUBTREES` / `PERSONAL_TOP_LEVEL_DIRS` checks to `UploadRootKind::Workspace` so host-provisioned buckets under Windows `%TEMP%` / `%LOCALAPPDATA%` are admitted.
+  - Moved `repl.rs` `resolve_for_thread` after emergency-stop and supervisor admission checks so rejected requests never create download directories.
+  - Enforced `maxAutoSaveBytes` in `Downloads.ts` `onDone` (with best-effort file removal on cap breach) and strict child-bucket containment (`canonicalDir !== canonicalBase`).
+  - Preserved prior `lastEffectStartedAt` in `AutomationActions.ts` when `evaluate()` completes with `readOnly: true`.
+
 ## Open Gaps
-- Independent review round and PR Fast CI verification pending.
+- Round 2 review confirmation and PR Fast CI merge gate pending.

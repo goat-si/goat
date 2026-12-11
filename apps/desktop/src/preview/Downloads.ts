@@ -2,7 +2,7 @@
 // Pure TypeScript with injectable filesystem/clock ports so every path-sanitization, collision, progress,
 // cancellation, and history-retention rule is unit-testable under `node:test`.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
@@ -103,6 +103,7 @@ export interface BrowserDownloadManagerDeps {
   readonly mkdir?: (dir: string) => void;
   readonly isSymlink?: (filePath: string) => boolean;
   readonly realpath?: (filePath: string) => string;
+  readonly removeFile?: (filePath: string) => void;
   readonly maxAutoSaveBytes?: number;
   readonly now?: () => number;
   readonly maxCompletedHistory?: number;
@@ -258,6 +259,17 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         }
       : undefined);
   const realpath = deps.realpath ?? (usesRealFs ? (filePath: string) => realpathSync(filePath) : undefined);
+  const removeFile =
+    deps.removeFile ??
+    (usesRealFs
+      ? (filePath: string) => {
+          try {
+            rmSync(filePath, { force: true });
+          } catch {
+            // best-effort cleanup of oversized auto-saved download
+          }
+        }
+      : undefined);
   const maxAutoSaveBytes = Math.max(1, deps.maxAutoSaveBytes ?? DEFAULT_MAX_AUTO_SAVE_BYTES);
   const now = deps.now ?? (() => Date.now());
   const maxCompletedHistory = Math.max(1, deps.maxCompletedHistory ?? DEFAULT_MAX_COMPLETED_DOWNLOADS);
@@ -332,7 +344,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
           return null;
         }
       }
-      if (!isContainedInside(canonicalBase, canonicalDir)) return null;
+      if (canonicalDir === canonicalBase || !isContainedInside(canonicalBase, canonicalDir)) return null;
     }
     return canonicalDir;
   };
@@ -550,6 +562,17 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
 
       const onDone = (_doneEvent: unknown, state: "completed" | "cancelled" | "interrupted"): void => {
         if (disposed || !activeDownloads.has(id)) return;
+        if (
+          isAutoSave &&
+          state === "completed" &&
+          (item.getReceivedBytes() > maxAutoSaveBytes || item.getTotalBytes() > maxAutoSaveBytes)
+        ) {
+          deps.log?.(`download cancelled on completion: exceeded auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
+          const writtenPath = item.getSavePath() || savePath;
+          if (writtenPath.length > 0) removeFile?.(writtenPath);
+          finalizeDownload(id, "cancelled");
+          return;
+        }
         finalizeDownload(id, state);
       };
 

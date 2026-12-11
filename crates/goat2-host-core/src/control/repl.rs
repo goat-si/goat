@@ -322,27 +322,6 @@ async fn post_run(
         let key = format!("{REPL_SESSION_PREFIX}{sid}");
         (sid, key, None)
     };
-    let opts = &state.host.inner.opts;
-    let home = crate::screen::upload_guard::resolve_host_home(opts.skills_home_dir.as_deref());
-    let (cwd, scratch) = match upload_card.as_ref() {
-        Some(card) => (
-            crate::worktree::wiring::resolve_thread_cwd(card).await.ok(),
-            crate::core::actor::resolve_thread_scratch_dir(
-                card.workspace.as_ref(),
-                "",
-                home.as_deref(),
-                &opts.data_dir,
-            ),
-        ),
-        None => (None, None),
-    };
-    let upload_roots = crate::screen::upload_guard::resolve_for_thread(
-        &lease_key,
-        cwd.as_deref(),
-        scratch.as_deref(),
-        home.as_deref(),
-        &opts.data_dir,
-    );
 
     if state.host.is_computer_use_emergency_stopped() {
         return error_response(
@@ -381,6 +360,28 @@ async fn post_run(
             started.elapsed().as_millis().min(u64::MAX as u128) as u64,
         );
     }
+
+    let opts = &state.host.inner.opts;
+    let home = crate::screen::upload_guard::resolve_host_home(opts.skills_home_dir.as_deref());
+    let (cwd, scratch) = match upload_card.as_ref() {
+        Some(card) => (
+            crate::worktree::wiring::resolve_thread_cwd(card).await.ok(),
+            crate::core::actor::resolve_thread_scratch_dir(
+                card.workspace.as_ref(),
+                "",
+                home.as_deref(),
+                &opts.data_dir,
+            ),
+        ),
+        None => (None, None),
+    };
+    let upload_roots = crate::screen::upload_guard::resolve_for_thread(
+        &lease_key,
+        cwd.as_deref(),
+        scratch.as_deref(),
+        home.as_deref(),
+        &opts.data_dir,
+    );
 
     let landed_calls = ticket.landed_calls();
     let cell_actions = ticket.actions();
