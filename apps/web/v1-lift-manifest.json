@@ -751,7 +751,6 @@
   "src/pierre-icons.ts",
   "src/pierre-tree-theme.ts",
   "src/projectIconColors.ts",
-  "src/projectIdentity.ts",
   "src/projectScripts.test.ts",
   "src/projectScripts.ts",
   "src/proposedPlan.ts",

@@ -12,7 +12,8 @@ import { readUsagePagePreferences } from "../components/usage/usagePagePreferenc
 import type { FleetMachineSummary } from "./fleetAccountQuota.ts";
 import { UsageScopeContext, type UsageScopeContextValue } from "./usageScopeContext.tsx";
 import type { ScopedUsageLedgerState } from "./useScopedUsageLedger.ts";
-import { smoothLinePath } from "./UsageDailyChart.tsx";
+import type { DailyTotals } from "@goat2/usage-model";
+import { stackedCurvePeak, stackedSmoothLinePaths, UsageDailyChart } from "./UsageDailyChart.tsx";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
 import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 
@@ -291,10 +292,10 @@ describe("Tokens & cost charts", () => {
   });
 });
 
-describe("smoothLinePath", () => {
+describe("stackedSmoothLinePaths with one layer", () => {
   it("curves through every reading without overshooting, so a line never dips below zero", () => {
     const points = [[0.5, 100], [1.5, 100], [2.5, 10], [3.5, 95], [4.5, 100]] as const;
-    const d = smoothLinePath(points);
+    const d = stackedSmoothLinePaths(points.map(([x]) => x), [points.map(([, y]) => 100 - y)])[0] ?? "";
     expect(d.startsWith("M0.5,100")).toBe(true);
     const segments = d.split(" C").slice(1).map((segment) => segment.trim().split(" ").map((pair) => pair.split(",").map(Number)));
     expect(segments).toHaveLength(4);
@@ -310,7 +311,144 @@ describe("smoothLinePath", () => {
     });
     // Two equal readings stay a flat line (zero use is drawn on the baseline).
     expect(segments[0]?.every(([, y]) => y === 100)).toBe(true);
-    expect(smoothLinePath([[0.5, 40]])).toBe("M0.5,40");
-    expect(smoothLinePath([])).toBe("");
+    expect(stackedSmoothLinePaths([0.5], [[60]])).toEqual(["M0.5,40"]);
+    expect(stackedSmoothLinePaths([], [[]])).toEqual([""]);
   });
 });
+
+describe("stackedSmoothLinePaths", () => {
+  type Segment = number[][];
+  const parse = (d: string): Segment[] =>
+    d.split(" C").slice(1).map((segment) => segment.trim().split(" ").map((pair) => pair.split(",").map(Number)));
+  const start = (d: string) => (d.slice(1).split(" ")[0] ?? "").split(",").map(Number);
+  const bezierY = (y0: number, segment: Segment, t: number) => {
+    const [c1, c2, end] = segment;
+    const u = 1 - t;
+    return u * u * u * y0 + 3 * u * u * t * (c1?.[1] ?? 0) + 3 * u * t * t * (c2?.[1] ?? 0) + t * t * t * (end?.[1] ?? 0);
+  };
+
+  it("draws each provider on top of the ones below it, and no line ever crosses the one beneath", () => {
+    const xs = [0.5, 1.5, 2.5, 3.5];
+    const bands = [
+      [10, 40, 2, 30],
+      [30, 0, 45, 5],
+      [5, 5, 0, 20],
+    ];
+    const paths = stackedSmoothLinePaths(xs, bands);
+    expect(paths).toHaveLength(3);
+    // The bottom provider is its own smoothed line; every line above lands on the stacked total at each reading.
+    expect(paths[0]).toBe(stackedSmoothLinePaths(xs, [bands[0] ?? []])[0]);
+    const knots = (d: string) => [start(d)[1], ...parse(d).map((segment) => segment[2]?.[1])];
+    expect(knots(paths[1] ?? "")).toEqual([60, 60, 53, 65]);
+    expect(knots(paths[2] ?? "")).toEqual([55, 55, 53, 45]);
+    // Between readings an upper line stays on or above the line beneath it (smaller SVG y).
+    for (let layer = 1; layer < paths.length; layer += 1) {
+      const lower = parse(paths[layer - 1] ?? "");
+      const upper = parse(paths[layer] ?? "");
+      let lowerY0 = start(paths[layer - 1] ?? "")[1] ?? 0;
+      let upperY0 = start(paths[layer] ?? "")[1] ?? 0;
+      lower.forEach((segment, index) => {
+        const upperSegment = upper[index] ?? [];
+        for (let step = 0; step <= 20; step += 1) {
+          const t = step / 20;
+          expect(bezierY(upperY0, upperSegment, t)).toBeLessThanOrEqual(bezierY(lowerY0, segment, t) + 1e-6);
+        }
+        lowerY0 = segment[2]?.[1] ?? 0;
+        upperY0 = upperSegment[2]?.[1] ?? 0;
+      });
+    }
+  });
+
+  it("keeps the stacked top inside the plot between readings: the axis covers the smoothed curve's own peak", () => {
+    // Each band stays within its readings, but their smoothed sum peaks above the highest stacked reading (100).
+    const xs = [0.5, 1.5, 2.5, 3.5];
+    const bands = [
+      [50, 20, 50, 20],
+      [10, 0, 50, 70],
+    ];
+    expect(stackedCurvePeak(xs, bands)).toBeGreaterThan(103.8);
+    expect(stackedCurvePeak(xs, bands)).toBeLessThan(103.9);
+    expect(stackedCurvePeak([], [])).toBe(0);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    unmount = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+    const keys = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"];
+    const daily: DailyTotals[] = keys.map((key, i) => {
+      const codex = bands[0]?.[i] ?? 0;
+      const claude = bands[1]?.[i] ?? 0;
+      return {
+        day: key,
+        totalTokens: codex + claude,
+        costUsd: 0,
+        byProvider: new Map([
+          ["codex", { totalTokens: codex, costUsd: 0 }],
+          ["claude", { totalTokens: claude, costUsd: 0 }],
+        ]),
+      };
+    });
+    act(() => {
+      root.render(
+        <V1I18n>
+          <UsageDailyChart providers={["codex", "claude"]} days={keys} daily={daily} metric="tokens" kind="line" />
+        </V1I18n>,
+      );
+    });
+    const top = host.querySelector('[data-usage-chart-line="claude"]')?.getAttribute("d") ?? "";
+    let y0 = start(top)[1] ?? 0;
+    for (const segment of parse(top)) {
+      for (let step = 0; step <= 40; step += 1) expect(bezierY(y0, segment, step / 40)).toBeGreaterThanOrEqual(0);
+      y0 = segment[2]?.[1] ?? 0;
+    }
+  });
+
+  it("renders Line mode stacked: the upper provider's line and point sit at the column total", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    unmount = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+    const day = (key: string, codex: number, claude: number): DailyTotals => ({
+      day: key,
+      totalTokens: codex + claude,
+      costUsd: 0,
+      byProvider: new Map([
+        ["codex", { totalTokens: codex, costUsd: 0 }],
+        ["claude", { totalTokens: claude, costUsd: 0 }],
+      ]),
+    });
+    act(() => {
+      root.render(
+        <V1I18n>
+          <UsageDailyChart
+            providers={["codex", "claude"]}
+            days={["2026-12-09", "2026-12-10"]}
+            daily={[day("2026-12-09", 100, 100), day("2026-12-10", 300, 100)]}
+            metric="tokens"
+            kind="line"
+          />
+        </V1I18n>,
+      );
+    });
+    // Peak 400 on a 0..400 axis: codex reaches 75% then 25% of the height, claude stacks to 50% then the top.
+    expect(host.querySelector('[data-usage-chart-line="codex"]')?.getAttribute("d")).toBe("M0.5,75 C0.833,58.333 1.167,41.667 1.5,25");
+    const claude = host.querySelector('[data-usage-chart-line="claude"]')?.getAttribute("d") ?? "";
+    expect(claude.startsWith("M0.5,50 ")).toBe(true);
+    expect(claude.endsWith(" 1.5,0")).toBe(true);
+    const column = host.querySelector<HTMLElement>('[data-usage-chart-column="2026-12-10"]');
+    act(() => column?.focus());
+    expect(host.querySelector<HTMLElement>('[data-usage-chart-point="claude"]')?.style.bottom).toBe("100%");
+    expect(host.querySelector<HTMLElement>('[data-usage-chart-point="codex"]')?.style.bottom).toBe("75%");
+    // The tooltip keeps each provider's own value and the column total.
+    const tip = host.querySelector("[data-usage-chart-tooltip]")?.textContent ?? "";
+    expect(tip).toContain("300");
+    expect(tip).toContain("400");
+  });
+});
+

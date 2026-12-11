@@ -503,10 +503,11 @@ describe("Settings > Projects", () => {
       });
       expect(generalCard().querySelector("[data-project-icon-badge] svg")).not.toBeNull();
 
-      // Reset icon -> reverts to derived monogram ("AS" for "Alpha Studio")
+      // Reset icon -> the neutral folder, never letters of the title (owner 2026-12-11: no "AS" for "Alpha Studio")
       await click(getButton(generalCard(), "Reset"));
       expect(framesOfType(fake, "update_project").at(-1)).toMatchObject({ projectId: "prj-1", projectIcon: null });
-      expect(generalCard().querySelector("[data-project-icon-badge]")?.textContent).toBe("AS");
+      expect(generalCard().querySelector("[data-project-icon-badge]")?.textContent).toBe("");
+      expect(generalCard().querySelector("[data-project-icon-badge] svg")).not.toBeNull();
     });
 
     it("invokes desktop Open in Finder and Open in Editor actions when bridges are available", async () => {

@@ -572,6 +572,7 @@ impl Browser {
                     dialog: None,
                     emulation: None,
                     world: None,
+                    pierced_closed_nodes: Default::default(),
                     op_lock: Arc::new(tokio::sync::Mutex::new(())),
                     changed: Arc::new(Notify::new()),
                     load_fired: true,

@@ -305,7 +305,8 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
       });
 
       expect(latestMenu).not.toBeNull();
-      const itemIds = latestMenu!.items.map((item) => item.id);
+      // At any depth: Regenerate title and Auto-settle sit in the row menu's More submenu (owner 2026-12-11).
+      const itemIds = latestMenu!.items.flatMap((item) => [item.id, ...(item.children ?? []).map((child) => child.id)]);
       expect(itemIds).toEqual(
         expect.arrayContaining([
           "pin",

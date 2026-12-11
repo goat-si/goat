@@ -1,0 +1,381 @@
+// Strict minimal Chrome 125+ Manifest V3 API declarations for GOAT Browser Bridge.
+// Zero `any` types; covers only the exact APIs used by the 6-permission + 2-optional-permission manifest.
+
+// Chrome 125+ flat DebuggerSession target (tabId + optional child sessionId for OOPIF).
+interface ChromeDebuggee {
+  readonly tabId?: number;
+  readonly extensionId?: string;
+  readonly targetId?: string;
+  readonly sessionId?: string;
+}
+
+type ChromeDebuggerDetachReason =
+  | "canceled_by_user"
+  | "replaced_with_devtools"
+  | "target_closed";
+
+interface ChromeDebuggerTargetInfo {
+  readonly id: string;
+  readonly type: string;
+  readonly attached: boolean;
+  readonly tabId?: number;
+  readonly extensionId?: string;
+  readonly title: string;
+  readonly url: string;
+}
+
+interface ChromeDebuggerNamespace {
+  attach(target: ChromeDebuggee, requiredVersion: string): Promise<void>;
+  detach(target: ChromeDebuggee): Promise<void>;
+  sendCommand(
+    target: ChromeDebuggee,
+    method: string,
+    commandParams?: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined>;
+  getTargets(): Promise<ChromeDebuggerTargetInfo[]>;
+  readonly onEvent: {
+    addListener(
+      callback: (
+        source: ChromeDebuggee,
+        method: string,
+        params?: Record<string, unknown>,
+      ) => void,
+    ): void;
+    removeListener(
+      callback: (
+        source: ChromeDebuggee,
+        method: string,
+        params?: Record<string, unknown>,
+      ) => void,
+    ): void;
+  };
+  readonly onDetach: {
+    addListener(callback: (source: ChromeDebuggee, reason: ChromeDebuggerDetachReason) => void): void;
+    removeListener(
+      callback: (source: ChromeDebuggee, reason: ChromeDebuggerDetachReason) => void,
+    ): void;
+  };
+}
+
+declare namespace chrome {
+  namespace runtime {
+    interface Manifest {
+      readonly version: string;
+      readonly name: string;
+    }
+
+    interface Port {
+      readonly name: string;
+      postMessage(message: unknown): void;
+      disconnect(): void;
+      readonly onMessage: {
+        addListener(callback: (message: unknown) => void): void;
+        removeListener(callback: (message: unknown) => void): void;
+      };
+      readonly onDisconnect: {
+        addListener(callback: () => void): void;
+        removeListener(callback: () => void): void;
+      };
+    }
+
+    interface MessageSender {
+      readonly id?: string;
+      readonly url?: string;
+      readonly tab?: tabs.Tab;
+    }
+
+    interface UpdateAvailableDetails {
+      readonly version: string;
+    }
+  }
+
+  namespace tabs {
+    interface Tab {
+      readonly id?: number;
+      readonly windowId: number;
+      readonly url?: string;
+      readonly pendingUrl?: string;
+      readonly title?: string;
+      readonly active: boolean;
+      readonly pinned: boolean;
+      readonly incognito: boolean;
+      readonly discarded?: boolean;
+      readonly status?: string;
+      readonly groupId?: number;
+    }
+
+    interface TabChangeInfo {
+      readonly status?: string;
+      readonly url?: string;
+      readonly title?: string;
+      readonly pinned?: boolean;
+      readonly discarded?: boolean;
+      readonly groupId?: number;
+    }
+
+    interface QueryInfo {
+      readonly active?: boolean;
+      readonly windowId?: number;
+      readonly groupId?: number;
+    }
+
+    interface CreateProperties {
+      readonly url?: string;
+      readonly active?: boolean;
+      readonly windowId?: number;
+    }
+
+    interface GroupOptions {
+      readonly groupId?: number;
+      readonly tabIds: number | number[];
+      readonly createProperties?: { readonly windowId?: number };
+    }
+  }
+
+  namespace tabGroups {
+    type ColorEnum =
+      | "grey"
+      | "blue"
+      | "red"
+      | "yellow"
+      | "green"
+      | "pink"
+      | "purple"
+      | "cyan"
+      | "orange";
+
+    interface TabGroup {
+      readonly id: number;
+      readonly windowId: number;
+      readonly title?: string;
+      readonly color: ColorEnum;
+      readonly collapsed: boolean;
+    }
+
+    interface UpdateProperties {
+      readonly title?: string;
+      readonly color?: ColorEnum;
+      readonly collapsed?: boolean;
+    }
+
+    interface QueryInfo {
+      readonly title?: string;
+      readonly windowId?: number;
+    }
+  }
+
+  namespace windows {
+    type WindowState = "normal" | "minimized" | "maximized" | "fullscreen" | "locked-fullscreen";
+
+    interface Window {
+      readonly id?: number;
+      readonly focused: boolean;
+      readonly incognito: boolean;
+      readonly state?: WindowState;
+    }
+  }
+
+  namespace storage {
+    interface StorageArea {
+      get(keys?: string | string[] | null): Promise<Record<string, unknown>>;
+      set(items: Record<string, unknown>): Promise<void>;
+      remove(keys: string | string[]): Promise<void>;
+    }
+  }
+
+  namespace alarms {
+    interface Alarm {
+      readonly name: string;
+      readonly scheduledTime: number;
+      readonly periodInMinutes?: number;
+    }
+
+    interface AlarmCreateInfo {
+      readonly delayInMinutes?: number;
+      readonly periodInMinutes?: number;
+    }
+  }
+
+  namespace permissions {
+    interface Permissions {
+      readonly permissions?: string[];
+      readonly origins?: string[];
+    }
+  }
+
+  namespace downloads {
+    type ConflictAction = "uniquify" | "overwrite" | "prompt";
+
+    interface DownloadItem {
+      readonly id: number;
+      readonly url: string;
+      readonly filename: string;
+      readonly mime?: string;
+      readonly totalBytes?: number;
+      readonly state?: "in_progress" | "interrupted" | "complete";
+    }
+
+    interface FilenameSuggestion {
+      readonly filename: string;
+      readonly conflictAction?: ConflictAction;
+    }
+
+    interface DownloadDelta {
+      readonly id: number;
+      readonly state?: { readonly current?: string; readonly previous?: string };
+      readonly filename?: { readonly current?: string; readonly previous?: string };
+      readonly mime?: { readonly current?: string; readonly previous?: string };
+      readonly totalBytes?: { readonly current?: number; readonly previous?: number };
+    }
+  }
+
+  namespace notifications {
+    interface NotificationOptions {
+      readonly type: "basic";
+      readonly iconUrl: string;
+      readonly title: string;
+      readonly message: string;
+    }
+  }
+}
+
+interface ChromeGlobalApi {
+  readonly debugger: ChromeDebuggerNamespace;
+  readonly runtime: {
+    readonly id: string;
+    readonly lastError: { message?: string } | undefined;
+    getManifest(): chrome.runtime.Manifest;
+    connectNative(application: string): chrome.runtime.Port;
+    sendMessage(message: unknown): Promise<unknown>;
+    openOptionsPage(): Promise<void>;
+    reload(): void;
+    readonly onMessage: {
+      addListener(
+        callback: (
+          message: unknown,
+          sender: chrome.runtime.MessageSender,
+          sendResponse: (response?: unknown) => void,
+        ) => boolean | undefined,
+      ): void;
+      removeListener(
+        callback: (
+          message: unknown,
+          sender: chrome.runtime.MessageSender,
+          sendResponse: (response?: unknown) => void,
+        ) => boolean | undefined,
+      ): void;
+    };
+    readonly onUpdateAvailable: {
+      addListener(callback: (details: chrome.runtime.UpdateAvailableDetails) => void): void;
+      removeListener(callback: (details: chrome.runtime.UpdateAvailableDetails) => void): void;
+    };
+    readonly onInstalled: {
+      addListener(callback: (details: { reason: string }) => void): void;
+    };
+    readonly onStartup: {
+      addListener(callback: () => void): void;
+    };
+  };
+  readonly tabs: {
+    readonly TAB_ID_NONE: -1;
+    get(tabId: number): Promise<chrome.tabs.Tab>;
+    query(queryInfo: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
+    create(createProperties: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
+    remove(tabIds: number | number[]): Promise<void>;
+    group(options: chrome.tabs.GroupOptions): Promise<number>;
+    ungroup(tabIds: number | number[]): Promise<void>;
+    readonly onUpdated: {
+      addListener(
+        callback: (
+          tabId: number,
+          changeInfo: chrome.tabs.TabChangeInfo,
+          tab: chrome.tabs.Tab,
+        ) => void,
+      ): void;
+      removeListener(
+        callback: (
+          tabId: number,
+          changeInfo: chrome.tabs.TabChangeInfo,
+          tab: chrome.tabs.Tab,
+        ) => void,
+      ): void;
+    };
+    readonly onRemoved: {
+      addListener(
+        callback: (
+          tabId: number,
+          removeInfo: { windowId: number; isWindowClosing: boolean },
+        ) => void,
+      ): void;
+      removeListener(
+        callback: (
+          tabId: number,
+          removeInfo: { windowId: number; isWindowClosing: boolean },
+        ) => void,
+      ): void;
+    };
+  };
+  readonly tabGroups: {
+    readonly TAB_GROUP_ID_NONE: -1;
+    get(groupId: number): Promise<chrome.tabGroups.TabGroup>;
+    query(queryInfo: chrome.tabGroups.QueryInfo): Promise<chrome.tabGroups.TabGroup[]>;
+    update(
+      groupId: number,
+      updateProperties: chrome.tabGroups.UpdateProperties,
+    ): Promise<chrome.tabGroups.TabGroup>;
+  };
+  readonly windows: {
+    get(windowId: number): Promise<chrome.windows.Window>;
+  };
+  readonly storage: {
+    readonly local: chrome.storage.StorageArea;
+    readonly session: chrome.storage.StorageArea;
+  };
+  readonly alarms: {
+    create(name: string, alarmInfo: chrome.alarms.AlarmCreateInfo): Promise<void> | void;
+    clear(name: string): Promise<boolean>;
+    readonly onAlarm: {
+      addListener(callback: (alarm: chrome.alarms.Alarm) => void): void;
+      removeListener(callback: (alarm: chrome.alarms.Alarm) => void): void;
+    };
+  };
+  readonly permissions: {
+    contains(permissions: chrome.permissions.Permissions): Promise<boolean>;
+    request(permissions: chrome.permissions.Permissions): Promise<boolean>;
+    remove(permissions: chrome.permissions.Permissions): Promise<boolean>;
+  };
+  readonly downloads: {
+    cancel(downloadId: number): Promise<void>;
+    readonly onDeterminingFilename: {
+      addListener(
+        callback: (
+          downloadItem: chrome.downloads.DownloadItem,
+          suggest: (suggestion?: chrome.downloads.FilenameSuggestion) => void,
+        ) => boolean | undefined,
+      ): void;
+      removeListener(
+        callback: (
+          downloadItem: chrome.downloads.DownloadItem,
+          suggest: (suggestion?: chrome.downloads.FilenameSuggestion) => void,
+        ) => boolean | undefined,
+      ): void;
+    };
+    readonly onChanged: {
+      addListener(callback: (downloadDelta: chrome.downloads.DownloadDelta) => void): void;
+      removeListener(callback: (downloadDelta: chrome.downloads.DownloadDelta) => void): void;
+    };
+  };
+  readonly notifications: {
+    create(notificationId: string, options: chrome.notifications.NotificationOptions): Promise<string> | void;
+  };
+  readonly extension: {
+    isAllowedFileSchemeAccess(): Promise<boolean>;
+  };
+  readonly action: {
+    setBadgeText(details: { text: string }): Promise<void> | void;
+    setBadgeBackgroundColor(details: { color: string }): Promise<void> | void;
+    setTitle(details: { title: string }): Promise<void> | void;
+  };
+}
+
+declare const chrome: ChromeGlobalApi;

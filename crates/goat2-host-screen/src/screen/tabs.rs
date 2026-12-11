@@ -103,6 +103,7 @@ struct StoredTabObservationRow {
     index: usize,
     key: (Option<String>, u64),
     rendered_body: String,
+    metadata_sig: String,
 }
 
 /// Snapshot of a tab's latest observation used to compute `+`/`~`/`-` diffs safely.
@@ -776,8 +777,14 @@ async fn call_impl(
                 scope: None,
                 want_diff: false,
                 base_observation_id: None,
+                delta_capable: false,
             });
-            let (mut obs, lines, mut snapshot) = build_observation(
+            let observation::BuiltObservation {
+                shown: mut obs,
+                lines,
+                full_elements,
+                mut snapshot,
+            } = build_observation(
                 &ok.value,
                 &minted,
                 tab.generation,
@@ -846,7 +853,13 @@ async fn call_impl(
             if obs["mode"] == "diff" && json_byte_len(&obs) > max_obs_bytes {
                 // Fall back to full mode before truncating so `lines` matches `elements`.
                 obs["mode"] = json!("full");
-                obs.as_object_mut().map(|o| o.remove("baseObservationId"));
+                if let Some(obj) = obs.as_object_mut() {
+                    obj.remove("baseObservationId");
+                    obj.remove("deltaOnly");
+                    obj.remove("removedIndices");
+                    obj.remove("elementOrder");
+                }
+                obs["elements"] = Value::Array(full_elements);
                 obs["resetReason"] = json!("budget");
                 obs["indexedText"] = json!(lines.join("\n"));
             }

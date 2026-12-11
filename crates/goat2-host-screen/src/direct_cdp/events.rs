@@ -389,6 +389,7 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.doc_generation += 1;
         entry.surface_generation += 1;
         entry.world = None;
+        entry.pierced_closed_nodes.clear();
     }
     entry.changed.notify_waiters();
 }

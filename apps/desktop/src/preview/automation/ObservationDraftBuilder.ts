@@ -22,6 +22,7 @@
 // - Budget: at most maxDraftElements elements are emitted; the rest is counted as cap.
 import type { FieldAttributes } from "@goat2/secret-redaction";
 import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect } from "./Observation.ts";
+import { collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
 import { MASKED_VALUE } from "./pageSecrets.ts";
 
 /** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes). */
@@ -29,6 +30,8 @@ export interface DomSnapshot {
   readonly documents: ReadonlyArray<{
     readonly documentURL: number;
     readonly frameId: number;
+    readonly scrollOffsetX?: number;
+    readonly scrollOffsetY?: number;
     readonly nodes: {
       readonly parentIndex?: ReadonlyArray<number>;
       readonly nodeType?: ReadonlyArray<number>;
@@ -49,13 +52,23 @@ export interface DomSnapshot {
       readonly styles: ReadonlyArray<ReadonlyArray<number>>;
       readonly bounds: ReadonlyArray<ReadonlyArray<number>>;
       readonly text: ReadonlyArray<number>;
+      readonly paintOrders?: ReadonlyArray<number>;
     };
   }>;
   readonly strings: ReadonlyArray<string>;
 }
 
-/** computedStyles passed to captureSnapshot, in this order. */
-export const SNAPSHOT_STYLES = ["visibility", "-webkit-text-security", "-webkit-user-modify"] as const;
+/** computedStyles passed to captureSnapshot, in this order (first 3 indices preserved for snapshot mocks). */
+export const SNAPSHOT_STYLES = [
+  "visibility",
+  "-webkit-text-security",
+  "-webkit-user-modify",
+  "cursor",
+  "pointer-events",
+  "opacity",
+  "position",
+  "background-color",
+] as const;
 
 /** Elements the builder emits at most (finalize keeps far fewer); the rest is counted as cap. */
 export const MAX_DRAFT_ELEMENTS = 16_384;
@@ -66,6 +79,7 @@ export interface AxNode {
   readonly ignored?: boolean;
   readonly role?: { readonly value?: unknown };
   readonly name?: { readonly value?: unknown };
+  readonly properties?: ReadonlyArray<{ readonly name?: string; readonly value?: { readonly value?: unknown } }>;
 }
 
 export interface FrameTreeNode {
@@ -164,6 +178,7 @@ export function buildObservationDraft(input: {
   readonly fencedOrigins?: ReadonlySet<string>;
   readonly isFencedOrigin?: (origin: string) => boolean;
   readonly contentType?: "application/pdf";
+  readonly viewport?: { readonly width: number; readonly height: number };
 }): { readonly draft: ObservationDraft; readonly sensitiveValues: ReadonlyArray<string> } {
   const { snapshot } = input;
   const budget = input.maxDraftElements ?? MAX_DRAFT_ELEMENTS;
@@ -324,12 +339,24 @@ export function buildObservationDraft(input: {
       const styles = at === undefined ? undefined : doc.layout.styles[at];
       return styles ? str(styles[SNAPSHOT_STYLES.indexOf(name)]) : "";
     };
+    const styleByIndex = (node: number, idx: number): string => {
+      const at = layoutOf.get(node);
+      const styles = at === undefined ? undefined : doc.layout.styles[at];
+      return styles ? str(styles[idx]) : "";
+    };
     const layoutText = (node: number): string => {
       const at = layoutOf.get(node);
       return at === undefined ? "" : str(doc.layout.text[at]);
     };
 
-    // Pass 1 (document order): skipped subtrees, closed shadow content, fields, each node's field, field text.
+    // Closed shadow DOM is pierced via Raw CDP on non-sensitive origins (with full field-sensitivity & masking);
+    // sensitive/fenced/opaque origins stay strictly fenced as `omitted: "closed_shadow"`.
+    const fenceClosedShadow =
+      effectiveOrigin === null ||
+      isSensitiveOopifOrigin(effectiveOrigin, sensitiveOpts) ||
+      (!inheritedOrigin && isSensitiveOopifOrigin(url, sensitiveOpts));
+
+    // Pass 1 (document order): skipped subtrees, fenced closed shadow content, fields, each node's field, field text.
     const skip = new Uint8Array(count);
     const closed = new Uint8Array(count);
     const isField = new Uint8Array(count);
@@ -342,13 +369,36 @@ export function buildObservationDraft(input: {
       if (!cached) attrsCache.set(node, (cached = attrsOf(node)));
       return cached;
     };
+    const occludedNodes = computeOccludedNodes({
+      doc,
+      str,
+      styleOf: styleByIndex,
+      tagOf,
+      attrsOf: attrs,
+      styleIndices: {
+        visibility: 0,
+        pointerEvents: 4,
+        opacity: 5,
+        position: 6,
+        backgroundColor: 7,
+      },
+    });
+    const docViewport =
+      documentIndex === 0 && input.viewport !== undefined && input.viewport.width > 0 && input.viewport.height > 0
+        ? {
+            width: input.viewport.width,
+            height: input.viewport.height,
+            scrollX: typeof doc.scrollOffsetX === "number" && Number.isFinite(doc.scrollOffsetX) ? doc.scrollOffsetX : 0,
+            scrollY: typeof doc.scrollOffsetY === "number" && Number.isFinite(doc.scrollOffsetY) ? doc.scrollOffsetY : 0,
+          }
+        : undefined;
     for (let node = 0; node < count; node++) {
       const parent = parentOf(node);
       if (parent >= 0) {
         if (skip[parent]) skip[node] = 1;
         fieldOf[node] = fieldOf[parent] as number;
       }
-      if (shadowTypes.has(node) && str(shadowTypes.get(node)) === "closed") {
+      if (fenceClosedShadow && shadowTypes.has(node) && str(shadowTypes.get(node)) === "closed") {
         closed[node] = 1;
         skip[node] = 1;
       }
@@ -539,41 +589,62 @@ export function buildObservationDraft(input: {
           !filled && !sensitive && !typedTooMany && PLACEHOLDER_KINDS.has(kind) && hint !== "" && hint !== collapse(name) && !(typedMatcher && typedMatcher.test(hint))
             ? maskPasswordGlyphRuns(hint)
             : "";
+        const required = a["required"] !== undefined || a["aria-required"] === "true";
         const field: FieldState = {
           kind,
           filled,
-          ...(a["required"] !== undefined ? { required: true } : {}),
+          ...(required ? { required: true } : {}),
           ...(kind === "checkbox" || kind === "radio" ? { checked: checked.has(node) } : {}),
           ...(selected.length > 0 ? { selected } : {}),
           ...(placeholder ? { placeholder } : {}),
         };
-        const states = [...(a["disabled"] !== undefined ? ["disabled" as const] : []), ...(checked.has(node) ? ["checked" as const] : [])];
+        const bounds = boundsOf(node);
+        const states = collectElementStates({
+          tag,
+          attrs: a,
+          ax,
+          nativeChecked: checked.has(node),
+          nativeSelected: selectedOptions.has(node),
+          cursor: styleOf(node, "cursor"),
+          bounds,
+          viewport: docViewport,
+          occluded: occludedNodes.has(node),
+        });
         push({
           frameId, backendNodeId, parentBackendNodeId, role, field,
           ...(name ? { name } : {}),
           ...(states.length ? { states } : {}),
-          ...(boundsOf(node) ? { bounds: boundsOf(node) as Rect } : {}),
+          ...(bounds ? { bounds } : {}),
           ...(sensitive ? { sensitive: true } : {}),
         });
       } else if (visible && fieldOf[node] === -1) {
         const buttonInput = tag === "INPUT" && BUTTON_INPUTS.has(inputType);
-        const interesting = buttonInput || tag === "A" || tag === "BUTTON" || /^H[1-6]$/.test(tag) || !NOT_INTERESTING_ROLES.has(role);
+        const isCanvas = tag === "CANVAS";
+        const cursorPointer = styleOf(node, "cursor") === "pointer";
+        const interesting = buttonInput || isCanvas || tag === "A" || tag === "BUTTON" || /^H[1-6]$/.test(tag) || cursorPointer || !NOT_INTERESTING_ROLES.has(role);
         if (interesting) {
           const level = /^H([1-6])$/.exec(tag);
           const name = safeName(node, role, axName);
-          const states = [
-            ...(a["disabled"] !== undefined ? ["disabled" as const] : []),
-            ...(a["aria-expanded"] === "true" ? ["expanded" as const] : []),
-            ...(a["aria-pressed"] === "true" ? ["pressed" as const] : []),
-            ...(a["aria-selected"] === "true" ? ["selected" as const] : []),
-          ];
+          const bounds = boundsOf(node);
+          const states = collectElementStates({
+            tag,
+            attrs: a,
+            ax,
+            nativeChecked: false,
+            nativeSelected: selectedOptions.has(node),
+            cursor: styleOf(node, "cursor"),
+            bounds,
+            viewport: docViewport,
+            occluded: occludedNodes.has(node),
+          });
+          const resolvedRole = buttonInput ? "button" : isCanvas && role === "generic" ? "canvas" : role;
           push({
-            frameId, backendNodeId, parentBackendNodeId, role: buttonInput ? "button" : role,
+            frameId, backendNodeId, parentBackendNodeId, role: resolvedRole,
             ...(name ? { name } : {}),
             ...(tag === "A" && a["href"] !== undefined ? { href: a["href"] } : {}),
             ...(level ? { level: Number(level[1]) } : {}),
             ...(states.length ? { states } : {}),
-            ...(boundsOf(node) ? { bounds: boundsOf(node) as Rect } : {}),
+            ...(bounds ? { bounds } : {}),
           });
         }
       }
