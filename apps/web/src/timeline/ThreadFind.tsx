@@ -53,11 +53,11 @@ export function ThreadFind({ enabled, threadKey, historyThreadId = null, items, 
   const selectionScope = `${stored.focusRequestId}\0${threadKey}`;
   const [selectedScope, setSelectedScope] = useState(selectionScope);
   if (selectedScope !== selectionScope) { setSelectedScope(selectionScope); setSelected(null); }
-  useEffect(() => { if (!open) lastAttempt.current = null; }, [open]);
   const matches = findProjectedMatches(items, query, cwd, skills);
   // lastAttempt is set by the load effect below and read on every render, as before this component compiled.
   const failed = useRenderPhase(() => Boolean(pageError) && lastAttempt.current === stored.requestId);
-  useEffect(() => { if (open && query.trim() && hasOlder && !loading && connected && !failed) { lastAttempt.current = stored.requestId; onLoadOlder(); } }, [open, query, hasOlder, loading, connected, onLoadOlder, failed, stored.requestId]);
+  // A closed bar forgets its load attempt (one effect with the load: both follow open).
+  useEffect(() => { if (!open) { lastAttempt.current = null; return; } if (query.trim() && hasOlder && !loading && connected && !failed) { lastAttempt.current = stored.requestId; onLoadOlder(); } }, [open, query, hasOlder, loading, connected, onLoadOlder, failed, stored.requestId]);
   // Escape inside a dialog (history search opened from the bar), menu or popover closes that first; the bar stays for the next Escape.
   useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !isImeComposingEvent(e) && !(e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]'))) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
   const index = selected ? Math.max(0, matches.findIndex((match) => match.entryId === selected.entryId && match.occurrence === selected.occurrence)) : initialFindIndex(items, matches, stored.start);
