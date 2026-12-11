@@ -284,6 +284,7 @@ export type * from "./FleetUpdateApplyResult.ts";
 export type * from "./FleetUpdateCheckResult.ts";
 export type * from "./Fold.ts";
 export type * from "./FoldCounters.ts";
+export type * from "./FoldedTurnDigest.ts";
 export type * from "./FollowUpMode.ts";
 export type * from "./FollowUpModeKnown.ts";
 export type * from "./FollowUpSupport.ts";

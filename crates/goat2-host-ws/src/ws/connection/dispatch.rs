@@ -91,16 +91,17 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             max_bytes,
             accept_batches,
             include_inherited,
+            fold_settled_turns,
         } => {
             subs.remove(&sub_id);
             let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
-            let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
+            let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_fold_settled(fold_settled_turns);
             let accept_batches = accept_batches == Some(true);
             // The open thread is the connection's focus: its card is never held (push/1).
             let focus = push_policy.focus((remote_thread::is_remote(&*app.host, machine.as_ref()).then(|| machine.as_ref().map(|m| m.node_id.clone())).flatten(), thread_id.clone()));
             let handle=tokio::spawn(async move {
                 if let Some(machine) = remote_thread::remote_machine(&*host, machine) {
-                    let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
+                    let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited, fold_settled_turns };
                     remote_thread::forward(host,tx,machine,frame,Some(resync_rx)).await;
                 } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,true).await }
             }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));

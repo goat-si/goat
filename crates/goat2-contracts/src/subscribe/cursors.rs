@@ -144,6 +144,46 @@ pub struct InheritedHistory {
     pub next_cursor: Option<InheritedHistoryCursor>,
 }
 
+/// One settled turn that a `subscribe_thread` with `foldSettledTurns: true` replayed without its
+/// intermediate lines (reasoning, tool calls and their output, commentary between them). The turn's
+/// user input, run start and finish, checkpoint, approval and question pauses, file changes and its
+/// answer still come as lines. The omitted lines all lie in `fromSeq..=toSeq`; `read_page` with
+/// `before: toSeq + 1` and `limit: toSeq - fromSeq + 1` (paged by 500) returns that whole range,
+/// including the lines the replay already sent, so a client merges by `seq`. The log is unchanged:
+/// folding only chooses which replayed lines go out. The latest turn and any running turn are never
+/// folded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldedTurnDigest {
+    /// The turn's place among the turns this replay carried, oldest first, from 0.
+    pub turn_index: u32,
+    pub run_id: crate::RunId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub from_seq: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub to_seq: u64,
+    /// Lines omitted from the range.
+    pub omitted_items: u32,
+    /// Their size as stored (JSONL bytes); the wire size of their frames is close to it.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub omitted_bytes: u64,
+    /// `run.finished` minus `run.started` time; absent when either time does not parse.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64")]
+    pub duration_ms: Option<u64>,
+}
+
 /// Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per
 /// remote machine whose cards this subscription receives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]

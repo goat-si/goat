@@ -817,6 +817,7 @@ pub mod drive {
                 max_bytes: None,
                 accept_batches: None,
                 include_inherited: None,
+                fold_settled_turns: None,
             })
         }
         /// Read frames until pred holds or the deadline passes.
