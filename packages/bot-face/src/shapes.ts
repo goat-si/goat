@@ -288,6 +288,12 @@ export function resolveFaceColorKey(color: string): FaceColorKey | null {
   return null;
 }
 
+/** True when a main bot's stored face color is neutral/legacy default and should follow theme foreground ink. */
+export function isNeutralMainFaceColor(color: string): boolean {
+  const trimmed = color.trim().toLowerCase();
+  return trimmed === "" || trimmed === "zinc" || trimmed === "#0169cc" || trimmed === COLORS.zinc.hex.toLowerCase();
+}
+
 export const BOT_AVATAR_CROPS = ["circle", "rounded", "square"] as const;
 export type BotAvatarCrop = (typeof BOT_AVATAR_CROPS)[number];
 

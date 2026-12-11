@@ -384,7 +384,7 @@ async fn the_bot_settings_model_picker_moves_the_profile_default() {
 }
 
 #[tokio::test]
-async fn the_goat_face_flag_is_ignored_and_the_main_face_is_not_editable() {
+async fn the_goat_face_flag_is_ignored_and_the_main_face_is_editable() {
     let t = setup().await;
     let (main, _) = bot(&t);
     assert!(
@@ -421,19 +421,23 @@ async fn the_goat_face_flag_is_ignored_and_the_main_face_is_not_editable() {
     .unwrap();
     assert!(!up.face.goat);
     assert_eq!(up.face.shape, "square");
-    // The main bot's face is not editable; sending it back unchanged is fine.
-    let refused = command(
+    // The main bot's face is editable; the legacy goat flag is still forced false.
+    let main_up = command(
         &t,
         serde_json::json!({
             "type": "update_bot", "reqId": "r", "clientRequestId": "ub-f2", "botId": main.bot_id,
-            "face": {"shape": "round", "color": "#FF0000", "goat": false},
+            "face": {"shape": "round", "color": "#FF0000", "goat": true},
         }),
     )
     .await
-    .unwrap_err();
-    assert_eq!(refused.reason, "not_allowed");
+    .unwrap()
+    .bot
+    .unwrap();
+    assert!(!main_up.face.goat);
+    assert_eq!(main_up.face.shape, "round");
+    assert_eq!(main_up.face.color, "#FF0000");
     let same = serde_json::to_value(&main.face).unwrap();
-    command(
+    let restored = command(
         &t,
         serde_json::json!({
             "type": "update_bot", "reqId": "r", "clientRequestId": "ub-f3", "botId": main.bot_id,
@@ -441,7 +445,10 @@ async fn the_goat_face_flag_is_ignored_and_the_main_face_is_not_editable() {
         }),
     )
     .await
+    .unwrap()
+    .bot
     .unwrap();
+    assert_eq!(restored.face, main.face);
     // Old data with the flag set still loads, flag off.
     let mut old = saved.clone();
     old.face.goat = true;
