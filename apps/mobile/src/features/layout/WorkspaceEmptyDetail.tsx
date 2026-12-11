@@ -18,13 +18,7 @@ export function WorkspaceEmptyDetail(props: {
   const settings = props.tab === "settings";
   if (props.tab === "inbox" || props.tab === "library") return <View className="flex-1 bg-screen" />;
   return (
-    <View
-      className={
-        Platform.OS === "android"
-          ? "flex-1 items-center justify-center px-10"
-          : "flex-1 items-center justify-center bg-screen px-10"
-      }
-    >
+    <View className="flex-1 items-center justify-center bg-screen px-10">
       {props.onAddConnection ? (
         <View className="w-full max-w-[430px]">
           <EmptyState
@@ -62,9 +56,7 @@ export function WorkspaceEmptyDetail(props: {
               ? gt("Choose a page from the sidebar.")
               : pullRequests
                 ? gt("Choose a pull request from the sidebar to review it.")
-                : Platform.OS === "android"
-                  ? gt("Choose a thread from the sidebar or start a new thread.")
-                  : gt("Choose a thread from the sidebar or start a new task.")}
+                : gt("Choose a thread from the sidebar or start a new thread.")}
           </Text>
           {props.onStartNewTask && !pullRequests && !settings ? (
             Platform.OS === "android" ? (

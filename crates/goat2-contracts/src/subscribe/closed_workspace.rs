@@ -172,6 +172,82 @@ pub(super) fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
+pub(super) type WorkspaceCreateDirectoryFields = (
+    String,
+    String,
+    crate::ProjectText,
+    ThreadId,
+    Option<crate::MachineRef>,
+    String,
+);
+/// `workspace_create_directory` is closed; the path is bounded as a saved file's.
+pub(super) fn closed_workspace_create_directory<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<WorkspaceCreateDirectoryFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        thread_id: ThreadId,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+        relative_path: String,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    if !valid_workspace_file_path(&r.relative_path) {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.thread_id,
+        r.machine,
+        r.relative_path,
+    ))
+}
+
+/// The longest folder name `create_directory` takes, in UTF-8 bytes (most file systems' limit).
+pub(super) const FOLDER_NAME_MAX_BYTES: usize = 255;
+
+pub(super) type CreateDirectoryFields = (String, String, String, String, Option<crate::MachineRef>);
+/// `create_directory` is closed; the parent is trimmed and bounded as a browsed path, the name is
+/// non-empty, at most [FOLDER_NAME_MAX_BYTES] bytes and NUL-free (the host checks the rest).
+pub(super) fn closed_create_directory<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<CreateDirectoryFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        parent_path: String,
+        name: String,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let parent_path = browse_path(r.parent_path).ok_or_else(invalid)?;
+    if r.name.is_empty() || r.name.len() > FOLDER_NAME_MAX_BYTES || r.name.contains('\0') {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        parent_path,
+        r.name,
+        r.machine,
+    ))
+}
+
 /// `workspace_asset_url` is closed; the path is bounded.
 pub(super) type WorkspaceAssetUrlFields = (
     String,

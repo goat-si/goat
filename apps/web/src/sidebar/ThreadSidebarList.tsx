@@ -51,7 +51,7 @@ import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResul
 import { resolveSidebarRowVariant, useEffectiveSidebarRows } from "./sidebarRowLayout.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
-import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog.tsx";
+import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialogHost.tsx";
 import { TooltipProvider } from "../components/ui/tooltip.tsx";
 import { useClientSettings } from "../hooks/useSettings.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";

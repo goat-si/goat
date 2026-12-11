@@ -619,6 +619,9 @@ pub struct LiveFleetBackend {
     command_timeout: Duration,
     /// Short-held cache for resolved upstream latest versions (NEVER locked across `.await`).
     version_cache: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
+    /// Whether updates are refused while this process's server updater may restart it (always in
+    /// production; fixture backends in tests opt out, since the fence is shared by the whole process).
+    updater_fence: bool,
 }
 
 /// A finished command: its exit code (None when a signal ended it) and output.

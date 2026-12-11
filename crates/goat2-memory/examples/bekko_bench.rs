@@ -2,8 +2,8 @@
 //! it (the worker process holds only this session and its tokenizer). Portable: RSS comes from
 //! `ps -o rss=`, sampled every 20 ms for the peak.
 //!
-//! cargo run -p goat2-memory --example bekko_bench --release -- <model dir> <text dir> [chunks] [out.vec]
-//! cargo run -p goat2-memory --example bekko_bench --release -- --compare <a.vec> <b.vec>
+//! cargo run -p goat2-memory --features semantic-onnx --example bekko_bench --release -- <model dir> <text dir> [chunks] [out.vec]
+//! cargo run -p goat2-memory --features semantic-onnx --example bekko_bench --release -- --compare <a.vec> <b.vec>
 //!
 //! <model dir> holds model.onnx and tokenizer.json; <text dir> is any folder of text files whose
 //! lines become 1,200-character chunks (the memory chunker's size). Steps: load, 16 single-query

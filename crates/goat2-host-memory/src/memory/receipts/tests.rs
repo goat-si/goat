@@ -6,6 +6,7 @@ use serde_json::json;
 
 fn sample_hit(path: &str, excerpt: &str, revision: &str) -> MemorySearchHit {
     MemorySearchHit {
+        external_source: None,
         path: path.to_owned(),
         kind: MemoryFileKind::Project,
         line: 10,
@@ -80,6 +81,7 @@ fn records_all_five_entry_kinds_and_deduplicates_id_lists() {
     );
 
     let forget_res = MemoryForgetResult {
+        external_untouched: Vec::new(),
         tombstone_id: "tomb_99".to_owned(),
         removed_files: vec!["concepts/old.md".to_owned()],
         updated_files: Vec::new(),

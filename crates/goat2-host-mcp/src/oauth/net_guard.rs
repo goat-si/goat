@@ -4,10 +4,11 @@
 //! OAuth endpoints, a server on a private network may also use private ones, and a server on this
 //! machine may also use loopback ones. Link-local (cloud metadata at 169.254.169.254), unspecified,
 //! multicast, broadcast and reserved addresses are always refused. IPv4-mapped and IPv4-compatible
-//! IPv6 addresses are classified as their IPv4 address. Host names are resolved once, every
+//! IPv6 addresses are classified as their IPv4 address; IPv4-translated and 6to4 addresses pass
+//! only with a public IPv4 end. Host names are resolved once, every
 //! resolved address must pass, and the request is pinned to the checked address, so a DNS answer
 //! that changes between the check and the call (rebinding) cannot reach another address.
-//! Redirects are never followed. Plain `http` is accepted only for loopback endpoints.
+//! Redirects are never followed. Plain `http` is accepted only when every address of the endpoint is loopback.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -132,6 +133,19 @@ fn classify_v6(ip: Ipv6Addr) -> IpClass {
             seg[1] as u8,
             (seg[2] >> 8) as u8,
             seg[2] as u8,
+        );
+        return match classify_v4(v4) {
+            IpClass::Public => IpClass::Public,
+            _ => IpClass::Forbidden,
+        };
+    }
+    // IPv4-translated (::ffff:0:a.b.c.d, RFC 2765 SIIT): like 6to4, only a public IPv4 end passes.
+    if seg[..4] == [0, 0, 0, 0] && seg[4] == 0xffff && seg[5] == 0 {
+        let v4 = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            seg[6] as u8,
+            (seg[7] >> 8) as u8,
+            seg[7] as u8,
         );
         return match classify_v4(v4) {
             IpClass::Public => IpClass::Public,
@@ -269,14 +283,18 @@ impl NetGuard {
         let host = url.host_str().ok_or(GuardRefusal::Shape)?.to_owned();
         let addrs = self.addresses(&url).await?;
         let mut worst = IpClass::Public;
+        let mut all_loopback = true;
         for addr in &addrs {
             let class = classify_ip(addr.ip());
             if !policy.allows(class) {
                 return Err(GuardRefusal::Address);
             }
             worst = worst.max(class);
+            all_loopback &= class == IpClass::Loopback;
         }
-        if url.scheme() == "http" && worst != IpClass::Loopback {
+        // Every answer, not just the worst: the request is pinned to the first answer, which
+        // for a name with a public and a loopback answer may be the public one.
+        if url.scheme() == "http" && !all_loopback {
             return Err(GuardRefusal::InsecureScheme);
         }
         let pinned = match url.host() {
@@ -355,6 +373,13 @@ mod tests {
         );
         map.insert("metadata.example", vec!["169.254.169.254".parse().unwrap()]);
         map.insert("mapped.example", vec!["::ffff:127.0.0.1".parse().unwrap()]);
+        map.insert(
+            "split.example",
+            vec![
+                "93.184.216.34".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
+            ],
+        );
         NetGuard::new(Arc::new(FakeResolver(map)))
     }
 
@@ -385,6 +410,11 @@ mod tests {
             ("100::1", IpClass::Forbidden),
             ("93.184.216.34", IpClass::Public),
             ("2606:4700::1111", IpClass::Public),
+            // IPv4-translated (::ffff:0:0/96, RFC 2765) carries an IPv4 address too.
+            ("::ffff:0:a9fe:a9fe", IpClass::Forbidden),
+            ("::ffff:0:7f00:1", IpClass::Forbidden),
+            ("::ffff:0:a00:1", IpClass::Forbidden),
+            ("::ffff:0:5db8:d822", IpClass::Public),
         ] {
             assert_eq!(classify_ip(ip.parse().unwrap()), class, "{ip}");
         }
@@ -444,6 +474,13 @@ mod tests {
             g.check("http://169.254.169.254/", p).await.unwrap_err(),
             GuardRefusal::Address
         );
+        // Plain http only when every answer is loopback: a name that also resolves to a public
+        // address could be pinned to it and carry tokens in clear text.
+        assert_eq!(
+            g.check("http://split.example/token", p).await.unwrap_err(),
+            GuardRefusal::InsecureScheme
+        );
+        assert!(g.check("https://split.example/token", p).await.is_ok());
     }
 
     #[tokio::test]

@@ -1,4 +1,7 @@
 {
+  "newThread.addProject.newFolder": "新規フォルダー「{name}」",
+  "newThread.addProject.newFolderFailed": "フォルダーを作成できませんでした",
+  "newThread.addProject.newFolderIn": "{parent} に作成して開く",
   "newThread.addProject.remoteOutdated": "{name} の GOAT 2 は古く、別のマシンからプロジェクトを追加できません。フリートから更新するか、{name} で GOAT を開いてそこで追加してください。",
   "newThread.addProject.remoteUnknown": "{name} からまだ応答がないため、ここからプロジェクトを追加できません。接続されるまで待ってから、もう一度お試しください。",
   "newThread.addProject.sourcesOn": "{name} にプロジェクトを追加",

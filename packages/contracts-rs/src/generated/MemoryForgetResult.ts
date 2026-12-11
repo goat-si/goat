@@ -3,4 +3,9 @@
 /**
  * Result of forgetting a memory target and emitting a tombstone.
  */
-export type MemoryForgetResult = { tombstoneId: string, removedFiles: Array<string>, updatedFiles: Array<string>, scrubbedHistoryEntries: number, purgedOps: number, removedConflicts: number, noop: boolean, };
+export type MemoryForgetResult = { tombstoneId: string, removedFiles: Array<string>, updatedFiles: Array<string>, scrubbedHistoryEntries: number, purgedOps: number, removedConflicts: number, noop: boolean,
+/**
+ * External read-only files (`external/<sourceId>/<relPath>`) dropped from memory search; the
+ * files themselves are never changed.
+ */
+externalUntouched?: Array<string>, };

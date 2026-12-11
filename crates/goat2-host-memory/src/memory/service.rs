@@ -50,6 +50,8 @@ use super::watcher::{
 
 mod background;
 mod dreams;
+mod external;
+pub use external::ExternalState;
 mod notes;
 mod policy;
 mod pressure;
@@ -248,6 +250,8 @@ pub struct MemoryService {
     dream_scheduler: Mutex<Option<DreamSchedulerHandle>>,
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     tombstone_ack_lock: Mutex<()>,
+    /// Memory v3 external read-only folders: registry lock and running index passes.
+    external: Arc<ExternalState>,
     enabled: AtomicBool,
     /// P0-01.8 (v1 #3973): bumped on every turn-off of memory (also one that finds it already
     /// off: the host setting and this service are updated separately, so concurrent changes can
@@ -571,6 +575,7 @@ impl MemoryService {
             dream_scheduler: Mutex::new(None),
             peer_access: Mutex::new(None),
             tombstone_ack_lock: Mutex::new(()),
+            external: Arc::new(ExternalState::default()),
             enabled: AtomicBool::new(memory_enabled),
             policy_generation: std::sync::atomic::AtomicU64::new(0),
             ceiling_versions: Mutex::new(HashMap::new()),

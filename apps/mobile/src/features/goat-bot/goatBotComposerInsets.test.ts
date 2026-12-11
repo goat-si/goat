@@ -24,4 +24,42 @@ describe("GOAT Bot composer bottom padding", () => {
       expect(goatBotComposerBottomPadding(input).open).toBe(GOAT_BOT_COMPOSER_GAP);
     },
   );
+
+  it("aligns cleanly with iPhone Duo bottom bar without double-counting safe area", () => {
+    expect(
+      goatBotComposerBottomPadding({
+        bottomSafeArea: 20,
+        floatingTabs: false,
+        duoBottomBarInset: 58,
+        hasSidebarTabBar: true,
+      }),
+    ).toEqual({ closed: 55, open: GOAT_BOT_COMPOSER_GAP });
+
+    expect(
+      goatBotComposerBottomPadding({
+        bottomSafeArea: 20,
+        floatingTabs: false,
+        duoBottomBarInset: 58,
+        hasSidebarTabBar: false,
+      }),
+    ).toEqual({ closed: 58, open: GOAT_BOT_COMPOSER_GAP });
+
+    expect(
+      goatBotComposerBottomPadding({
+        bottomSafeArea: 20,
+        floatingTabs: false,
+        duoBottomBarInset: undefined,
+        hasSidebarTabBar: false,
+      }),
+    ).toEqual({ closed: 20, open: GOAT_BOT_COMPOSER_GAP });
+
+    expect(
+      goatBotComposerBottomPadding({
+        bottomSafeArea: 34,
+        floatingTabs: true,
+        duoBottomBarInset: 58,
+        hasSidebarTabBar: true,
+      }).closed,
+    ).toBe(34 + COMPACT_WORKSPACE_DOCK_HEIGHT + GOAT_BOT_COMPOSER_GAP);
+  });
 });

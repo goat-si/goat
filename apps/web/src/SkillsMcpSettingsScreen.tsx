@@ -411,8 +411,8 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       />
                     }
                   />
-                ) : host.remoteTarget ? null : (
-                  <McpOAuthRow server={name} />
+                ) : (
+                  <McpOAuthRow server={name} machine={host.remoteTarget} />
                 )}
               </Fragment>
             );

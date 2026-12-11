@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "新项目名称",
   "settings.projects.add.nameOptionalLabel": "项目名称（可选）",
   "settings.projects.add.nameOptionalPlaceholder": "取自文件夹名称",
+  "settings.projects.add.newFolder": "新建文件夹",
   "settings.projects.add.suggestionsAria": "文件夹建议",
   "settings.projects.add.title": "添加项目",
   "settings.projects.add.titleAria": "新项目标题",

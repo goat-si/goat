@@ -3,7 +3,7 @@
 // already holds, and opening or typing in the palette asks the host for no thread list (PRD loading boundary).
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -17,6 +17,9 @@ import { setGoat2HostProjects } from "../newThreadDraft";
 import { clearPalettePortStateForTests } from "./palettePort";
 import type { HostThreadSearcher } from "./search";
 import { V1CommandPalette } from "./V1CommandPalette";
+import { OpenCommandPaletteDialog } from "../components/CommandPalette";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => OpenCommandPaletteDialog.preload(), 30_000);
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

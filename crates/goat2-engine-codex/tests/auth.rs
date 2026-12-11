@@ -1510,3 +1510,102 @@ async fn a_pasted_callback_address_finishes_a_chatgpt_browser_sign_in() {
     );
     f.auth_cancel(&target, &flow).await.unwrap();
 }
+
+/// A refresh during a running sign-in on the same instance would start a second Codex on the
+/// instance home while the sign-in's Codex may still write its credentials. The refresh is refused
+/// as a passing condition instead (its transcript would answer a refreshed account).
+#[tokio::test]
+async fn a_refresh_during_a_running_sign_in_is_refused_without_starting_codex() {
+    use goat2_engine_codex::auth::{AuthFlows, RefreshErrorKind};
+    let flows = AuthFlows::default();
+    let target = default_target();
+    let opts = options(session(vec![
+        expect(json!({"id": 2, "method": "account/read", "params": {"refreshToken": true}})),
+        emit(json!({"id": 2, "result": {
+            "account": {"type": "chatgpt", "email": "person@example.com", "planType": "pro"},
+            "requiresOpenaiAuth": true
+        }})),
+    ]));
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let started = flows
+        .start(&opts, &target, Some("api-key".into()), tx)
+        .await
+        .unwrap();
+    let flow = started.flow_id.clone().unwrap();
+    assert_eq!(
+        next(&mut updates).await.unwrap().phase,
+        ProviderAuthPhase::Waiting
+    );
+
+    let refused = flows.refresh_account(&opts, &target).await.unwrap_err();
+    assert_eq!(refused.0, RefreshErrorKind::Transient);
+    assert_eq!(refused.1, "Provider setup is already in progress.");
+    assert!(!flows.confirm_sign_in(&opts, &target).await);
+
+    flows.cancel(&opts, &target, &flow).await.unwrap();
+    assert_eq!(
+        next(&mut updates).await.unwrap().phase,
+        ProviderAuthPhase::Cancelled
+    );
+    assert!(next(&mut updates).await.is_none());
+}
+
+/// A pasted address whose sign-in ends while the address is still being delivered (here: the
+/// sign-in is cancelled by the login server before it answers) must not put a verifying state on
+/// the stream after the terminal one; the stream ends with the terminal state.
+#[tokio::test]
+async fn a_pasted_address_never_sends_verifying_after_the_sign_in_ended() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!(
+        "https://auth.openai.com/oauth/authorize?client_id=codex&redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fauth%2Fcallback&state=s1"
+    );
+    let mut entries = session(login_started(
+        2,
+        "chatgpt",
+        json!({"type": "chatgpt", "loginId": "login-1", "authUrl": url}),
+    ));
+    entries.push(expect(json!({"id": 99, "method": "never", "params": {}})));
+    let f = Arc::new(CodexEngineFactory::new(options(entries)));
+    let target = default_target();
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let started = f
+        .auth_start(&target, Some("chatgpt".into()), tx)
+        .await
+        .unwrap();
+    let flow = started.flow_id.clone().unwrap();
+    assert_eq!(
+        next(&mut updates).await.unwrap().phase,
+        ProviderAuthPhase::Waiting
+    );
+    let server_task = {
+        let f = Arc::clone(&f);
+        let target = target.clone();
+        let flow = flow.clone();
+        tokio::spawn(async move {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            // The sign-in ends before the login server answers the delivered address.
+            f.auth_cancel(&target, &flow).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        })
+    };
+    let pasted = format!("http://localhost:{port}/auth/callback?code=c1&state=s1");
+    let _ = f.auth_complete(&target, &flow, &pasted).await;
+    server_task.await.unwrap();
+    let mut rest = Vec::new();
+    while let Some(s) = next(&mut updates).await {
+        rest.push(s.phase);
+    }
+    assert_eq!(rest, vec![ProviderAuthPhase::Cancelled]);
+}

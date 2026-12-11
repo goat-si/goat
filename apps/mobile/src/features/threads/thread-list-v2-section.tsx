@@ -71,7 +71,7 @@ export function ThreadListV2Section(props: {
         disabled: props.disclosure.disabled,
         expanded: props.disclosure.expanded,
       }}
-      className={className}
+      className={cn(className, "min-h-[44px] android:min-h-[48px] mt-1 mb-0")}
       disabled={props.disclosure.disabled}
       onPress={props.disclosure.onToggle}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}

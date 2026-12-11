@@ -19,4 +19,9 @@ subtitle?: string,
 /**
  * First fact or line of the page body, clipped, for previews.
  */
-summary?: string, };
+summary?: string,
+/**
+ * Frontmatter `kind` of an `entities/` page (`person`, `org`, `school`, `course`, `service`,
+ * `place`, ...), so clients can filter people and organizations without reading each file.
+ */
+entityKind?: string, };
