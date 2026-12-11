@@ -192,7 +192,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       if (typeof expression !== "string" || expression.trim().length === 0 || expression.length > MAX_WAIT_FUNCTION_CHARS) {
         return refusal("params_not_allowed", "waitForFunction takes an expression of 1 to 16384 characters.");
       }
-      if (checkBlockedEvaluateExpression(expression).blocked) return refusal("redaction_refused", "waitForFunction cannot read or modify browser cookies (document.cookie / cookieStore).");
+      if (checkBlockedEvaluateExpression(expression).blocked) return refusal("redaction_refused", "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).");
       const session = await sessionOf(ctx.tabs, ref.tabId);
       if ("kind" in session) return session;
       const deadline = Math.min(performance.now() + options.timeoutMs, options.deadlineAt ?? Number.POSITIVE_INFINITY);

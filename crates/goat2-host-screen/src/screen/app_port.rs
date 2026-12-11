@@ -664,6 +664,30 @@ pub trait AppEngine: Send + Sync {
     /// leases, and native cursors. Stale `turn_rank` values older than a newer already-ended turn
     /// for `session_key` must be ignored.
     async fn on_turn_ended(&self, _session_key: &str, _turn_rank: u64, _reason: TurnEndReason) {}
+
+    /// Called right before a browser tab sends a copy/cut chord in `(thread, cell_id)`: revokes
+    /// any prior cell clipboard claim and returns the pre-copy OS clipboard sequence counter.
+    async fn begin_cell_clipboard_copy(&self, _thread: &ThreadId, _cell_id: &str) -> Option<i64> {
+        None
+    }
+
+    /// Called right after a browser tab finishes a copy/cut chord in `(thread, cell_id)`: settles
+    /// the OS clipboard sequence counter when `succeeded` and grants same-cell paste ownership if
+    /// the counter moved forward within the bounded copy delta (`1..=4`).
+    async fn finish_cell_clipboard_copy(
+        &self,
+        _thread: &ThreadId,
+        _cell_id: &str,
+        _before: Option<i64>,
+        _succeeded: bool,
+    ) {
+    }
+
+    /// True when `(thread, cell_id)` still owns the system clipboard from a prior copy/cut in the
+    /// same cell and no outside write has changed the OS clipboard sequence counter since.
+    async fn cell_owns_clipboard(&self, _thread: &ThreadId, _cell_id: &str) -> bool {
+        false
+    }
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.
@@ -687,6 +711,8 @@ pub mod fake {
         bump_target: std::collections::HashSet<AppMethod>,
         calls: Vec<FakeCall>,
         turn_ended_calls: Vec<(String, u64, TurnEndReason)>,
+        clipboard_copy_events: Vec<(String, String, bool)>,
+        clipboard_owned: std::collections::HashSet<(String, String)>,
         host_cursor_allowed: bool,
         agent_cursor_enabled: bool,
     }
@@ -700,6 +726,8 @@ pub mod fake {
                 bump_target: std::collections::HashSet::new(),
                 calls: Vec::new(),
                 turn_ended_calls: Vec::new(),
+                clipboard_copy_events: Vec::new(),
+                clipboard_owned: std::collections::HashSet::new(),
                 host_cursor_allowed: true,
                 agent_cursor_enabled: true,
             }
@@ -798,6 +826,20 @@ pub mod fake {
         pub fn agent_cursor_enabled(&self) -> bool {
             self.state.lock().unwrap().agent_cursor_enabled
         }
+
+        pub fn clipboard_copy_events(&self) -> Vec<(String, String, bool)> {
+            self.state.lock().unwrap().clipboard_copy_events.clone()
+        }
+
+        pub fn set_cell_clipboard_owned(&self, thread: &str, cell_id: &str, owned: bool) {
+            let key = (thread.to_owned(), cell_id.to_owned());
+            let mut state = self.state.lock().unwrap();
+            if owned {
+                state.clipboard_owned.insert(key);
+            } else {
+                state.clipboard_owned.remove(&key);
+            }
+        }
     }
 
     #[async_trait]
@@ -830,6 +872,42 @@ pub mod fake {
                 turn_rank,
                 reason,
             ));
+        }
+
+        async fn begin_cell_clipboard_copy(&self, thread: &ThreadId, cell_id: &str) -> Option<i64> {
+            let mut state = self.state.lock().unwrap();
+            state
+                .clipboard_owned
+                .remove(&(thread.as_str().to_owned(), cell_id.to_owned()));
+            Some(100)
+        }
+
+        async fn finish_cell_clipboard_copy(
+            &self,
+            thread: &ThreadId,
+            cell_id: &str,
+            before: Option<i64>,
+            succeeded: bool,
+        ) {
+            let mut state = self.state.lock().unwrap();
+            state.clipboard_copy_events.push((
+                thread.as_str().to_owned(),
+                cell_id.to_owned(),
+                succeeded,
+            ));
+            if succeeded && before.is_some() {
+                state
+                    .clipboard_owned
+                    .insert((thread.as_str().to_owned(), cell_id.to_owned()));
+            }
+        }
+
+        async fn cell_owns_clipboard(&self, thread: &ThreadId, cell_id: &str) -> bool {
+            self.state
+                .lock()
+                .unwrap()
+                .clipboard_owned
+                .contains(&(thread.as_str().to_owned(), cell_id.to_owned()))
         }
 
         async fn preflight_batch(

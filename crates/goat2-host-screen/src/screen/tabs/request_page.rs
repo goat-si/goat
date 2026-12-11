@@ -476,7 +476,7 @@ pub(super) fn page_request(
                 return Err((
                     refused(
                         "redaction_refused",
-                        "evaluate cannot read or modify browser cookies (document.cookie / cookieStore); nothing was sent.",
+                        "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage); nothing was sent.",
                         refusal_step("redaction_refused"),
                     ),
                     false,

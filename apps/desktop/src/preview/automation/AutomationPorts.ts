@@ -974,12 +974,10 @@ export function createAutomationPorts(deps: {
     noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
     /** The renderer closed a tab: a sleeping agent tab (no guest, so no store event) closes for the agent too. */
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },
-    /**
-     * What the hibernation poster must honor (P4-E, R1-P1-1 fence): a tab with any fill or taint record gets no poster,
-     * and every secret filled this session is matched on the page (a match skips the poster).
-     */
+    /** Hibernation poster & live recording secret guard (P4-E / R1-P1-1 / B4). */
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
       ({ fenced: fence.hasTabFence(runtimeTabId), filledSecrets: fence.allFilledSecrets() }),
+    onFilledSecretsChanged: (listener: () => void): (() => void) => fence.onSecretsChanged(listener),
     authorizedLoopbackOrigin: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.authorizedLoopbackOrigin : null; },
     isExplicitAgentLoopbackNav: (runtimeTabId: string, targetUrl: string): boolean => { const t = agentTabs.get(runtimeTabId); return Boolean(t && !t.closed && t.inFlightAgentNavOrigin !== null && canonicalLoopbackOrigin(targetUrl) === t.inFlightAgentNavOrigin); },
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */

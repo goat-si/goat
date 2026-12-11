@@ -479,9 +479,17 @@ export interface GuardableWebRequest {
   onErrorOccurred?(listener: ((details: Electron.OnErrorOccurredListenerDetails) => void) | null): void;
 }
 
+export interface GuardableSession {
+  readonly webRequest?: GuardableWebRequest | undefined;
+  resolveHost?(
+    host: string,
+    options?: { readonly cacheUsage?: "allowed" | "staleAllowed" | "disallowed" },
+  ): Promise<{ readonly endpoints: ReadonlyArray<{ readonly address: string; readonly family?: string }> }>;
+}
+
 export interface GuardableWebContents {
   readonly id?: number;
-  readonly session?: { readonly webRequest?: GuardableWebRequest | undefined } | undefined;
+  readonly session?: GuardableSession | undefined;
   isDestroyed?(): boolean;
   getURL?(): string;
   on(event: "will-redirect" | "will-navigate", listener: (event: { preventDefault(): void }, url: string) => void): unknown;
@@ -512,6 +520,9 @@ interface SessionGuardEntry {
 interface SessionEgressDispatcher {
   readonly entries: Map<number, SessionGuardEntry>;
   readonly redirectFrom: Map<number, string>;
+  /** Latched once any agent WebContents attaches or runs on this session, so lingering ServiceWorkers stay guarded. */
+  everHadAgent: boolean;
+  lastAgentOptions: AttachAgentEgressGuardOptions | undefined;
 }
 
 const sessionDispatchers = new WeakMap<object, SessionEgressDispatcher>();
@@ -537,20 +548,69 @@ function recordRedirectHop(map: Map<number, string>, requestId: number, prevUrl:
   map.set(requestId, prevUrl);
 }
 
-function ensureSessionDispatcher(session: object, webRequest: GuardableWebRequest): SessionEgressDispatcher {
+function normalizedWebContentsId(details: {
+  readonly webContentsId?: number | undefined;
+  readonly webContents?: { readonly id?: number } | undefined;
+}): number | undefined {
+  const raw = details.webContentsId ?? details.webContents?.id;
+  return typeof raw === "number" && raw >= 0 ? raw : undefined;
+}
+
+function resolveEntryAllowedLoopback(entry: SessionGuardEntry): string | null {
+  if (entry.options.allowLoopback === false) return null;
+  if (entry.options.getAllowedLoopbackOrigin) return entry.options.getAllowedLoopbackOrigin();
+  return canonicalLoopbackOrigin(safeGetUrl(entry.wc, entry.options.fallbackOriginUrl));
+}
+
+function createSessionHostLookup(session: GuardableSession): EgressHostLookupFn | undefined {
+  if (typeof session.resolveHost !== "function") return undefined;
+  const resolveHost = session.resolveHost.bind(session);
+  return async (hostname: string): Promise<ReadonlyArray<{ readonly address: string; readonly family: number }>> => {
+    const resolved = await resolveHost(hostname, { cacheUsage: "allowed" });
+    return (resolved?.endpoints ?? [])
+      .filter((ep) => typeof ep?.address === "string" && ep.address.length > 0)
+      .map((ep) => ({
+        address: ep.address,
+        family: ep.family === "ipv6" ? 6 : ep.family === "ipv4" ? 4 : NodeNet.isIP(ep.address) || 4,
+      }));
+  };
+}
+
+function ensureSessionDispatcher(session: GuardableSession, webRequest: GuardableWebRequest): SessionEgressDispatcher {
   let dispatcher = sessionDispatchers.get(session);
   if (dispatcher) return dispatcher;
 
   const entries = new Map<number, SessionGuardEntry>();
   const redirectFrom = new Map<number, string>();
-  dispatcher = { entries, redirectFrom };
+  const sessionLookup = createSessionHostLookup(session);
+  dispatcher = { entries, redirectFrom, everHadAgent: false, lastAgentOptions: undefined };
   sessionDispatchers.set(session, dispatcher);
 
+  const activeAgentEntries = (): SessionGuardEntry[] => {
+    const out: SessionGuardEntry[] = [];
+    for (const entry of entries.values()) {
+      if (entry.options.isAgent()) {
+        dispatcher.everHadAgent = true;
+        dispatcher.lastAgentOptions = entry.options;
+        out.push(entry);
+      }
+    }
+    return out;
+  };
+
   webRequest.onBeforeRedirect?.((details) => {
-    const wcId = details.webContentsId ?? details.webContents?.id;
-    if (wcId === undefined) return;
+    const wcId = normalizedWebContentsId(details);
+    if (wcId === undefined) {
+      const agents = activeAgentEntries();
+      if (agents.length > 0 || dispatcher.everHadAgent) {
+        recordRedirectHop(redirectFrom, details.id, details.url);
+      }
+      return;
+    }
     const entry = entries.get(wcId);
     if (!entry || !entry.options.isAgent()) return;
+    dispatcher.everHadAgent = true;
+    dispatcher.lastAgentOptions = entry.options;
     recordRedirectHop(redirectFrom, details.id, details.url);
   });
 
@@ -563,17 +623,7 @@ function ensureSessionDispatcher(session: object, webRequest: GuardableWebReques
   });
 
   webRequest.onBeforeRequest((details, callback) => {
-    const wcId = details.webContentsId ?? details.webContents?.id;
-    if (wcId === undefined) {
-      callback({});
-      return;
-    }
-    const entry = entries.get(wcId);
-    if (!entry || !entry.options.isAgent()) {
-      callback({});
-      return;
-    }
-
+    const wcId = normalizedWebContentsId(details);
     let settled = false;
     const respond = (response: Electron.CallbackResponse): void => {
       if (settled) return;
@@ -585,14 +635,75 @@ function ensureSessionDispatcher(session: object, webRequest: GuardableWebReques
       }
     };
 
+    if (wcId === undefined) {
+      // ServiceWorker / SharedWorker / session-level background requests carry no webContentsId.
+      // Whenever this session hosts (or has hosted) an agent tab, enforce agent egress fail-closed.
+      const agents = activeAgentEntries();
+      if (agents.length === 0 && !dispatcher.everHadAgent) {
+        respond({});
+        return;
+      }
+      const refOptions = agents[0]?.options ?? dispatcher.lastAgentOptions;
+      const initiatorLoopback = resolveSubrequestInitiatorLoopback(details, "");
+      let allowedLoopbackOrigin: string | null = null;
+      if (initiatorLoopback !== null) {
+        if (agents.some((agent) => resolveEntryAllowedLoopback(agent) === initiatorLoopback)) {
+          allowedLoopbackOrigin = initiatorLoopback;
+        } else if (
+          agents.length === 0 &&
+          [...entries.values()].some(
+            (personEntry) =>
+              !personEntry.options.isAgent() &&
+              canonicalLoopbackOrigin(safeGetUrl(personEntry.wc, personEntry.options.fallbackOriginUrl)) ===
+                initiatorLoopback,
+          )
+        ) {
+          allowedLoopbackOrigin = initiatorLoopback;
+        }
+      }
+      const prevHopUrl = redirectFrom.get(details.id);
+      const workerDetails: AgentWebRequestDetails = {
+        ...details,
+        // Worker requests are never a tab's initial blank main-frame navigation.
+        resourceType: details.resourceType === "mainFrame" ? "other" : (details.resourceType ?? "other"),
+      };
+      void evaluateAgentWebRequest(workerDetails, {
+        allowLoopback: allowedLoopbackOrigin !== null,
+        allowedLoopbackOrigin,
+        currentUrl: "",
+        prevHopUrl,
+        isExplicitMainFrameNav: false,
+        lookup: refOptions?.lookup ?? sessionLookup,
+        failClosedOnDnsError: refOptions?.failClosedOnDnsError ?? true,
+      })
+        .then((verdict) => {
+          if (verdict.allowed) {
+            respond({});
+          } else {
+            redirectFrom.delete(details.id);
+            refOptions?.onBlocked?.(details.url, verdict.reason);
+            respond({ cancel: true });
+          }
+        })
+        .catch(() => {
+          redirectFrom.delete(details.id);
+          refOptions?.onBlocked?.(details.url, "Egress policy evaluation failed.");
+          respond({ cancel: true });
+        });
+      return;
+    }
+
+    const entry = entries.get(wcId);
+    if (!entry || !entry.options.isAgent()) {
+      respond({});
+      return;
+    }
+    dispatcher.everHadAgent = true;
+    dispatcher.lastAgentOptions = entry.options;
+
     const prevHopUrl = redirectFrom.get(details.id);
     const currentUrl = safeGetUrl(entry.wc, entry.options.fallbackOriginUrl);
-    const allowedLoopbackOrigin =
-      entry.options.allowLoopback === false
-        ? null
-        : entry.options.getAllowedLoopbackOrigin
-          ? entry.options.getAllowedLoopbackOrigin()
-          : canonicalLoopbackOrigin(currentUrl);
+    const allowedLoopbackOrigin = resolveEntryAllowedLoopback(entry);
 
     void evaluateAgentWebRequest(details, {
       ...(entry.options.allowLoopback !== undefined ? { allowLoopback: entry.options.allowLoopback } : {}),
@@ -600,7 +711,7 @@ function ensureSessionDispatcher(session: object, webRequest: GuardableWebReques
       currentUrl,
       prevHopUrl,
       isExplicitMainFrameNav: entry.options.isExplicitAgentNav?.(details.url) === true,
-      lookup: entry.options.lookup,
+      lookup: entry.options.lookup ?? sessionLookup,
       failClosedOnDnsError: entry.options.failClosedOnDnsError ?? true,
     })
       .then((verdict) => {
@@ -691,6 +802,10 @@ export function attachAgentEgressGuard(
         registeredDispatcher = ensureSessionDispatcher(session, webRequest);
         registeredEntry = { wc, options };
         registeredDispatcher.entries.set(wcId, registeredEntry);
+        if (options.isAgent()) {
+          registeredDispatcher.everHadAgent = true;
+          registeredDispatcher.lastAgentOptions = options;
+        }
       }
     } catch {
       // Ignore destroyed WebContents when reading wc.session.

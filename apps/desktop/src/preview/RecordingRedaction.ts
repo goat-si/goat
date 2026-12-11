@@ -24,7 +24,17 @@
 // the tab private (onPrivate(true)) until it is verified again. cleanup() runs after stopScreencast and undoes all.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
 import { AsyncLock } from "./asyncLock.ts";
-import { CAPTURE_TEXT_BUDGET_BYTES, decideFrame, holdDebuggee, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import {
+  CAPTURE_REDACTION_COMMAND_TIMEOUT_MS,
+  CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS,
+  CAPTURE_TEXT_BUDGET_BYTES,
+  decideFrame,
+  holdDebuggee,
+  matchesFilledSecret,
+  type RedactionDebuggee,
+} from "./CaptureRedaction.ts";
+import { markSplitSecretNodes } from "./captureRedactionDecide.ts";
+import type { CollectedText } from "./captureRedactionTypes.ts";
 import {
   captureRedactionPage,
   type AdoptResult,
@@ -56,11 +66,15 @@ const AUTO_ATTACH = {
   filter: [{ type: "iframe", exclude: false }, { exclude: true }],
 };
 
-/** Main's clear-only decision for the live candidates of one frame, from the shared ruleset only. */
-export const decideLive = (candidates: LiveCandidates): LiveDecision => ({
+/** Main's clear-only decision for the live candidates of one frame, from the shared ruleset plus any filled secrets. */
+export const decideLive = (
+  candidates: LiveCandidates,
+  options?: { readonly filledSecrets?: ReadonlyArray<string> },
+): LiveDecision => ({
   show: candidates.fields
     .filter(
       (field) =>
+        field.maskedByCss !== true &&
         !isSensitiveField({
           type: field.type,
           autocomplete: field.autocomplete,
@@ -71,10 +85,35 @@ export const decideLive = (candidates: LiveCandidates): LiveDecision => ({
           title: field.title ?? null,
           label: field.label ?? null,
         }) &&
-        redactText(field.value) === field.value,
+        redactText(field.value) === field.value &&
+        !matchesFilledSecret(field.value, options?.filledSecrets),
     )
     .map((field) => field.index),
-  unmask: candidates.texts.filter((text) => text.texts.every((value) => redactText(value) === value)).map((text) => text.index),
+  unmask: candidates.texts
+    .filter((text) => {
+      if (text.maskedByCss === true) return false;
+      if (!text.texts.every((value) => redactText(value) === value && !matchesFilledSecret(value, options?.filledSecrets))) {
+        return false;
+      }
+      if (text.texts.length >= 2) {
+        const joined = text.texts.join("");
+        if (redactText(joined) !== joined || matchesFilledSecret(joined, options?.filledSecrets)) return false;
+      }
+      if (text.groupTexts && text.groupTexts.length >= 2) {
+        const run: CollectedText[] = text.groupTexts.map((seg, idx) => ({
+          index: idx,
+          text: seg.text,
+          ...(seg.leadingSep ? { leadingSep: seg.leadingSep } : {}),
+        }));
+        const masked = new Set<number>();
+        markSplitSecretNodes(run, options?.filledSecrets, masked);
+        for (let idx = 0; idx < text.groupTexts.length; idx += 1) {
+          if (text.groupTexts[idx]?.own && masked.has(idx)) return false;
+        }
+      }
+      return true;
+    })
+    .map((text) => text.index),
 });
 
 export interface RecordingRedaction {
@@ -95,6 +134,7 @@ interface FrameTreeNode {
 interface DomNode {
   readonly backendNodeId: number;
   readonly frameId?: string;
+  readonly shadowRootType?: string;
   readonly children?: ReadonlyArray<DomNode>;
   readonly shadowRoots?: ReadonlyArray<DomNode>;
   readonly contentDocument?: DomNode;
@@ -138,6 +178,14 @@ export const prepareRecordingRedaction = async (input: {
   readonly onPrivate: (isPrivate: boolean) => void;
   /** False once the control session this redaction runs on is gone (DevTools, a replaced guest). */
   readonly isCurrent?: () => boolean;
+  /** Secrets previously filled on this thread; fields/text echoing them stay masked in live recordings. */
+  readonly filledSecrets?: ReadonlyArray<string>;
+  /** Live provider for filled secrets so secrets filled mid-recording are also masked immediately. */
+  readonly getFilledSecrets?: () => ReadonlyArray<string>;
+  /** Synchronous change notifier fired when a new filled secret is registered; holds private until re-masked. */
+  readonly subscribeFilledSecrets?: (listener: () => void) => () => void;
+  /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
+  readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
   /** Test seam: the per-recording random token. */
   readonly token?: string;
 }): Promise<RecordingRedaction> => {
@@ -151,8 +199,21 @@ export const prepareRecordingRedaction = async (input: {
   const isolatedSource = `(${captureRedactionPage.toString()})(${json(showAttribute)}, ${json(maskAttribute)}, ${json(key)}, true)`;
   const refuse = (reason: PreviewCaptureRedactionError["reason"], cause?: unknown) =>
     new PreviewCaptureRedactionError({ tabId, webContentsId, reason }, { cause });
-  const send = <A>(method: string, params: object, sessionId: string | undefined): Promise<A> =>
-    (sessionId === undefined ? debuggee.sendCommand(method, params) : debuggee.sendCommand(method, params, sessionId)) as Promise<A>;
+  const commandTimeoutMs = input.timeouts?.commandMs ?? CAPTURE_REDACTION_COMMAND_TIMEOUT_MS;
+  const documentTimeoutMs = input.timeouts?.documentMs ?? CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS;
+  const currentFilledSecretsOption = (): { readonly filledSecrets: ReadonlyArray<string> } | undefined => {
+    const dynamicSecrets = input.getFilledSecrets?.();
+    const staticSecrets = input.filledSecrets;
+    if (dynamicSecrets && dynamicSecrets.length > 0 && staticSecrets && staticSecrets.length > 0) {
+      return { filledSecrets: [...staticSecrets, ...dynamicSecrets] };
+    }
+    if (dynamicSecrets && dynamicSecrets.length > 0) return { filledSecrets: dynamicSecrets };
+    if (staticSecrets && staticSecrets.length > 0) return { filledSecrets: staticSecrets };
+    return undefined;
+  };
+  const filledSecretsSignature = (secrets: ReadonlyArray<string> | undefined): string =>
+    secrets && secrets.length > 0 ? [...new Set(secrets)].sort().join("\u0000") : "";
+  let lastFilledSecretsSig = "";
   const withTimeout = <A>(work: Promise<A>, ms: number, what: string): Promise<A> => {
     let timer: unknown;
     return Promise.race([
@@ -161,6 +222,22 @@ export const prepareRecordingRedaction = async (input: {
         timer = timers.setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
       }),
     ]).finally(() => timers.clearTimeout(timer));
+  };
+  const send = <A>(
+    method: string,
+    params: object,
+    sessionId: string | undefined,
+    timeoutMs = commandTimeoutMs,
+  ): Promise<A> => {
+    let reply: Promise<A>;
+    try {
+      reply = Promise.resolve(
+        sessionId === undefined ? debuggee.sendCommand(method, params) : debuggee.sendCommand(method, params, sessionId),
+      ) as Promise<A>;
+    } catch (cause) {
+      return Promise.reject(cause);
+    }
+    return withTimeout(reply, timeoutMs, method);
   };
 
   const sessions = new Map<string | undefined, SessionRecord>();
@@ -227,6 +304,7 @@ export const prepareRecordingRedaction = async (input: {
       "Runtime.evaluate",
       { expression: `globalThis[${json(key)}].${method}(...${json(args)})`, contextId: frame.contextId, returnByValue: true },
       frame.sessionId,
+      method === "collect" ? documentTimeoutMs : commandTimeoutMs,
     );
     if (response?.exceptionDetails) throw new Error(`${method} threw in frame ${frame.frameId}`);
     return response?.result?.value as A;
@@ -277,7 +355,7 @@ export const prepareRecordingRedaction = async (input: {
     let root = reuse ? setupSnapshots.get(sessionId) : undefined;
     if (!root) {
       const generation = domGeneration;
-      const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+      const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId, documentTimeoutMs);
       root = document?.root;
       if (root && collectingSetupSnapshots && generation === domGeneration && domEventsAvailable.has(sessionId)) setupSnapshots.set(sessionId, root);
     }
@@ -285,6 +363,7 @@ export const prepareRecordingRedaction = async (input: {
     const roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
     const walk = (node: DomNode, frameId: string) => {
       for (const root of node.shadowRoots ?? []) {
+        if (root.shadowRootType === "user-agent") continue;
         roots.push({ frameId, backendNodeId: root.backendNodeId });
         walk(root, frameId);
       }
@@ -355,10 +434,43 @@ export const prepareRecordingRedaction = async (input: {
     }
   };
 
+  const reapplyFilledSecretsIfChanged = async (): Promise<void> => {
+    const filledOpt = currentFilledSecretsOption();
+    const sig = filledSecretsSignature(filledOpt?.filledSecrets);
+    if (sig === lastFilledSecretsSig) return;
+    lastFilledSecretsSig = sig;
+    for (const frame of [...frames.values()]) {
+      if (frames.get(frame.frameId) !== frame || frame.state !== "verified") continue;
+      try {
+        const collected = await callHelper<CollectedFrame>(frame, "collect", CAPTURE_TEXT_BUDGET_BYTES);
+        await callHelper(frame, "apply", decideFrame(collected, filledOpt), true);
+        if (!(await verifyFrame(frame))) {
+          if (visible(frame)) mark(`verify:${frame.frameId}`);
+        }
+      } catch (cause) {
+        if (frames.get(frame.frameId) === frame) failFrame(frame, "rescan", cause);
+      }
+    }
+  };
+
+  let filledSecretPendingSeq = 0;
+  const onFilledSecretAdded = () => {
+    if (stopped) return;
+    const seq = (filledSecretPendingSeq += 1);
+    // Synchronously mark private so no unmasked frame leaks before CDP remask completes.
+    mark("filled-secret");
+    queue(async () => {
+      await reapplyFilledSecretsIfChanged();
+      if (seq === filledSecretPendingSeq) unmark("filled-secret");
+    });
+  };
+  let unsubscribeFilledSecrets: (() => void) | undefined;
+
   const clearRound = async (frame: FrameRecord): Promise<void> => {
+    await reapplyFilledSecretsIfChanged();
     const candidates = await callHelper<LiveCandidates>(frame, "liveCandidates", RECORDING_CANDIDATE_BUDGET_BYTES);
     if (!candidates || (candidates.fields.length === 0 && candidates.texts.length === 0)) return;
-    await callHelper(frame, "clear", decideLive(candidates));
+    await callHelper(frame, "clear", decideLive(candidates, currentFilledSecretsOption()));
   };
 
   const verifyFrame = async (frame: FrameRecord): Promise<boolean> => {
@@ -394,7 +506,7 @@ export const prepareRecordingRedaction = async (input: {
       await installIsolated(frame);
       await scanSession(frame.sessionId, "adopt");
       const collected = await callHelper<CollectedFrame>(frame, "collect", CAPTURE_TEXT_BUDGET_BYTES);
-      await callHelper(frame, "apply", decideFrame(collected));
+      await callHelper(frame, "apply", decideFrame(collected, currentFilledSecretsOption()));
       await clearRound(frame);
       if (!(await verifyFrame(frame))) throw new Error("a mask did not hold");
       if (frames.get(frameId) !== frame) return;
@@ -583,6 +695,7 @@ export const prepareRecordingRedaction = async (input: {
       scanRequested.clear();
       for (const sessionId of requested) if (sessions.get(sessionId)?.state === "ready") await scanSession(sessionId, "adopt");
     }
+    await reapplyFilledSecretsIfChanged();
     const decide = tickCount % (RECORDING_DECISION_INTERVAL_MS / RECORDING_VERIFY_INTERVAL_MS) === 0;
     for (const frame of [...frames.values()]) {
       if (frames.get(frame.frameId) !== frame) continue;
@@ -644,6 +757,8 @@ export const prepareRecordingRedaction = async (input: {
       if (tickTimer !== undefined) timers.clearTimeout(tickTimer);
       tickTimer = undefined;
       await Promise.allSettled([...attaching]);
+      unsubscribeFilledSecrets?.();
+      unsubscribeFilledSecrets = undefined;
       await work.run(async () => {
         for (const frame of frames.values()) {
           try {
@@ -699,6 +814,7 @@ export const prepareRecordingRedaction = async (input: {
   };
 
   debuggee.on("message", onMessage as never);
+  unsubscribeFilledSecrets = input.subscribeFilledSecrets?.(onFilledSecretAdded);
   const top: SessionRecord = {
     sessionId: undefined,
     parentSessionId: undefined,
@@ -785,11 +901,13 @@ export const prepareRecordingRedaction = async (input: {
       for (const [sessionId, session] of sessions) if (session.state === "ready") await scanSession(sessionId, "addRoot", true);
       collectingSetupSnapshots = false;
       setupSnapshots.clear();
+      const initialFilledOpt = currentFilledSecretsOption();
+      lastFilledSecretsSig = filledSecretsSignature(initialFilledOpt?.filledSecrets);
       for (const frame of frames.values()) {
         if (frame.state === "failed") continue;
         try {
           const collected = await callHelper<CollectedFrame>(frame, "collect", CAPTURE_TEXT_BUDGET_BYTES);
-          await callHelper(frame, "apply", decideFrame(collected));
+          await callHelper(frame, "apply", decideFrame(collected, initialFilledOpt));
           if (!(await verifyFrame(frame))) throw new Error("a mask did not hold");
           frame.state = "verified";
         } catch (cause) {

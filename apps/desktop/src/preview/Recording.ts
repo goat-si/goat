@@ -113,6 +113,8 @@ export const createRecording = (deps: {
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
   readonly withTabLifecycleLock: <A>(tabId: string, work: () => Promise<A>) => Promise<A>;
+  readonly getFilledSecrets?: (tabId: string) => ReadonlyArray<string>;
+  readonly subscribeFilledSecrets?: (listener: () => void) => () => void;
 }) => {
   const { port, store, screencast } = deps;
   let pendingRecording: PendingRecording | null = null;
@@ -207,6 +209,8 @@ export const createRecording = (deps: {
         // GOAT 2: the page is masked and verified before any pixel can reach a stream.
         const control = deps.control.get(wc.id);
         if (!control) throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
+        const getFilledSecrets = deps.getFilledSecrets;
+        const subscribeFilledSecrets = deps.subscribeFilledSecrets;
         redaction = await screencast.withCaptureLock(tabId, () =>
           prepareRecordingRedaction({
             debuggee: control.debugger as unknown as RedactionDebuggee,
@@ -216,6 +220,8 @@ export const createRecording = (deps: {
             timers: port,
             onPrivate: (isPrivate) => emitPrivate(tabId, isPrivate),
             isCurrent: () => !wc.isDestroyed() && deps.control.get(wc.id) === control,
+            ...(getFilledSecrets ? { getFilledSecrets: () => getFilledSecrets(tabId) } : {}),
+            ...(subscribeFilledSecrets ? { subscribeFilledSecrets } : {}),
           }),
         );
         const warmupContext = { operation: "recording.warmSource", tabId, webContentsId: wc.id };

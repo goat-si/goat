@@ -502,4 +502,41 @@ impl AppEngine for CuaAppEngine {
         }
         AppAvailabilityDiagnostic::from_readiness(&self.readiness(thread).await)
     }
+
+    async fn begin_cell_clipboard_copy(&self, thread: &ThreadId, cell_id: &str) -> Option<i64> {
+        let mut inner = self.inner.lock().await;
+        inner.cell_tracker_mut(thread, cell_id).clipboard.revoke();
+        self.pasteboard.change_count()
+    }
+
+    async fn finish_cell_clipboard_copy(
+        &self,
+        thread: &ThreadId,
+        cell_id: &str,
+        before: Option<i64>,
+        succeeded: bool,
+    ) {
+        let after = if succeeded {
+            crate::cua::desktop::clipboard_owner::settle_copy(&*self.pasteboard, before).await
+        } else {
+            None
+        };
+        let mut inner = self.inner.lock().await;
+        inner
+            .cell_tracker_mut(thread, cell_id)
+            .clipboard
+            .finish_copy(before, after);
+    }
+
+    async fn cell_owns_clipboard(&self, thread: &ThreadId, cell_id: &str) -> bool {
+        let now = self.pasteboard.change_count();
+        let mut inner = self.inner.lock().await;
+        let key = (thread.clone(), cell_id.to_owned());
+        if let Some(tracker) = inner.cell_trackers.get_mut(&key) {
+            tracker.clipboard.observe(now);
+            tracker.clipboard.grants_paste()
+        } else {
+            false
+        }
+    }
 }

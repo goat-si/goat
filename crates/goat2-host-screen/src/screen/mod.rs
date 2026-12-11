@@ -18,6 +18,7 @@ pub mod remote_app;
 pub mod site_notes;
 pub mod supervisor;
 mod tabs;
+pub(crate) use self::tabs::is_blocked_cookie_evaluate_expression;
 #[doc(hidden)]
 pub mod test_support;
 pub(crate) mod upload_guard;

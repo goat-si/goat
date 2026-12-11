@@ -22,7 +22,7 @@
 // again in this capture, so its frames stay masked; a miss while masking or verifying the top frame refuses the
 // capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
 // shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
-import { isSensitiveField, redactText } from "@goat2/secret-redaction";
+import { decideFrame, matchesFilledSecret } from "./captureRedactionDecide.ts";
 import {
   captureRedactionPage,
   type CollectedFrame,
@@ -32,6 +32,8 @@ import {
 } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
 import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
+
+export { decideFrame, matchesFilledSecret };
 
 const SENSITIVE_SUBFRAME_HOSTS = [
   "stripe.com",
@@ -134,43 +136,6 @@ export interface CaptureRedaction {
    */
   readonly sensitive: () => boolean;
 }
-
-const matchesFilledSecret = (text: string, filledSecrets: ReadonlyArray<string> | undefined): boolean => {
-  if (!filledSecrets || filledSecrets.length === 0 || text.length === 0) return false;
-  for (const secret of filledSecrets) {
-    if (secret.length === 0) continue;
-    if (text === secret || (secret.length >= 4 && text.includes(secret))) return true;
-  }
-  return false;
-};
-
-/** Main's decision for one frame (step 4), from the shared ruleset plus any thread-filled secrets. */
-export const decideFrame = (
-  collected: CollectedFrame,
-  options?: { readonly filledSecrets?: ReadonlyArray<string> },
-): FrameDecision => ({
-  show: collected.fields
-    .filter(
-      (field) =>
-        !isSensitiveField({
-          type: field.type,
-          autocomplete: field.autocomplete,
-          name: field.name,
-          id: field.id,
-          ariaLabel: field.ariaLabel ?? null,
-          placeholder: field.placeholder ?? null,
-          title: field.title ?? null,
-          label: field.label ?? null,
-        }) &&
-        redactText(field.value) === field.value &&
-        !matchesFilledSecret(field.value, options?.filledSecrets),
-    )
-    .map((field) => field.index),
-  mask: collected.texts
-    .filter((text) => redactText(text.text) !== text.text || matchesFilledSecret(text.text, options?.filledSecrets))
-    .map((text) => text.index),
-  maskAllText: collected.overflow,
-});
 
 interface FrameTreeNode {
   readonly frame: { readonly id: string; readonly parentId?: string; readonly url?: string };

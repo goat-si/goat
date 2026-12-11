@@ -38,6 +38,14 @@ const SENSITIVE_HEADERS: ReadonlySet<string> = new Set([
   "set-cookie2",
   "authorization",
   "proxy-authorization",
+  "x-api-key",
+  "api-key",
+  "x-auth-token",
+  "x-access-token",
+  "x-csrf-token",
+  "x-xsrf-token",
+  "x-session-token",
+  "sec-websocket-protocol",
 ]);
 
 const isPlainObject = (value: object): boolean => {

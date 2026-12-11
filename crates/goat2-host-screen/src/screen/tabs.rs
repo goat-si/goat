@@ -30,6 +30,7 @@ mod args;
 mod binding;
 mod blocked_host;
 mod cookie_guard;
+pub(crate) use self::cookie_guard::is_blocked_cookie_evaluate_expression;
 mod cursor;
 mod images;
 mod inspect_args;
@@ -46,7 +47,6 @@ use self::args::*;
 #[cfg(test)]
 pub(super) use self::binding::seed_tab_for_child_test;
 use self::binding::*;
-use self::cookie_guard::*;
 use self::cursor::*;
 use self::images::*;
 pub(in crate::screen) use self::inspect_args::reset_cell_emulation;
@@ -175,6 +175,17 @@ pub(super) struct TabCallReply {
     pub(super) delivered_site_note_origin: Option<String>,
 }
 
+/// Pre-dispatch clipboard ownership check for tab paste chords.
+pub(super) enum TabClipboardPaste<'a> {
+    NotPaste,
+    Paste(Option<&'a dyn super::app_port::AppEngine>),
+}
+
+struct CallDelivery<'a> {
+    clipboard_paste: TabClipboardPaste<'a>,
+    delivered_site_note_origin: Option<String>,
+}
+
 /// One host/relayed tab call. Returns the reply body, landing flag, and any reserved site-note
 /// delivery origin awaiting frame write confirmation.
 pub(super) async fn call_with_delivery(
@@ -184,22 +195,18 @@ pub(super) async fn call_with_delivery(
     frame: &Value,
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
+    clipboard_paste: TabClipboardPaste<'_>,
 ) -> TabCallReply {
-    let mut delivered_site_note_origin = None;
-    let (body, may_have_landed) = call_impl(
-        port,
-        ctx,
-        method,
-        frame,
-        tabs,
-        images,
-        &mut delivered_site_note_origin,
-    )
-    .await;
+    let mut delivery = CallDelivery {
+        clipboard_paste,
+        delivered_site_note_origin: None,
+    };
+    let (body, may_have_landed) =
+        call_impl(port, ctx, method, frame, tabs, images, &mut delivery).await;
     TabCallReply {
         body,
         may_have_landed,
-        delivered_site_note_origin,
+        delivered_site_note_origin: delivery.delivered_site_note_origin,
     }
 }
 
@@ -212,8 +219,17 @@ pub(super) async fn call(
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
 ) -> (Value, bool) {
-    let reply = call_with_delivery(port, ctx, method, frame, tabs, images).await;
-    (reply.body, reply.may_have_landed)
+    let r = call_with_delivery(
+        port,
+        ctx,
+        method,
+        frame,
+        tabs,
+        images,
+        TabClipboardPaste::NotPaste,
+    )
+    .await;
+    (r.body, r.may_have_landed)
 }
 
 async fn call_impl(
@@ -223,7 +239,7 @@ async fn call_impl(
     frame: &Value,
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
-    delivered_site_note_origin: &mut Option<String>,
+    delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
     // A person turned agent browser use off (Settings switch or the browser skill): refuse before
     // touching the tab table, site notes or any browser. Read live, so a mid-cell change applies
@@ -562,6 +578,18 @@ async fn call_impl(
             ..
         }
     );
+    if let TabClipboardPaste::Paste(engine) = delivery.clipboard_paste {
+        let still_owned = match engine {
+            Some(app) => app.cell_owns_clipboard(&thread, ctx.cell_id).await,
+            None => false,
+        };
+        if !still_owned {
+            return (
+                json!({"error": super::child::tab_call::clipboard_paste_blocked_error()}),
+                false,
+            );
+        }
+    }
     let effecting = method.effecting();
     let effective_upload_roots = staged_upload_roots.as_deref().unwrap_or(ctx.upload_roots);
     let ok = match send_and_unwrap_with_upload_roots(
@@ -971,7 +999,7 @@ async fn call_impl(
         };
         return (body, effecting);
     }
-    *delivered_site_note_origin = match pending_site_note.take() {
+    delivery.delivered_site_note_origin = match pending_site_note.take() {
         Some(mut pending)
             if result_payload["v"]
                 .get("siteNote")

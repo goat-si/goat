@@ -50,3 +50,52 @@ test("B-1: a payload wider than the budget collapses into one marker instead of 
   assert.equal(scrubbed.items.at(-1), CDP_SCRUBBED);
 });
 
+test("B4: scrubs x-api-key, auth/session/csrf token headers, and sec-websocket-protocol", () => {
+  const payload = {
+    requestId: "R-B4",
+    request: {
+      headers: {
+        "X-Api-Key": "secret-api-key-val",
+        "api-key": "secret-api-key-2",
+        "X-Auth-Token": "secret-auth-tok",
+        "X-Access-Token": "secret-access-tok",
+        "X-CSRF-Token": "secret-csrf-tok",
+        "X-XSRF-Token": "secret-xsrf-tok",
+        "X-Session-Token": "secret-sess-tok",
+        "Sec-WebSocket-Protocol": "bearer.eyJhbGciOiJIUzI1NiJ9.payload.sig",
+        Accept: "application/json",
+      },
+    },
+    response: {
+      headers: {
+        "sec-websocket-protocol": "token-in-ws-subprotocol",
+        "content-type": "application/json",
+      },
+    },
+  };
+  const scrubbed = scrubCdpPayload(payload) as {
+    request: { headers: Record<string, string> };
+    response: { headers: Record<string, string> };
+  };
+  const raw = JSON.stringify(scrubbed);
+  for (const leak of [
+    "secret-api-key-val",
+    "secret-api-key-2",
+    "secret-auth-tok",
+    "secret-access-tok",
+    "secret-csrf-tok",
+    "secret-xsrf-tok",
+    "secret-sess-tok",
+    "eyJhbGciOiJIUzI1NiJ9",
+    "token-in-ws-subprotocol",
+  ]) {
+    assert.ok(!raw.includes(leak), `expected ${leak} to be scrubbed: ${raw}`);
+  }
+  assert.equal(scrubbed.request.headers["X-Api-Key"], CDP_SCRUBBED);
+  assert.equal(scrubbed.request.headers["Sec-WebSocket-Protocol"], CDP_SCRUBBED);
+  assert.equal(scrubbed.request.headers["Accept"], "application/json");
+  assert.equal(scrubbed.response.headers["sec-websocket-protocol"], CDP_SCRUBBED);
+  assert.equal(scrubbed.response.headers["content-type"], "application/json");
+});
+
+

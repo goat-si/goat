@@ -1,0 +1,94 @@
+// Shared wire & decision types for CaptureRedaction.ts, RecordingRedaction.ts, and captureRedactionPage.ts.
+
+export interface RedactionRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface CollectedField {
+  readonly index: number;
+  readonly type: string | null;
+  readonly autocomplete: string | null;
+  readonly name: string | null;
+  readonly id: string | null;
+  readonly ariaLabel?: string | null;
+  readonly placeholder?: string | null;
+  readonly title?: string | null;
+  readonly label?: string | null;
+  readonly value: string;
+  readonly maskedByCss?: boolean;
+}
+
+export interface CollectedText {
+  readonly index: number;
+  readonly text: string;
+  readonly groupId?: number;
+  readonly leadingSep?: string;
+  readonly maskedByCss?: boolean;
+}
+
+export interface CollectedFrame {
+  readonly fields: ReadonlyArray<CollectedField>;
+  readonly texts: ReadonlyArray<CollectedText>;
+  /** UTF-8 bytes of text collected. */
+  readonly used: number;
+  /** The text budget ran out: every text-bearing element must be masked. */
+  readonly overflow: boolean;
+}
+
+export interface FrameDecision {
+  readonly show: ReadonlyArray<number>;
+  readonly mask: ReadonlyArray<number>;
+  readonly maskAllText: boolean;
+}
+
+export interface FrameVerification {
+  readonly ok: boolean;
+  /** Legacy compatibility counter (always 0 under zero-DOM-mutation redaction). */
+  readonly forced: number;
+  /** Rect-resolution or live-overlay verification failures: > 0 refuses capture/recording. */
+  readonly failures: number;
+  /** Viewport- and overflow-clipped CSS rectangles to paint opaque #808080 on host PNG. */
+  readonly rects?: ReadonlyArray<RedactionRect>;
+  /** Viewport-clipped content-box offsets of shown child iframe owners keyed by frameId. */
+  readonly childFrameRects?: Readonly<Record<string, RedactionRect>>;
+  /** Frame devicePixelRatio at verification time. */
+  readonly dpr?: number;
+  /** Frame CSS viewport width at verification time. */
+  readonly viewportWidth?: number;
+  /** Frame CSS viewport height at verification time. */
+  readonly viewportHeight?: number;
+}
+
+export type LiveFieldCandidate = CollectedField;
+
+export interface LiveTextGroupSegment {
+  readonly text: string;
+  readonly leadingSep?: string;
+  readonly own?: boolean;
+}
+
+export interface LiveTextCandidate {
+  readonly index: number;
+  /** Every text node the masked element would show again, each checked on its own. */
+  readonly texts: ReadonlyArray<string>;
+  /** Full inline block text run when this element shares a block with sibling text nodes. */
+  readonly groupTexts?: ReadonlyArray<LiveTextGroupSegment>;
+  readonly maskedByCss?: boolean;
+}
+
+export interface LiveCandidates {
+  readonly fields: ReadonlyArray<LiveFieldCandidate>;
+  readonly texts: ReadonlyArray<LiveTextCandidate>;
+}
+
+/** Main's clear-only answer: the candidate fields to show and the candidate elements to unmask. */
+export interface LiveDecision {
+  readonly show: ReadonlyArray<number>;
+  readonly unmask: ReadonlyArray<number>;
+}
+
+/** adopt(): the root was already known, newly adopted with a mask from its creation, or found bare (never masked). */
+export type AdoptResult = "kept" | "added" | "bare" | "failed";
