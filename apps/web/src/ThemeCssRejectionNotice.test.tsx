@@ -85,3 +85,41 @@ it("closes with Escape while it has focus, and leaves Escape alone otherwise", a
   expect(view.querySelector("[data-theme-css-rejection]")).toBeNull();
   outside.remove();
 });
+
+it("returns keyboard focus to where it came from, announces only the message, and leaves Escape to a dialog above", async () => {
+  await refuse(".x { refused: 1 }");
+  const notice = view.querySelector<HTMLElement>("[data-theme-css-rejection]")!;
+  expect(notice.getAttribute("role")).toBeNull();
+  expect(notice.querySelector('[role="alert"]')?.textContent).toContain("only its colors are applied");
+  expect(notice.querySelector('[role="alert"] button')).toBeNull();
+
+  const composer = document.createElement("textarea");
+  document.body.append(composer);
+  composer.focus();
+  const close = notice.querySelector<HTMLButtonElement>("[data-theme-css-rejection-dismiss]")!;
+  act(() => close.focus());
+
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(dialog);
+  expect(pressEscape(close).defaultPrevented).toBe(false);
+  expect(view.querySelector("[data-theme-css-rejection]")).not.toBeNull();
+  dialog.remove();
+
+  expect(pressEscape(close).defaultPrevented).toBe(true);
+  expect(view.querySelector("[data-theme-css-rejection]")).toBeNull();
+  expect(document.activeElement).toBe(composer);
+  composer.remove();
+});
+
+it("an accepted stylesheet clears the notice, and the refused one shows it again when it comes back", async () => {
+  await refuse(".x { refused: 1 }");
+  act(() => view.querySelector<HTMLButtonElement>("[data-theme-css-rejection-dismiss]")?.click());
+  await act(async () => {
+    syncThemeCss(".ok { color: red }");
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  await vi.waitFor(() => expect(view.querySelector("[data-theme-css-rejection]")).toBeNull());
+  await refuse(".x { refused: 1 }");
+  expect(view.querySelector("[data-theme-css-rejection]")).not.toBeNull();
+});
