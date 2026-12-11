@@ -331,6 +331,8 @@ describe("SQLite maintenance and space reclamation", () => {
     const size = (path: string) => (existsSync(path) ? statSync(path).size : 0);
     return {
       statements,
+      database,
+      path: file,
       databaseBytes: () => size(file),
       walBytes: () => size(`${file}-wal`),
       remove: () => rmSync(folder, { recursive: true, force: true }),
@@ -349,6 +351,46 @@ describe("SQLite maintenance and space reclamation", () => {
       const closing = files.statements.at(-1) ?? "";
       expect(closing).toMatch(/PRAGMA optimize;/);
       expect(closing).toMatch(/PRAGMA wal_checkpoint\(TRUNCATE\)/);
+      files.remove();
+    }),
+  );
+
+  it.effect("closes the connection even when the closing maintenance fails", () =>
+    Effect.gen(function* () {
+      const files = yield* Effect.promise(fileDatabase);
+      const close = files.database.closeAsync;
+      const closeAsync = vi.fn(close);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* MobileDatabase.make;
+          files.database.execAsync = async () => {
+            throw new Error("disk I/O error");
+          };
+          files.database.closeAsync = closeAsync;
+        }),
+      );
+      expect(closeAsync).toHaveBeenCalledTimes(1);
+      files.remove();
+    }),
+  );
+
+  it.effect("reports a reclaim that a reader on another connection blocked", () =>
+    Effect.gen(function* () {
+      const files = yield* Effect.promise(fileDatabase);
+      const { DatabaseSync } = yield* Effect.promise(() => import("node:sqlite"));
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const database = yield* MobileDatabase.make;
+          yield* database.saveCache(environmentId, "thread", "thread-1", 1, "x".repeat(4096));
+          const reader = new DatabaseSync(files.path);
+          reader.exec("BEGIN");
+          reader.prepare("SELECT COUNT(*) FROM client_cache").get();
+          const result = yield* database.reclaimSpace!.pipe(Effect.result);
+          reader.exec("COMMIT");
+          reader.close();
+          expect(result._tag).toBe("Failure");
+        }),
+      );
       files.remove();
     }),
   );

@@ -346,12 +346,13 @@ const makeAvailable = Effect.gen(function* () {
       catch: databaseError("open"),
     }),
     // Refresh planner statistics and fold the WAL back into the file before the connection goes.
+    // Best effort: a failed PRAGMA must not keep the connection open.
     (openDatabase) =>
-      Effect.promise(() =>
+      Effect.tryPromise(() =>
         openDatabase.execAsync("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);"),
       ).pipe(
         Effect.ignore,
-        Effect.andThen(Effect.promise(() => openDatabase.closeAsync()).pipe(Effect.ignore)),
+        Effect.andThen(Effect.tryPromise(() => openDatabase.closeAsync()).pipe(Effect.ignore)),
       ),
   );
 
@@ -855,7 +856,14 @@ const makeAvailable = Effect.gen(function* () {
     }).pipe(Effect.asVoid),
     reclaimSpace: Effect.tryPromise({
       // VACUUM writes the compacted file through the WAL; the truncating checkpoint then empties it.
-      try: () => database.execAsync("VACUUM; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;"),
+      try: async () => {
+        await database.execAsync("PRAGMA optimize; VACUUM;");
+        const checkpoint = await database.getFirstAsync<{ readonly busy: number }>(
+          "PRAGMA wal_checkpoint(TRUNCATE)",
+        );
+        // A reader on another connection keeps the WAL; report it rather than claim the space.
+        if (checkpoint?.busy !== 0) throw new Error("The WAL checkpoint was blocked by a reader.");
+      },
       catch: databaseError("reclaim-space"),
     }).pipe(Effect.asVoid),
     inspectCaches: Effect.tryPromise({
