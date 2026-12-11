@@ -1,7 +1,7 @@
 # 2026-12-11 Bot entry: stable composer, instant bot switch, compositor-only micro-motion
 
 Lane: bot entry / stable composer / instant view switch / hover, toast and view motion (web TS/CSS + mobile TS).
-Base: `origin/goat2` @ `23d6cb34ca1`. Branch: `goat/431b9414`.
+Base: `origin/goat2` @ `23d6cb34ca1` (merged up to `074a447b402`). Branch: `goat/431b9414`.
 
 ## Problem
 
@@ -43,10 +43,60 @@ Base: `origin/goat2` @ `23d6cb34ca1`. Branch: `goat/431b9414`.
 | Core (web) | `bot-home/deferredMount.tsx`: `useDeferredMount()` (`useDeferredValue(true, false)`) and `DeferredMount` render a light shell on the urgent frame and the heavy subtree in a background, interruptible render | browser: first commit after a bot click shows the new bot's selection, its live composer and a pending transcript; the timeline arrives after |
 | Bot chat (web) | `BotChat` defers only the timeline (transcript skeleton in the same flex slot); the composer renders on the first frame, so typing starts at once | browser: composer rect identical (0 px) from first frame through history, caught-up and settle; focus and typed draft survive |
 | Inspector (web) | `Workspace` wraps `BotInspector` in `DeferredMount` with a panel skeleton | same click test |
-| Motion (web) | `motion/motion.css`: view enter (opacity), hover card enter (opacity + transform), delayed calm skeleton fade; reduced motion = none. Toast adaptation: transform/opacity only, 180 ms, no height transition | browser: running animations' keyframes only touch opacity/transform; toast transition properties and durations; in-app reduced motion stops them |
+| Motion (web) | `motion/microMotion.css`: view enter (opacity), hover card enter (opacity + transform), delayed calm skeleton fade; reduced motion = none. Toast adaptation: transform/opacity only, 180 ms, no height transition | browser: running animations' keyframes only touch opacity/transform; toast transition properties and durations; in-app reduced motion stops them |
 | Mobile | session `canType` (typing open while connecting/confirming; refusals still lock); pane `editable={canType}`, Send still gated by `canSend`; attachment fade honours reduced motion | vitest: composer editable and draft kept while connecting, Send disabled until ready |
 | Copy | one loading label for the transcript skeleton, 9 locales | `pnpm check:i18n` |
 
 Out of scope (other lanes): `apps/web/src/artifacts/`, `BotLibrary.tsx`, `Workspace.tsx:240-243`, `ChatMarkdown.tsx`,
 mobile `MobileBotLiveStatusFooter`, `MobileBotActiveWorkPill`, `GoatBotConnectionSweep`.
+
+
+## Decisions after review
+
+- Plan audit (round 1) and code review (round 2), Terra high: both FAIL on P1s, all fixed with tests that failed
+  before the fix.
+  - Mobile early typing opens only while the draft has no destination yet (`useGoatBotDraftOwnerState`
+    `destinationKnown`); the selected chat is part of draft ownership, so a chat picked while the bot still connects
+    never adopts text typed in another chat; after a destination is known, a reconnect gap keeps the editor locked.
+  - Open Work keeps a bot-scoped request in `Workspace` that `BotInspector` consumes when its Tasks section commits
+    (no frame budget); leaving the bot cancels it.
+- The new motion lives in `apps/web/src/motion/microMotion.css`, apart from `motion.css`, so screens that need only
+  these rules never pull in the streaming and media choreography.
+- Toast: `apps/web/src/components/ui/toast.tsx` becomes an adapted lift (`scripts/v1-lift.d/providers.txt`), motion
+  only: stack transform/opacity 180 ms with no height transition, content and anchored toast 150 ms, reduced motion off.
+
+## Verification (head of this branch)
+
+RED on base, GREEN after (browser, Chromium via vitest):
+
+- `apps/web/src/bot-home/BotSwitchInstant.browser.test.tsx`: first commit after a bot click already shows the new
+  selection and its live composer with the transcript and inspector pending (base: the first commit held the whole
+  timeline and inspector); Open Work scrolls Tasks after a deferred inspector that takes >500 ms (base: never).
+- `apps/web/src/bot-home/BotEntryStableComposer.browser.test.tsx`: composer present in the first commit with the
+  transcript pending; editor and surface boxes identical (0 px) through history replay and caught-up; focus and typed
+  draft kept.
+- `apps/web/src/v1/seam/goat2/motion/microMotion.browser.test.tsx`: hover card, view and placeholder animations touch
+  only opacity/transform, <=180 ms, one-shot; toast transitions transform/opacity only, <=180 ms; nothing runs while
+  hidden or under the in-app reduced-motion setting (base: no hover-card motion, toast transitioned height for 500 ms).
+- `apps/mobile/src/features/goat-bot/GoatBotScreen.typeWhileLoading.test.tsx`: typing while connecting with Send
+  disabled; refusal locks; reconnect keeps the editor locked and the draft; another chat never adopts the text.
+
+Repo gates: `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n`, `pnpm check:parity`,
+`python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts`, web unit suite, mobile goat-bot suite,
+touched web browser suites (results in the PR).
+
+Known, not from this branch: `apps/web/src/v1/seam/goat2/perf/threadsScreenSurfaces.browser.test.tsx` fails on a
+pristine `origin/goat2` (`074a447b402`) in 2 of 3 runs with the same `goat-word-reveal` hidden-animation assertion;
+`apps/mobile/src/features/goat-bot/goatBotPreferences.test.ts` fails at collection (`@effect/vitest` import) and
+imports nothing this branch touches.
+
+## Follow-ups (evidence, not in this slice)
+
+- `v1/seam/goat2/timeline/V1ThreadTimeline.tsx` keeps its line decode cache per component instance, so switching back
+  to a bot re-decodes its loaded lines; a bounded cache keyed by thread would make a return visit near free.
+- `app/BotChat.tsx` selects the whole `cards` map, so any card change re-renders the open bot chat.
+- `bot-home/Face.tsx` scans every card for workers on each store notify (shallow-equal result, so no re-render).
+- Mobile: `packages/v1/client-runtime/src/goatBot/sendQueue.ts` serializes sends across bots.
+
+NOT RUN: Windows and Linux desktop builds; Android emulator.
 
