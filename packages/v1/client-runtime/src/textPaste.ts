@@ -44,32 +44,6 @@ export function pastedTextDisposition(input: {
     : "inline";
 }
 
-export function nextPastedTextFileName(existingNames: ReadonlyArray<string>): string {
-  const names = new Set(existingNames.map((name) => name.toLowerCase()));
-  if (!names.has("pasted-text.txt")) {
-    return "pasted-text.txt";
-  }
-  for (let sequence = 2; ; sequence += 1) {
-    const candidate = `pasted-text-${sequence}.txt`;
-    if (!names.has(candidate)) {
-      return candidate;
-    }
-  }
-}
-
-export function replaceTextSelection(input: {
-  readonly value: string;
-  readonly selection: { readonly start: number; readonly end: number };
-  readonly text: string;
-}): { readonly value: string; readonly cursor: number } {
-  const start = Math.max(0, Math.min(input.value.length, input.selection.start));
-  const end = Math.max(start, Math.min(input.value.length, input.selection.end));
-  return {
-    value: `${input.value.slice(0, start)}${input.text}${input.value.slice(end)}`,
-    cursor: start + input.text.length,
-  };
-}
-
 export function wouldTextPasteExceedLimit(input: {
   readonly valueLength: number;
   readonly selection: { readonly start: number; readonly end: number };
@@ -80,3 +54,8 @@ export function wouldTextPasteExceedLimit(input: {
   const end = Math.max(start, Math.min(input.valueLength, input.selection.end));
   return input.valueLength - (end - start) + input.textLength > input.maxLength;
 }
+
+// Moved to @goat2/client (Cut 3B). The large-paste policy above stays here: it is the phone's side of the
+// large-paste-policy parity pair in scripts/surface-parity.json.
+export { nextPastedTextFileName } from "@goat2/client/composer-paste";
+export { replaceTextSelection } from "@goat2/client/text-paste";

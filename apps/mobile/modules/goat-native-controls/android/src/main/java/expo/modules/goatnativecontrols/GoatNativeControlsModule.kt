@@ -3,6 +3,7 @@ package expo.modules.goatnativecontrols
 import android.content.Intent
 import android.os.Build
 import android.text.format.DateFormat
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import expo.modules.kotlin.Promise
@@ -18,6 +19,17 @@ class GoatNativeControlsModule : Module() {
   @Suppress("TooGenericExceptionCaught") // Clear the pending promise before rethrowing.
   override fun definition() = ModuleDefinition {
     Name("GoatNativeControls")
+
+    AsyncFunction("setSecureWindow") { active: Boolean, promise: Promise ->
+      val window = appContext.currentActivity?.window
+      if (window == null) {
+        promise.reject("ERR_NO_ACTIVITY", "The app is not active.", null)
+        return@AsyncFunction
+      }
+      if (active) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+      else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+      promise.resolve(null)
+    }.runOnQueue(Queues.MAIN)
 
     // React Native sets this once, at launch, from the system theme rather than the app's.
     AsyncFunction("setNavigationBarStyle") { light: Boolean ->

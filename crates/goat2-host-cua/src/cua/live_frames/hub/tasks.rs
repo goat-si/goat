@@ -35,6 +35,9 @@ impl LiveFramesHub {
             wake: Arc::new(Notify::new()),
             source_wake: Arc::new(Notify::new()),
             pending_source_cmd: Arc::new(Mutex::new(None)),
+            source_idle: tokio::sync::watch::channel(true).0,
+            #[cfg(test)]
+            capture_idle_waiting: Notify::new(),
             reconcile_lock: Arc::new(tokio::sync::Mutex::new(())),
             frame_tx,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -108,6 +111,7 @@ impl LiveFramesHub {
             id
         };
         self.wake.notify_one();
+        self.state_signal.bump();
         PreviewFrameSubscription {
             viewer_id,
             hub_state: self.state.clone(),
@@ -197,18 +201,27 @@ impl LiveFramesHub {
             };
             match cmd {
                 SourceCommand::Stop { frames_id } => {
-                    let _ = hub
-                        .source
-                        .set_targets(frames_id, Vec::new(), false, hub.frame_tx.clone())
-                        .await;
-                    // Only stop the helper if no newer Apply command arrived while stopping.
-                    let has_newer = hub
-                        .pending_source_cmd
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .is_some();
-                    if !has_newer {
-                        hub.source.stop().await;
+                    let stop = async {
+                        let _ = hub
+                            .source
+                            .set_targets(frames_id, Vec::new(), false, hub.frame_tx.clone())
+                            .await;
+                        // Only stop the helper if no newer Apply command arrived while stopping.
+                        let has_newer = hub
+                            .pending_source_cmd
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .is_some();
+                        if !has_newer {
+                            hub.source.stop().await;
+                        }
+                    };
+                    if tokio::time::timeout(CAPTURE_STOP_DEADLINE, stop)
+                        .await
+                        .is_err()
+                    {
+                        hub.source.cancel_pending();
+                        tracing::warn!("live frames capture did not stop within its deadline");
                     }
                 }
                 SourceCommand::Apply {
@@ -249,6 +262,13 @@ impl LiveFramesHub {
                         }
                     }
                 }
+            }
+            let pending = hub
+                .pending_source_cmd
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if pending.is_none() {
+                hub.source_idle.send_replace(true);
             }
         }
     }
