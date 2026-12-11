@@ -40,8 +40,8 @@ pub(crate) use secret_fill::scrub_receipt_secret;
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
 use uds::{
-    map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied, uds_roundtrip,
-    wait_for_sidecar_ready,
+    map_fill_uds_error, map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied,
+    uds_roundtrip, wait_for_sidecar_ready,
 };
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
@@ -400,11 +400,26 @@ impl SidecarTransport {
     }
 
     async fn call_result(&self, method: &str, params: Value) -> Result<Value, PhoneError> {
+        self.call_result_mapped(method, params, map_uds_error).await
+    }
+
+    /// [Self::call_result] for a secret-fill RPC: the fill's own refusals keep their codes.
+    async fn call_fill_result(&self, method: &str, params: Value) -> Result<Value, PhoneError> {
+        self.call_result_mapped(method, params, map_fill_uds_error)
+            .await
+    }
+
+    async fn call_result_mapped(
+        &self,
+        method: &str,
+        params: Value,
+        map_error: fn(Option<UdsError>) -> PhoneError,
+    ) -> Result<Value, PhoneError> {
         let resp = self.call_raw(method, params).await?;
         if resp.ok {
             Ok(resp.result.unwrap_or(Value::Null))
         } else {
-            Err(map_uds_error(resp.error))
+            Err(map_error(resp.error))
         }
     }
 

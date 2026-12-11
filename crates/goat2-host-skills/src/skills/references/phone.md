@@ -20,7 +20,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
   - `await phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right" })` (`durationMs`: `1..30000`).
   - `await phone.press(button)` — hardware/system button (`"home"`, `"lock"`, `"volume_up"`, `"volume_down"`, `"back"`).
   - `await phone.openApp(bundleId)` — launch/activate an app by bundle/package ID.
-  - `await phone.fillSecret(handle, mode?)` — `mode`: `"keypad"` (default), `"ax_press"`, or `"text"`; plaintext is never echoed to JS, observations, logs, or chat.
+  - `await phone.fillSecret(handle, mode?, target?)` — `mode`: `"keypad"` (default), `"ax_press"`, or `"text"`; `target`: the secure field or keypad from the current observation (`obs.ref(n)`, `"@eN"`, `{ ref, snapshotId? }`). A text fill on an unlocked screen needs the target (login pages: `await phone.fillSecret(secretRef, "text", obs.ref(n))` with the password field's ref). Plaintext is never echoed to JS, observations, logs, or chat.
   - `await phone.claimControl()`, `await phone.releaseControl()`, `await phone.emergencyStop()` — all take 0 arguments.
 
 ## 2. Fail-closed safety, refusal codes & uncatchable `taint_abort`
@@ -31,6 +31,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
 - **Uncatchable `taint_abort` (Readback Honesty)**: after any `unverifiable` or `unknown` / `unknown_outcome` phone mutation, the host immediately aborts the cell with `abortReason: "taint_abort"` (`poisoned: true`), piercing guest `try / catch`. Subsequent mutations refuse with `tainted_session` until a fresh `await phone.observe()` clears taint. Never blindly resend a tap or text input.
 - **Phone refusal codes (all 13 engine codes + host policy codes)**:
   - Engine refusals: `privacy_curtain_active`, `stale_control_epoch`, `control_locked` (also `missing_control_epoch`), `control_paused` (also `device_paused`), `emergency_stopped`, `tainted_session`, `stale_reference` (`stale_snapshot` / `no_active_snapshot` / `element_not_found`), `wait_auth_pending`, `incoming_call_active`, `no_secure_target_detected`, `device_not_found`, `invalid_argument`, `policy_denied` (fallback `phone_refused`).
+  - Secret-fill target refusals (nothing sent, no taint): `secure_target_required` (text fill without the secure field as target), `target_not_secure_field` (the target is not a password field), `keypad_target_required` (keypad fill without the keypad on screen), `no_secure_target_detected`, `secret_scope_mismatch`; a screen that changed since the observation is `stale_reference`. Observe again and pass the right target.
   - Host policy gates: `computer_use_emergency_stopped`, `device_support_disabled`, `device_agent_access_disabled`, `device_control_unapproved`, `control_disabled`, `phone_access_policy_unconfigured`.
 
 ## 3. Practical recipes

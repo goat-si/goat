@@ -199,8 +199,7 @@ pub(crate) fn apply_cached_observation_to_describe(
 
 pub(crate) fn swipe_error_code(err: &PhoneError) -> &'static str {
     match err {
-        PhoneError::PolicyDenied { code, .. } if code == "launch_rejected" => "launch_rejected",
-        PhoneError::PolicyDenied { .. } => "policy_denied",
+        PhoneError::PolicyDenied { code, .. } => crate::refusal::policy_denied_code(code),
         PhoneError::TaintedSession { .. } => "tainted_session",
         PhoneError::ControlLocked(_) => "control_locked",
         PhoneError::StaleControlEpoch { .. } => "stale_control_epoch",

@@ -203,6 +203,8 @@ impl Goat2PhoneAdapter {
                         }
                         r
                     }
+                    // The commit carried the secret: nothing proves it was not typed, so every
+                    // error stays unknown and taints, keeping the sidecar's code for the agent.
                     Err(err) => {
                         self.mark_adapter_tainted(&device_id);
                         CommandReceipt {

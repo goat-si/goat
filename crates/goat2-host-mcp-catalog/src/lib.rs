@@ -123,7 +123,8 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; launch(): Promise<Done>;
   bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // foreground handoff when background input does not land
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done | RefusedResult>;
-  hover(t: Target, o?: { throwOnRefusal?: boolean }): Promise<(Done & { hovered: true | "unknown"; hoverRoute?: string }) | RefusedResult>;
+  hover(t: Target, o?: { throwOnRefusal?: boolean }): Promise<(Done & { hovered: true | "unknown"; hoverRoute?: string; helpText?: string }) | RefusedResult>; // helpText: the element's AXHelp (app text)
+  fillSecret(t: Target, secretRef: string): Promise<object>; fillLogin(secretRef: string, usernameTarget?: Target, passwordTarget?: Target): Promise<object>; // observed elements only, never points; never echoed
   // hover never moves your pointer: it answers hovered only when the app saw it (macOS AX/Electron/Chromium, Linux Hyprland), else
   // RefusedResult hover_not_delivered (only GOAT's cursor moved; Windows always): act on the control's element ref instead.
   // selectText (macOS): selects text in a field named by number, id or role and name (never a point) without changing its value; the text must match once
@@ -162,7 +163,7 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   press(button: string): Promise<object>;
   pressKey(key: string): Promise<object>; // keyboard key ("enter", "delete", "tab"); press() is for hardware buttons
   openApp(bundleId: string): Promise<object>;
-  fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text"): Promise<object>;
+  fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text", target?: PhoneTarget): Promise<object>; // target: the secure field or keypad (a text fill on an unlocked screen needs it)
   claimControl(): Promise<object>; // 0 arguments (no guest preempt/owner); required before mutations
   releaseControl(): Promise<object>; // 0 arguments
   waitFor(text: string, o?: { timeoutMs?: number }): Promise<object>; // polls observe until text shows; returns { refId?, snapshotId }; sends nothing
@@ -187,8 +188,8 @@ type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"
 type RefusedResult = {ok:false;verdict:"refused";recoverable:true;effectStarted:boolean;nothingSent:boolean;code:string;refusalCode:string;recoveryAction:"retry"|"use_different_tool";reason:string;nextStep:string;nextCall?:string;playbook?:string;retryAfterMs?:number;warnings?:string[];result?:object};
 type Shot = {imageRef:string;pixelWidth:number;pixelHeight:number;omitted?:boolean};
 // Tier 2/unknown -> RefusedResult ({throwOnRefusal:true} throws); Tier 1 -> ScreenError.
-interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c)}
-interface Tab extends TargetBase {status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
+interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c);fillSecret(t,r);fillLogin(r,t?,p?)}
+interface Tab extends TargetBase {status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
 interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);windowId?:number;launched:boolean}
 interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);pressKey(k);openApp(id);fillSecret(h,m?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop()}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover(): Promise<any>;state: object;values:object;debug: boolean;cursor:{state();setEnabled(on)}};
@@ -255,13 +256,13 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract
 // - phone.press(button): hardware/system button name ("home", "lock", "volume_up", "volume_down", "back").
 // - phone.pressKey(key): keyboard key such as "enter", "delete" or "tab" (needs claimControl like other input).
 // - phone.openApp(bundleId): launches/activates app by bundle/package ID.
-// - phone.fillSecret(handle, mode?: "keypad" | "ax_press" | "text"): default "keypad"; fills agreed secret without echoing plaintext.
+// - phone.fillSecret(handle, mode?: "keypad" | "ax_press" | "text", target?): default "keypad"; fills agreed secret without echoing plaintext. target (obs.ref(n), "@eN" or { ref }) is the secure field or keypad; a text fill on an unlocked screen without it is secure_target_required, a non-password target target_not_secure_field, a keypad fill off the keypad keypad_target_required (all nothing sent, no taint).
 // - phone.waitFor(text, { timeoutMs? }) / phone.waitGone(text, { timeoutMs? }): poll observe until the text shows (returns { refId?, snapshotId }) or is gone; timeoutMs 1..60000 (default 5000), cut to the cell deadline; sends no input. waitGone needs a complete screen read: locked, secure or curtained screens end wait_inconclusive.
 // - phone.waitStable({ stableMs?, timeoutMs? }): until the screen stops changing (stableMs 50..10000, default 250).
 // - phone.waitAuth(reason, { timeoutMs? }): human handoff for a locked phone. GOAT releases its input session, refuses agent input (wait_auth_pending) and resolves { authenticated: true } only after it saw the lock screen and then the phone unlocked (each on two observations in a row); the resume token stays on the host. timeoutMs 1000..120000 (default 60000), cut to the cell deadline. Tell the person what to do before calling it. Ends wait_auth_timeout (still locked) or wait_auth_unverified (no lock screen seen, e.g. an in-app password prompt); either way the handoff is closed, no input was sent and effectStarted is true (the input session was released).
 // - phone.releaseHid(): drops the device's input session (0 args); allowed after a halt like emergencyStop().
 // Safety & taint_abort: fail-closed on privacy curtain, lock screen, incoming call, AXSecureTextField, FLAG_SECURE. An unverifiable/unknown phone effect aborts the cell with uncatchable abortReason: "taint_abort" (pierces try/catch) and subsequent mutations refuse with tainted_session until a fresh phone.observe() clears taint.
-// Phone refusal codes: privacy_curtain_active, stale_control_epoch, control_locked, control_paused, emergency_stopped, tainted_session, stale_reference, wait_auth_pending, wait_auth_timeout, wait_auth_unverified, wait_auth_expired, incoming_call_active, no_secure_target_detected, device_not_found, invalid_argument, policy_denied (plus host-policy device_support_disabled, device_agent_access_disabled, device_control_unapproved, control_disabled, computer_use_emergency_stopped)."#;
+// Phone refusal codes: privacy_curtain_active, stale_control_epoch, control_locked, control_paused, emergency_stopped, tainted_session, stale_reference, wait_auth_pending, wait_auth_timeout, wait_auth_unverified, wait_auth_expired, incoming_call_active, no_secure_target_detected, secure_target_required, target_not_secure_field, keypad_target_required, secret_scope_mismatch, device_not_found, invalid_argument, policy_denied (plus host-policy device_support_disabled, device_agent_access_disabled, device_control_unapproved, control_disabled, computer_use_emergency_stopped)."#;
 
 /// Detailed error, verdict, guard, and receipt notes for `goat_describe { path: "screen.run", topic: "errors" }`.
 pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contract screen-target/36): verdicts, RefusedResult, ScreenError, guards, and receipts.
@@ -711,7 +712,9 @@ mod tests {
             "tab.fillLogin(secretRef, target?)",
             "tab.fillOneTimeCode(secretRef, target?)",
             "tab.fillCard(secretRef, target?)",
-            "phone.fillSecret(handle, mode?)",
+            "app.fillSecret(target, secretRef)",
+            "app.fillLogin(secretRef, usernameTarget?, passwordTarget?)",
+            "phone.fillSecret(handle, mode?, target?)",
         ] {
             assert!(
                 handoff_guide.contains(required),
