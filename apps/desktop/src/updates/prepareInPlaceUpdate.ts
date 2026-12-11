@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { access, chmod, copyFile, cp, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
+import { rawFs } from "./rawFs.ts";
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { isMacAppTranslocatedPath } from "./updateInstallation.ts";
@@ -8,6 +8,9 @@ import { claimStagingDir, parsePlist, PREPARED_CLAIM_FILENAME, STAGING_PREFIX, s
 import type { StagingSubPhase } from "./updateMachine.ts";
 import { verifyWindowsInstallerAuthenticode } from "./windowsAuthenticode.ts";
 import { assertDefaultInstallFolder, resolveWindowsInstallIdentity } from "./windowsUpdateInstaller.ts";
+
+// Real files only: the Electron ASAR hook would turn app.asar into a folder (rawFs.ts).
+const { access, chmod, copyFile, cp, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, statfs, writeFile } = rawFs;
 
 export interface ExecFileResult {
   readonly stdout: string;
@@ -387,7 +390,7 @@ function swapSidePaths(
   };
 }
 
-async function treeBytes(root: string): Promise<number> {
+export async function treeBytes(root: string): Promise<number> {
   const info = await lstat(root);
   if (!info.isDirectory()) return info.size;
   let total = 0;
