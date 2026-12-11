@@ -103,6 +103,8 @@ export type AutomationRefusalReason =
   | "user_edited_field"
   | "disconnected"
   | "evaluation_failed"
+  /** An identity-provider sign-in or payment origin that this action never touches (nothing sent). */
+  | "blocked_host"
   /** The caller's deadline (a screen cell's budget, P3-S) passed before the page was touched. */
   | "expired";
 

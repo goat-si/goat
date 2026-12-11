@@ -4,6 +4,7 @@
 // name; no request or response body is ever read (Network.enable keeps zero body buffers); WebSocket text previews are
 // cut and scrubbed. Readers still pass every reply through the thread's masking session (page secret values).
 import { redactDiagnosticText } from "@goat2/secret-redaction";
+import { scrubCdpPayload } from "./cdpPayloadScrub.ts";
 import { HTTP_METHODS, scrubLogUrl } from "./Observation.ts";
 
 export const HTTP_RING = 200;
@@ -227,7 +228,8 @@ export function createNetworkRecorder(): NetworkRecorder {
   return {
     feed(method, params, now) {
       if (!method.startsWith("Network.")) return;
-      const p = (params ?? {}) as Record<string, unknown>;
+      // Cookie and credential fields never enter the record, at any depth this reader could walk.
+      const p = (scrubCdpPayload(params ?? {}) ?? {}) as Record<string, unknown>;
       const requestId = typeof p["requestId"] === "string" ? p["requestId"] : null;
       if (requestId === null) return;
       switch (method) {

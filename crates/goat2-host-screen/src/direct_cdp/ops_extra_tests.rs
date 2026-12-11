@@ -1,5 +1,27 @@
-use super::parse_storage_kinds;
+use super::{parse_storage_kinds, protected_storage_origin};
 use serde_json::json;
+
+#[test]
+fn identity_provider_and_payment_origins_keep_their_storage() {
+    for url in [
+        "https://accounts.google.com/signin",
+        "https://google.com/",
+        "https://login.microsoftonline.com/x",
+        "https://checkout.stripe.com/pay",
+        "https://www.paypal.com/",
+        "https://accounts.google.com./",
+    ] {
+        assert!(protected_storage_origin(url), "{url}");
+    }
+    for url in [
+        "https://app.example/home",
+        "http://127.0.0.1:3000/",
+        "file:///tmp/a",
+        "not a url",
+    ] {
+        assert!(!protected_storage_origin(url), "{url}");
+    }
+}
 
 #[test]
 fn storage_kinds_validate_and_map() {
