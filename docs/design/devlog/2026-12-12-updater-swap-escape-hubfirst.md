@@ -14,7 +14,9 @@ Part of the auto-update flow sweep. Base `origin/goat2` `d00f54238d3`; branch `g
 2. **Windows installer handoff kept away from the escape hatch.** On Windows the NSIS helper owns the relaunch, so a
    force relaunch would race it. A stall marked while stopping work is cleared when the swap starts there, force quit
    checks the current status, and the overlay shows Force quit during a swap only when the app marked it stalled
-   (the update log button stays).
+   (the update log button stays) and then says the installer reopens GOAT when it finishes
+   (`desktop.updates.swapTakingLong`, 9 locales). `apps/web/e2e/update-restart-ux.spec.ts` captures both swap states in
+   Light and Dark.
 3. **Hub-first guard ignored typed app errors.** `UpdateEverythingDialog` counted only `error` / `error_retryable` as the
    desktop app still needing its update, so `error_disk_space`, `error_permission`, `error_translocated_or_readonly` and
    `timeout_stalled` let Child servers update before the Hub app. It now uses the shared `isErrorDesktopUpdateStatus`.
