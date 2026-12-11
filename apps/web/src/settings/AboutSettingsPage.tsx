@@ -111,7 +111,6 @@ export function AboutSettingsMain() {
           ...(showInstallPolicy && updates.state !== null
             ? {
                 installPolicy: updates.state.installPolicy,
-                installPolicyDisabled: updates.summary.busy,
                 onInstallPolicyChange: (policy) => {
                   void updates.setInstallPolicy(policy);
                 },

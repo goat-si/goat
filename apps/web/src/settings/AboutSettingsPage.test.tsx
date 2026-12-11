@@ -45,7 +45,7 @@ async function mount(state: DesktopUpdateState): Promise<HTMLElement> {
   // The About screen is a lazy v1 surface: wait until its Updates row shows the desktop state.
   await vi.waitFor(async () => {
     await act(async () => { await Promise.resolve(); });
-    expect(container.querySelector("#app-updates")?.textContent).toContain("0.1.0-nightly.20261207.4");
+    expect(container.querySelector("[data-install-policy] ")).not.toBeNull();
   }, { timeout: 10_000 });
   return container;
 }
@@ -65,6 +65,13 @@ describe("Settings › Updates after a Windows update that did not install", () 
     act(() => setWebLocaleForTest("ko"));
     expect(el.querySelector("[data-update-failure]")?.textContent).toContain(LEFTOVER);
     expect(el.querySelector("[data-update-failure]")?.textContent).toContain("이전 업데이트의 폴더가 남아 있어서");
+  });
+
+  it("allows changing the install policy while checking for updates", async () => {
+    const el = await mount(desktopState({ status: "checking" }));
+    const policy = el.querySelector<HTMLButtonElement>('[data-install-policy="paused"]');
+    expect(policy).not.toBeNull();
+    expect(policy?.disabled).toBe(false);
   });
 
   it("says nothing extra when the last update did not fail", async () => {
