@@ -68,6 +68,7 @@
   "artifacts.filters.allProjects": "すべてのプロジェクト",
   "artifacts.filters.created": "作成日",
   "artifacts.filters.kind": "種類",
+  "artifacts.filters.label": "フィルター",
   "artifacts.filters.machine": "マシン",
   "artifacts.filters.project": "プロジェクト",
   "artifacts.filters.reset": "フィルターをリセット",
@@ -86,7 +87,7 @@
   "artifacts.library.tab": "アーティファクト",
   "artifacts.list.aria": "アーティファクト",
   "artifacts.list.empty": "アーティファクトはまだありません。",
-  "artifacts.list.heading": "すべてのアーティファクト",
+  "artifacts.list.heading": "アーティファクト",
   "artifacts.list.loading": "アーティファクトを読み込み中…",
   "artifacts.list.machineOffline": "{machine} · オフライン",
   "artifacts.list.machines": "マシン",
@@ -136,6 +137,7 @@
   "artifacts.viewer.versionAria": "バージョン",
   "artifacts.viewer.versionLatest": "v{version}(最新)",
   "artifacts.viewer.viewAria": "表示",
-  "artifacts.well.body": "アーティファクトは、エージェントが保存するページ、ドキュメント、図です。変更のたびに新しいバージョンができ、比較や復元ができます。",
+  "artifacts.well.body": "アーティファクトはエージェントが保存したページ、文書、図です。スレッドでエージェントに作成を依頼してください。",
+  "artifacts.well.recent": "最近",
   "artifacts.well.title": "アーティファクトを選択"
 }

@@ -2,7 +2,7 @@ import { webT } from "../../../../i18n/index";
 import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
 import { MediaPanelSurface } from "../../../../media-gen/MediaPanelSurface.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
-import { offeredRightPanelSurfaces, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
+import { closeThreadRightPanelTab, offeredRightPanelSurfaces, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
 // The controls moved to rightPanelControls.ts; re-exported for the callers and tests that import them from here.
 export { closeThreadRightPanelTab, offeredRightPanelSurfaces, OFFERED_SURFACES, OFFERED_SURFACES_WITH_FORGE, OFFERED_SURFACES_WITH_LINKED_PR, openThreadPullRequest, openThreadPullRequestsList, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadBrowser, toggleThreadDiffPanel, toggleThreadRightPanel, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
 // Right-panel mount for GOAT 2 threads: connects per-thread surfaces (Browser, Terminal, Files, Changes, Pull Requests, Side
@@ -529,7 +529,7 @@ function PresentRightPanel(
       )
       : null
   ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
-  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} />
+  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||
       activeSurface.kind === "file" ||
@@ -812,6 +812,7 @@ function PresentRightPanel(
     </RightPanelTabs>
   );
   // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
+  if (props.fullPane && open && state.surfaces.length === 1 && activeSurface?.kind === "artifact") return content;
   if (!sheet) return tabs("inline");
   // The sheet portals to a body-level root as v1's does to <body>, so a Browser tab's webview shows above it (gap G32,
   // seam/base-ui/portalRoot.ts); dialogs opened from the panel still use the v1 portal root.

@@ -68,6 +68,7 @@
   "artifacts.filters.allProjects": "Todos os projetos",
   "artifacts.filters.created": "Criação",
   "artifacts.filters.kind": "Tipo",
+  "artifacts.filters.label": "Filtros",
   "artifacts.filters.machine": "Máquina",
   "artifacts.filters.project": "Projeto",
   "artifacts.filters.reset": "Redefinir filtros",
@@ -86,7 +87,7 @@
   "artifacts.library.tab": "Artefatos",
   "artifacts.list.aria": "Artefatos",
   "artifacts.list.empty": "Ainda não há artefatos.",
-  "artifacts.list.heading": "Todos os artefatos",
+  "artifacts.list.heading": "Artefatos",
   "artifacts.list.loading": "Carregando artefatos…",
   "artifacts.list.machineOffline": "{machine} · offline",
   "artifacts.list.machines": "Máquinas",
@@ -136,6 +137,7 @@
   "artifacts.viewer.versionAria": "Versão",
   "artifacts.viewer.versionLatest": "v{version} (mais recente)",
   "artifacts.viewer.viewAria": "Visualização",
-  "artifacts.well.body": "Artefatos são as páginas, documentos e diagramas que seus agentes guardam. Cada mudança é uma nova versão que você pode comparar ou restaurar.",
+  "artifacts.well.body": "Artefatos são páginas, documentos e diagramas salvos por agentes. Peça a um agente em uma conversa para criar um.",
+  "artifacts.well.recent": "Recentes",
   "artifacts.well.title": "Escolha um artefato"
 }

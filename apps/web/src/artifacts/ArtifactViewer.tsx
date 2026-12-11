@@ -77,6 +77,7 @@ export interface ArtifactViewerProps {
   /** The fleet says the owning machine is not online: show it as offline without waiting for a timeout. */
   readonly machineOffline?: boolean;
   readonly deleted?: boolean;
+  readonly confirmDelete: (message: string, options: { variant: "destructive"; initialFocus: "cancel" }) => Promise<boolean>;
 }
 
 type TextState = { readonly version: number; readonly text: string } | { readonly version: number; readonly error: string; readonly reason: string | null };
@@ -132,7 +133,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletedLocally, setDeletedLocally] = useState(false);
   const [busy, setBusy] = useState(false);
   const [starOverride, setStarOverride] = useState<boolean | null>(null);
@@ -158,7 +158,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   // oxlint-disable-next-line goat/react-effect-budget -- Never carry a draft or delete confirmation into another artifact.
   useEffect(() => {
     setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setRenameDraft(null); setRenameError(null);
-    setConfirmDelete(false); setDeletedLocally(false); setNotice(null); setWorkspacePath(null); setOverwrite(false); updateKey.current = null; deleteKey.current = null; workspaceKey.current = null;
+    setDeletedLocally(false); setNotice(null); setWorkspacePath(null); setOverwrite(false); updateKey.current = null; deleteKey.current = null; workspaceKey.current = null;
   }, [artifact.artifactId, machineKey]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Reads the artifact's versions again whenever the live feed reports a new latest version.
@@ -258,6 +258,11 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     setBusy(false);
     if (answer.ok) setDeletedLocally(true);
     else { setNotice(answer.message); if (answer.reason === "version_conflict") deleteKey.current = null; }
+  };
+  const confirmRemove = async () => {
+    if (busy) return;
+    const message = webT("artifacts.actions.deleteConfirm", { title: current.title, count: current.versionCount ?? versions.length }) + "\n\n" + webT("artifacts.actions.savedFilesRemain");
+    if (await props.confirmDelete(message, { variant: "destructive", initialFocus: "cancel" })) await remove();
   };
   const toggleStar = async () => {
     if (busy) return;
@@ -403,7 +408,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         if (action === "rename") { setRenameDraft(current.title); setRenameError(null); }
         else if (action === "star") void toggleStar();
         else if (action === "copy" || action === "download") void sourceAction(action);
-        else setConfirmDelete(true);
+        else void confirmRemove();
       }} />
       <div className="artifact-viewer-header">
         <div className="artifact-viewer-title-row">
@@ -414,6 +419,40 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
               {renameError ? <span role="alert" data-artifact-rename-error="">{renameError}</span> : null}
             </form>
           )}
+          <label className="artifact-version-picker">
+            <span className="artifact-sr-only">{webT("artifacts.viewer.versionAria")}</span>
+            <select data-artifact-version-picker="" value={shown ?? ""} onChange={(e) => setSelected(Number(e.target.value) === latest ? null : Number(e.target.value))}>
+              {(versions.length > 0 ? versions.map((v) => v.version) : shown !== null ? [shown] : []).map((v) => (
+                <option key={v} value={v}>
+                  {webT("artifacts.viewer.version", { version: v }) +
+                    (pinnedVersions.has(v) ? " · " + webT("artifacts.viewer.pinnedMark") : "")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="artifact-header-spacer" />
+          <div className="artifact-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
+            {tabs.map((t) => (
+              <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment" onClick={() => setTab(t)}>
+                {webT(t === "preview" ? "artifacts.viewer.preview" : t === "code" ? "artifacts.viewer.code" : "artifacts.viewer.diff")}
+              </button>
+            ))}
+          </div>
+          {pin !== null && shown !== null ? (
+            <button
+              type="button"
+              className="artifact-pin"
+              data-artifact-pin=""
+              aria-pressed={pin.action === "unpin"}
+              aria-label={webT(pin.action === "pin" ? "artifacts.viewer.pinAria" : "artifacts.viewer.unpinAria", { version: shown })}
+              data-tooltip={webT(pin.action === "pin" ? "artifacts.viewer.pin" : "artifacts.viewer.unpin")}
+              disabled={pin.disabled || pinning}
+              onClick={() => void togglePin()}
+            >
+              <ArtifactPinIcon />
+              <span className="artifact-sr-only">{webT(pin.action === "pin" ? "artifacts.viewer.pin" : "artifacts.viewer.unpin")}</span>
+            </button>
+          ) : null}
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <button className="artifact-action artifact-icon-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} aria-label={webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")} data-tooltip={webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")} disabled={busy} onClick={() => void toggleStar()}><ArtifactStarIcon filled={starOverride ?? current.starred ?? false} /></button>
           <button className="artifact-action artifact-icon-action" type="button" data-artifact-copy="" aria-label={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} data-tooltip={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} onClick={() => void sourceAction("copy")}><ArtifactCopyIcon /></button>
@@ -428,43 +467,11 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           {current.threadId ? <button className="artifact-action" type="button" data-artifact-source-thread="" onClick={() => { if (current.threadId) openArtifactSourceThread(current.threadId, artifact.machine); }}>{webT("artifacts.actions.openSourceThread")}</button> : null}
           <button className="artifact-action" type="button" data-artifact-revise="" onClick={revise}>{webT("artifacts.actions.revise")}</button>
           {props.placement === "panel" ? <button className="artifact-action" type="button" onClick={() => openInArtifacts({ artifactId: current.artifactId, machine: artifact.machine, title: current.title, version: shown })}>{webT("artifacts.actions.openStudio")}</button> : null}
-          <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => setConfirmDelete(true)}>{webT("artifacts.actions.delete")}</button>
+          <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => void confirmRemove()}>{webT("artifacts.actions.delete")}</button>
           </div></details>
           {props.actions}
         </div>
         <div className="artifact-viewer-controls">
-          <div className="artifact-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
-            {tabs.map((t) => (
-              <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment" onClick={() => setTab(t)}>
-                {webT(t === "preview" ? "artifacts.viewer.preview" : t === "code" ? "artifacts.viewer.code" : "artifacts.viewer.diff")}
-              </button>
-            ))}
-          </div>
-          <label className="artifact-version-picker">
-            <span className="artifact-sr-only">{webT("artifacts.viewer.versionAria")}</span>
-            <select data-artifact-version-picker="" value={shown ?? ""} onChange={(e) => setSelected(Number(e.target.value) === latest ? null : Number(e.target.value))}>
-              {(versions.length > 0 ? versions.map((v) => v.version) : shown !== null ? [shown] : []).map((v) => (
-                <option key={v} value={v}>
-                  {(v === latest ? webT("artifacts.viewer.versionLatest", { version: v }) : webT("artifacts.viewer.version", { version: v })) +
-                    (pinnedVersions.has(v) ? " · " + webT("artifacts.viewer.pinnedMark") : "")}
-                </option>
-              ))}
-            </select>
-          </label>
-          {pin !== null && shown !== null ? (
-            <button
-              type="button"
-              className="artifact-pin"
-              data-artifact-pin=""
-              aria-pressed={pin.action === "unpin"}
-              aria-label={webT(pin.action === "pin" ? "artifacts.viewer.pinAria" : "artifacts.viewer.unpinAria", { version: shown })}
-              disabled={pin.disabled || pinning}
-              onClick={() => void togglePin()}
-            >
-              <ArtifactPinIcon />
-              {webT(pin.action === "pin" ? "artifacts.viewer.pin" : "artifacts.viewer.unpin")}
-            </button>
-          ) : null}
           {tab === "diff" && older.length > 0 ? (
             <label className="artifact-version-picker">
               <span className="artifact-sr-only">{webT("artifacts.viewer.compareAria")}</span>
@@ -487,12 +494,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           {webT("artifacts.actions.newVersion", { version: latest })}{" · "}<button className="artifact-action" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button>
         </div> : null}
         {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
-        {confirmDelete ? <div className="artifact-delete-confirm" role="dialog" aria-label={webT("artifacts.actions.delete")} data-artifact-delete-confirm="">
-          <p>{webT("artifacts.actions.deleteConfirm", { title: current.title, count: current.versionCount ?? versions.length })}</p>
-          <p>{webT("artifacts.actions.savedFilesRemain")}</p>
-          <button type="button" onClick={() => setConfirmDelete(false)}>{webT("artifacts.actions.cancel")}</button>
-          <button className="artifact-delete-confirm-action" type="button" disabled={busy} onClick={() => void remove()}>{webT("artifacts.actions.delete")}</button>
-        </div> : null}
         {workspacePath !== null ? <form className="artifact-delete-confirm" onSubmit={(e) => { e.preventDefault(); void saveWorkspace(overwrite); }}>
           <label>{webT("artifacts.actions.workspacePath")} <input value={workspacePath} onChange={(e) => { setWorkspacePath(e.target.value); setOverwrite(false); workspaceKey.current = null; }} /></label>
           {overwrite ? <p role="alert">{webT("artifacts.actions.overwriteConfirm")}</p> : null}
@@ -503,7 +504,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <div className="artifact-viewer-notice" data-artifact-pin-limit="">{webT("artifacts.viewer.pinLimit", { max: ARTIFACT_MAX_PINNED_VERSIONS })}</div>
         ) : null}
       </div>
-      <div className="artifact-viewer-body" data-artifact-body={tab}>{body}</div>
+      <div className="artifact-viewer-body" data-artifact-body={tab} data-artifact-kind={kind}>{body}</div>
     </div>
   );
 }

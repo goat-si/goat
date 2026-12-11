@@ -9,12 +9,13 @@ import { useStableCallback } from "../lib/useLatest.ts";
 // each machine's section re-renders only when its own list changes, a machine with nothing to show stays out of the
 // list instead of appearing and vanishing as it answers or times out, and the footer counts the machines that answered
 // as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
-import { memo, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import { openArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
+import { confirmDialog, openArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient } from "../host/HostProvider.tsx";
+import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { artifactsScopeKey, type ArtifactsScopeList } from "../host/artifacts.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { HubCard } from "../bot-home/ConnectHub.tsx";
@@ -102,7 +103,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
   const label = machine !== null && status === "unavailable" ? webT("artifacts.list.machineOffline", { machine: name }) : name;
   return (
     <section className="artifact-list-machine" data-artifact-machine-group={machine?.nodeId ?? "local"} data-artifact-machine-status={status}>
-      {props.showLabel ? <div className="artifact-list-machine-label">{label}</div> : null}
+      {props.showLabel && machine !== null ? <div className="artifact-list-machine-label">{label}</div> : null}
       {status === "unavailable" ? <div className="artifact-list-state" role="alert">{scope?.message ?? webT("artifacts.list.unavailable")} <button className="artifact-action" type="button" onClick={() => props.client.retryArtifacts(machine)}>{webT("artifacts.offline.retry")}</button></div> : null}
       {count === 0 ? (
         status === "loading" ? <LoadingArtifacts />
@@ -110,7 +111,6 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
           : <div className="artifact-list-state">{props.query || props.kind || props.project || props.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
       ) : projects.map((project) => (
         <div key={(project.projectId ?? "") + ":" + (project.artifacts[0]?.artifactId ?? "")} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
-          <div className="artifact-list-project-label">{project.projectId === null ? webT("artifacts.list.noProject") : (project.title ?? project.projectId)}</div>
           {project.artifacts.map((artifact) => <div className="artifact-list-select-row" key={artifact.artifactId}>
             {props.selecting ? <input type="checkbox" data-artifact-select="" aria-label={artifact.title} checked={props.selected.has(selectionKey(machine, artifact.artifactId))} onChange={(e) => props.onSelect(selectionKey(machine, artifact.artifactId), e.target.checked)} /> : null}
             <button
@@ -126,7 +126,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
                 <span className="artifact-list-row-meta">{webT("artifacts.list.meta", { version: artifact.latestVersion, when: relativeTime(artifact.updatedAtMs, now, locale) })}</span>
               </span>
             </button>
-            {!props.selecting ? <ArtifactQuickActions client={props.client} artifact={artifact} machine={machine} /> : null}
+            {!props.selecting ? <ArtifactQuickActions client={props.client} artifact={artifact} machine={machine} confirmDelete={confirmDialog} /> : null}
           </div>)}
         </div>
       ))}
@@ -143,16 +143,17 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const client = useClient();
   const webT = useWebT();
   const machines = useArtifactMachines();
+  const fleet = useFleetFeed();
   const feed = useArtifactScopes(client, machines);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [project, setProject] = useState("");
   const [machineKey, setMachineKey] = useState("");
   const [starred, setStarred] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [sort, setSort] = useState<ArtifactFilters["sort"]>("updated");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
-  const [bulkConfirm, setBulkConfirm] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [row, setRow] = useState<HTMLDivElement | null>(null);
@@ -162,9 +163,23 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const projectTitle = useLatest(props.projectTitle);
   const onOpen = useLatest((target: ArtifactDestination) => openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(target)));
   const allMachines = feed.remote ? machines : LOCAL_ONLY;
+  const initialized = useRef(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- Open the newest available record once all initial machine lists have answered.
+  useEffect(() => {
+    if (initialized.current || !feed.known || !feed.available) return;
+    if (active || panel.open) { initialized.current = true; return; }
+    if (feed.remote && !fleet.snapshot && !fleet.unavailable) return;
+    if (allMachines.some((machine) => !feed.scopes[artifactsScopeKey(machine)] || feed.scopes[artifactsScopeKey(machine)]?.status === "loading")) return;
+    initialized.current = true;
+    const newest = allMachines.flatMap((machine) => (feed.scopes[artifactsScopeKey(machine)]?.artifacts ?? []).map((artifact) => ({ machine, artifact })))
+      .sort((a, b) => b.artifact.updatedAtMs - a.artifact.updatedAtMs)[0];
+    if (newest) onOpen({ artifactId: newest.artifact.artifactId, machine: newest.machine, title: newest.artifact.title });
+  }, [active, allMachines, feed, fleet.snapshot, fleet.unavailable, onOpen, panel.open]);
   const shown = allMachines.filter((machine) => !machineKey || (machine?.nodeId ?? "local") === machineKey);
   const minute = Math.floor(props.now().getTime() / 60_000);
   const scopeOf = (machine: MachineRef | null) => feed.scopes[artifactsScopeKey(machine)];
+  const recent = allMachines.flatMap((machine) => (scopeOf(machine)?.artifacts ?? []).map((artifact) => ({ machine, artifact })))
+    .sort((a, b) => b.artifact.updatedAtMs - a.artifact.updatedAtMs).slice(0, 6);
   const onSelect = useLatest((key: string, checked: boolean) => setSelected((old) => { const next = new Set(old); if (checked) next.add(key); else next.delete(key); return next; }));
   const chosen = allMachines.flatMap((machine) => (scopeOf(machine)?.artifacts ?? []).filter((artifact) => selected.has(selectionKey(machine, artifact.artifactId))).map((artifact) => ({ machine, artifact })));
   const bulkAction = async (action: "delete" | "star") => {
@@ -176,7 +191,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
     const failures = answers.flatMap(({ answer, machine, artifact }) => answer.ok ? [] : [{ key: selectionKey(machine, artifact.artifactId), message: answer.message }]);
     setSelected(new Set(failures.map((failure) => failure.key)));
     setBulkError(failures.length ? failures.map((failure) => failure.message).join("; ") : null);
-    setBulkConfirm(false); setBulkBusy(false);
+    setBulkBusy(false);
   };
   const filters: ArtifactFilters = { query, kind, project, starred, sort };
   const total = shown.reduce((n, m) => n + filterArtifacts(scopeOf(m)?.artifacts ?? [], filters).length, 0);
@@ -230,7 +245,8 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const sidebarContent = (
     <P.Sidebar>
       <nav data-artifacts-sidebar="" aria-label={webT("artifacts.list.aria")} className="artifact-list">
-        <div className="artifact-list-search">
+        <div className="artifact-list-search" onKeyDown={(event) => { if (event.key === "Escape" && filterOpen) { event.preventDefault(); event.stopPropagation(); setFilterOpen(false); } }} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFilterOpen(false); }}>
+          <svg className="artifact-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m16 16 4 4" /></svg>
           <input
             type="search"
             data-artifacts-search=""
@@ -240,8 +256,9 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); } }}
           />
-        </div>
-        <div className="artifact-list-filters">
+          <button type="button" className="artifact-filter-star" aria-label={webT("artifacts.filters.starred")} aria-pressed={starred} onClick={() => setStarred(!starred)}><ArtifactStarIcon filled={starred} /></button>
+          <button type="button" className="artifact-filter-trigger" aria-label={webT("artifacts.filters.label")} aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 5h16l-6.5 7v6l-3 1v-7z" /></svg>{kind || project || machineKey || starred || sort !== "updated" ? <span data-artifact-filter-badge="" /> : null}</button>
+          {filterOpen ? <div className="artifact-list-filters artifact-filter-popover">
           <div className="artifact-kind-filters" role="group" aria-label={webT("artifacts.filters.kind")}>
             <button type="button" data-artifact-kind-filter="" aria-pressed={!kind} onClick={() => setKind("")}>{webT("artifacts.filterKind.all")}</button>
             {(["html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <button type="button" key={value} data-artifact-kind-filter={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{webT(`artifacts.filterKind.${value}`)}</button>)}
@@ -260,27 +277,22 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
           <select aria-label={webT("artifacts.filters.sort")} value={sort} onChange={(e) => setSort(e.target.value as ArtifactFilters["sort"])}>
             {(["updated", "created", "title", "kind"] as const).map((value) => <option key={value} value={value}>{webT(`artifacts.filters.${value}`)}</option>)}
           </select>
-          <button type="button" className="artifact-filter-star" aria-label={webT("artifacts.filters.starred")} data-tooltip={webT("artifacts.filters.starred")} aria-pressed={starred} onClick={() => setStarred(!starred)}><ArtifactStarIcon filled={starred} /></button>
           </div>
-          {query || kind || project || machineKey || starred || sort !== "updated" ? <button type="button" onClick={() => { setQuery(""); setKind(""); setProject(""); setMachineKey(""); setStarred(false); setSort("updated"); }}>{webT("artifacts.filters.reset")}</button> : null}
+          <button type="button" onClick={() => { setQuery(""); setKind(""); setProject(""); setMachineKey(""); setStarred(false); setSort("updated"); }}>{webT("artifacts.filters.reset")}</button>
+          </div> : null}
         </div>
         <div className="artifact-list-heading">
           <span>{webT("artifacts.list.heading")}</span>
           {feed.available ? <span className="artifact-list-count" data-artifacts-count="">{total}</span> : null}
-          <button type="button" data-artifacts-select-mode="" onClick={() => { setSelecting(!selecting); setSelected(new Set()); setBulkConfirm(false); }}>{webT(selecting ? "artifacts.actions.cancel" : "artifacts.bulk.select")}</button>
+          <button type="button" data-artifacts-select-mode="" onClick={() => { setSelecting(!selecting); setSelected(new Set()); }}>{webT(selecting ? "artifacts.actions.cancel" : "artifacts.bulk.select")}</button>
         </div>
-        {selecting ? <div className="artifact-list-filters">
-          <button type="button" data-artifacts-bulk-delete="" disabled={bulkBusy || chosen.length === 0} onClick={() => setBulkConfirm(true)}>{webT("artifacts.bulk.delete", { count: chosen.length })}</button>
+        <div className="artifact-list-scroll">{list}</div>
+        {selecting ? <div className="artifact-bulk-bar">
+          <button type="button" data-artifacts-bulk-delete="" disabled={bulkBusy || chosen.length === 0} onClick={() => { void (async () => { if (await confirmDialog(webT("artifacts.bulk.confirm", { count: chosen.length }) + "\n\n" + webT("artifacts.actions.savedFilesRemain"), { variant: "destructive", initialFocus: "cancel" })) await bulkAction("delete"); })(); }}>{webT("artifacts.bulk.delete", { count: chosen.length })}</button>
           <button type="button" disabled={bulkBusy || chosen.length === 0} onClick={() => void bulkAction("star")}>{webT("artifacts.actions.star")}</button>
           <button type="button" onClick={() => setSelected(new Set())}>{webT("artifacts.bulk.clear")}</button>
-          {bulkConfirm ? <div data-artifacts-bulk-confirm="" role="dialog" aria-label={webT("artifacts.actions.delete")}>
-            <p>{webT("artifacts.bulk.confirm", { count: chosen.length })}</p>
-            <button type="button" onClick={() => setBulkConfirm(false)}>{webT("artifacts.actions.cancel")}</button>
-            <button type="button" disabled={bulkBusy} onClick={() => void bulkAction("delete")}>{webT("artifacts.actions.delete")}</button>
-          </div> : null}
           {bulkError ? <p role="alert">{bulkError}</p> : null}
         </div> : null}
-        <div className="artifact-list-scroll">{list}</div>
         {footer ? <div className="artifact-list-footer">{footer}</div> : null}
       </nav>
     </P.Sidebar>
@@ -295,7 +307,10 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const main = (
     <div data-workspace-row="" data-artifacts-page-row="" ref={setRow} className="artifact-page-row">
       {panel.open ? null : (
-        <div className="artifact-well-empty" data-artifacts-well-empty="">
+        recent.length ? <div className="artifact-recent" data-artifacts-recent="">
+          <h2>{webT("artifacts.well.recent")}</h2>
+          {recent.map(({ machine, artifact }) => <button type="button" key={selectionKey(machine, artifact.artifactId)} onClick={() => onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title })}><ArtifactKindIcon kind={artifact.kind} />{artifact.title}</button>)}
+        </div> : <div className="artifact-well-empty" data-artifacts-well-empty="">
           <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
           <p className="artifact-well-empty-title">{webT("artifacts.well.title")}</p>
           <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>

@@ -13,6 +13,7 @@ import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { ArtifactKindIcon } from "../../../../artifacts/ArtifactIcons.tsx";
 import { ArtifactQuickActions } from "../../../../artifacts/ArtifactQuickActions.tsx";
+import { confirmWithDialogFallback } from "../../goat2/confirmDialog.ts";
 import { findArtifact } from "../../../../artifacts/artifactGroups.ts";
 import { internMachine, useArtifactMachineOffline } from "../../../../artifacts/artifactMachines.ts";
 import { openInArtifacts } from "../../../../artifacts/navigation.ts";
@@ -227,7 +228,7 @@ export function ArtifactChip(props: {
     >
       {content}
     </button>
-    {client && record ? <ArtifactQuickActions client={client} artifact={record} machine={machine} /> : null}
+    {client && record ? <ArtifactQuickActions client={client} artifact={record} machine={machine} confirmDelete={confirmWithDialogFallback} /> : null}
     </div>
   );
 }

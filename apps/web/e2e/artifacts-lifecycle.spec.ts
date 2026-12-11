@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 test("compact kind chips use short labels", async ({ page }) => {
   await page.goto("/?fake=artifacts");
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   const chips = page.locator("[data-artifact-kind-filter]");
   await expect(chips).toHaveText(["All", "HTML", "Markdown", "SVG", "Mermaid", "Chart", "Code"]);
   const tops = await chips.evaluateAll((items) => [...new Set(items.map((item) => item.getBoundingClientRect().top))]);
@@ -48,7 +49,7 @@ test("starred rows show an indicator and unstarred rows do not", async ({ page }
 });
 
 for (const theme of ["light", "dark"] as const) test(`artifact filters and viewer actions in ${theme}`, async ({ page }) => {
-  const destination = join(homedir(), ".cache/goat2/scratch/artifacts-ux");
+  const destination = join(homedir(), ".cache/goat2/scratch/artifacts-ux2");
   await page.emulateMedia({ colorScheme: theme });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=artifacts");
@@ -56,7 +57,7 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   const sidebar = page.locator("[data-artifacts-sidebar]");
   await expect(sidebar).toContainText("Sidebar flicker report");
   await page.mouse.move(1000, 800);
-  await page.screenshot({ path: join(destination, `studio-${theme}.png`), animations: "disabled" });
+  await page.screenshot({ path: join(destination, `lifecycle-studio-${theme}.png`), animations: "disabled" });
   await sidebar.getByRole("button", { name: /Release checklist/ }).click();
   const viewer = page.locator("[data-artifact-viewer]");
   await expect(viewer.locator("[data-artifact-title]")).toHaveText("Release checklist");
@@ -67,7 +68,7 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   await expect(viewer.locator("[data-artifact-rename-input]")).toBeVisible();
   await viewer.locator(".artifact-actions-menu summary").click();
   await viewer.locator("[data-artifact-delete]").click();
-  await expect(viewer.locator("[data-artifact-delete-confirm]")).toContainText("Release checklist");
+  await expect(page.getByRole("alertdialog")).toContainText("Release checklist");
   await page.mouse.move(1000, 800);
   await page.screenshot({ path: join(destination, `rename-delete-${theme}.png`), animations: "disabled" });
 });
@@ -77,6 +78,7 @@ for (const locale of ["ko", "ja"] as const) test(`Studio fits ${locale} text`, a
   await page.goto("/?fake=artifacts");
   await page.evaluate((language) => { document.documentElement.lang = language; }, locale);
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.locator(".artifact-filter-trigger").click();
   const chips = page.locator("[data-artifact-kind-filter]");
   await expect(chips.first()).toHaveText(locale === "ko" ? "전체" : "すべて");
   const tops = await chips.evaluateAll((items) => [...new Set(items.map((item) => item.getBoundingClientRect().top))]);
@@ -84,7 +86,7 @@ for (const locale of ["ko", "ja"] as const) test(`Studio fits ${locale} text`, a
   const overflow = await page.locator("[data-artifacts-sidebar]").evaluate((sidebar) => [...sidebar.querySelectorAll("[data-artifact-kind-filter], [data-artifact-row]")].some((item) => item.getBoundingClientRect().right > sidebar.getBoundingClientRect().right || item.scrollWidth > item.clientWidth));
   expect(overflow).toBe(false);
   await page.mouse.move(1000, 800);
-  await page.screenshot({ path: join(homedir(), `.cache/goat2/scratch/artifacts-ux/studio-${locale}-light.png`), animations: "disabled" });
+  await page.screenshot({ path: join(homedir(), `.cache/goat2/scratch/artifacts-ux2/fit-${locale}-light.png`), animations: "disabled" });
 });
 
 test("bulk selection confirms one delete for selected artifacts", async ({ page }) => {
@@ -96,8 +98,8 @@ test("bulk selection confirms one delete for selected artifacts", async ({ page 
   await page.locator("[data-artifact-select]").nth(1).check();
   await expect(page.locator("[data-artifacts-bulk-delete]")).toContainText("2");
   await page.locator("[data-artifacts-bulk-delete]").click();
-  await expect(page.locator("[data-artifacts-bulk-confirm]")).toContainText("2");
-  await page.locator("[data-artifacts-bulk-confirm]").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("2");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm", exact: true }).click();
   await expect(page.locator("[data-artifacts-count]")).toHaveText("2");
 });
 
@@ -118,6 +120,7 @@ test("artifact rows offer quick actions", async ({ page }) => {
 test("kind chips filter and reset the Studio list", async ({ page }) => {
   await page.goto("/?fake=artifacts");
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   await expect(page.locator('[data-artifact-kind-filter="markdown"]')).toBeVisible({ timeout: 3000 });
   await page.locator('[data-artifact-kind-filter="markdown"]').click();
   await expect(page.locator("[data-artifact-row]")).toHaveCount(1);
@@ -130,6 +133,7 @@ test("sort orders artifacts across projects on each machine", async ({ page }) =
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
   const local = page.locator('[data-artifact-machine-group="local"]');
   await expect(local.locator("[data-artifact-row]").first()).toContainText("Deploy flow");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   await page.getByRole("combobox", { name: "Sort by" }).selectOption("title");
   await expect(local.locator("[data-artifact-row]").first()).toContainText("Deploy flow");
   await expect(local.locator("[data-artifact-row]").nth(1)).toContainText("Release checklist");

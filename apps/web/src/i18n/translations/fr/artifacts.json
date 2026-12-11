@@ -68,6 +68,7 @@
   "artifacts.filters.allProjects": "Tous les projets",
   "artifacts.filters.created": "Création",
   "artifacts.filters.kind": "Type",
+  "artifacts.filters.label": "Filtres",
   "artifacts.filters.machine": "Machine",
   "artifacts.filters.project": "Projet",
   "artifacts.filters.reset": "Réinitialiser les filtres",
@@ -86,7 +87,7 @@
   "artifacts.library.tab": "Artefacts",
   "artifacts.list.aria": "Artefacts",
   "artifacts.list.empty": "Aucun artefact pour l'instant.",
-  "artifacts.list.heading": "Tous les artefacts",
+  "artifacts.list.heading": "Artefacts",
   "artifacts.list.loading": "Chargement des artefacts…",
   "artifacts.list.machineOffline": "{machine} · hors ligne",
   "artifacts.list.machines": "Machines",
@@ -136,6 +137,7 @@
   "artifacts.viewer.versionAria": "Version",
   "artifacts.viewer.versionLatest": "v{version} (dernière)",
   "artifacts.viewer.viewAria": "Affichage",
-  "artifacts.well.body": "Les artefacts sont les pages, documents et diagrammes que vos agents conservent. Chaque modification crée une nouvelle version que vous pouvez comparer ou restaurer.",
+  "artifacts.well.body": "Les artefacts sont des pages, documents et diagrammes conservés par les agents. Demandez à un agent dans un fil d’en créer un.",
+  "artifacts.well.recent": "Récents",
   "artifacts.well.title": "Choisissez un artefact"
 }

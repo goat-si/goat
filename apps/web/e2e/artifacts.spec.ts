@@ -5,7 +5,7 @@
 // The demo render route (vite.config.ts) sends the same frame headers as goat2-host's /api/artifacts/render route.
 import { expect, test, type Page } from "@playwright/test";
 
-const SHOTS = "e2e/.results/artifacts";
+const SHOTS = "/Users/jun/.cache/goat2/scratch/artifacts-ux2/gate-artifacts";
 
 /** CSP violations that touch an artifact frame: reported inside one (its URL) or naming its URL. The chat view has an
  * unrelated "Framing ''" report from before this lane (scene v1-rich-blocks shows it too), so it is not counted here. */
@@ -54,7 +54,7 @@ test("rail, list, open, versions, diff, restore and another machine's artifact",
   await expect(sidebar).toContainText("Release checklist");
   await expect(sidebar).toContainText("Mac Studio");
   await expect(sidebar).toContainText("Fleet load dashboard");
-  await expect(page.locator("[data-artifacts-well-empty]")).toBeVisible();
+  await expect(page.locator("[data-artifact-title]")).toHaveText("Fleet load dashboard");
 
   await sidebar.getByRole("button", { name: /Sidebar flicker report/ }).click();
   const viewer = page.locator("[data-artifact-viewer]");
@@ -240,11 +240,10 @@ test("a chip in another machine's thread opens its artifact through the host, an
 test("the Artifacts page shows an open artifact across its whole main area", async ({ page }) => {
   await open(page);
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
-  const well = page.locator("[data-artifacts-well-empty]");
-  await expect(well).toBeVisible();
+  const well = page.locator("[data-artifacts-recent]");
+  await expect(page.locator("[data-artifact-title]")).toHaveText("Fleet load dashboard");
   const row = page.locator("[data-artifacts-page-row]");
   const rowWidth = (await row.boundingBox())!.width;
-  expect((await well.boundingBox())!.width).toBeGreaterThan(rowWidth - 2);
 
   await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Release checklist/ }).click();
   const panel = page.locator('[data-artifacts-page-panel] [data-right-panel="artifact"]');
@@ -265,7 +264,7 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
   // A second artifact opens as another tab of the same full-width panel.
   await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Sidebar flicker report/ }).click();
   await expect(panel.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
-  await expect(shell.locator("[data-right-panel-tab]")).toHaveCount(2);
+  await expect(shell.locator("[data-right-panel-tab]")).toHaveCount(3);
   await expect.poll(async () => Math.round((await shell.boundingBox())!.width)).toBe(Math.round(rowWidth));
 
   // A narrow window keeps the page's panel inline and full width (a thread's panel becomes a sheet there).
@@ -282,9 +281,9 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
     await tab.hover();
     await tab.locator('button[aria-label="Close ' + title + '"]').click();
   }
+  await page.getByRole("button", { name: "Close artifact" }).click();
   await expect(well).toBeVisible();
   await expect(page.locator("[data-artifacts-page-panel] [data-right-panel-tabbar]")).toHaveCount(0);
-  await expect.poll(async () => Math.round((await well.boundingBox())!.width)).toBe(Math.round((await row.boundingBox())!.width));
 });
 
 // ART-UX item 5: machines answer at different times (one never) while the fleet flips two of them offline and back.

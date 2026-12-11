@@ -5,6 +5,7 @@
 // Library tab is open, so nothing is projected while Home shows (D6).
 import { useId, useState } from "react";
 import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
+import { confirmDialog } from "@v1/surfaces";
 import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
@@ -56,7 +57,7 @@ function ArtifactRows(props: { readonly items: readonly ArtifactRecord[]; readon
               <span className="bh-tabular" style={{ color: MUTED, fontSize: 12, lineHeight: "16px" }}>{t("artifacts.viewer.version", { version: artifact.latestVersion })} · {shortTime(new Date(artifact.updatedAtMs).toISOString(), props.now)}</span>
             </span>
           </button>
-          {props.client ? <ArtifactQuickActions client={props.client} artifact={artifact} machine={props.machine ?? null} /> : null}
+          {props.client ? <ArtifactQuickActions client={props.client} artifact={artifact} machine={props.machine ?? null} confirmDelete={confirmDialog} /> : null}
         </li>
       ))}
     </ul>

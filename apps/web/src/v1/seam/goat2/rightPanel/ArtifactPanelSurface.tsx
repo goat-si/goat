@@ -10,6 +10,8 @@ import { useArtifactMachineOffline } from "../../../../artifacts/artifactMachine
 import { useArtifactScopes } from "../../../../artifacts/useArtifacts.ts";
 import { artifactsScopeKey } from "../../../../host/artifacts.ts";
 import { V1BotMarkdown } from "../BotMarkdown.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
 
 export function ArtifactPanelSurface(props: {
   readonly artifactId: string;
@@ -17,7 +19,9 @@ export function ArtifactPanelSurface(props: {
   readonly version?: number | null | undefined;
   /** When the tab was last opened: opening it again (a chip clicked again) shows its version again. */
   readonly openedAt?: number | undefined;
+  readonly onClose?: (() => void) | undefined;
 }) {
+  const t = useWebT();
   const client = useOptionalHostClient();
   const feed = useArtifactScopes(client, [props.machine]);
   const offline = useArtifactMachineOffline(props.machine);
@@ -31,7 +35,9 @@ export function ArtifactPanelSurface(props: {
         record={findArtifact(feed, props.machine, props.artifactId)}
         deleted={feed.scopes[artifactsScopeKey(props.machine)]?.deletedArtifactIds.includes(props.artifactId) ?? false}
         machineLabel={props.machine ? props.machine.name || props.machine.nodeId : null}
-        placement="panel"
+        placement={props.onClose ? "well" : "panel"}
+        confirmDelete={confirmWithDialogFallback}
+        actions={props.onClose ? <button type="button" className="artifact-action artifact-icon-action" aria-label={t("artifacts.viewer.close")} onClick={props.onClose}>×</button> : null}
         initialVersion={props.version ?? null}
         machineOffline={offline}
         renderMarkdown={(text) => <V1BotMarkdown text={text} />}

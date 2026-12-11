@@ -2,7 +2,7 @@
 // ArtifactViewer: retention pins on a version (artifact_set_pinned), the same rule as the phone (@goat2/client artifactPins).
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactRecord, ArtifactVersionRecord } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
@@ -52,14 +52,14 @@ async function flush() {
   for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
-async function render(host: ArtifactHost, deleted = false, viewerRecord = record) {
+async function render(host: ArtifactHost, deleted = false, viewerRecord = record, confirmDelete: (message: string, options: { variant: "destructive"; initialFocus: "cancel" }) => Promise<boolean> = async () => false) {
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(createElement(ArtifactViewer, {
-      client, artifact: { artifactId: "art_1", machine: null }, record: viewerRecord, machineLabel: null, placement: "well", deleted,
+      client, artifact: { artifactId: "art_1", machine: null }, record: viewerRecord, machineLabel: null, placement: "well", deleted, confirmDelete,
       renderMarkdown: (text: string) => createElement("pre", null, text),
     }));
   });
@@ -71,6 +71,13 @@ async function render(host: ArtifactHost, deleted = false, viewerRecord = record
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
+  it("keeps the view selector and five named actions together in the header", async () => {
+    const container = await render(new ArtifactHost());
+    const header = container.querySelector(".artifact-viewer-title-row");
+    for (const selector of ["[data-artifact-pin]", "[data-artifact-star]", "[data-artifact-copy]", "[data-artifact-download]", ".artifact-actions-menu summary", "[data-artifact-tab=preview]"]) {
+      expect(header?.querySelector(selector), selector).not.toBeNull();
+    }
+  });
   it("offers copy and download for the displayed version", async () => {
     const container = await render(new ArtifactHost());
     expect(container.querySelector("[data-artifact-copy]")).not.toBeNull();
@@ -196,14 +203,16 @@ describe("ArtifactViewer retention pins", () => {
   });
   it("asks for confirmation before deleting the named artifact", async () => {
     const host = new ArtifactHost();
-    const container = await render(host);
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const container = await render(host, false, record, confirm);
     const button = container.querySelector<HTMLButtonElement>("[data-artifact-delete]");
     expect(button).not.toBeNull();
     act(() => { button?.click(); });
-    expect(container.querySelector("[data-artifact-delete-confirm]")?.textContent).toContain("Plan");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Plan"), { variant: "destructive", initialFocus: "cancel" });
     expect(host.sent.some((f) => f.type === "artifact_delete")).toBe(false);
-    const confirm = container.querySelectorAll<HTMLButtonElement>("[data-artifact-delete-confirm] button")[1];
-    act(() => { confirm?.click(); });
+    await flush();
+    expect(host.sent.some((f) => f.type === "artifact_delete")).toBe(false);
+    act(() => { button?.click(); });
     await flush();
     expect(host.sent.filter((f) => f.type === "artifact_delete")).toMatchObject([{ artifactId: "art_1", expectedVersion: 2 }]);
     expect(container.textContent).toContain("This artifact was deleted");

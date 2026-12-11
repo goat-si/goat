@@ -8,24 +8,25 @@ import { openInArtifacts } from "./navigation.ts";
 import { ArtifactMoreIcon } from "./ArtifactIcons.tsx";
 import "./artifacts.css";
 
-export function ArtifactQuickActions({ client, artifact, machine }: { readonly client: HostClient; readonly artifact: ArtifactRecord; readonly machine: MachineRef | null }) {
+export function ArtifactQuickActions({ client, artifact, machine, confirmDelete }: { readonly client: HostClient; readonly artifact: ArtifactRecord; readonly machine: MachineRef | null; readonly confirmDelete: (message: string, options: { variant: "destructive"; initialFocus: "cancel" }) => Promise<boolean> }) {
   const t = useWebT();
   const [draft, setDraft] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
-  const [versionCount, setVersionCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const ref = { artifactId: artifact.artifactId, machine };
   const prepareDelete = async () => {
     setError(null);
-    if (artifact.versionCount !== undefined) { setVersionCount(artifact.versionCount); setConfirm(true); return; }
-    setBusy(true);
-    const answer = await getArtifact(client, ref);
-    setBusy(false);
-    if (!answer.ok) { setError(answer.message); return; }
-    setVersionCount(answer.value.versions.length);
-    setConfirm(true);
+    let count = artifact.versionCount;
+    if (count === undefined) {
+      setBusy(true);
+      const answer = await getArtifact(client, ref);
+      setBusy(false);
+      if (!answer.ok) { setError(answer.message); return; }
+      count = answer.value.versions.length;
+    }
+    const message = t("artifacts.actions.deleteConfirm", { title: artifact.title, count }) + "\n\n" + t("artifacts.actions.savedFilesRemain");
+    if (await confirmDelete(message, { variant: "destructive", initialFocus: "cancel" })) await run("delete");
   };
   const run = async (action: "rename" | "star" | "copy" | "download" | "delete") => {
     if (busy) return;
@@ -43,7 +44,7 @@ export function ArtifactQuickActions({ client, artifact, machine }: { readonly c
           : action === "star" ? await setArtifactStarred(client, ref, !artifact.starred)
             : await deleteArtifact(client, ref, artifact.latestVersion, "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random()));
         if (!answer.ok) { setError(answer.message); setBusy(false); return; }
-        setDraft(null); setConfirm(false);
+        setDraft(null);
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     setBusy(false);
@@ -63,12 +64,6 @@ export function ArtifactQuickActions({ client, artifact, machine }: { readonly c
           <button type="submit" disabled={busy}>{t("artifacts.actions.save")}</button>
           <button type="button" onClick={() => setDraft(null)}>{t("artifacts.actions.cancel")}</button>
         </form> : null}
-        {confirm ? <div role="dialog" aria-label={t("artifacts.actions.delete")}>
-          <p>{t("artifacts.actions.deleteConfirm", { title: artifact.title, count: versionCount ?? 0 })}</p>
-          <p>{t("artifacts.actions.savedFilesRemain")}</p>
-          <button type="button" onClick={() => setConfirm(false)}>{t("artifacts.actions.cancel")}</button>
-          <button type="button" disabled={busy} onClick={() => void run("delete")}>{t("artifacts.actions.delete")}</button>
-        </div> : null}
         {error ? <p role="alert">{error}</p> : null}
       </div>
     </details>

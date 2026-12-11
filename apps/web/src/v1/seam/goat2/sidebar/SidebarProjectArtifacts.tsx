@@ -13,6 +13,7 @@ import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { ArtifactKindIcon, ArtifactsIcon, ArtifactStarIcon } from "../../../../artifacts/ArtifactIcons.tsx";
 import { ArtifactQuickActions } from "../../../../artifacts/ArtifactQuickActions.tsx";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { openArtifactsStudio, openInArtifacts } from "../../../../artifacts/navigation.ts";
 import { ChevronRightIcon } from "../../../components/solar/index.tsx";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
@@ -123,7 +124,7 @@ export function SidebarProjectArtifacts(props: {
                 {entry.artifact.starred ? <span className="artifact-star-indicator" data-artifact-star-indicator=""><ArtifactStarIcon filled size={12} /></span> : null}
                 <span className="shrink-0 tabular-nums text-sidebar-muted-foreground">{webT("artifacts.viewer.version", { version: entry.artifact.latestVersion })}</span>
               </button>
-              {client ? <ArtifactQuickActions client={client} artifact={entry.artifact} machine={entry.machine} /> : null}
+              {client ? <ArtifactQuickActions client={client} artifact={entry.artifact} machine={entry.machine} confirmDelete={confirmWithDialogFallback} /> : null}
             </li>
           ))}
           {props.entries.length > 5 ? <li><button type="button" data-sidebar-artifacts-all="" className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent" onClick={openArtifactsStudio}>{webT("artifacts.sidebar.viewAll", { count: props.entries.length })}</button></li> : null}
