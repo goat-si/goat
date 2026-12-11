@@ -33,34 +33,6 @@ vi.mock("react-native", () => ({
   Switch: () => null,
   View: (props: Props) => <div {...forward(props)}>{props.children}</div>,
   ScrollView: (props: Props) => <div {...forward(props)}>{props.children}</div>,
-  FlatList: function FlatList(
-    props: {
-      data: ReadonlyArray<{ key: string }>;
-      renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
-      ref?: Ref<{ scrollToIndex: (value: { index: number }) => void }>;
-      onScrollToIndexFailed?: (info: { index: number; averageItemLength: number }) => void;
-      onContentSizeChange?: () => void;
-    } & Record<string, unknown>,
-  ) {
-    useImperativeHandle(props.ref, () => ({
-      scrollToIndex: ({ index }) => {
-        state.scrolled.push(props.data[index]?.key ?? "missing");
-        if (state.failScroll) props.onScrollToIndexFailed?.({ index, averageItemLength: 40 });
-      },
-      scrollToOffset: () => {},
-    }));
-    state.contentChanged = props.onContentSizeChange ?? (() => {});
-    return (
-      <div {...forward(props as Props)}>
-        {/* Entries listed in state.hidden are off screen: a virtualized list unmounts them. */}
-        {props.data.map((item, index) =>
-          state.hidden.includes(item.key) ? null : (
-            <div key={item.key}>{props.renderItem({ item, index })}</div>
-          ),
-        )}
-      </div>
-    );
-  },
   // Android's system back and an iOS swipe-down both reach the sheet as onRequestClose.
   Modal: (props: Props & { visible: boolean; onRequestClose?: () => void }) =>
     props.visible ? (
@@ -90,6 +62,13 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("@legendapp/list/react-native", async () =>
+  (await import("./mobileBotHomeListTestHarness")).mockMobileBotHomeList({
+    hidden: () => state.hidden,
+    onScrollToIndex: (key) => state.scrolled.push(key),
+    attributes: (props) => forward(props as Props),
+  }),
+);
 // The row menu is native; this stands in for it and hands its choices to the Alert mock.
 vi.mock("./MobileBotRowMenu", () => ({
   MobileBotRowMenu: (props: {
@@ -129,8 +108,6 @@ const state = vi.hoisted(() => ({
   childPending: false,
   childRefresh: vi.fn(),
   scrolled: [] as string[],
-  failScroll: false,
-  contentChanged: () => {},
   remoteOpenable: true,
   connected: true,
   retrySupported: false,
@@ -432,7 +409,6 @@ afterEach(async () => {
     childError: null,
     childPending: false,
     scrolled: [],
-    failScroll: false,
     remoteOpenable: true,
     connected: true,
     taskSupported: true,

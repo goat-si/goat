@@ -1,3 +1,4 @@
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
@@ -11,7 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Animated, FlatList, Modal, Pressable, useWindowDimensions, View } from "react-native";
+import { Animated, Modal, Pressable, useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import Reanimated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { threadDragGapOffset } from "./threadDragGap";
@@ -305,7 +306,7 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
     }
     return result;
   }, [sections, expanded, visibleSettled, settledCount, rowHeight, headerHeight]);
-  const list = useRef<FlatList<Row>>(null);
+  const list = useRef<LegendListRef>(null);
   const geometry = useRef({ height: 0, offset: 0 });
   const drag = useRef<Drag | null>(null);
   const frame = useRef<number | null>(null);
@@ -420,7 +421,7 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
       const offset = Math.max(0, Math.min(maximum, bounds.offset + speed * dt * 0.5));
       if (offset !== bounds.offset) {
         bounds.offset = offset;
-        list.current?.scrollToOffset({ offset, animated: false });
+        void list.current?.scrollToOffset({ offset, animated: false });
         update(current.translation);
       }
       frame.current = requestAnimationFrame(tick);
@@ -472,21 +473,21 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
                 className="flex-1"
                 style={{ overflow: "hidden" }}
               >
-                <FlatList
+                <LegendList
+                  key={`${rowHeight}:${headerHeight}`}
+                  recycleItems={false} // Animated gap state must stay with its thread.
+                  estimatedItemSize={rowHeight} // Thread rows use this height; headers have their own fixed height.
+                  getFixedItemSize={(row) => row.height}
+                  alwaysRender={sourceRow ? { keys: [sourceRow.key] } : undefined}
+                  extraData={{ visiblePreview, sourceRow, insertionOffset, planners, configs, expanded, dropBusy, pendingOrder, holdingRows, listEnvironments, olderSettledShelf, settledCount, visibleSettled, sections, moveThread }}
                   ref={list}
                   data={rows}
                   keyExtractor={(row) => row.key}
                   scrollEnabled={visiblePreview === null}
-                  removeClippedSubviews={false}
                   onScroll={(event) => {
                     geometry.current.offset = event.nativeEvent.contentOffset.y;
                   }}
                   scrollEventThrottle={16}
-                  getItemLayout={(_, index) => ({
-                    length: rows[index]!.height,
-                    offset: rows[index]!.offset,
-                    index,
-                  })}
                   renderItem={({ item }) => {
                     const thread = item.thread;
                     const planner =

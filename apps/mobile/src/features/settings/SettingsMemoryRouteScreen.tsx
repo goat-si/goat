@@ -1,3 +1,6 @@
+import { LegendList } from "@legendapp/list/react-native";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { MemoryListRow } from "./MemoryListRow";
 import { MobileMemoryMoveControl } from "./MemoryMoveControl";
 import { MemoryConversationSettings, useMemoryLifetime } from "./MemoryGenerationSettings";
 import {
@@ -56,7 +59,7 @@ import {
   memorySearchInput,
   memoryProjectScope,
 } from "@goat/client-runtime/memory-browsing";
-import { memoryPreview, memoryScopeLabel, presentMemoryPage } from "@goat2/client/memory-browsing";
+import { memoryScopeLabel, presentMemoryPage } from "@goat2/client/memory-browsing";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import {
@@ -70,7 +73,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AppState, FlatList, Platform, Pressable, View } from "react-native";
+import { AppState, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { runWithFinally } from "../../lib/asyncFinally";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -158,7 +161,12 @@ function MemoryChooser() {
   const dockInset = use(ScreenScrollViewBottomInset);
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
-    <FlatList
+    <LegendList
+      // Entry rows hold no state of their own: their hooks follow the environment they are given.
+      recycleItems
+      // One settings row with its icon and label.
+      estimatedItemSize={64}
+      renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={
         Platform.OS === "android"
@@ -858,6 +866,15 @@ function ScopedMemoryBrowser({
       return AsyncResult.isSuccess(current) ? (Option.getOrNull(current.value)?.items ?? []) : [];
     },
   );
+  function openMemory(item: MemoryItem) {
+    registry.refresh(
+      memory.read({
+        environmentId: params.environmentId,
+        input: { memorySpaceId, memoryId: item.memoryId },
+      }),
+    );
+    setSelected(item.memoryId);
+  }
   if (selected)
     return (
       <MemoryDetails
@@ -894,7 +911,14 @@ function ScopedMemoryBrowser({
       />
     );
   return (
-    <FlatList
+    <LegendList
+      // Rows hold no state: a selection row is keyed by its memory and the batch keeps what is checked.
+      recycleItems
+      // A one-line memory preview with its scope line and padding.
+      estimatedItemSize={64}
+      // Recycled rows re-render only when their memory or this changes: selecting mode and checks.
+      extraData={{ batch, openMemory }}
+      renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
       data={page?.items ?? []}
       keyExtractor={(item) => item.memoryId}
       contentInsetAdjustmentBehavior="automatic"
@@ -1076,43 +1100,7 @@ function ScopedMemoryBrowser({
         batch.selecting ? (
           batch.row(item)
         ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Open memory: {preview}", {
-              preview:
-                item.status === "active"
-                  ? memoryPreview(item.payload.text)
-                  : item.status === "forgotten"
-                    ? gt("Forgotten memory")
-                    : gt("Conflicting memory"),
-            })}
-            onPress={() => {
-              registry.refresh(
-                memory.read({
-                  environmentId: params.environmentId,
-                  input: { memorySpaceId, memoryId: item.memoryId },
-                }),
-              );
-              setSelected(item.memoryId);
-            }}
-            className="gap-1 border-b border-border p-4"
-          >
-            <Text
-              className={item.status === "forgotten" ? "text-foreground-muted" : "text-foreground"}
-            >
-              {item.status === "active"
-                ? memoryPreview(item.payload.text)
-                : item.status === "forgotten"
-                  ? gt("Forgotten memory")
-                  : gt("Conflicting memory")}
-            </Text>
-            {item.status === "forgotten" ? <Copy>{gt("The memory body has been removed.")}</Copy> : null}
-            <Text className="text-sm text-foreground-muted">
-              {presentMemoryItem(item).label}
-              {presentMemoryItem(item).syncLabel ? ` · ${presentMemoryItem(item).syncLabel}` : ""}
-            </Text>
-            <MemoryProvenanceBadge item={item} />
-          </Pressable>
+          <MemoryListRow item={item} onPress={openMemory} />
         )
       }
       ListEmptyComponent={

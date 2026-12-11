@@ -8,8 +8,10 @@ import {
 } from "@goat/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useState } from "react";
-import { FlatList, Platform } from "react-native";
+import { memo, useState } from "react";
+import { Platform } from "react-native";
+import { LegendList } from "@legendapp/list/react-native";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -50,6 +52,36 @@ const optionsFamily = Atom.family((key: string) => {
       failed: results.some(AsyncResult.isFailure),
     };
   });
+});
+
+const FilterChoiceRow = memo(function FilterChoiceRow({
+  item,
+  selected,
+  kind,
+  color,
+  isFirst,
+  isLast,
+  onChoose,
+}: {
+  item: string;
+  selected: boolean;
+  kind: PullRequestFilterOptionKind;
+  color: string | null;
+  isFirst: boolean;
+  isLast: boolean;
+  onChoose: (value: string) => void;
+}) {
+  return (
+    <SelectionRow
+      title={item}
+      role={kind === "labels" ? "checkbox" : "radio"}
+      selected={selected}
+      isFirst={isFirst}
+      isLast={isLast}
+      leading={kind === "labels" ? <PullRequestLabelDot color={color} /> : undefined}
+      onPress={() => onChoose(item)}
+    />
+  );
 });
 
 export function PullRequestFilterSearchScreen({
@@ -128,8 +160,13 @@ export function PullRequestFilterSearchScreen({
       onQueryChange={setQuery}
     >
       {({ paddingBottom }) => (
-        <FlatList
+        <LegendList
           data={rows}
+          recycleItems
+          // SelectionRow has a 56-point minimum height.
+          estimatedItemSize={56}
+          extraData={{ selected, colors, kind, count: rows.length }}
+          renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
           keyExtractor={(value) => value.toLowerCase()}
           className="flex-1"
           contentInsetAdjustmentBehavior="automatic"
@@ -139,18 +176,14 @@ export function PullRequestFilterSearchScreen({
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom }}
           renderItem={({ item, index }) => (
-            <SelectionRow
-              title={item}
-              role={kind === "labels" ? "checkbox" : "radio"}
+            <FilterChoiceRow
+              item={item}
+              kind={kind}
               selected={isSelected(item)}
               isFirst={index === 0}
               isLast={index === rows.length - 1}
-              leading={
-                kind === "labels" ? (
-                  <PullRequestLabelDot color={colors[item.toLowerCase()] ?? null} />
-                ) : undefined
-              }
-              onPress={() => choose(item)}
+              color={colors[item.toLowerCase()] ?? null}
+              onChoose={choose}
             />
           )}
           ListEmptyComponent={
