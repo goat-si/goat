@@ -78,7 +78,7 @@ pub(crate) async fn observe_value(
     let (tab_ref, surface, dialog) = handle
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
-    let raw = if let Some(dialog) = &dialog {
+    let mut raw = if let Some(dialog) = &dialog {
         // A pending dialog blocks the page's scripts: report the dialog only (observation.ts). The
         // field values the URL might carry cannot be read while it is open, so the URL is withheld.
         let url = crate::secrets::redact::replacement();
@@ -101,10 +101,27 @@ pub(crate) async fn observe_value(
     // cookie list or a partial field sweep withholds the observation. While a dialog is open only
     // the dialog and URL are reported, and the cookies cover them.
     let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
+    handle.with_tab(|t| t.pierced_closed_nodes.clear());
     if dialog.is_none() {
         match field_secrets(handle).await {
             Some((values, true)) => secrets.extend(values),
             _ => return Err(OpError::Failed),
+        }
+        let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
+        let closed = super::pierce::closed_shadow_observe_elements(handle, &raw_url, query).await?;
+        if !closed.secrets.is_empty() {
+            handle.with_tab(|t| remember_secrets(t, &closed.secrets));
+            secrets.extend(closed.secrets);
+        }
+        if !closed.admitted_backend_ids.is_empty() {
+            handle.with_tab(|t| {
+                t.pierced_closed_nodes = closed.admitted_backend_ids.into_iter().collect();
+            });
+        }
+        if !closed.elements.is_empty()
+            && let Some(arr) = raw["elements"].as_array_mut()
+        {
+            arr.extend(closed.elements);
         }
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
@@ -215,18 +232,24 @@ pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
 /// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
 /// the page's scripts does not stop it).
 pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
-    let context = handle.with_tab(|t| t.context.id.clone())?;
-    let cookies = handle
-        .browser
-        .conn
-        .call(
-            None,
-            "Storage.getCookies",
-            json!({"browserContextId": context}),
-            handle.deadline,
-        )
-        .await
-        .ok()?;
+    let cookies = if handle.external_tab_id.is_some() {
+        handle
+            .cdp_raw("Network.getCookies", json!({}), handle.deadline)
+            .await
+            .ok()?
+    } else {
+        let context = handle.with_tab(|t| t.context.id.clone())?;
+        handle
+            .browser
+            .call_session(
+                None,
+                "Storage.getCookies",
+                json!({"browserContextId": context}),
+                handle.deadline,
+            )
+            .await
+            .ok()?
+    };
     Some(
         cookies["cookies"]
             .as_array()?
@@ -329,10 +352,13 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
         tokio::time::Instant::now() + std::time::Duration::from_secs(5)
     };
     let call = |method: &'static str, params: Value| {
-        handle
-            .browser
-            .conn
-            .call(Some(&handle.session_id), method, params, deadline)
+        let target = handle.target();
+        async move {
+            handle
+                .browser
+                .call_target(&target, method, params, deadline)
+                .await
+        }
     };
     if on {
         call("Animation.enable", json!({})).await.map_err(|_| ())?;

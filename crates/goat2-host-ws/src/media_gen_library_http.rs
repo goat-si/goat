@@ -64,12 +64,14 @@ pub(super) async fn list(
                 return match crate::peer_http_proxy::proxy_peer_http(
                     &*state.host,
                     &machine_id,
-                    "GET",
-                    &target,
-                    None,
-                    &[],
-                    MAX_PEER_JSON_RESPONSE_BYTES,
-                    PEER_MEDIA_QUERY_TIMEOUT,
+                    crate::peer_http_proxy::PeerHttpRequest {
+                        method: "GET",
+                        path_and_query: &target,
+                        content_type: None,
+                        body: &[],
+                        max_response_bytes: MAX_PEER_JSON_RESPONSE_BYTES,
+                        timeout: PEER_MEDIA_QUERY_TIMEOUT,
+                    },
                 )
                 .await
                 {
@@ -409,16 +411,18 @@ pub(super) async fn file(
                     return not_found(&state, &headers);
                 }
                 let target = format!("/api/media-gen/file/{token}");
-                let max_bytes = MEDIA_GENERATED_IMAGE_MAX_BYTES as usize;
+                let max_bytes = MEDIA_GENERATED_IMAGE_MAX_BYTES;
                 return match crate::peer_http_proxy::proxy_peer_http(
                     &*state.host,
                     &machine_id,
-                    "GET",
-                    &target,
-                    None,
-                    &[],
-                    max_bytes,
-                    PEER_MEDIA_QUERY_TIMEOUT,
+                    crate::peer_http_proxy::PeerHttpRequest {
+                        method: "GET",
+                        path_and_query: &target,
+                        content_type: None,
+                        body: &[],
+                        max_response_bytes: max_bytes,
+                        timeout: PEER_MEDIA_QUERY_TIMEOUT,
+                    },
                 )
                 .await
                 {

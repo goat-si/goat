@@ -58,6 +58,8 @@ export interface ActionTabRecord {
   openerTabId?: string;
   adopted?: boolean;
   hidden?: boolean;
+  lastEffectAt?: number;
+  lastEffectStartedAt?: number;
 }
 
 export interface ActionLedger {
@@ -710,11 +712,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         try {
           const evalFn = ctx.tabs.evaluateExpression;
           if (!evalFn) return unknownAfterDispatch();
+          const prevEffectStartedAt = rechecked.tab.lastEffectStartedAt;
+          const evalStartedAt = ctx.now(); rechecked.tab.lastEffectAt = evalStartedAt; rechecked.tab.lastEffectStartedAt = evalStartedAt;
           const evaluated = await evalFn(ref.tabId, expression, effectiveTimeoutMs);
           if (evaluated === "devtools_open" || evaluated === "expired" || evaluated === "unavailable" || evaluated === null) return unknownAfterDispatch();
           if ("error" in evaluated) {
             return { receipt: ctx.ledger().settle(requestId, evaluated.syntaxError ? refusal("evaluation_failed", "The JavaScript expression had a syntax error and did not run.") : { kind: "unknown", requestId, ref, at: ctx.now(), reason: "evaluation_failed" }) };
           }
+          if (evaluated.readOnly === true && prevEffectStartedAt !== undefined) rechecked.tab.lastEffectStartedAt = prevEffectStartedAt;
           // R2-P3-1: defense-in-depth post-evaluate fence check; withhold result as unknown if raced.
           const postLive = ctx.live(ref);
           if ("kind" in postLive) return unknownAfterDispatch();

@@ -778,6 +778,7 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     checkMacAccessibilityAccess,
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(),
     livePromptContents: () => mainIpc.livePromptContents(),
+    dataDir: DATA_DIR,
   };
 }
 

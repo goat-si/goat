@@ -568,8 +568,8 @@ pub(super) fn page_request(
                     Err(_) => {
                         return Err((
                             invalid_arg(
-                                "Each upload file path must be an authorized, symlink-free regular file inside this thread's workspace; nothing was sent.",
-                                "Pass a regular file path inside this thread's workspace root.",
+                                "Each upload file path must be an authorized, symlink-free, non-secret regular file inside this thread's workspace, scratch, or agent download directory; nothing was sent.",
+                                "Pass a regular file path inside this thread's workspace, scratch, or agent download directory.",
                             ),
                             false,
                         ));

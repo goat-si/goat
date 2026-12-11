@@ -3,12 +3,20 @@
 // so navigation sidebar search can adopt the same keyword index cleanly.
 // Titles, descriptions, sections and page labels come from the GOAT 2 catalog; keywords stay English extra terms.
 import { t, type WebTranslationKey } from "../i18n/index.ts";
+import {
+  compactSearchValue,
+  normalizeSettingsQuery,
+  tokenMatchesSearchFields,
+} from "./settingsSearchSynonyms.ts";
+
+export { normalizeSettingsQuery };
 
 export type SettingsPagePath =
   | "/settings/general"
   | "/settings/account"
   | "/settings/appearance"
   | "/settings/computer-use"
+  | "/settings/browser"
   | "/settings/devices"
   | "/settings/permissions"
   | "/settings/notifications"
@@ -57,7 +65,7 @@ export interface GeneralSectionAnchor {
 }
 
 // Entries and anchors keep catalog keys and translate on every read, so a language switch shows at once.
-interface SettingsSearchEntrySpec {
+export interface SettingsSearchEntrySpec {
   readonly id: string;
   readonly titleKey: WebTranslationKey;
   readonly descriptionKey: WebTranslationKey;
@@ -72,7 +80,7 @@ interface SettingsSearchEntrySpec {
 
 const ENTRY_SPECS = new WeakMap<SettingsSearchEntry, SettingsSearchEntrySpec>();
 
-function defineSettingsSearchEntry(spec: SettingsSearchEntrySpec): SettingsSearchEntry {
+export function defineSettingsSearchEntry(spec: SettingsSearchEntrySpec): SettingsSearchEntry {
   const entry: SettingsSearchEntry = {
     id: spec.id,
     get title() {
@@ -587,33 +595,44 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     id: "page-appearance",
     titleKey: "settings.section.appearance",
     descriptionKey: "settings.search.pageAppearance.description",
-    sectionKey: "settings.group.general",
+    sectionKey: "settings.group.app",
     path: "/settings/appearance",
     pageLabelKey: "settings.section.appearance",
     scope: "page",
-    keywords: ["theme", "dark", "light", "system", "contrast", "diff colors", "chat width", "font", "typography", "word wrap", "reduced motion"],
+    keywords: ["theme", "dark", "light", "system", "contrast", "diff colors", "chat width", "font", "typography", "word wrap", "reduced motion", "모양", "테마", "다크모드", "라이트모드", "글꼴", "폰트"],
   }),
   defineSettingsSearchEntry({
     id: "page-computer-use",
     titleKey: "settings.section.computerUse",
     descriptionKey: "settings.search.pageComputerUse.description",
-    sectionKey: "settings.group.general",
+    sectionKey: "settings.group.controls",
     path: "/settings/computer-use",
     pageLabelKey: "settings.section.computerUse",
     scope: "page",
-    keywords: ["cua", "desktop", "helper", "allowed apps", "screen", "automation"],
+    keywords: ["cua", "computer use", "desktop", "helper", "allowed apps", "screen", "automation", "컴퓨터", "컴퓨터 사용", "컴퓨터 조작", "화면", "데스크톱"],
   }),
-  // Settings › Devices (GOAT 1 settingsSearch.ts:863-882 @ 916b5ccc1b2: agent-device-access, device-hub,
+  defineSettingsSearchEntry({
+    id: "page-browser",
+    titleKey: "settings.section.browser",
+    descriptionKey: "settings.search.pageBrowser.description",
+    sectionKey: "settings.group.controls",
+    path: "/settings/browser",
+    pageLabelKey: "settings.section.browser",
+    targetId: "browser-overview",
+    scope: "page",
+    keywords: ["browser", "agent browser", "chrome", "chromium", "extension", "chrome extension", "mv3", "native messaging", "blocked hosts", "blocked sites", "tabs", "web", "브라우저", "확장", "확장 프로그램", "크롬", "크롬 확장", "브라우저 확장", "차단 사이트"],
+  }),
+  // Settings › Phone & Devices (GOAT 1 settingsSearch.ts:863-882 @ 916b5ccc1b2: agent-device-access, device-hub,
   // device-platform-support; v1 pointed them at /settings/integrations#devices).
   defineSettingsSearchEntry({
     id: "page-devices",
-    titleKey: "settings.section.devices",
+    titleKey: "settings.section.phoneDevices",
     descriptionKey: "settings.search.pageDevices.description",
-    sectionKey: "settings.group.system",
+    sectionKey: "settings.group.controls",
     path: "/settings/devices",
-    pageLabelKey: "settings.section.devices",
+    pageLabelKey: "settings.section.phoneDevices",
     scope: "page",
-    keywords: ["device", "devices", "simulator", "simulators", "iphone", "ios", "android", "emulator", "xcode", "pairing", "phone", "qr"],
+    keywords: ["device", "devices", "phone", "phone use", "mobile", "simulator", "simulators", "iphone", "ipad", "ios", "android", "emulator", "xcode", "pairing", "qr", "폰", "폰 사용", "폰유즈", "휴대폰", "아이폰", "안드로이드", "시뮬레이터", "에뮬레이터", "디바이스"],
   }),
   defineSettingsSearchEntry({
     id: "device-support",
@@ -752,13 +771,13 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
   }),
   defineSettingsSearchEntry({
     id: "page-secrets",
-    titleKey: "settings.section.secrets",
+    titleKey: "settings.section.vaultSecrets",
     descriptionKey: "settings.search.pageSecrets.description",
-    sectionKey: "settings.group.securityAccess",
+    sectionKey: "settings.group.controls",
     path: "/settings/secrets",
-    pageLabelKey: "settings.section.secrets",
+    pageLabelKey: "settings.section.vaultSecrets",
     scope: "page",
-    keywords: ["secrets", "security", "access", "vault", "api key", "token", "credentials", "rotate", "revoke", "write-only"],
+    keywords: ["secrets", "security", "access", "vault", "password", "passwords", "password manager", "passkey", "passkeys", "api key", "token", "credentials", "keychain", "rotate", "revoke", "write-only", "비밀번호", "암호", "볼트", "금고", "시크릿", "자격증명", "패스키", "토큰"],
   }),
   defineSettingsSearchEntry({
     id: "page-fleet",
@@ -859,16 +878,6 @@ export const SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
   ...OTHER_SETTINGS_SEARCH_ENTRIES,
 ];
 
-export function normalizeSettingsQuery(raw: string): string {
-  return raw
-    .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}/_-]+/gu, " ")
-    .trim()
-    .replace(/\s+/g, " ");
-}
-
 function defaultIsMac(): boolean {
   // Match PermissionsPage.tsx:12 — Permissions only mounts on the macOS desktop bridge, never in a web browser.
   return typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
@@ -909,19 +918,21 @@ export function rankSettingsEntry(
   const english = englishSearchFields(entry);
   const titles = english && english.title !== title ? [title, english.title] : [title];
   const searchable = [...titles, section, pageLabel, description, ...keywords, ...(english?.others ?? [])];
+  const compactSearchable = searchable.map(compactSearchValue);
 
-  if (!tokens.every((token) => searchable.some((field) => field.includes(token)))) {
+  if (!tokens.every((token) => tokenMatchesSearchFields(token, searchable, compactSearchable))) {
     return -1;
   }
 
-  if (titles.some((value) => value === normalizedQuery)) return 100;
+  const compactQuery = compactSearchValue(normalizedQuery);
+  if (titles.some((value) => value === normalizedQuery || compactSearchValue(value) === compactQuery)) return 100;
   if (titles.some((value) => value.startsWith(normalizedQuery))) return 85;
   if (titles.some((value) => value.includes(normalizedQuery))) return 70;
   if (titles.some((value) => tokens.every((token) => value.includes(token)))) return 60;
-  if (keywords.some((kw) => kw === normalizedQuery)) return 55;
+  if (keywords.some((kw) => kw === normalizedQuery || compactSearchValue(kw) === compactQuery)) return 55;
   if (keywords.some((kw) => kw.startsWith(normalizedQuery))) return 45;
   if (section.includes(normalizedQuery) || pageLabel.includes(normalizedQuery)) return 35;
-  if (keywords.some((kw) => kw.includes(normalizedQuery))) return 25;
+  if (keywords.some((kw) => kw.includes(normalizedQuery) || compactSearchValue(kw).includes(compactQuery))) return 25;
   if (description.includes(normalizedQuery)) return 15;
   return 10;
 }

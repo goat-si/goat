@@ -102,6 +102,16 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::UsageLedgerSnapshot")]
             pub usage_ledger: Option<Box<crate::UsageLedgerSnapshot>>,
+            /// Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with
+            /// its own totals or why it did not answer. Absent-only; null is invalid.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::UsageLedgerScopeReport")]
+            pub usage_ledger_scope: Option<Box<crate::UsageLedgerScopeReport>>,
             /// Local client preferences, returned flat for client_settings_get/update.
             #[serde(
                 default,

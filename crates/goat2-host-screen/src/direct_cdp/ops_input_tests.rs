@@ -37,6 +37,67 @@ fn targets_parse_like_the_helper() {
     );
     assert_eq!(parse_role_selector("button.primary"), None);
     assert_eq!(parse_role_selector("role=a b"), None);
+
+    // B5 unified role selector: substring default, exact (`s`/`exact`), RegExp, and NFC normalization.
+    let (r1, m1) = parse_role_selector_spec(r#"role=button[name="submit order"]"#).unwrap();
+    assert_eq!(r1, "button");
+    assert!(matches_role_name(
+        m1.as_ref().unwrap(),
+        None,
+        "Submit Order #42"
+    ));
+
+    let (_, m_exact) = parse_role_selector_spec(r#"role=button[name="Submit Order" s]"#).unwrap();
+    assert!(!matches_role_name(
+        m_exact.as_ref().unwrap(),
+        None,
+        "Submit Order #42"
+    ));
+    assert!(matches_role_name(
+        m_exact.as_ref().unwrap(),
+        None,
+        "Submit   Order"
+    ));
+
+    let (_, m_re) = parse_role_selector_spec(r#"role=button[name=/order #\d+$/i]"#).unwrap();
+    let RoleNameMatcher::Regex { source, flags } = m_re.as_ref().unwrap() else {
+        panic!("expected regex matcher");
+    };
+    let compiled = compile_role_regex(source, flags).unwrap();
+    assert!(matches_role_name(
+        m_re.as_ref().unwrap(),
+        Some(&compiled),
+        "Submit Order #42"
+    ));
+    assert!(!matches_role_name(
+        m_re.as_ref().unwrap(),
+        Some(&compiled),
+        "Cancel"
+    ));
+
+    let nfd_korean: String = "한글 저장".nfd().collect();
+    let (_, m_ko) =
+        parse_role_selector_spec(&format!("role=button[name={}]", json!(nfd_korean))).unwrap();
+    assert!(matches_role_name(m_ko.as_ref().unwrap(), None, "한글 저장"));
+
+    // ops_wait::evaluate_condition supports RegExp role selectors too.
+    let cond = crate::direct_cdp::ops_wait::Condition {
+        target: Some(Target::Selector(
+            r#"role=button[name=/order #\d+$/i]"#.into(),
+        )),
+        ..Default::default()
+    };
+    let obs = json!({
+        "title": "Shop",
+        "elements": [{"backendNodeId": 5, "role": "button", "name": "Submit Order #42"}]
+    });
+    let checked = crate::direct_cdp::ops_wait::evaluate_condition(
+        ("https://a.example/", "Shop", "loaded"),
+        &cond,
+        Some(&obs),
+        None,
+    );
+    assert!(checked.met);
 }
 
 #[test]

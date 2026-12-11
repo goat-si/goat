@@ -91,7 +91,8 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   await expect.poll(async () => { const b = (await menu.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(page.viewportSize()!.height);
   await expect(page.getByRole("menuitem", { name: /Delete/ })).toBeInViewport();
   expect(await menu.evaluate((el) => el.closest("[data-v1-portal]") !== null)).toBe(true);
-  // Mark unread is live (enabled in the sidebar context menu).
+  // Mark unread is live (enabled in the row menu's More submenu, owner 2026-12-11).
+  await page.getByRole("menuitem", { name: "More", exact: true }).hover();
   await expect(page.getByRole("menuitem", { name: /Mark unread/ })).not.toHaveAttribute("aria-disabled", "true");
   await page.getByRole("menuitem", { name: "Mark done", exact: true }).click();
   await expect.poll(() => received(page, "settle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
@@ -524,6 +525,8 @@ test("Regenerate title in the row menu asks the host and the row takes the new t
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
   const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
   await row.click({ button: "right" });
+  // In the row menu's More submenu (owner 2026-12-11).
+  await page.getByRole("menuitem", { name: "More", exact: true }).hover();
   await page.getByRole("menuitem", { name: "Regenerate title", exact: true }).click();
   await expect.poll(() => received(page, "regenerate_thread_title")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   // The demo host renames to "New conversation" once its generation finishes.

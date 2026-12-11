@@ -11,6 +11,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { openSettings } from "../settings/settings-navigation";
 import { MobileMediaPromptCapsule } from "./MobileMediaPromptCapsule";
+import { MobileMediaProvidersSheet } from "./MobileMediaProvidersSheet";
 import { MobileMediaViewer } from "./MobileMediaViewer";
 import { MobileMediaTile } from "./MobileMediaTile";
 import { useMobileMediaStudio, type MobileMediaStudioController } from "./useMobileMediaStudio";
@@ -30,6 +31,7 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
   const { store, state } = controller;
   const [viewerId, setViewerId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [providersOpen, setProvidersOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [pulse] = useState(() => new Animated.Value(0.35));
   const running = state.pending.some((job) => job.status === "running");
@@ -53,9 +55,14 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
     if (picking) { controller.setDraft((draft) => mediaStudioDraftFromItem(draft, item, "reference")); setPicking(false); }
     else setViewerId(item.id);
   };
+  const hasProviders = (controller.capabilities.data?.providers?.length ?? 0) > 0;
+  const openProviders = () => {
+    if (hasProviders) setProvidersOpen(true);
+    else openSettings(navigation, "SettingsProviderAccounts");
+  };
   return (
     <SafeAreaView className="bg-screen" style={{ flex: 1 }} edges={["top", "left", "right"]}>
-      <View className="flex-row items-center gap-2 px-3"><Pressable accessibilityRole="button" accessibilityLabel={gt("Back")} onPress={() => navigation.goBack()} className="items-center justify-center p-3"><SymbolView name="chevron.left" size={20} tintColorClassName="accent-icon" /></Pressable><Text className="font-goat-semibold text-base text-foreground">{picking ? gt("Choose image") : gt("Media")}</Text>{picking ? <Pressable onPress={() => setPicking(false)} className="ml-auto p-3"><Text className="text-foreground">{gt("Cancel")}</Text></Pressable> : null}</View>
+      <View className="flex-row items-center gap-2 px-3"><Pressable accessibilityRole="button" accessibilityLabel={gt("Back")} onPress={() => navigation.goBack()} className="items-center justify-center p-3"><SymbolView name="chevron.left" size={20} tintColorClassName="accent-icon" /></Pressable><Text className="font-goat-semibold text-base text-foreground">{picking ? gt("Choose image") : gt("Media")}</Text>{picking ? <Pressable onPress={() => setPicking(false)} className="ml-auto p-3"><Text className="text-foreground">{gt("Cancel")}</Text></Pressable> : hasProviders ? <Pressable accessibilityRole="button" onPress={() => setProvidersOpen(true)} className="ml-auto rounded-full border border-border bg-card-alt px-3 py-1.5 active:opacity-70"><Text className="text-xs text-foreground">{gt("Providers")}</Text></Pressable> : null}</View>
       <View className="flex-row gap-2 px-4 py-2">{MEDIA_LIBRARY_FILTERS.map((filter) => <Pressable key={filter} accessibilityRole="button" accessibilityState={{ selected: state.filter === filter }} onPress={() => store.setFilter(filter)} className={state.filter === filter ? "rounded-full bg-card-alt px-3 py-2" : "rounded-full px-3 py-2"}><Text className="text-sm text-foreground">{labels[filter]}</Text></Pressable>)}</View>
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
       {/* One gallery entry holds the masonry columns; extraData re-renders it as the library, the clock and picking change. */}
@@ -66,8 +73,9 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
         {state.status === "ready" && state.items.length === 0 && state.pending.length === 0 ? <View className="items-center gap-3 py-12"><SymbolView name="photo" size={32} tintColorClassName="accent-icon-muted" /><Text className="text-foreground-muted">{gt("No media")}</Text><View className="flex-row flex-wrap justify-center gap-2">{[gt("Quiet landscape"), gt("Paper sculpture"), gt("Night city")].map((prompt) => <Pressable key={prompt} onPress={() => controller.setDraft((draft) => ({ ...draft, prompt }))} className="rounded-full bg-card-alt px-3 py-2"><Text className="text-foreground">{prompt}</Text></Pressable>)}</View></View> : null}
         <View className="flex-row gap-2">{columns.map((column, index) => <View key={index} className="flex-1">{column.map((item) => <MobileMediaTile key={item.id} environmentId={controller.environmentId} item={item} onPress={() => pickItem(item)} />)}</View>)}</View>
       </View>} />
-      <View><MobileMediaPromptCapsule controller={controller} onConnectKey={() => openSettings(navigation, "SettingsProviderAccounts")} onPickFromLibrary={() => { store.setFilter("images"); setPicking(true); }} /></View>
+      <View><MobileMediaPromptCapsule controller={controller} onConnectKey={openProviders} onPickFromLibrary={() => { store.setFilter("images"); setPicking(true); }} /></View>
       </KeyboardAvoidingView>
+      {providersOpen ? <MobileMediaProvidersSheet controller={controller} onClose={() => setProvidersOpen(false)} /> : null}
       {viewerId ? <MobileMediaViewer environmentId={controller.environmentId} items={state.items} initialId={viewerId} findItem={(id) => store.getState().items.find((item) => item.id === id)} onClose={() => setViewerId(null)} onToggleSaved={(item) => { void store.setSaved(item.id, !item.saved); }} onDelete={(item) => { void store.remove(item.id); setViewerId(null); }} onEdit={(item) => { controller.setDraft((draft) => mediaStudioDraftFromItem(draft, item, "edit")); setViewerId(null); }} onReuse={(item) => { controller.setDraft((draft) => mediaStudioDraftFromItem(draft, item, "reuse")); setViewerId(null); }} /> : null}
     </SafeAreaView>
   );

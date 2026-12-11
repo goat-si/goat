@@ -1,0 +1,18 @@
+{
+  "name": "@goat2/chrome-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/generate-icons.mjs && vite build",
+    "test": "vitest run",
+    "lint:bundle": "node scripts/lint-bundle.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

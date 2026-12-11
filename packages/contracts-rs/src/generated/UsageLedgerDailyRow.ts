@@ -5,4 +5,8 @@ import type { UsageLedgerProvider } from "./UsageLedgerProvider.ts";
 /**
  * Usage aggregated for a single `(day, provider)` pair (`day` formatted `YYYY-MM-DD`).
  */
-export type UsageLedgerDailyRow = { day: string, provider: UsageLedgerProvider, aggregate: UsageLedgerAggregate, };
+export type UsageLedgerDailyRow = { day: string, provider: UsageLedgerProvider,
+/**
+ * Distinct sessions of this provider with usage on this day. Absent from older hosts.
+ */
+sessionCount?: number, aggregate: UsageLedgerAggregate, };

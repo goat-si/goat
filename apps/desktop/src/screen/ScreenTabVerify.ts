@@ -344,29 +344,8 @@ export function parseCondition(raw: unknown): ScreenTabCondition | null {
   };
 }
 
-export function parseRoleSelector(selector: string): { readonly role: string; readonly name?: string } | null {
-  const match = /^role=([a-zA-Z0-9_-]+)(?:\[name=("(?:[^"\\]|\\.)*")(?:\s+s)?\])?$/.exec(selector.trim());
-  if (!match) return null;
-  const role = match[1]?.toLowerCase();
-  if (!role) return null;
-  if (match[2] === undefined) return { role };
-  try {
-    const name = JSON.parse(match[2]) as unknown;
-    return typeof name === "string" ? { role, name } : null;
-  } catch {
-    return null;
-  }
-}
-
-export function findByRoleSelector(obs: Observation, parsed: { readonly role: string; readonly name?: string }): ObservedElement | null {
-  return (
-    obs.elements.find(
-      (el) =>
-        el.role.toLowerCase() === parsed.role &&
-        (parsed.name === undefined || el.name === parsed.name || el.text === parsed.name),
-    ) ?? null
-  );
-}
+import { findByRoleSelector, parseRoleSelector } from "./ScreenTabRoleMatch.ts";
+export { findByRoleSelector, parseRoleSelector };
 
 export async function resolveTargetNode(
   port: AutomationPort,

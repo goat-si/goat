@@ -451,6 +451,10 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (usageWaiter) {
         this.usagePending.delete(frame.reqId);
         this.platform.timers.clearTimeout(usageWaiter.timer);
+        if (usageWaiter.scoped) {
+          usageWaiter.scoped(frame.ok ? (frame.value ?? null) : null);
+          return;
+        }
         const parsed = frame.ok ? parseUsageLedgerCommandValue(frame.value) : null;
         if (parsed) this.set({ usageLedger: parsed, usageLedgerUnavailable: false });
         usageWaiter.resolve(parsed);

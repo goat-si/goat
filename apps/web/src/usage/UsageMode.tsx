@@ -14,6 +14,7 @@ import {
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import type { BotRowData } from "../host/store.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
@@ -28,6 +29,7 @@ import {
 } from "./fleetAccountQuota.ts";
 import { buildUsageSources } from "./usageSources.ts";
 import { useFleetUsageFeed } from "./useFleetUsageFeed.ts";
+import { useScopedUsageLedger, type UsageLedgerTarget } from "./useScopedUsageLedger.ts";
 import { UsageSidebar } from "./UsageSidebar.tsx";
 import {
   UsageScopeContext,
@@ -157,6 +159,20 @@ export function UsageMode(props: {
       : (fleetView.machines.find((m) => m.nodeId === effectiveMachineId) ?? null);
   const selectedMachineIsRemote = selectedSource !== null && !selectedSource.isLocal;
 
+  // Tokens & cost of another machine, or of All machines merged when the fleet has any other machine: read over Pen 2
+  // by the connected host (query_usage machine / fleet) while Tokens & cost shows it.
+  const remoteUsageLedger = useHostCapability(client, "remoteUsageLedger");
+  const hasOtherMachines = sources.some((source) => !source.isLocal);
+  const ledgerTarget: UsageLedgerTarget | null =
+    tab !== "tokens"
+      ? null
+      : selectedSource !== null && !selectedSource.isLocal
+        ? { machine: selectedSource.machine }
+        : effectiveMachineId === null && hasOtherMachines
+          ? { fleet: true }
+          : null;
+  const scopedLedger = useScopedUsageLedger(client, remoteUsageLedger, ledgerTarget);
+
   const handleTabChange = (nextTab: UsageScopeTab) => {
     if (nextTab === "remaining") setQuotaClockNow(Date.now());
     setTab(nextTab);
@@ -194,7 +210,7 @@ export function UsageMode(props: {
   };
 
   const refreshUsage = async () => {
-    await client.refreshUsageLedger();
+    await Promise.all([client.refreshUsageLedger(), ledgerTarget !== null ? scopedLedger.refresh() : null]);
   };
 
   const openThread = (threadId: string) => {
@@ -233,6 +249,7 @@ export function UsageMode(props: {
     selectedMachineEntries: selectedSource ? selectedSource.entries : entries,
     selectedMachineRefused: selectedSource ? (selectedSource.refusal ?? null) : providersRefused,
     selectedMachineIsRemote,
+    scopedLedger,
   };
 
   const sidebarContent = (

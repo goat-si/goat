@@ -6,6 +6,8 @@ import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_BROWSER_PATH,
+  SETTINGS_COMPUTER_USE_PATH,
   SETTINGS_DEVICES_PATH,
   SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
@@ -24,6 +26,7 @@ import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import koCatalog from "../i18n/translations/ko.ts";
+import { useLocation } from "../npm-shims/tanstack-react-router.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -152,14 +155,21 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     expect(host.querySelector('[role="status"]')?.textContent).toBe("No setting matches.");
   });
 
-  it("groups Projects & Git, Bots & Channels, and separate Fleet, Machines, Devices pages cleanly and indexes cross-domain keywords", () => {
+  it("groups Controls (Computer use, Browser, Phone & Devices, Vault & Secrets), Workspace, and System cleanly and indexes cross-domain keywords", () => {
     const onOpen = vi.fn();
     const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
 
+    const controlsGroup = SETTINGS_GROUPS.find((g) => g.label === "Controls");
+    expect(controlsGroup?.sections.map((s) => s.path)).toEqual([
+      SETTINGS_COMPUTER_USE_PATH,
+      SETTINGS_BROWSER_PATH,
+      SETTINGS_DEVICES_PATH,
+      SETTINGS_SECRETS_PATH,
+    ]);
     const systemGroup = SETTINGS_GROUPS.find((g) => g.label === "System");
     expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_FLEET_PATH);
     expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_MACHINES_PATH);
-    expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_DEVICES_PATH);
+    expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_SECURITY_SYSTEM_PATH);
     expect(host.querySelector("[data-settings-jump]")).toBeNull();
 
     expect(settingsSection(SETTINGS_SOURCE_CONTROL_PATH)?.path).toBe(SETTINGS_PROJECTS_GIT_PATH);
@@ -232,11 +242,12 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     expect(host.querySelectorAll('button[role="switch"]').length).toBe(0);
   });
 
-  it("mounts Security & System in System group and indexes secrets, routines, and voice in KO and EN", async () => {
+  it("mounts Vault & Secrets in Controls and Security & System in System and indexes secrets, browser, routines, and voice in KO and EN", async () => {
     const onOpen = vi.fn();
     const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
 
-    expect(settingsSection(SETTINGS_SECRETS_PATH)?.path).toBe(SETTINGS_SECURITY_SYSTEM_PATH);
+    expect(settingsSection(SETTINGS_SECRETS_PATH)?.path).toBe(SETTINGS_SECRETS_PATH);
+    expect(settingsSection(SETTINGS_BROWSER_PATH)?.path).toBe(SETTINGS_BROWSER_PATH);
     expect(settingsSection(SETTINGS_VOICE_PATH)?.path).toBe(SETTINGS_GENERAL_PATH);
 
     const secBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SECURITY_SYSTEM_PATH}"]`);
@@ -244,6 +255,7 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
 
     expect(searchSettingsNav("secrets").some((i) => i.path === SETTINGS_SECRETS_PATH)).toBe(true);
     expect(searchSettingsNav("vault").some((i) => i.path === SETTINGS_SECRETS_PATH)).toBe(true);
+    expect(searchSettingsNav("chrome extension").some((i) => i.path === SETTINGS_BROWSER_PATH)).toBe(true);
     expect(searchSettingsNav("routines").some((i) => i.path === SETTINGS_ROUTINES_PATH)).toBe(true);
     expect(searchSettingsNav("voice").some((i) => i.targetId === "voice" || i.path === SETTINGS_VOICE_PATH)).toBe(true);
     expect(searchSettingsNav("dictation").some((i) => i.targetId === "voice" || i.path === SETTINGS_VOICE_PATH)).toBe(true);
@@ -258,11 +270,86 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
       setWebLocaleForTest("ko");
     });
     expect(host.textContent).toContain(koCatalog["settings.group.app"]);
+    expect(host.textContent).toContain(koCatalog["settings.group.controls"]);
     expect(host.textContent).toContain(koCatalog["settings.group.workspace"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.browser"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.vaultSecrets"]);
     expect(host.textContent).toContain(koCatalog["settings.section.securitySystem"]);
     expect(host.textContent).toContain(koCatalog["settings.section.fleet"]);
     expect(host.textContent).toContain(koCatalog["settings.section.machines"]);
-    expect(host.textContent).toContain(koCatalog["settings.section.devices"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.phoneDevices"]);
+  });
+
+  it("focuses settings search on Cmd/Ctrl+K, offers quick-topic chips on empty results, and finds Korean synonym queries", async () => {
+    const onOpen = vi.fn();
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(input);
+
+    // Empty query shows helpful quick-topic chips and clicking one runs a live search.
+    act(() => {
+      setInputValue(input, "zzznonexistent999");
+    });
+    const chips = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-settings-quick-chip]"));
+    expect(chips.length).toBe(4);
+    act(() => {
+      chips[3]!.click();
+    });
+    expect(host.querySelector('[data-settings-search-result="page-secrets"]')).not.toBeNull();
+
+    // Korean synonym query ("크롬 확장") jumps straight to /settings/browser#chrome-extension-bridge.
+    act(() => {
+      setInputValue(input, "크롬 확장");
+    });
+    const extOption = host.querySelector<HTMLButtonElement>('[data-settings-search-result="browser-chrome-extension"]');
+    expect(extOption).not.toBeNull();
+    act(() => {
+      extOption!.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_BROWSER_PATH, "#chrome-extension-bridge");
+  });
+
+  it("preserves scopeMachine in the V1 location bridge when opening a search result", () => {
+    const onOpen = vi.fn();
+    let capturedLocation: { pathname: string; hash: string; search: Record<string, unknown> } | null = null;
+    function LocationProbe() {
+      const loc = useLocation();
+      capturedLocation = { pathname: loc.pathname, hash: loc.hash, search: loc.search };
+      return null;
+    }
+    const host = render(
+      createElement(
+        "div",
+        null,
+        createElement(LocationProbe),
+        createElement(SettingsNav, {
+          path: SETTINGS_GENERAL_PATH,
+          onOpen,
+          currentSearch: { scopeMachine: "node-mac-b" },
+        }),
+      ),
+    );
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    act(() => {
+      setInputValue(input, "chrome extension");
+    });
+    const option = host.querySelector<HTMLButtonElement>('[data-settings-search-result="browser-chrome-extension"]')!;
+    expect(option).not.toBeNull();
+    act(() => {
+      option.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_BROWSER_PATH, "#chrome-extension-bridge");
+    expect(capturedLocation).toEqual({
+      pathname: SETTINGS_BROWSER_PATH,
+      hash: "#chrome-extension-bridge",
+      search: { scopeMachine: "node-mac-b" },
+    });
   });
 
   it("renders localized search result titles and section subtitles in Korean", async () => {

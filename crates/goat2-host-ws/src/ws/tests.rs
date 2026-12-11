@@ -9809,3 +9809,71 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 /// subscribe_thread.foldSettledTurns over the WebSocket replay (Perf-R3).
 mod fold_settled;
 mod live_view_remote;
+
+/// query_usage with machine or fleet (host status remoteUsageLedger): the answer carries the report naming the
+/// machines its ledger covers; a peer this host cannot reach is reported as such, never filled with this host's
+/// numbers; machine and fleet together are refused; a plain query_usage keeps its old shape.
+#[tokio::test]
+async fn scoped_query_usage_reports_the_machines_its_ledger_covers() {
+    let (_dir, _host, url) = setup().await;
+    let mut ws = connect(&url).await;
+
+    write(&mut ws, json!({"type":"query_usage","reqId":"plain"})).await;
+    let plain = read(&mut ws).await;
+    assert_eq!(plain["ok"], true, "{plain}");
+    assert!(plain["value"]["usageLedger"].is_object(), "{plain}");
+    assert!(plain["value"].get("usageLedgerScope").is_none(), "{plain}");
+
+    write(
+        &mut ws,
+        json!({"type":"query_usage","reqId":"fleet","fleet":true}),
+    )
+    .await;
+    let fleet = read(&mut ws).await;
+    assert_eq!(fleet["ok"], true, "{fleet}");
+    assert!(fleet["value"]["usageLedger"]["all"].is_object(), "{fleet}");
+    let machines = fleet["value"]["usageLedgerScope"]["machines"]
+        .as_array()
+        .expect("machines");
+    assert_eq!(machines.len(), 1, "{fleet}");
+    assert_eq!(machines[0]["machine"]["nodeId"], "this-host");
+    assert_eq!(machines[0]["status"], "reporting");
+    assert!(machines[0]["totals"]["week7d"].is_object(), "{fleet}");
+    assert_eq!(fleet["value"]["usageLedgerScope"]["omittedMachines"], 0);
+
+    write(
+        &mut ws,
+        json!({"type":"query_usage","reqId":"self","machine":{"nodeId":"this-host","name":"This host"}}),
+    )
+    .await;
+    let own = read(&mut ws).await;
+    assert_eq!(
+        own["value"]["usageLedgerScope"]["machines"][0]["status"], "reporting",
+        "{own}"
+    );
+
+    write(
+        &mut ws,
+        json!({"type":"query_usage","reqId":"peer","machine":{"nodeId":"studio-1","name":"studio"}}),
+    )
+    .await;
+    let peer = read(&mut ws).await;
+    assert_eq!(peer["ok"], true, "{peer}");
+    let report = &peer["value"]["usageLedgerScope"]["machines"][0];
+    assert_eq!(report["machine"]["nodeId"], "studio-1", "{peer}");
+    assert_eq!(report["status"], "unreachable", "{peer}");
+    assert!(report.get("totals").is_none(), "{peer}");
+    assert_eq!(
+        peer["value"]["usageLedger"]["all"]["totals"]["totalTokens"], 0,
+        "{peer}"
+    );
+
+    write(
+        &mut ws,
+        json!({"type":"query_usage","reqId":"both","fleet":true,"machine":{"nodeId":"studio-1","name":"studio"}}),
+    )
+    .await;
+    let both = read(&mut ws).await;
+    assert_eq!(both["ok"], false, "{both}");
+    assert_eq!(both["error"]["reason"], "invalid_request", "{both}");
+}

@@ -26,7 +26,7 @@ use crate::account_http::{
 };
 use crate::api::WsHost;
 use crate::http_guard::HttpGuard;
-use crate::peer_http_proxy::{extract_remote_machine, proxy_peer_http};
+use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine, proxy_peer_http};
 
 pub const MAX_BOT_AVATAR_BYTES: usize = 5 * 1024 * 1024;
 const MAX_JSON_BODY_BYTES: usize = 16 * 1024;
@@ -354,12 +354,14 @@ async fn handle_upload(
         return match proxy_peer_http(
             host,
             &machine_id,
-            "POST",
-            "/api/bots/avatars",
-            Some(&content_type),
-            &bytes,
-            MAX_JSON_BODY_BYTES,
-            PEER_PROXY_TIMEOUT,
+            PeerHttpRequest {
+                method: "POST",
+                path_and_query: "/api/bots/avatars",
+                content_type: Some(&content_type),
+                body: &bytes,
+                max_response_bytes: MAX_JSON_BODY_BYTES,
+                timeout: PEER_PROXY_TIMEOUT,
+            },
         )
         .await
         {
@@ -466,12 +468,14 @@ async fn handle_from_media(
         return match proxy_peer_http(
             host,
             &machine_id,
-            "POST",
-            "/api/bots/avatars/from-media",
-            Some("application/json"),
-            payload.as_bytes(),
-            MAX_JSON_BODY_BYTES,
-            PEER_PROXY_TIMEOUT,
+            PeerHttpRequest {
+                method: "POST",
+                path_and_query: "/api/bots/avatars/from-media",
+                content_type: Some("application/json"),
+                body: payload.as_bytes(),
+                max_response_bytes: MAX_JSON_BODY_BYTES,
+                timeout: PEER_PROXY_TIMEOUT,
+            },
         )
         .await
         {
@@ -584,12 +588,14 @@ async fn handle_get(
         match proxy_peer_http(
             host,
             &machine_id,
-            "GET",
-            &remote_path,
-            None,
-            &[],
-            MAX_BOT_AVATAR_BYTES,
-            PEER_PROXY_TIMEOUT,
+            PeerHttpRequest {
+                method: "GET",
+                path_and_query: &remote_path,
+                content_type: None,
+                body: &[],
+                max_response_bytes: MAX_BOT_AVATAR_BYTES,
+                timeout: PEER_PROXY_TIMEOUT,
+            },
         )
         .await
         {

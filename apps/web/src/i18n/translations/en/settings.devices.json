@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "Let your phone reach this computer",
   "settings.devices.lanTimeout": "This computer didn't start accepting connections on this network in time. Try Pair a device again.",
   "settings.devices.lastSeenAgo": "Last seen {time}",
+  "settings.devices.overviewSubtitle": "Connect iPhones, iPads, Android devices, simulators, and paired mobile companions for Phone Use.",
   "settings.devices.pairDevice": "Pair a device",
   "settings.devices.pairedAgo": "Paired {time}",
   "settings.devices.pairingCodeAria": "Pairing code",

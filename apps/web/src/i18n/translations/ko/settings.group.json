@@ -3,6 +3,7 @@
   "settings.group.agents": "에이전트",
   "settings.group.app": "앱",
   "settings.group.automation": "자동화",
+  "settings.group.controls": "제어",
   "settings.group.data": "데이터",
   "settings.group.general": "일반",
   "settings.group.machines": "기기",

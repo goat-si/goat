@@ -7,16 +7,17 @@
 
 use super::egress::{AgentPolicy, EgressOptions};
 use super::guard::LoopbackGrants;
+use super::lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter};
 use super::process::{BrowserProcess, LaunchError, LaunchSpec};
 use super::socks::{EgressProxy, ProxyConfig};
-use super::tab::{Context, Controller, DEFAULT_VIEWPORT, Frames, TabEntry};
-use super::transport::{CdpConnection, CdpError};
+use super::tab::{Context, Controller, DEFAULT_VIEWPORT, Frames, TabEntry, TabLifecycleState};
+use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -120,7 +121,8 @@ impl State {
 
     /// Forgets a tab (closed, crashed or detached) and returns it.
     pub(crate) fn drop_tab(&mut self, tab_id: &str) -> Option<TabEntry> {
-        let tab = self.tabs.remove(tab_id)?;
+        let mut tab = self.tabs.remove(tab_id)?;
+        tab.lifecycle_state = TabLifecycleState::Closed;
         self.sessions.remove(&tab.session_id);
         self.sessions.retain(
             |_, role| !matches!(role, SessionRole::Child { tab: Some(t), .. } if t == tab_id),
@@ -131,11 +133,12 @@ impl State {
     }
 }
 
-/// A running browser.
+/// A running browser (headless Chromium or Chrome MV3 extension transport).
 pub(crate) struct Browser {
-    pub(crate) conn: CdpConnection,
+    pub(crate) transport: Arc<dyn CdpTransport>,
+    pub(crate) lifecycle: Arc<dyn TabLifecycleAdapter>,
     process: Mutex<Option<BrowserProcess>>,
-    _proxy: EgressProxy,
+    _proxy: Option<EgressProxy>,
     pub(crate) state: Mutex<State>,
     pub(crate) egress: EgressOptions,
     pub(crate) policy: PolicyFn,
@@ -150,7 +153,7 @@ pub(crate) struct Browser {
 impl std::fmt::Debug for Browser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Browser")
-            .field("closed", &self.conn.is_closed())
+            .field("closed", &self.transport.is_closed())
             .finish_non_exhaustive()
     }
 }
@@ -213,10 +216,14 @@ impl Browser {
             sandbox: options.sandbox,
         };
         let (process, conn, events) = BrowserProcess::launch(&spec, deadline).await?;
+        let transport: Arc<dyn CdpTransport> = Arc::new(conn);
+        let lifecycle: Arc<dyn TabLifecycleAdapter> =
+            Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
         let browser = Arc::new(Self {
-            conn,
+            transport,
+            lifecycle,
             process: Mutex::new(Some(process)),
-            _proxy: proxy,
+            _proxy: Some(proxy),
             state: Mutex::new(State::default()),
             egress: EgressOptions {
                 allow_loopback: options.allow_loopback,
@@ -231,8 +238,7 @@ impl Browser {
         let task = tokio::spawn(super::events::run(Arc::downgrade(&browser), events));
         *browser.event_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
         browser
-            .conn
-            .call(
+            .call_session(
                 None,
                 "Target.setAutoAttach",
                 json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
@@ -242,9 +248,74 @@ impl Browser {
         Ok(browser)
     }
 
+    /// Construct a `Browser` backed by an external `CdpTransport` + `TabLifecycleAdapter`
+    /// (such as the Chrome MV3 Native Messaging bridge) sharing the full `direct_cdp` ops core.
+    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
+    pub(crate) fn from_external_transport(
+        transport: Arc<dyn CdpTransport>,
+        lifecycle: Arc<dyn TabLifecycleAdapter>,
+        events: mpsc::UnboundedReceiver<TransportEvent>,
+        policy: PolicyFn,
+        allow_loopback: bool,
+        tab_prefix: String,
+        tab_limits: (usize, usize),
+    ) -> Arc<Self> {
+        let browser = Arc::new(Self {
+            transport,
+            lifecycle,
+            process: Mutex::new(None),
+            _proxy: None,
+            state: Mutex::new(State::default()),
+            egress: EgressOptions { allow_loopback },
+            policy,
+            attached: Notify::new(),
+            event_task: Mutex::new(None),
+            tab_prefix,
+            next_tab: AtomicU64::new(1),
+            tab_limits,
+        });
+        let task = tokio::spawn(super::events::run_transport_events(
+            Arc::downgrade(&browser),
+            events,
+        ));
+        *browser.event_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+        browser
+    }
+
+    /// Access the tab lifecycle adapter attached to this browser.
+    pub(crate) fn lifecycle(&self) -> &Arc<dyn TabLifecycleAdapter> {
+        &self.lifecycle
+    }
+
+    /// Sends one CDP command to the browser root or a headless flattened session.
+    pub(crate) async fn call_session(
+        &self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        let target = CdpTarget {
+            external_tab_id: None,
+            session_id: session_id.map(str::to_owned),
+        };
+        self.transport.call(&target, method, params, deadline).await
+    }
+
+    /// Sends one CDP command to an explicit [`CdpTarget`].
+    pub(crate) async fn call_target(
+        &self,
+        target: &CdpTarget,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        self.transport.call(target, method, params, deadline).await
+    }
+
     /// Whether the browser connection is gone.
     pub(crate) fn is_closed(&self) -> bool {
-        self.conn.is_closed()
+        self.transport.is_closed()
     }
 
     /// The browser process id (process group on Unix), for the Linux zero-orphan tests.
@@ -307,8 +378,7 @@ impl Browser {
         .await
         .map_err(|_| OpenError::Unavailable)?;
         let created = self
-            .conn
-            .call(
+            .call_session(
                 None,
                 "Target.createBrowserContext",
                 json!({
@@ -380,8 +450,7 @@ impl Browser {
         };
         if unused {
             let _ = self
-                .conn
-                .call(
+                .call_session(
                     None,
                     "Target.disposeBrowserContext",
                     json!({"browserContextId": context.id}),
@@ -422,8 +491,7 @@ impl Browser {
     ) -> Result<String, OpenError> {
         let context = self.context_for(thread_key, incognito, deadline).await?;
         let created = self
-            .conn
-            .call(
+            .call_session(
                 None,
                 "Target.createTarget",
                 json!({"url": "about:blank", "browserContextId": context.id}),
@@ -448,8 +516,7 @@ impl Browser {
             Err(error) => {
                 let close_by = Instant::now() + std::time::Duration::from_secs(2);
                 let _ = self
-                    .conn
-                    .call(
+                    .call_session(
                         None,
                         "Target.closeTarget",
                         json!({"targetId": target_id}),
@@ -498,8 +565,7 @@ impl Browser {
         let call = |method: &'static str, params: Value| {
             let session = session.clone();
             async move {
-                self.conn
-                    .call(Some(&session), method, params, deadline)
+                self.call_session(Some(&session), method, params, deadline)
                     .await
             }
         };
@@ -550,6 +616,11 @@ impl Browser {
                     generation: 1,
                     target_id: target_id.to_owned(),
                     session_id: session.clone(),
+                    external_tab_id: None,
+                    agent_owned: true,
+                    lifecycle_state: TabLifecycleState::Attached,
+                    must_look_again: false,
+                    frame_sessions: HashMap::new(),
                     main_frame_id,
                     context: context.clone(),
                     url: "about:blank".to_owned(),
@@ -572,6 +643,7 @@ impl Browser {
                     dialog: None,
                     emulation: None,
                     world: None,
+                    pierced_closed_nodes: Default::default(),
                     op_lock: Arc::new(tokio::sync::Mutex::new(())),
                     changed: Arc::new(Notify::new()),
                     load_fired: true,
@@ -582,20 +654,57 @@ impl Browser {
         Ok(tab_id)
     }
 
-    /// Closes a tab and disposes its context when nothing else uses it. False when the tab was not
-    /// open or the browser did not confirm closing its target (it may still be open).
-    pub(crate) async fn close_tab(&self, tab_id: &str, deadline: Instant) -> bool {
+    /// Closes an external or headless tab cleanly.
+    ///
+    /// Returns `Ok(true)` when confirmed closed, `Ok(false)` when the tab was already absent or
+    /// transport lost before confirmation, or `Err(LifecycleError)` when the extension explicitly
+    /// refused to close (e.g. `UserOwnedTab`, `UserInControl`, `DevtoolsOpen`), leaving host tab
+    /// tracking intact.
+    pub(crate) async fn close_tab_checked(
+        &self,
+        tab_id: &str,
+        deadline: Instant,
+    ) -> Result<bool, super::lifecycle::LifecycleError> {
+        let external = self.with_tab(tab_id, |t| (t.external_tab_id, t.agent_owned));
+        if let Some((Some(ext_id), agent_owned)) = external {
+            if !agent_owned {
+                return Err(super::lifecycle::LifecycleError::UserOwnedTab);
+            }
+            match self.lifecycle().close_tab(ext_id, deadline).await {
+                Ok(()) => {
+                    let _ = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .drop_tab(tab_id);
+                    return Ok(true);
+                }
+                Err(super::lifecycle::LifecycleError::TabClosed) => {
+                    let _ = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .drop_tab(tab_id);
+                    return Ok(true);
+                }
+                Err(
+                    err @ (super::lifecycle::LifecycleError::UserOwnedTab
+                    | super::lifecycle::LifecycleError::UserInControl
+                    | super::lifecycle::LifecycleError::DevtoolsOpen),
+                ) => return Err(err),
+                Err(_) => return Ok(false),
+            }
+        }
         let Some(tab) = self
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drop_tab(tab_id)
         else {
-            return false;
+            return Ok(false);
         };
         let closed = self
-            .conn
-            .call(
+            .call_session(
                 None,
                 "Target.closeTarget",
                 json!({"targetId": tab.target_id}),
@@ -603,7 +712,15 @@ impl Browser {
             )
             .await;
         self.release_context(&tab.context, deadline).await;
-        closed.is_ok()
+        Ok(closed.is_ok())
+    }
+
+    /// Closes a tab and disposes its context when nothing else uses it. False when the tab was not
+    /// open or the browser did not confirm closing its target (it may still be open).
+    pub(crate) async fn close_tab(&self, tab_id: &str, deadline: Instant) -> bool {
+        self.close_tab_checked(tab_id, deadline)
+            .await
+            .unwrap_or(false)
     }
 
     /// Closes every tab whose page `condition` selects (policy changes); returns how many.

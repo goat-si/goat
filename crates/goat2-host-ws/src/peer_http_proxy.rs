@@ -21,6 +21,16 @@ pub(crate) struct PeerHttpResponse {
     pub body: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PeerHttpRequest<'a> {
+    pub method: &'a str,
+    pub path_and_query: &'a str,
+    pub content_type: Option<&'a str>,
+    pub body: &'a [u8],
+    pub max_response_bytes: usize,
+    pub timeout: Duration,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerProxyError {
     Unavailable,
@@ -125,18 +135,13 @@ fn safe_request_target(path_and_query: &str) -> bool {
 pub(crate) async fn proxy_peer_http(
     host: &dyn WsHost,
     machine_id: &str,
-    method: &str,
-    path_and_query: &str,
-    content_type: Option<&str>,
-    body: &[u8],
-    max_response_bytes: usize,
-    timeout: Duration,
+    req: PeerHttpRequest<'_>,
 ) -> Result<PeerHttpResponse, PeerProxyError> {
-    if !matches!(method, "GET" | "POST") || !safe_request_target(path_and_query) {
+    if !matches!(req.method, "GET" | "POST") || !safe_request_target(req.path_and_query) {
         return Err(PeerProxyError::BadGateway);
     }
     let dialer = host.peer_dialer().ok_or(PeerProxyError::Unavailable)?;
-    let opened = tokio::time::timeout(timeout, dialer.open_rpc_stream(machine_id))
+    let opened = tokio::time::timeout(req.timeout, dialer.open_rpc_stream(machine_id))
         .await
         .map_err(|_| PeerProxyError::Timeout)?
         .map_err(|_| PeerProxyError::Unavailable)?;
@@ -145,14 +150,14 @@ pub(crate) async fn proxy_peer_http(
         return Err(PeerProxyError::Unavailable);
     }
     tokio::time::timeout(
-        timeout,
+        req.timeout,
         exchange_http_once(
             opened.stream,
-            method,
-            path_and_query,
-            content_type,
-            body,
-            max_response_bytes,
+            req.method,
+            req.path_and_query,
+            req.content_type,
+            req.body,
+            req.max_response_bytes,
         ),
     )
     .await
@@ -260,10 +265,8 @@ async fn read_http_response<S: AsyncRead + Unpin>(
                 }
                 content_length = Some(parsed);
             }
-            "transfer-encoding" => {
-                if value.to_ascii_lowercase().contains("chunked") {
-                    chunked = true;
-                }
+            "transfer-encoding" if value.to_ascii_lowercase().contains("chunked") => {
+                chunked = true;
             }
             _ => {}
         }

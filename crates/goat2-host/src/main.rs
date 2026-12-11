@@ -20,6 +20,12 @@ fn user_initiated_qos() {
 }
 
 fn main() {
+    // `goat2-host --chrome-native-host <origin>` (or Windows `goat2-chrome-native-host.exe`):
+    // <10 ms stdio Native Messaging shim. Must run before any logging or Tokio server startup.
+    if let Some(code) = goat2_host_screen::chrome_bridge::shim::maybe_run_from_args() {
+        std::process::exit(code);
+    }
+
     // Also `goat2-host --speech-worker <engine dir>`: the speech engine, one process per dictation.
     if let Some(code) = goat2_host_kit::swap_exchange::maybe_run_from_args()
         .or_else(goat2_host_speech::worker::maybe_run_from_args)
@@ -77,6 +83,11 @@ fn main() {
         == Some(goat2_host_service::decommission::FINALIZE_SUBCOMMAND)
     {
         std::process::exit(goat2_host_service::decommission::run_from_args(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("chrome-bridge") {
+        std::process::exit(goat2_host_screen::chrome_bridge::installer::run_cli(
+            &args[1..],
+        ));
     }
     match goat2_host::service::env::take_service_unit(&mut args) {
         Ok(Some(unit)) => {

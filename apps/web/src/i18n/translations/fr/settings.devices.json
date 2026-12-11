@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "Permettre à votre téléphone de joindre cet ordinateur",
   "settings.devices.lanTimeout": "Cet ordinateur n'a pas commencé à accepter les connexions sur ce réseau à temps. Réessayez d'associer un appareil.",
   "settings.devices.lastSeenAgo": "Dernière activité {time}",
+  "settings.devices.overviewSubtitle": "Connectez vos iPhone, iPad, appareils Android, simulateurs et mobiles appairés.",
   "settings.devices.pairDevice": "Appairer un appareil",
   "settings.devices.pairedAgo": "Appairé {time}",
   "settings.devices.pairingCodeAria": "Code d’appairage",

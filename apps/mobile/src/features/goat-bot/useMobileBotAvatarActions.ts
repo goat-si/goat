@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import type { EnvironmentId } from "@goat2/contracts";
+import type { MediaGenerateImageArgs } from "@goat2/client";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
 import { useEnvironments } from "../../state/environments";
@@ -94,10 +95,19 @@ export function useMobileBotAvatarActions(
     const models = (capabilities.data?.models ?? []).filter(
       (m) => m.kind === "image" && m.configured && m.operations.includes("generate_image"),
     );
-    return models.map((m) => ({
-      id: `${m.provider}::${m.modelId}`,
-      label: m.provider === "local_cli" ? `${m.displayName} (BYOS)` : m.displayName || m.modelId,
-    }));
+    return models.map((m) => {
+      const isByos =
+        m.routeKind === "byos_cli" ||
+        m.provider === "local_cli" ||
+        m.provider === "codex_cli" ||
+        m.provider === "antigravity_cli" ||
+        m.provider === "grok_cli";
+      const baseLabel = m.displayName || m.modelId;
+      return {
+        id: `${m.provider}::${m.modelId}`,
+        label: isByos && !baseLabel.toLowerCase().includes("byos") ? `${baseLabel} (BYOS)` : baseLabel,
+      };
+    });
   }, [capabilities.data]);
 
   const defaultAiModel = aiModels[0]?.id ?? null;
@@ -141,10 +151,13 @@ export function useMobileBotAvatarActions(
       if (!target) return { error: "Host is not connected." };
       try {
         const [providerRaw, modelId] = (model ?? "").split("::");
-        const provider =
+        const provider: MediaGenerateImageArgs["provider"] =
           providerRaw === "openai" ||
           providerRaw === "google" ||
           providerRaw === "xai" ||
+          providerRaw === "codex_cli" ||
+          providerRaw === "antigravity_cli" ||
+          providerRaw === "grok_cli" ||
           providerRaw === "local_cli" ||
           providerRaw === "auto"
             ? providerRaw

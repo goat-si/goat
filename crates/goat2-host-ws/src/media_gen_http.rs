@@ -13,13 +13,13 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{RawQuery, State};
+use axum::extract::{Path as AxumPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post, put};
 use goat2_contracts::{
-    MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaSaveOutputArgs,
-    ThreadId,
+    MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs,
+    MediaProviderPreferenceArgs, MediaSaveOutputArgs, ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use goat2_host_media_gen::{
@@ -34,7 +34,7 @@ use crate::account_http::{
 };
 use crate::api::WsHost;
 use crate::http_guard::HttpGuard;
-use crate::peer_http_proxy::{extract_remote_machine, proxy_peer_http};
+use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine, proxy_peer_http};
 
 #[path = "media_gen_library_http.rs"]
 mod library_http;
@@ -69,6 +69,12 @@ struct HttpEditImageBody {
     thread_id: Option<String>,
     #[serde(flatten)]
     args: MediaEditImageArgs,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpProviderKeyBody {
+    api_key: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,6 +147,20 @@ fn build_routes(state: MediaGenHttpState) -> Router {
             get(handle_capabilities).options(handle_preflight),
         )
         .route(
+            "/api/media-gen/providers/{provider}",
+            patch(handle_set_provider_pref).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/providers/{provider}/key",
+            put(handle_set_provider_key)
+                .delete(handle_delete_provider_key)
+                .options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/providers/{provider}/key/delete",
+            post(handle_delete_provider_key).options(handle_preflight),
+        )
+        .route(
             "/api/media-gen/generate-image",
             post(handle_generate_image).options(handle_preflight),
         )
@@ -186,7 +206,7 @@ async fn handle_preflight(State(state): State<MediaGenHttpState>, headers: Heade
         Some(guard) => cors_preflight_response(
             guard,
             &headers,
-            "GET, POST, PATCH, DELETE, OPTIONS",
+            "GET, POST, PUT, PATCH, DELETE, OPTIONS",
             "authorization, content-type, range",
         ),
         None => Response::builder()
@@ -346,12 +366,14 @@ async fn handle_capabilities(
                 return match proxy_peer_http(
                     &*state.host,
                     &machine_id,
-                    "GET",
-                    "/api/media-gen/capabilities",
-                    None,
-                    &[],
-                    MAX_PEER_JSON_RESPONSE_BYTES,
-                    PEER_MEDIA_QUERY_TIMEOUT,
+                    PeerHttpRequest {
+                        method: "GET",
+                        path_and_query: "/api/media-gen/capabilities",
+                        content_type: None,
+                        body: &[],
+                        max_response_bytes: MAX_PEER_JSON_RESPONSE_BYTES,
+                        timeout: PEER_MEDIA_QUERY_TIMEOUT,
+                    },
                 )
                 .await
                 {
@@ -384,8 +406,92 @@ async fn handle_capabilities(
     finish(
         &state,
         &headers,
-        json_response(StatusCode::OK, json!(svc.capabilities())),
+        json_response(StatusCode::OK, json!(svc.capabilities_live().await)),
     )
+}
+
+async fn handle_set_provider_pref(
+    State(state): State<MediaGenHttpState>,
+    AxumPath(provider): AxumPath<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_MEDIA_GEN_HTTP_BODY).await {
+        Ok(b) => b,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let parsed: MediaProviderPreferenceArgs = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return error_response(
+                &state,
+                &headers,
+                MediaGenError::InvalidRequest(format!("Invalid JSON payload: {e}")),
+            );
+        }
+    };
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    match svc.set_provider_enabled(&provider, parsed.enabled).await {
+        Ok(caps) => finish(&state, &headers, json_response(StatusCode::OK, json!(caps))),
+        Err(err) => error_response(&state, &headers, err),
+    }
+}
+
+async fn handle_set_provider_key(
+    State(state): State<MediaGenHttpState>,
+    AxumPath(provider): AxumPath<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_MEDIA_GEN_HTTP_BODY).await {
+        Ok(b) => b,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    let parsed: HttpProviderKeyBody = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return error_response(
+                &state,
+                &headers,
+                MediaGenError::InvalidRequest(format!("Invalid JSON payload: {e}")),
+            );
+        }
+    };
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    match svc.set_provider_api_key(&provider, &parsed.api_key).await {
+        Ok(caps) => finish(&state, &headers, json_response(StatusCode::OK, json!(caps))),
+        Err(err) => error_response(&state, &headers, err),
+    }
+}
+
+async fn handle_delete_provider_key(
+    State(state): State<MediaGenHttpState>,
+    AxumPath(provider): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return *resp;
+    }
+    let svc = match service_for(&state) {
+        Ok(s) => s,
+        Err(resp) => return finish(&state, &headers, *resp),
+    };
+    match svc.delete_provider_api_key(&provider).await {
+        Ok(caps) => finish(&state, &headers, json_response(StatusCode::OK, json!(caps))),
+        Err(err) => error_response(&state, &headers, err),
+    }
 }
 
 async fn handle_generate_image(
@@ -426,12 +532,14 @@ async fn handle_generate_image(
         return match proxy_peer_http(
             &*state.host,
             &machine_id,
-            "POST",
-            "/api/media-gen/generate-image",
-            Some("application/json"),
-            &bytes,
-            MAX_PEER_JSON_RESPONSE_BYTES,
-            PEER_MEDIA_GENERATE_TIMEOUT,
+            PeerHttpRequest {
+                method: "POST",
+                path_and_query: "/api/media-gen/generate-image",
+                content_type: Some("application/json"),
+                body: &bytes,
+                max_response_bytes: MAX_PEER_JSON_RESPONSE_BYTES,
+                timeout: PEER_MEDIA_GENERATE_TIMEOUT,
+            },
         )
         .await
         {
@@ -858,6 +966,95 @@ mod tests {
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed["error"]["code"], "path_denied");
+    }
+
+    #[tokio::test]
+    async fn provider_toggle_and_inline_vault_key_routes_enforce_auth_and_never_leak_key() {
+        let (_tmp, state) = make_state(false);
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+
+        // Missing Bearer token -> 401.
+        let unauth = handle_set_provider_pref(
+            State(state.clone()),
+            AxumPath("openai".into()),
+            headers.clone(),
+            Body::from(r#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        headers.insert("authorization", "Bearer secret-tok".parse().unwrap());
+
+        // Save OpenAI key into Vault -> 200, ready=true, hasStoredKey=true, zero plaintext echo.
+        let put_res = handle_set_provider_key(
+            State(state.clone()),
+            AxumPath("openai".into()),
+            headers.clone(),
+            Body::from(r#"{"apiKey":"sk-http-secret-999"}"#),
+        )
+        .await;
+        assert_eq!(put_res.status(), StatusCode::OK);
+        let put_bytes = axum::body::to_bytes(put_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let put_text = String::from_utf8_lossy(&put_bytes);
+        assert!(!put_text.contains("sk-http-secret-999"));
+        let put_json: serde_json::Value = serde_json::from_slice(&put_bytes).unwrap();
+        let openai = put_json["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["provider"] == "openai")
+            .unwrap();
+        assert_eq!(openai["hasStoredKey"], true);
+        assert_eq!(openai["ready"], true);
+
+        // Toggle OpenAI OFF -> enabled=false, ready=false, openai models configured=false.
+        let patch_res = handle_set_provider_pref(
+            State(state.clone()),
+            AxumPath("openai".into()),
+            headers.clone(),
+            Body::from(r#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(patch_res.status(), StatusCode::OK);
+        let patch_bytes = axum::body::to_bytes(patch_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let patch_json: serde_json::Value = serde_json::from_slice(&patch_bytes).unwrap();
+        let openai_off = patch_json["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["provider"] == "openai")
+            .unwrap();
+        assert_eq!(openai_off["enabled"], false);
+        assert_eq!(openai_off["ready"], false);
+        assert!(
+            patch_json["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["provider"] == "openai")
+                .all(|m| m["configured"] == false)
+        );
+
+        // Delete key -> hasStoredKey=false.
+        let del_res =
+            handle_delete_provider_key(State(state), AxumPath("openai".into()), headers).await;
+        assert_eq!(del_res.status(), StatusCode::OK);
+        let del_bytes = axum::body::to_bytes(del_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let del_json: serde_json::Value = serde_json::from_slice(&del_bytes).unwrap();
+        let openai_del = del_json["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["provider"] == "openai")
+            .unwrap();
+        assert_eq!(openai_del["hasStoredKey"], false);
     }
 }
 

@@ -2,6 +2,7 @@
   "settings.lead.about": "アプリのバージョン、アップデート、リリースノート、オープンソースライセンスです。",
   "settings.lead.appearance": "このデバイスのテーマ、コントラスト、読みやすい幅、フォント、モーションです。",
   "settings.lead.botsChannels": "ボットおよび Slack、Telegram、Discord などのメッセージチャンネルを管理します。",
+  "settings.lead.browser": "エージェントのWeb操作やブロック対象サイト、内蔵ブラウザと拡張機能の接続設定を管理します。",
   "settings.lead.developer": "ライブ接続の状態、ビルド情報、ストアの件数、プロバイダーの状態、機密情報を伏せた診断スナップショットです。",
   "settings.lead.devices": "このコンピューターのシミュレーター、エミュレーター、実機とエージェントの操作を管理します。",
   "settings.lead.general": "表示、読みやすさ、差分、サイドバー、リンク、メッセージ入力欄、スヌーズ、ワークツリー、確認のデフォルト設定です。",

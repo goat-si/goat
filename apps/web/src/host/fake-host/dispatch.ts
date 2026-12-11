@@ -8,12 +8,13 @@ worktreeNotReadyReason,
 import type { CommandError } from "@goat2/contracts-rs";
 import { REPLAY_MAX_BYTES } from "@goat2/contracts-rs";
 import type { ClientAppearanceSettings,EnvironmentThemeRecord,MachineRef } from "@goat2/contracts-rs";
-import { demoFolderExists,demoListing } from "../fakeWorkspace.ts";
+import { demoFolderExists, demoProjectListing, demoProjectLogoUrl } from "../fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
 import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
 import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
+import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
 
 export abstract class FakeHostDispatch extends FakeHostForgeCommands {
 
@@ -48,6 +49,16 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         });
       } else {
         const snapshot = this.getUsageLedgerSnapshot();
+        const scope = this.remoteUsageLedgers;
+        if (scope !== null && (frame.machine !== undefined || frame.fleet === true)) {
+          const named = (nodeId: string): MachineRef => ({ nodeId, name: nodeId });
+          const machines: Array<readonly [MachineRef, FakeMachineLedger]> =
+            frame.machine !== undefined
+              ? [[frame.machine, frame.machine.nodeId === scope.local.nodeId ? snapshot : (scope.byNode[frame.machine.nodeId] ?? "unreachable")]]
+              : [[scope.local, snapshot], ...Object.entries(scope.byNode).map(([nodeId, ledger]) => [named(nodeId), ledger] as const)];
+          this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: fakeScopedLedger(this.opts.now(), machines) });
+          return;
+        }
         this.emit({
           type: "command_result",
           reqId: frame.reqId,
@@ -322,7 +333,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     if (frame.type === "workspace_list_entries") {
-      const listing = demoListing(frame.directoryPath);
+      const listing = demoProjectListing(frame.cwd, frame.directoryPath);
       this.emit({
         ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
         reqId: frame.reqId,
@@ -331,6 +342,13 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     }
     // File reads and saves (P3-F slice 3): the demo host has no file contents yet; refused before
     // the dedupe cache so it never keeps a path or a file's contents.
+    // A demo repository's own logo (GOAT 2 project logo): minted like the host's workspace_asset_url, every other
+    // file stays refused below.
+    const demoLogo = frame.type === "workspace_asset_url" ? demoProjectLogoUrl(frame.cwd, frame.relativePath) : null;
+    if (demoLogo !== null) {
+      this.emit({ ...this.ok({ assetUrl: { relativeUrl: demoLogo, expiresAt: Date.now() + 3_600_000 } }), reqId: frame.reqId } as CommandResult);
+      return;
+    }
     if (frame.type === "workspace_read_file" || frame.type === "workspace_write_file" || frame.type === "workspace_asset_url") {
       this.emit({ ...this.fail("not_available", "Files cannot be opened in the demo host yet."), reqId: frame.reqId });
       return;

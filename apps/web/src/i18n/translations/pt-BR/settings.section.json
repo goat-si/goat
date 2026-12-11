@@ -5,6 +5,7 @@
   "settings.section.archivedThreads": "Conversas arquivadas",
   "settings.section.bots": "Bots",
   "settings.section.botsChannels": "Bots e canais",
+  "settings.section.browser": "Navegador",
   "settings.section.channels": "Canais",
   "settings.section.computerUse": "Uso do computador",
   "settings.section.developer": "Desenvolvedor",
@@ -17,6 +18,7 @@
   "settings.section.memoryStorage": "Memória e armazenamento",
   "settings.section.notifications": "Notificações",
   "settings.section.permissions": "Permissões",
+  "settings.section.phoneDevices": "Celular e dispositivos",
   "settings.section.projects": "Projetos",
   "settings.section.projectsGit": "Projetos e Git",
   "settings.section.providers": "Provedores",
@@ -27,5 +29,6 @@
   "settings.section.snapshots": "Capturas de tela",
   "settings.section.sourceControl": "Controle de versão",
   "settings.section.storage": "Armazenamento",
+  "settings.section.vaultSecrets": "Cofre e segredos",
   "settings.section.voice": "Voz"
 }

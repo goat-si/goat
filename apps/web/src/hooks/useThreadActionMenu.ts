@@ -29,7 +29,7 @@ import { confirmWithDialogFallback, isConfirmDialogActive } from "../confirmDial
 import { useSnoozeSettings } from "../generalSnoozePrefs";
 import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { requestThreadRename } from "../RenameThreadDialog";
-import { runThreadMenuPick, threadMenuItems } from "../sidebar/threadMenu";
+import { runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
 import { installTimelineHost } from "../timeline/hostItems.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { getClientSettings, useClientSettings } from "./useSettings";
@@ -84,7 +84,8 @@ function disableOperateItems(
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   return items.map((item) => {
     const children = item.children ? disableOperateItems(item.children) : undefined;
-    if (!threadActionRequiresOperate(item.id)) {
+    // More is a container: its read-only rows (Mark unread, Filter by project, Project settings) stay reachable offline.
+    if (!threadActionRequiresOperate(item.id) || item.id === THREAD_MENU_MORE_ID) {
       return children ? { ...item, children } : item;
     }
     return {
@@ -184,7 +185,7 @@ export function useThreadActionMenu(input: {
     const cmdThreadId = card.machine ? threadKey(card.id, card.machine) : card.id;
     const { items: rawItems, snoozePresets } = threadMenuItems(card, now, menuOptions);
     const filteredItems = input.globalAgent
-      ? rawItems.filter((item) => !GLOBAL_AGENT_HIDDEN.has(item.id))
+      ? withoutThreadMenuIds(rawItems, GLOBAL_AGENT_HIDDEN)
       : rawItems;
     const connected = client !== null && hostConnected;
     const items = connected ? filteredItems : disableOperateItems(filteredItems);

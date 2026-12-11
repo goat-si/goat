@@ -18,6 +18,7 @@ pub(crate) mod egress;
 pub(crate) mod evaluate_guard;
 pub(crate) mod events;
 pub(crate) mod guard;
+pub mod lifecycle;
 pub(crate) mod ops;
 pub(crate) mod ops_emulate;
 pub(crate) mod ops_evaluate;
@@ -49,6 +50,8 @@ pub(crate) mod png_mask;
 pub(crate) mod popup;
 pub(crate) mod port;
 pub use port::{DirectCdpConfig, DirectCdpTabPort};
+#[cfg(test)]
+mod e1_abstraction_tests;
 pub(crate) mod process;
 pub(crate) mod redact;
 #[cfg(test)]
@@ -68,7 +71,16 @@ pub(crate) mod socks;
 pub(crate) mod tab;
 #[cfg(test)]
 pub(crate) mod test_support;
-pub(crate) mod transport;
+pub mod transport;
 #[cfg(test)]
 mod wiring_tests;
 pub(crate) mod witness;
+
+pub use lifecycle::{
+    ChromeExtensionLifecycle, ExternalTabSummary, HeadlessChromiumLifecycle, LifecycleError,
+    TabLifecycleAdapter,
+};
+pub use transport::{
+    CdpError, CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason,
+    TransportEvent, WsCdpTransport,
+};

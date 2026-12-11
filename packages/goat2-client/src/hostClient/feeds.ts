@@ -5,6 +5,7 @@ import { type RemoteStorageCleanupFeed } from "../remoteStorageCleanup.ts";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { MachineInterest, MachineRef, ServerProviderEntry, SourceControlCloneProtocol, StorageCleanupRun, StorageCleanupSettingsPatch, UsageLedgerSnapshot, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import * as Feeds from "../feedCommands.ts";
+import { parseScopedUsageLedgerCommandValue, type ScopedUsageLedger } from "../usageLedger.ts";
 import type { HostTimer } from "./platform.ts";
 import { type ElevatedMachineInterest, type MachineInterestHoldOptions } from "../machineInterest.ts";
 import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "../clientSharedTypes.ts";
@@ -211,5 +212,11 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
    * `snapshot.usageLedger`, or null on an older host, a timeout or a disconnect. */
   refreshUsageLedger(): Promise<UsageLedgerSnapshot | null> {
     return Feeds.refreshUsageLedgerOnce(this.feedSlots.usage, { link: this.feedSlots.link, timers: this.timers, newId, timeoutMs: this.commandTimeoutMs });
+  }
+  /** Another machine's CLI usage ledger, or the whole fleet's merged, with the machines it covers (query_usage with
+   * `machine` or `fleet`; only while host_status.remoteUsageLedger is true). Never touches `snapshot.usageLedger`;
+   * null on an older host, a refusal, a timeout or a disconnect. */
+  queryScopedUsageLedger(target: Feeds.UsageLedgerTarget, options: { readonly refresh?: boolean } = {}): Promise<ScopedUsageLedger | null> {
+    return Feeds.queryScopedUsageLedgerOnce(this.feedSlots.usage, { link: this.feedSlots.link, timers: this.timers, newId, timeoutMs: this.commandTimeoutMs }, target, { ...options, parse: parseScopedUsageLedgerCommandValue });
   }
 }

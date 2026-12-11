@@ -11,7 +11,7 @@ import {
   SHAPES,
   type BotAvatarCrop,
 } from "@goat2/bot-face";
-import type { BotFace, MediaCapabilitiesResponse, MediaModelCapability } from "@goat2/contracts-rs";
+import type { BotFace, MediaCapabilitiesResponse, MediaModelCapability, MediaProviderChoice } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import {
@@ -77,7 +77,15 @@ function buildAvatarPrompt(botName: string, styleId: StyleChipId, customPrompt: 
 }
 
 function formatProviderBadge(model: MediaModelCapability): string {
-  if (model.provider === "local_cli") return `${model.displayName} (BYOS)`;
+  const isByos =
+    model.routeKind === "byos_cli" ||
+    model.provider === "local_cli" ||
+    model.provider === "codex_cli" ||
+    model.provider === "antigravity_cli" ||
+    model.provider === "grok_cli";
+  if (isByos && !model.displayName.toLowerCase().includes("byos")) {
+    return `${model.displayName} (BYOS)`;
+  }
   return model.displayName;
 }
 
@@ -257,7 +265,7 @@ export function BotFacePicker({
         null,
         {
           prompt: composedPrompt,
-          provider: activeModel.provider as "auto" | "openai" | "google" | "xai" | "local_cli",
+          provider: activeModel.provider as MediaProviderChoice,
           model: activeModel.modelId,
           aspectRatio: "1:1",
           referenceImages: [],

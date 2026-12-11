@@ -1158,19 +1158,21 @@ html[data-glass-solid] {
       box-shadow: inset 0 0 0 0 transparent;
     }
     50% {
-      box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--color-primary) 70%, transparent);
+      box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--fg-primary, var(--color-primary)) 34%, transparent);
     }
   }
 
   [data-settings-page-scroll] div.settings-search-target-pulse,
-  [data-settings-page-scroll] section.settings-search-target-pulse > div:first-child {
+  [data-settings-page-scroll] section.settings-search-target-pulse > div:first-child,
+  [data-settings-page] .settings-search-target-pulse {
     animation: settings-search-target-pulse 650ms ease-in-out 2;
     border-radius: 0.75rem;
   }
 
   /* The pulse is the destination indicator; without it (reduced motion), the
      focus outline takes over, so exactly one indicator shows at a time. */
-  [data-settings-page-scroll] .settings-search-target-pulse:focus {
+  [data-settings-page-scroll] .settings-search-target-pulse:focus,
+  [data-settings-page] .settings-search-target-pulse:focus {
     outline: none;
   }
 
@@ -1465,18 +1467,18 @@ html[data-glass-solid] {
   @variant dark {
     color-scheme: dark;
     --blue: #339cff;
-    --goat-composer-fill: #0e0e10;
+    --goat-composer-fill: #161b22;
     --goat-hairline: rgb(255 255 255 / 9.5%);
-    /* OLED dark matte user bubble (#101012) with crisp hairline rim. */
-    --goat-person-message: #101012;
+    /* Slate dark matte user bubble (#161b22) with crisp hairline rim. */
+    --goat-person-message: #161b22;
     --goat-person-message-foreground: var(--foreground);
-    /* Deep OLED black well (#020203) with crisp lifted tactile surfaces. */
-    --background: #020203;
-    --surface-raised: #0e0e10;
+    /* Soft slate-charcoal well (#0d1117) with crisp lifted tactile surfaces. */
+    --background: #0d1117;
+    --surface-raised: #161b22;
     --foreground: #f1f2f4;
-    --card: #0e0e10;
+    --card: #161b22;
     --card-foreground: var(--foreground);
-    --popover: #141416;
+    --popover: #1c2128;
     --popover-foreground: var(--foreground);
     --primary: var(--foreground);
     --primary-foreground: #111215;
@@ -1489,9 +1491,9 @@ html[data-glass-solid] {
     --icon-muted: #9ea3b0;
     --accent: rgb(255 255 255 / 4.5%);
     /* --accent over the background as one colour, for surfaces that cannot stack. */
-    --accent-opaque: #101012;
+    --accent-opaque: #181c21;
     --accent-foreground: var(--foreground);
-    --message-surface: #101012;
+    --message-surface: #161b22;
     --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
     --error-foreground: var(--color-red-400);
     --tool-error-icon: #fca5a5;
@@ -1509,14 +1511,14 @@ html[data-glass-solid] {
     --heat-burning: var(--color-red-500);
     --heat-ember: var(--color-amber-200);
     --update-surface: color-mix(in srgb, var(--update) 18%, transparent);
-    --sidebar: #070708;
-    --sidebar-control-surface: #0e0e10;
+    --sidebar: #090d13;
+    --sidebar-control-surface: #161b22;
     --sidebar-row-hover: rgb(255 255 255 / 4.5%);
     --sidebar-row-active: rgb(255 255 255 / 6.8%);
     --sidebar-row-selected: rgb(255 255 255 / 6.8%);
     --chrome-divider: var(--sidebar-border);
-    /* Unified OLED code well (#0A0A0B). */
-    --code-background: #0a0a0b;
+    /* Unified slate code well (#161b22). */
+    --code-background: #161b22;
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
   }
@@ -1548,15 +1550,15 @@ html[data-glass-solid] {
   border-color: var(--color-chrome-divider);
 
   @variant dark {
-    /* OLED dark sidebar (#070708) paired with #020203 well. */
-    --background: #070708;
+    /* Slate dark sidebar (#090d13) paired with the #0d1117 well. */
+    --background: #090d13;
     --foreground: #f1f2f4;
-    --card: #070708;
+    --card: #090d13;
     --card-foreground: var(--foreground);
-    --accent: #141416;
+    --accent: #1c2128;
     --accent-opaque: var(--accent);
     --accent-foreground: var(--foreground);
-    --muted: #0e0e10;
+    --muted: #161b22;
     --muted-foreground: #9ea3b0;
     --border: rgb(255 255 255 / 7.2%);
     --input: rgb(255 255 255 / 12%);

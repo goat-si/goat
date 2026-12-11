@@ -39,7 +39,6 @@ import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
 import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNoteWordings";
 import { HostMemoryBrowser } from "../library/HostMemoryBrowser";
 import { ArtifactsBrowser } from "../artifacts/ArtifactsBrowser";
-import { openMobileMediaStudio } from "../media-gen/events";
 import { submittedThreadParams } from "../threads/thread-route-state";
 import { openSettings } from "../settings/settings-navigation";
 import {
@@ -335,15 +334,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         onOpenAccountMenu={props.onOpenAccountMenu}
         title={<WorkspaceTabHeaderTitle>{gt("Library")}</WorkspaceTabHeaderTitle>}
         trailing={
-          <>{effectiveEnvId !== null ? <WorkspaceTabHeaderButton
-            accessibilityLabel={gt("Media")}
-            icon="photo"
-            onPress={() => openMobileMediaStudio({ environmentId: effectiveEnvId })}
-          /> : null}<WorkspaceTabHeaderButton
+          <WorkspaceTabHeaderButton
             accessibilityLabel={gt("Filter library")}
             icon={searchOpen ? "xmark" : "magnifyingglass"}
             onPress={handleToggleSearch}
-          /></>
+          />
         }
       />
 

@@ -1,9 +1,10 @@
 // Unified extra Settings row search entries (shared by SettingsNav `/` search and Command Palette).
-import { t, type WebTranslationKey } from "../i18n/index.ts";
+import { type WebTranslationKey } from "../i18n/index.ts";
 import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_BROWSER_PATH,
   SETTINGS_COMPUTER_USE_PATH,
   SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
@@ -11,9 +12,14 @@ import {
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
+  SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
 } from "./SettingsMode.tsx";
-import type { SettingsPagePath, SettingsSearchEntry } from "./settingsSearch.ts";
+import {
+  defineSettingsSearchEntry,
+  type SettingsPagePath,
+  type SettingsSearchEntry,
+} from "./settingsSearch.ts";
 
 interface ExtraEntrySpec {
   readonly id: string;
@@ -28,26 +34,10 @@ interface ExtraEntrySpec {
 }
 
 function defineExtraEntry(spec: ExtraEntrySpec): SettingsSearchEntry {
-  return {
-    id: spec.id,
-    get title() {
-      return t(spec.titleKey);
-    },
-    get description() {
-      return t(spec.descriptionKey);
-    },
-    get section() {
-      return t(spec.sectionKey);
-    },
-    path: spec.path,
-    get pageLabel() {
-      return t(spec.pageLabelKey);
-    },
-    ...(spec.targetId !== undefined ? { targetId: spec.targetId } : {}),
+  return defineSettingsSearchEntry({
+    ...spec,
     scope: "page",
-    keywords: spec.keywords,
-    ...(spec.macOnly ? { macOnly: true } : {}),
-  };
+  });
 }
 
 export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
@@ -328,6 +318,86 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: SETTINGS_COMPUTER_USE_PATH,
     pageLabelKey: "settings.section.computerUse",
     targetId: "remote-live-access",
-    keywords: ["remote", "live view", "live access", "take over", "control", "watch", "phone", "devices", "desktop", "browser", "mesh"],
+    keywords: ["remote", "live view", "live access", "take over", "control", "watch", "phone", "devices", "desktop", "browser", "mesh", "원격 제어", "실시간 보기"],
+  }),
+  defineExtraEntry({
+    id: "computer-use-toggle",
+    titleKey: "settings.search.computerUseToggle.title",
+    descriptionKey: "settings.search.computerUseToggle.description",
+    sectionKey: "settings.section.computerUse",
+    path: SETTINGS_COMPUTER_USE_PATH,
+    pageLabelKey: "settings.section.computerUse",
+    targetId: "computer-use-toggle",
+    keywords: ["computer use", "cua", "enable", "desktop", "screen", "컴퓨터 사용", "컴퓨터 조작", "화면"],
+  }),
+  defineExtraEntry({
+    id: "computer-use-cursor",
+    titleKey: "settings.search.computerUseCursor.title",
+    descriptionKey: "settings.search.computerUseCursor.description",
+    sectionKey: "settings.section.computerUse",
+    path: SETTINGS_COMPUTER_USE_PATH,
+    pageLabelKey: "settings.section.computerUse",
+    targetId: "computer-use-cursor",
+    keywords: ["cursor", "pointer", "window border", "name label", "motion", "커서", "포인터", "창 테두리"],
+  }),
+  defineExtraEntry({
+    id: "computer-use-input-guards",
+    titleKey: "settings.search.computerUseInputGuards.title",
+    descriptionKey: "settings.search.computerUseInputGuards.description",
+    sectionKey: "settings.section.computerUse",
+    path: SETTINGS_COMPUTER_USE_PATH,
+    pageLabelKey: "settings.section.computerUse",
+    targetId: "computer-use-input-guards",
+    keywords: ["input guards", "paste", "clipboard", "safety", "computer use", "입력 보호", "붙여넣기"],
+  }),
+  defineExtraEntry({
+    id: "computer-use-allowed-apps",
+    titleKey: "settings.search.computerUseAllowedApps.title",
+    descriptionKey: "settings.search.computerUseAllowedApps.description",
+    sectionKey: "settings.section.computerUse",
+    path: SETTINGS_COMPUTER_USE_PATH,
+    pageLabelKey: "settings.section.computerUse",
+    targetId: "computer-use-allowed-apps",
+    keywords: ["allowed apps", "always allow", "revoke", "desktop apps", "허용된 앱", "승인된 앱"],
+  }),
+  defineExtraEntry({
+    id: "browser-agent-access",
+    titleKey: "settings.search.browserAgentAccess.title",
+    descriptionKey: "settings.search.browserAgentAccess.description",
+    sectionKey: "settings.section.browser",
+    path: SETTINGS_BROWSER_PATH,
+    pageLabelKey: "settings.section.browser",
+    targetId: "agent-browser-access",
+    keywords: ["browser", "agent browser", "tabs", "web", "브라우저", "에이전트 브라우저", "탭"],
+  }),
+  defineExtraEntry({
+    id: "browser-blocked-hosts",
+    titleKey: "settings.search.browserBlockedHosts.title",
+    descriptionKey: "settings.search.browserBlockedHosts.description",
+    sectionKey: "settings.section.browser",
+    path: SETTINGS_BROWSER_PATH,
+    pageLabelKey: "settings.section.browser",
+    targetId: "agent-browser-blocked",
+    keywords: ["blocked hosts", "blocked sites", "blocklist", "domains", "browser", "차단 사이트", "호스트 차단", "브라우저 차단"],
+  }),
+  defineExtraEntry({
+    id: "browser-chrome-extension",
+    titleKey: "settings.search.browserChromeExtension.title",
+    descriptionKey: "settings.search.browserChromeExtension.description",
+    sectionKey: "settings.section.browser",
+    path: SETTINGS_BROWSER_PATH,
+    pageLabelKey: "settings.section.browser",
+    targetId: "chrome-extension-bridge",
+    keywords: ["chrome", "chromium", "extension", "chrome extension", "mv3", "native messaging", "bridge", "크롬", "확장", "확장 프로그램", "크롬 확장", "브라우저 확장"],
+  }),
+  defineExtraEntry({
+    id: "vault-passkeys",
+    titleKey: "settings.search.vaultPasskeys.title",
+    descriptionKey: "settings.search.vaultPasskeys.description",
+    sectionKey: "settings.section.vaultSecrets",
+    path: SETTINGS_SECRETS_PATH,
+    pageLabelKey: "settings.section.vaultSecrets",
+    targetId: "vault-passkeys",
+    keywords: ["passkeys", "passkey", "webauthn", "touch id", "biometric", "vault", "password", "패스키", "생체인증", "볼트", "비밀번호"],
   }),
 ];
