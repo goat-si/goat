@@ -31,12 +31,13 @@ use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
 use super::native_input::DaemonInputChannels;
 use super::service_lease::{self, Fences, SERVICE_OWNER, ServiceInput};
 use super::{
-    AuthorizedObservation, DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions,
-    ObserveResult, ObservedElement, Orientation, PairWifiResult, PhysicalDeviceInfo,
-    PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError, PhysicalLiveTouchEvent,
-    ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState, WaitAuthOptions, WaitAuthResult,
-    WaitStableOptions, WaitStableResult, normalize_physical_button_name,
-    normalize_physical_input_command, transform_hid_point, validate_bundle_id,
+    AuthorizedObservation, DeviceClass, ElementSource, ForegroundState, InstalledAppInfo,
+    ObserveOptions, ObserveResult, ObservedElement, Orientation, PairWifiResult,
+    PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
+    PhysicalLiveTouchEvent, ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState,
+    WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult, ax_element_name,
+    normalize_physical_button_name, normalize_physical_input_command, transform_hid_point,
+    validate_bundle_id,
 };
 
 #[cfg(test)]
@@ -295,21 +296,23 @@ impl NativeRustIosBackend {
     }
 
     /// The snapshot to tap `ref_id` on for a press authorized against `authorized`: the newest
-    /// snapshot when it is that observation, or when the element at `ref_id` there is still the
-    /// element the caller chose (same label, role and place). The service observes again before
-    /// acting, so the newest snapshot is usually a later one; a changed or reordered screen is
-    /// `StaleScreen`.
+    /// snapshot when it is that observation, or when its accessibility screen is the same as the
+    /// authorized one (every element in order: name, role and place), so the ref still names the
+    /// element the caller chose in the same context. The service observes again before acting, so
+    /// the newest snapshot is usually a later one; any other change fails closed as `StaleScreen`.
     fn authorized_snapshot(
         &self,
         dev_id: &str,
         ref_id: &str,
         authorized: &AuthorizedObservation,
     ) -> Result<SnapshotId, PhysicalIosError> {
-        let chosen = authorized
+        if !authorized
             .elements
             .iter()
-            .find(|element| element.ref_id == ref_id)
-            .ok_or(PhysicalIosError::StaleScreen)?;
+            .any(|element| element.ref_id == ref_id)
+        {
+            return Err(PhysicalIosError::StaleScreen);
+        }
         let (snapshot, detail) = self
             .lock_state()
             .last_screens
@@ -321,11 +324,8 @@ impl NativeRustIosBackend {
         }
         let orientation = orientation_from_detail(&detail);
         let (point_width, point_height) = self.viewport_for(dev_id).oriented_points(orientation);
-        let unchanged = elements_from_detail(&detail, point_width, point_height)
-            .iter()
-            .find(|element| element.ref_id == ref_id)
-            .is_some_and(|current| same_element(current, chosen));
-        if unchanged {
+        let current = elements_from_detail(&detail, point_width, point_height);
+        if same_screen(&current, &authorized.elements) {
             Ok(snapshot)
         } else {
             Err(PhysicalIosError::StaleScreen)
@@ -1117,15 +1117,35 @@ pub(super) fn native_unavailable(what: &str) -> PhysicalIosError {
     ))
 }
 
-/// Whether two observed elements are the same on-screen element: same label and role, and the
-/// same place within a 1% tolerance of the screen (a value may change, as in a text field).
+/// Whether two observed elements are the same on-screen element: same ref, same name as an
+/// `ax_press` selects it (the label, or the text when the label is empty), same role, and the
+/// same place within a 1% tolerance of the screen. A labelled element's value may change.
 pub(super) fn same_element(a: &ObservedElement, b: &ObservedElement) -> bool {
     const TOLERANCE: f64 = 0.01;
     let near = |x: f64, y: f64| (x - y).abs() <= TOLERANCE;
-    a.label.trim() == b.label.trim()
+    a.ref_id == b.ref_id
+        && ax_element_name(a).trim() == ax_element_name(b).trim()
         && a.role == b.role
         && near(a.bbox.x, b.bbox.x)
         && near(a.bbox.y, b.bbox.y)
         && near(a.bbox.width, b.bbox.width)
         && near(a.bbox.height, b.bbox.height)
+}
+
+/// Whether two observations show the same accessibility screen: the same accessibility elements
+/// in the same order, each [`same_element`].
+pub(super) fn same_screen(current: &[ObservedElement], authorized: &[ObservedElement]) -> bool {
+    let ax = |elements: &[ObservedElement]| -> Vec<ObservedElement> {
+        elements
+            .iter()
+            .filter(|element| matches!(element.source, ElementSource::Ax))
+            .cloned()
+            .collect()
+    };
+    let (current, authorized) = (ax(current), ax(authorized));
+    current.len() == authorized.len()
+        && current
+            .iter()
+            .zip(&authorized)
+            .all(|(current, authorized)| same_element(current, authorized))
 }

@@ -26,15 +26,21 @@ The owner chose option C: close the native parity gap, keep Windows and the opt-
   `PhysicalIosBackend::send_authorized_input` seam; the default calls `send_input`, so the Python and test backends
   are unchanged and the agent wire contract is the same. The native backend keeps its newest observation's snapshot
   and detail (from `foreground_state` and `observe`; forgotten when an observation has no snapshot). Before the tap
-  it requires the newest snapshot to be the authorized one, or the element at that ref there to be the same element
-  (`same_element`: label, role and place within 1% of the screen; a value may change). Otherwise the press is
-  refused with `stale_screen` and nothing is tapped. Before, the service's foreground check re-observed before each
+  it requires the newest snapshot to be the authorized one, or its accessibility screen to be the same as the
+  authorized one (`same_screen`: every accessibility element in order is `same_element`, meaning same ref, same name
+  as a press selects it (the label, or the text when the label is empty), same role, and same place within 1% of the
+  screen; a labelled element's value may change). Anything else fails closed: the press is refused with
+  `stale_screen` and nothing is tapped. Comparing the whole screen also catches a change around the target, such as
+  two rows with identical "Delete" buttons that swap. Before, the service's foreground check re-observed before each
   action and native tapped the caller's old `@eN` on that newer snapshot, so a changed screen could turn "Allow" into
-  "Delete".
-- Earlier review rounds rejected two versions. The first re-observed inside the native backend: it chose the element on
-  a newer screen than the caller authorized, after the service's policy checks. The test now proves a label or index
-  press observes no more than a `refId` press (that first version took 2 observations against 1). The second bound
-  the ref but still tapped it on the newer snapshot, which is what the authorized check above closes.
+  "Delete". The cost: any other change on screen between the caller's observation and the press (live content, a new
+  row) also gives `stale_screen`, and the caller observes again.
+- Earlier review rounds rejected three versions. The first re-observed inside the native backend: it chose the element
+  on a newer screen than the caller authorized, after the service's policy checks. The test now proves a label or
+  index press observes no more than a `refId` press (that first version took 2 observations against 1). The second
+  bound the ref but still tapped it on the newer snapshot. The third compared only the target's label, role and place:
+  an unlabelled button chosen by its text could change from "Allow" to "Delete", and a swapped row kept an identical
+  "Delete" at the same ref (`native_ax_press_refuses_a_changed_text_target_and_a_swapped_row` failed on it).
 - Unix extraction of `bridge_script.py` needed no change. The device service factory builds `SidecarBackend` only
   when native is not selected (`device/service_build.rs`), and the script is written only by
   `SidecarBackend::ensure_installed` when the Python sidecar starts (`sidecar.rs`). The `include_str!` embedding

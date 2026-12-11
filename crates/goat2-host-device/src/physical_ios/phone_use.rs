@@ -463,6 +463,15 @@ pub fn resolve_element_ref<'a>(
         .find(|e| e.ref_id == ref_id)
         .ok_or_else(|| PhysicalIosError::InvalidInput("element ref not found".into()))
 }
+/// An element's name as an `ax_press` by label selects it: the label, or the text when the
+/// label is empty.
+pub fn ax_element_name(element: &ObservedElement) -> &str {
+    if element.label.trim().is_empty() {
+        element.text.as_deref().unwrap_or_default()
+    } else {
+        element.label.as_str()
+    }
+}
 /// The element an `ax_press` by label or index selects in an observation, matching the Python
 /// sidecar: the first element at `index` (in observed order) or whose name equals `label`,
 /// trimmed and case-insensitively. The name is the label, or the text when the label is empty
@@ -476,15 +485,10 @@ pub fn ax_press_target<'a>(
         .map(|label| label.trim().to_lowercase())
         .filter(|label| !label.is_empty());
     elements.iter().enumerate().find_map(|(position, element)| {
-        let name = if element.label.trim().is_empty() {
-            element.text.as_deref().unwrap_or_default()
-        } else {
-            element.label.as_str()
-        };
         let selected = index == Some(position)
             || wanted
                 .as_deref()
-                .is_some_and(|wanted| name.trim().to_lowercase() == wanted);
+                .is_some_and(|wanted| ax_element_name(element).trim().to_lowercase() == wanted);
         selected.then_some(element)
     })
 }

@@ -25,6 +25,9 @@ pub(super) const NATIVE_UDID: &str = "00008140-001A2B3C4D5E6F7A";
 pub(super) const NATIVE_OP_TOKEN: &str = "native-operator-bearer-token-32b";
 const NATIVE_AGENT_TOKEN: &str = "native-agent-bearer-token-dist00";
 
+/// One button on a test screen: its label, its value, and its place (x, y in points).
+type ScreenElement = (&'static str, Option<&'static str>, f64, f64);
+
 struct ContractPhoneDriver {
     descriptor: DeviceDescriptor,
     locked: AtomicBool,
@@ -32,6 +35,7 @@ struct ContractPhoneDriver {
     secure_field_value: StdMutex<Option<String>>,
     extra_button: StdMutex<Option<String>>,
     extra_first: AtomicBool,
+    screen: StdMutex<Option<Vec<ScreenElement>>>,
     secure_screen_detected: AtomicBool,
     foreground_bundle: StdMutex<String>,
     observe_count: AtomicUsize,
@@ -61,6 +65,7 @@ impl ContractPhoneDriver {
             secure_field_value: StdMutex::new(None),
             extra_button: StdMutex::new(None),
             extra_first: AtomicBool::new(false),
+            screen: StdMutex::new(None),
             secure_screen_detected: AtomicBool::new(false),
             foreground_bundle: StdMutex::new("com.apple.mobilesafari".to_owned()),
             observe_count: AtomicUsize::new(0),
@@ -118,6 +123,11 @@ impl ContractPhoneDriver {
     /// Lists the extra button before "Continue", so the refs (@e1, @e2) name the other element.
     fn set_extra_first(&self, first: bool) {
         self.extra_first.store(first, Ordering::SeqCst);
+    }
+
+    /// Replaces the observed elements with `screen`, in order (@e1, @e2, ...).
+    fn set_screen(&self, screen: &[ScreenElement]) {
+        *self.screen.lock().unwrap() = Some(screen.to_vec());
     }
 
     fn set_secure_screen_detected(&self, secure: bool) {
@@ -222,6 +232,30 @@ impl PhoneDriver for ContractPhoneDriver {
                             .unwrap();
                 }
             }
+        }
+        if let Some(screen) = self.screen.lock().unwrap().clone() {
+            obs.elements = screen
+                .iter()
+                .enumerate()
+                .map(|(position, (label, value, x, y))| ObservedElement {
+                    element_ref: ElementRef::new(
+                        snapshot_id.clone(),
+                        format!("@e{}", position + 1),
+                    )
+                    .unwrap(),
+                    role: "button".to_owned(),
+                    label: (*label).to_owned(),
+                    value: value.map(str::to_owned),
+                    bounds: BoundingBox {
+                        x: *x,
+                        y: *y,
+                        width: 120.0,
+                        height: 44.0,
+                    },
+                    enabled: true,
+                    is_secure: false,
+                })
+                .collect();
         }
         if let Some(value) = secure_value {
             obs.elements.push(ObservedElement {
@@ -1105,7 +1139,99 @@ async fn native_ax_press_refuses_a_ref_whose_element_changed_since_the_caller_ob
     assert_eq!(taps(), ["@e2"]);
 }
 
-/// An element is the same when its label, role and place match; its value may change.
+/// The screen check compares what a press selects by: an unlabelled button is chosen by its text,
+/// so a new text at the same place is a different element, and two rows that swap keep an
+/// identical "Delete" at the same ref and place but put it in another row. Both are refused.
+#[tokio::test]
+async fn native_ax_press_refuses_a_changed_text_target_and_a_swapped_row() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    let service = PhysicalIosService::new(backend);
+    service.set_control_mode(NATIVE_UDID, true).await.unwrap();
+    let press =
+        |observation_id: &str, label: Option<&str>, index: Option<usize>| PhysicalActionRequest {
+            command: PhysicalInputCommand::AxPress {
+                label: label.map(str::to_owned),
+                index,
+                ref_id: None,
+            },
+            expected_observation_id: Some(observation_id.to_owned()),
+            control_lease_id: None,
+            call_guard: true,
+            banner_guard: false,
+            observe_after: false,
+            settle_before_observe: false,
+            observe_options: None,
+            orientation: None,
+        };
+    let tapped = || {
+        driver
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DriverCommand::Tap { .. }))
+            .count()
+    };
+
+    // An unlabelled button chosen by its text "Allow" now reads "Delete".
+    driver.set_screen(&[("", Some("Allow"), 40.0, 400.0)]);
+    let observed = service
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+    driver.set_screen(&[("", Some("Delete"), 40.0, 400.0)]);
+    for request in [
+        press(&observed.observation_id, Some("allow"), None),
+        press(&observed.observation_id, None, Some(0)),
+    ] {
+        let changed = service.execute_action(NATIVE_UDID, "agent", request).await;
+        assert_eq!(changed.err().map(|e| e.code()), Some("stale_screen"));
+    }
+
+    // Two rows with an identical "Delete" button swap: @e2 is still "Delete" at the same place.
+    let rows = [
+        ("Row A", None, 40.0, 100.0),
+        ("Delete", None, 300.0, 100.0),
+        ("Row B", None, 40.0, 200.0),
+        ("Delete", None, 300.0, 200.0),
+    ];
+    driver.set_screen(&rows);
+    let observed = service
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+    driver.set_screen(&[
+        ("Row B", None, 40.0, 100.0),
+        ("Delete", None, 300.0, 100.0),
+        ("Row A", None, 40.0, 200.0),
+        ("Delete", None, 300.0, 200.0),
+    ]);
+    let swapped = service
+        .execute_action(
+            NATIVE_UDID,
+            "agent",
+            press(&observed.observation_id, None, Some(1)),
+        )
+        .await;
+    assert_eq!(swapped.err().map(|e| e.code()), Some("stale_screen"));
+    assert_eq!(tapped(), 0, "nothing was tapped on a changed screen");
+
+    // The rows are back where the caller saw them: Row A's "Delete" is pressed.
+    driver.set_screen(&rows);
+    service
+        .execute_action(
+            NATIVE_UDID,
+            "agent",
+            press(&observed.observation_id, None, Some(1)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tapped(), 1);
+}
+
+/// An element is the same when its name (label, else text), role and place match; a labelled
+/// element's value may change, an unlabelled element's text may not.
 #[test]
 fn same_element_ignores_a_new_value_but_not_a_moved_element() {
     let element = |label: &str, y: f64, text: Option<&str>| super::ObservedElement {
@@ -1135,6 +1261,15 @@ fn same_element_ignores_a_new_value_but_not_a_moved_element() {
     assert!(!native_backend::same_element(
         &element("Delete", 0.2, None),
         &chosen
+    ));
+    let unlabelled = element("", 0.2, Some("Allow"));
+    assert!(native_backend::same_element(
+        &element("", 0.2, Some("Allow")),
+        &unlabelled
+    ));
+    assert!(!native_backend::same_element(
+        &element("", 0.2, Some("Delete")),
+        &unlabelled
     ));
 }
 
