@@ -81,10 +81,19 @@ On `5b6ede437b` (Linux):
   cases on `939dc8c2cc` with the hook-based cleanup reverted: both failed; pass on `5b6ede437b`.
 - Load proof: `idle_reclaim_drops_approval_prompts_left_by_ended_runs` 50 runs with
   `RUST_TEST_THREADS=4` and a busy loop on each of 16 cores -> 0 failures.
+- `python3 scripts/check-layers.py --manifests` -> ok, 0 layer violations;
+  `cargo check --locked -p goat2-host-cua -p goat2-host-skills --all-targets` -> exit 0.
+- Independent review (gpt-6.1-terra, high): round 1 on `939dc8c2cc` found P1 (cleanup hooked to
+  `on_turn_ended`, which has no production caller) and P2 (`U+0020` keysym); both fixed in
+  `5b6ede437b`. Round 2 on `8153979854`: P0/P1 none, one P2 (below).
 
 NOT RUN: `scripts/test-computer-use-helper.sh` (Swift helper tests need macOS; this lane ran on Linux).
 NOT RUN: Windows and macOS hosts (`HostOs::current` branches are covered by OS-parameterized unit tests).
 
 ## Open Gaps
+- P2 (review round 2): when the idle loop drops a stale prompt it does not refresh the cursor
+  badge's waiting state; `engine/gate.rs` refreshes it on the next input, so with a live viewer
+  holding the driver and no further input the badge can keep showing "waiting". Fix forward:
+  refresh the badge from the cleanup and add a no-further-input test.
 - P3: Ctrl+Alt+L locks some Linux desktops but is a common editor chord; left allowed.
 - Swift helper tests to run on a Mac before or right after landing.
