@@ -19,7 +19,8 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import Constants from "expo-constants";
 import * as Network from "expo-network";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
+import { subscribeAndroidBlur } from "../lib/appState";
 
 import { isForegroundHandoffActive } from "../lib/foreground-handoff";
 import { authClientMetadata } from "../lib/authClientMetadata";
@@ -110,7 +111,27 @@ export function penSocketOpenOptions(
 }
 
 /**
- * Emits each time iOS LAN discovery resolves a new direct address for the node (debounced natively); a lease on a
+ * Native background marks (Android, see Pen addBackgroundQuiesceListener): the background releases run on them
+ * because JS timers pause with the host. Silent on iOS and on a native build without the event.
+ */
+export function subscribePenBackgroundQuiesce(listener: () => void): () => void {
+  let active = true;
+  let subscription: { remove(): void } | null = null;
+  void loadPenNative()
+    .then((Pen) => {
+      if (!active || typeof Pen.addBackgroundQuiesceListener !== "function") return;
+      subscription = Pen.addBackgroundQuiesceListener(() => listener());
+    })
+    .catch(() => undefined);
+  return () => {
+    active = false;
+    subscription?.remove();
+    subscription = null;
+  };
+}
+
+/**
+ * Emits each time LAN discovery resolves a new direct address for the node (debounced natively); a lease on a
  * relay then runs its upgrade probe soon. Silent on a native build without the event.
  */
 export function penDirectCandidates(nodeId: string): Stream.Stream<void> {
@@ -461,10 +482,14 @@ const wakeupChanges = Stream.mergeAll(
               }
             });
 
+            // Android sends no "inactive": persist the cursors on blur (Recents, the notification shade) too.
+            const removeBlur = subscribeAndroidBlur(AppState, Platform.OS, flushGoat2CursorPersistenceSync);
+
             return {
               remove: () => {
                 stopWakeWatch();
                 subscription.remove();
+                removeBlur();
               },
             };
           }),

@@ -106,8 +106,11 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
   }
   private var cursorOn = true
+  // Off while the terminal view is hidden: no cursor blink wakes the UI thread twice a second for nothing.
+  private var renderingActive = false
   private val cursorBlink = object : Runnable {
     override fun run() {
+      if (!renderingActive) return
       val currentFrame = frame ?: return
       if (!currentFrame.cursorBlinking || !currentFrame.cursorVisible) return
       cursorOn = !cursorOn
@@ -172,9 +175,32 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     frame = value
     cursorOn = true
     updateSelectionEndpoints()
-    removeCallbacks(cursorBlink)
-    if (value.cursorBlinking && value.cursorVisible) postDelayed(cursorBlink, 500)
+    restartCursorBlink()
     invalidate()
+  }
+
+  /** GoatTerminalView turns rendering off while the terminal is hidden and on when it shows again. */
+  fun setRenderingActive(active: Boolean) {
+    if (renderingActive == active) return
+    renderingActive = active
+    restartCursorBlink()
+  }
+
+  fun hasFrame(): Boolean = frame != null
+
+  /** Memory trim while hidden: the decoded grid is rebuilt from the terminal when the view shows again. */
+  fun dropFrame() {
+    frame = null
+    removeCallbacks(cursorBlink)
+  }
+
+  private fun restartCursorBlink() {
+    removeCallbacks(cursorBlink)
+    val currentFrame = frame ?: return
+    if (renderingActive && currentFrame.cursorBlinking && currentFrame.cursorVisible) {
+      cursorOn = true
+      postDelayed(cursorBlink, 500)
+    }
   }
 
   fun resetSelectionState() {
@@ -226,10 +252,17 @@ internal class TerminalCanvasView(context: Context) : View(context) {
           canvas.drawRect(left, top, right + 0.5f, bottom + 0.5f, paint)
         }
 
-        val text = currentFrame.cellText[index]
-        if (text.isNotEmpty() && flags and FLAG_INVISIBLE == 0) {
+        val textLength = currentFrame.cellTextLength[index]
+        if (textLength > 0 && flags and FLAG_INVISIBLE == 0) {
           configureTextPaint(flags, currentFrame.cellForegrounds[index])
-          canvas.drawText(text, left, top + baselineOffsetPx, paint)
+          canvas.drawText(
+            currentFrame.cellChars,
+            currentFrame.cellTextStart[index],
+            textLength,
+            left,
+            top + baselineOffsetPx,
+            paint,
+          )
           if (flags and FLAG_OVERLINE != 0) {
             canvas.drawRect(left, top + 1f, right, top + max(2f, density), paint)
           }
@@ -330,10 +363,17 @@ internal class TerminalCanvasView(context: Context) : View(context) {
         paint.style = Paint.Style.FILL
         canvas.drawRect(left, top, right, bottom, paint)
         val index = currentFrame.cursorY * currentFrame.cols + currentFrame.cursorX
-        val text = currentFrame.cellText[index]
-        if (text.isNotEmpty()) {
+        val textLength = currentFrame.cellTextLength[index]
+        if (textLength > 0) {
           configureTextPaint(currentFrame.cellFlags[index], currentFrame.background)
-          canvas.drawText(text, left, top + baselineOffsetPx, paint)
+          canvas.drawText(
+            currentFrame.cellChars,
+            currentFrame.cellTextStart[index],
+            textLength,
+            left,
+            top + baselineOffsetPx,
+            paint,
+          )
         }
       }
     }

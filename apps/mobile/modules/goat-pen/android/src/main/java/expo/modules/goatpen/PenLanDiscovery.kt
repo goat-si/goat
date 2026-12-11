@@ -3,26 +3,34 @@ package expo.modules.goatpen
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Finds Pen nodes on the LAN that run a direct listener (mDNS `_pen._tcp`, contract "LAN discovery") and keeps one
  * resolved `ip:port` per node, which the phone races beside the node's relays (mobile PRD Phase 0). A result is only a
  * hint: the Noise handshake with the paired node's key decides who answered, and Go drops a hint that is not a private
  * LAN or overlay address. NsdManager needs no runtime permission; when discovery cannot start, nothing is found and
- * every session uses the relays as before. The iOS twin is ios/PenLANDiscovery.swift.
+ * every session uses the relays as before.
+ *
+ * LanDiscoveryCore holds the state, the bounded browse windows, the resolve timeout and the candidate debounce; this
+ * class runs it on one discovery thread and talks to NsdManager, whose callbacks it posts back to that thread. The
+ * SharedPreferences and NsdManager lookups happen there too, never on the thread that creates the module. The iOS twin
+ * is ios/PenLANDiscovery.swift.
  */
-internal class PenLanDiscovery(context: Context) {
+internal class PenLanDiscovery(context: Context, onCandidate: (String) -> Unit) {
   companion object {
     const val SERVICE_TYPE = "_pen._tcp."
     private const val PREFS = "si.goat.mobile.pen"
     /** Set once the phone has browsed, so later launches start browsing at module creation. */
     private const val USED_KEY = "lanDiscovery"
-    private const val MAX_NODES = 32
-    private const val MAX_QUEUED = 64
-    private const val MAX_TRACKED = 256
+    private const val READ_TIMEOUT_MS = 2_000L
 
     /** The node id a result advertises a direct listener for: its service name, when TXT names it and lists direct. */
     fun directNode(serviceName: String, txt: Map<String, String>): String? =
@@ -38,126 +46,114 @@ internal class PenLanDiscovery(context: Context) {
   }
 
   private val app = context.applicationContext
-  private val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager
-  private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  private val lock = Any()
-  private val addressByNode = HashMap<String, String>()
-  // Services found and not lost since, each with the generation of its latest sighting: a resolution counts only if
-  // its service is still present under the generation it was started for. Bounded by MAX_TRACKED.
-  private val present = HashMap<String, Long>()
-  private var generation = 0L
-  private val queue = ArrayDeque<Pair<NsdServiceInfo, Long>>()
-  private var resolving = false
-  private var listener: NsdManager.DiscoveryListener? = null
-  private var stopped = false
-
-  fun startIfUsedBefore() {
-    if (prefs.getBoolean(USED_KEY, false)) start()
+  private val thread = ScheduledThreadPoolExecutor(1) { runnable -> Thread(runnable, "goat-pen-lan").apply { isDaemon = true } }.apply {
+    // stop() ends discovery for good: pending windows, timeouts and debounces need not run after it.
+    executeExistingDelayedTasksAfterShutdownPolicy = false
   }
+  // Only touched on `thread`.
+  private val nsd by lazy { app.getSystemService(Context.NSD_SERVICE) as? NsdManager }
+  private val prefs by lazy { app.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+  private var discoveryListener: NsdManager.DiscoveryListener? = null
 
-  /** Starts discovery (once; again after it failed to start). */
-  fun start() {
-    val nsd = nsd ?: return
-    val created = synchronized(lock) {
-      if (listener != null || stopped) return
-      prefs.edit().putBoolean(USED_KEY, true).apply()
-      newListener().also { listener = it }
+  private val core: LanDiscoveryCore<NsdServiceInfo> = LanDiscoveryCore(object : LanDiscoveryCore.Platform<NsdServiceInfo> {
+    override fun schedule(delayMs: Long, work: () -> Unit): () -> Unit {
+      val future = thread.schedule({ work() }, delayMs, TimeUnit.MILLISECONDS)
+      return { future.cancel(false) }
     }
-    runCatching { nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, created) }
-      .onFailure { synchronized(lock) { if (listener === created) listener = null } }
-  }
+    override fun usedBefore() = prefs.getBoolean(USED_KEY, false)
+    override fun markUsed() {
+      if (!prefs.getBoolean(USED_KEY, false)) prefs.edit().putBoolean(USED_KEY, true).apply()
+    }
+    override fun startBrowse(browseId: Long): Boolean {
+      val nsd = nsd ?: return false
+      val listener = discoveryListener(browseId)
+      discoveryListener = listener
+      return runCatching { nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
+        .onFailure { discoveryListener = null }
+        .isSuccess
+    }
+    override fun stopBrowse() {
+      val listener = discoveryListener ?: return
+      discoveryListener = null
+      runCatching { nsd?.stopServiceDiscovery(listener) }
+    }
+    override fun resolve(service: NsdServiceInfo, token: Long): () -> Unit = resolveService(service, token)
+    override fun serviceName(service: NsdServiceInfo): String = service.serviceName ?: ""
+  }, onCandidate)
 
-  /** The node's discovered direct address, or "" when none is known. */
-  fun candidates(nodeId: String): String = synchronized(lock) { addressByNode[nodeId] ?: "" }
+  /** Opens a browse window if an earlier launch browsed. */
+  fun startIfUsedBefore() = post { core.startIfUsedBefore() }
+
+  /** Opens a browse window (each dial), or extends the one that runs. */
+  fun start() = post { core.start() }
+
+  /** The app went to the background: no multicast browsing there. Resolved addresses stay. */
+  fun pause() = post { core.pause() }
+
+  /** The network changed: the old network's addresses go and, in the foreground, the new network is browsed. */
+  fun networkChanged(summary: String) = post { core.networkChanged(summary) }
+
+  /** The node's discovered direct address, or "" when none is known. Called off the discovery thread. */
+  fun candidates(nodeId: String): String = read("") { core.candidates(nodeId) }
+
+  /** What discovery knows of one node (LanDiscoveryCore.status). Called off the discovery thread. */
+  fun status(nodeId: String): Map<String, Any> = read(emptyMap()) { core.status(nodeId) }
 
   fun stop() {
-    val current = synchronized(lock) {
-      stopped = true
-      queue.clear()
-      present.clear()
-      addressByNode.clear()
-      listener.also { listener = null }
-    }
-    if (current != null) runCatching { nsd?.stopServiceDiscovery(current) }
+    post { core.stop() }
+    thread.shutdown()
   }
 
-  private fun newListener() = object : NsdManager.DiscoveryListener {
-    override fun onDiscoveryStarted(serviceType: String) {}
+  private fun post(work: () -> Unit) {
+    runCatching { thread.execute { work() } }
+  }
+
+  private fun <T> read(fallback: T, work: () -> T): T =
+    runCatching { thread.submit(Callable { work() }).get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrDefault(fallback)
+
+  private fun discoveryListener(browseId: Long) = object : NsdManager.DiscoveryListener {
+    override fun onDiscoveryStarted(serviceType: String) {
+      post { core.browseStarted(browseId) }
+    }
     override fun onDiscoveryStopped(serviceType: String) {}
     override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-      synchronized(lock) { if (listener === this) listener = null }
+      post { core.browseFailed(browseId) }
     }
     override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-    override fun onServiceFound(info: NsdServiceInfo) = schedule(info)
+    override fun onServiceFound(info: NsdServiceInfo) {
+      post { core.serviceFound(browseId, info) }
+    }
     override fun onServiceLost(info: NsdServiceInfo) {
-      synchronized(lock) {
-        present.remove(info.serviceName)
-        addressByNode.remove(info.serviceName)
-        queue.removeAll { it.first.serviceName == info.serviceName }
-      }
+      post { core.serviceLost(browseId, info.serviceName ?: "") }
     }
   }
 
-  // NsdManager resolves one service at a time on older Android versions, so resolutions run in turn. A sighting gets a
-  // new generation only once its resolution is scheduled: a service already queued is replaced in place, and one that
-  // finds the queue (or the tracked set) full is dropped without touching what is tracked.
-  private fun schedule(info: NsdServiceInfo) {
-    val next = synchronized(lock) {
-      val name = info.serviceName
-      if (stopped || (name !in present && present.size >= MAX_TRACKED)) return
-      val queued = queue.indexOfFirst { it.first.serviceName == name }
-      if (queued < 0 && resolving && queue.size >= MAX_QUEUED) return
-      generation += 1
-      present[name] = generation
-      val entry = info to generation
-      when {
-        queued >= 0 -> queue[queued] = entry
-        resolving -> queue.addLast(entry)
-        else -> {
-          resolving = true
-          return@synchronized entry
-        }
-      }
-      null
-    } ?: return
-    resolve(next.first, next.second)
-  }
-
-  private fun resolveNext() {
-    val next = synchronized(lock) {
-      if (stopped || queue.isEmpty()) {
-        resolving = false
-        null
-      } else {
-        queue.removeFirst()
-      }
-    } ?: return
-    resolve(next.first, next.second)
-  }
-
+  // On `thread`.
   @Suppress("DEPRECATION") // resolveService and NsdServiceInfo.host: their replacements need API 34.
-  private fun resolve(info: NsdServiceInfo, gen: Long) {
+  private fun resolveService(service: NsdServiceInfo, token: Long): () -> Unit {
     val nsd = nsd
     if (nsd == null) {
-      resolveNext()
-      return
+      post { core.resolveFailed(token) }
+      return {}
     }
     val listener = object : NsdManager.ResolveListener {
-      override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = resolveNext()
+      override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+        post { core.resolveFailed(token) }
+      }
       override fun onServiceResolved(resolved: NsdServiceInfo) {
         val txt = resolved.attributes.mapValues { (_, v) -> v?.toString(Charsets.UTF_8) ?: "" }
-        val node = directNode(resolved.serviceName, txt)
+        val node = directNode(resolved.serviceName ?: "", txt)
         val address = node?.let { hostPort(resolved.host, resolved.port) }
-        synchronized(lock) {
-          when {
-            stopped || present[resolved.serviceName] != gen -> {}
-            node == null || address == null -> addressByNode.remove(resolved.serviceName)
-            addressByNode.containsKey(node) || addressByNode.size < MAX_NODES -> addressByNode[node] = address
-          }
-        }
-        resolveNext()
+        post { core.resolved(token, LanDiscoveryCore.Resolution(node, address)) }
       }
     }
-    runCatching { nsd.resolveService(info, listener) }.onFailure { resolveNext() }
+    if (runCatching { nsd.resolveService(service, listener) }.isFailure) {
+      post { core.resolveFailed(token) }
+      return {}
+    }
+    // A timed-out resolve is stopped where Android allows it (API 34); before that its late answer is ignored.
+    return {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) runCatching { nsd.stopServiceResolution(listener) }
+    }
   }
 }
