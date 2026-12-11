@@ -5,31 +5,6 @@ use super::*;
 
 impl Host {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn test_actor_exists(&self, id: &ThreadId) -> bool {
-        self.actor(id).is_some()
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn test_stop_idle_session_for_workspace_generation(
-        &self,
-        id: &ThreadId,
-        generation: Option<u64>,
-    ) -> Result<(), ()> {
-        self.stop_idle_session_for_workspace_generation(id, generation)
-            .await
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test_publish_refreshed(&self, id: &ThreadId) -> bool {
-        self.publish_refreshed(id)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test_delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
-        self.delete_published(id)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test_set_queue_held(&self, id: &ThreadId, held: bool) {
-        self.set_queue_held(id, held)
-    }
-    #[cfg(any(test, feature = "test-support"))]
     pub fn test_lock_bots(
         &self,
     ) -> std::sync::LockResult<std::sync::MutexGuard<'_, Vec<goat2_contracts::BotProfile>>> {

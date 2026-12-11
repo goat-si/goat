@@ -132,7 +132,7 @@ static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Validate that a `bot_id` is a single normal path segment so `<dataDir>/bots/<botId>` can
 /// never traverse outside the bots directory.
-pub fn is_safe_bot_id(bot_id: &BotId) -> bool {
+pub(crate) fn is_safe_bot_id(bot_id: &BotId) -> bool {
     let s = bot_id.as_str();
     if s.is_empty() || s.contains('\0') || s.contains('/') || s.contains('\\') {
         return false;
@@ -527,7 +527,7 @@ pub fn update_bot(
 
 /// [update_bot]; `model_selected` = a person chose the default model in this change, so it
 /// counts as theirs even when it equals the current (host-picked) one.
-pub fn update_bot_selecting(
+pub(crate) fn update_bot_selecting(
     host: &Host,
     bot_id: &BotId,
     model_selected: bool,

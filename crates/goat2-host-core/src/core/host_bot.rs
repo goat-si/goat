@@ -98,11 +98,6 @@ impl Host {
     pub fn bot_runtime(&self) -> &Arc<dyn crate::bot::runtime::BotRuntime> {
         self.inner.bot.runtime()
     }
-
-    /// The bot kernel's in-memory state (routes, attention, alerts, the inbox generation).
-    pub fn bot_kernel(&self) -> &crate::bot::BotState {
-        self.inner.bot.state()
-    }
 }
 
 /// Host state the bot services (goat2-host-bot) read. Each accessor returns or reads the field it
@@ -141,49 +136,5 @@ impl Host {
     /// The slot of this host's embedded control plane (empty until installed).
     pub fn control_plane_slot(&self) -> &OnceLock<Arc<crate::control_plane::ControlPlaneHandle>> {
         self.inner.mesh.control_plane()
-    }
-
-    /// Remote thread dispatch over Pen 2.
-    pub fn remote_dispatch_service(
-        &self,
-    ) -> &Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
-        self.inner.mesh.remote_dispatch()
-    }
-}
-
-/// Test hooks for the bot crate's tests that drive a whole host (goat2-host-bot
-/// `bot::remote_dispatch_brain_tests`); each one calls the method or field it names, nothing more.
-#[cfg(any(test, feature = "test-support"))]
-impl Host {
-    /// [Host::watch]: the live stream of a thread.
-    pub fn test_watch(
-        &self,
-        id: &ThreadId,
-    ) -> (
-        broadcast::Receiver<crate::api::ThreadLive>,
-        Vec<crate::api::StreamingItem>,
-    ) {
-        self.watch(id)
-    }
-
-    /// [Host::promote_inflight_waits].
-    pub fn test_promote_inflight_waits(
-        &self,
-        caller: &ThreadId,
-        run: &goat2_contracts::RunId,
-        input_id: goat2_contracts::InputId,
-    ) -> usize {
-        self.promote_inflight_waits(caller, run, input_id)
-    }
-
-    /// Publishes a default runtime for `thread`, changed by `set`.
-    pub fn test_set_runtime(&self, thread: ThreadId, set: impl FnOnce(&mut Runtime)) {
-        let mut runtime = Runtime::default();
-        set(&mut runtime);
-        self.inner
-            .runtime
-            .lock()
-            .expect("runtime")
-            .insert(thread, runtime);
     }
 }

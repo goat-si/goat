@@ -57,7 +57,7 @@ pub(super) fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) 
 /// Applies a `ThreadChanged` update; when `runtime_mode` is being changed, routes the append
 /// through the target thread actor (`Msg::ChangeThread`) so it serializes against any concurrent
 /// `InterruptWithCeiling` / `InputWithCeiling` / `OrganizeWithCeiling`.
-pub async fn change_maybe_serialized(
+pub(crate) async fn change_maybe_serialized(
     host: &Host,
     thread_id: &ThreadId,
     changed: ThreadChanged,
@@ -141,7 +141,7 @@ pub(crate) fn provider_switch(
 
 /// The store's condition for a started thread (lane C, goat2_contracts_g9): an engine session
 /// recorded, or an input or a run.
-pub fn thread_started(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
+pub(crate) fn thread_started(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
     card.engine_ref.is_some()
         || host
             .inner

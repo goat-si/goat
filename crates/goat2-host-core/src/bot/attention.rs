@@ -400,11 +400,6 @@ fn start_snapshot_worker(host: &Host) {
 
 /// `mark_read {threadId, seq}`: the person read the thread up to `seq` (marks only move
 /// forward). Returns the card to send again.
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<ThreadCard> {
-    mark_read(host, thread, seq)
-}
-
 pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<ThreadCard> {
     let card = host.store().card(thread)?;
     let last = host.store().last_seq(thread).unwrap_or(card.applied_seq);

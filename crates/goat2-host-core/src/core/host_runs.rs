@@ -3,11 +3,6 @@
 use super::*;
 
 impl Host {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test_reserve_child(&self, parent: &ThreadId) -> Option<impl Drop + use<>> {
-        self.reserve_child(parent)
-    }
-
     pub fn runtime_update(&self, id: &ThreadId, f: impl FnOnce(&mut Runtime)) {
         let wake = {
             let mut rt = self.inner.runtime.lock().expect("runtime");

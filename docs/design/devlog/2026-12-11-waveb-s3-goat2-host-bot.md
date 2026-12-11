@@ -10,10 +10,10 @@ the same time).
 
 ## Baseline & Audit Evidence
 
-- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, merged with `origin/goat2` twice (last
-  `df1717c909`); no upstream commit touched `crates/goat2-host-core/src/bot/`.
-- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 152,017 at
-  `df1717c909`, 142,406 on this branch (-9,611). Ceiling lowered 152,090 -> 142,406 in `scripts/ratchets.json`.
+- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, last merged with `origin/goat2` `b3c136faac`
+  (S2 #5179 already landed); no upstream commit touched `crates/goat2-host-core/src/bot/`.
+- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 129,157 at
+  `b3c136faac`, 119,460 on this branch (-9,697). Ceiling lowered 152,090 -> 119,460 in `scripts/ratchets.json`.
 - The ADR's audit tables (`docs/design/adr-host-core-upward-mcp-bot-split-audit.md` A4, A6) gave the edges; the
   compiler gave the rest.
 
@@ -42,13 +42,16 @@ the same time).
 - **Log targets kept.** Moved `tracing` calls carry an explicit `target: "goat2_host_core::bot::<module>"`, so log
   filters and `crates/goat2-host/tests/bot_runtime.rs` see the same targets.
 - **Tests follow the behaviour.** Tests that drive bot services moved with their helpers into the bot crate and install
-  the real runtime (`bot/core_tests/`, `bot/remote_dispatch_brain_tests.rs`, `bot/*_moved_tests.rs`); assertions
+  the real runtime (`bot/core_tests/`, `bot/*_moved_tests.rs`); assertions
   unchanged. Facade tests that drive bots set `opts.bot_runtime`. Host-core test helpers the moved tests need are
   `#[cfg(any(test, feature = "test-support"))] pub fn test_*` wrappers.
-- **Approved `mcp/**` edits** (origin, 2026-12-11): `mcp/remote_dispatch_brain_tests.rs` moved whole (all 10 tests
-  share the Pool `pair()` fixture); four functions and `PeerRpcClient` (+ its `deadline` field) widened to `pub` in
-  private modules; a `#[cfg(any(test, feature = "test-support"))] pub mod brain_test_support` re-export block. No
-  logic change in `mcp/**`.
+- **After S2.** S2 (#5179) moved the bot tests that call `McpHost` (`bot/work_ledger_tests.rs`,
+  `bot/pool_brain/tests.rs`, `mcp/remote_dispatch/brain_tests.rs`, `core/actor/switch_blocker_tests.rs`,
+  `core/bot_work_kind_tests.rs`) into `goat2-host-mcp-dispatch`. They stay there with `goat2-host-bot` as a
+  dev-dependency (test-support); the hosts of the tests that drive bots set `bot_runtime`, imports point at
+  `goat2_host_bot::bot::...`, assertions unchanged. The pre-S2 plan to move `mcp/remote_dispatch_brain_tests.rs` into
+  this crate (and its `brain_test_support` re-exports) was dropped: this PR changes nothing under
+  `crates/goat2-host-core/src/mcp/`.
 - **Hygiene.** Production lock `expect`s became `unwrap_or_else(PoisonError::into_inner)` (precedent #5139); the crate
   denies `clippy::unwrap_used`/`expect_used` outside tests; the seven files over 1000 lines were split by topic.
 
@@ -64,6 +67,9 @@ VERIFICATION_PLACEHOLDER
 
 ## Open
 
-- cc-02's S2 lands `goat2-host-mcp-dispatch` at layer 7 above this crate; its `goat2_host_core::bot::...` paths keep
-  resolving through the forwarders.
-- `rust-file-lines-over-1000` is lowerable (desk runs `--lower` after the train).
+- `goat2-host-mcp-dispatch` (layer 7) keeps naming `goat2_host_core::bot::...`; those paths resolve through the
+  forwarders.
+- `rust-file-lines-over-1000` (95/136) and `rust-production-unwrap-expect` (1986/2113) are lowerable; the desk runs
+  `--lower` after the train.
+- Host-core files over 1000 lines that this branch grew: `bot/registry.rs` (1406 -> 1434) and `core/commands.rs`
+  (+16), both test-support wrappers for the moved tests; split them in a later slice.
