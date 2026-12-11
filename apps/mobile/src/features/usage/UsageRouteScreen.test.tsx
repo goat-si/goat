@@ -871,8 +871,10 @@ describe("UsageRouteScreen 1D for connected machines", () => {
       act(() => {
         findButton(view.container, "1D")?.click();
       });
-      const columns = Number(view.container.querySelector('[data-testid="usage-daily-chart"]')?.getAttribute("data-columns"));
-      expect(columns).toBeGreaterThan(1);
+      // 1D runs from local midnight, so the hour count depends on the time of day; the columns are hour starts.
+      const chart = view.container.querySelector('[data-testid="usage-daily-chart"]');
+      expect(Number(chart?.getAttribute("data-columns"))).toBeGreaterThanOrEqual(1);
+      expect(chart?.getAttribute("data-first")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/);
     } finally {
       view.cleanup();
     }
@@ -885,7 +887,9 @@ describe("UsageRouteScreen 1D for connected machines", () => {
       act(() => {
         findButton(view.container, "1D")?.click();
       });
-      expect(view.container.querySelector('[data-testid="usage-daily-chart"]')?.getAttribute("data-columns")).toBe("1");
+      const chart = view.container.querySelector('[data-testid="usage-daily-chart"]');
+      expect(chart?.getAttribute("data-columns")).toBe("1");
+      expect(chart?.getAttribute("data-first")).toBe(makeWindow(1).untilDay);
     } finally {
       view.cleanup();
     }
