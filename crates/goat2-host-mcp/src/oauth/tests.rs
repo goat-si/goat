@@ -25,10 +25,14 @@ use serde_json::{Value, json};
 use super::flow::pkce_challenge;
 use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
 
+mod lifecycle;
+
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
 
 #[derive(Default)]
 struct Fake {
+    /// The MCP endpoint refuses every bearer, even a freshly refreshed one.
+    mcp_always_unauthorized: AtomicBool,
     base: Mutex<String>,
     pkce_s256: AtomicBool,
     dcr: AtomicBool,
@@ -63,7 +67,7 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
         .to_owned();
     s.upstream_auth_seen.lock().unwrap().push(auth.clone());
     let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
-    if auth != valid || valid == "Bearer " {
+    if auth != valid || valid == "Bearer " || s.mcp_always_unauthorized.load(Ordering::SeqCst) {
         let challenge = format!(
             "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",
             base(&s)

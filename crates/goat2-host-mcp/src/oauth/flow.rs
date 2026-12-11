@@ -498,7 +498,20 @@ impl McpOAuthBroker {
         if self.store.save(rec).is_err() {
             tracing::warn!(server = %rec.server, "could not record that MCP OAuth needs sign-in");
         }
+        self.note_change();
         tracing::info!(server = %rec.server, "MCP OAuth session needs sign-in again");
+    }
+
+    /// The server refused `token` even after a refresh: it needs a new sign-in. Nothing changes
+    /// when a newer token was stored meanwhile.
+    pub(crate) async fn mark_rejected(&self, server: &str, token: &str) {
+        let lock = self.refresh_lock(server);
+        let _flight = lock.lock().await;
+        if let Ok(mut rec) = self.usable_record(server)
+            && rec.access_token == token
+        {
+            self.mark_needs_sign_in(&mut rec);
+        }
     }
 
     /// Signs out: deletes the local record and any sign-in still waiting, then revokes at the
