@@ -143,6 +143,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             colors: None,
             variants: None,
             css: Some(".note { color: #ececec; }".into()),
+            layout: None,
             clear: None,
             client_request_id: "k-disabled".into(),
         },
@@ -214,6 +215,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             colors: None,
             variants: None,
             css: Some(".card { background: #ffffff; color: #dddddd; }".into()),
+            layout: None,
             clear: None,
             client_request_id: "k-low".into(),
         },
@@ -241,6 +243,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             ])),
             variants: None,
             css: Some(".badge { color: #ececec; background-color: #141414; }".into()),
+            layout: None,
             clear: None,
             client_request_id: "k-ok".into(),
         },
@@ -292,6 +295,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             colors: None,
             variants: None,
             css: None,
+            layout: None,
             clear: Some(true),
             client_request_id: "k-clear".into(),
         },
@@ -355,6 +359,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
             colors: None,
             variants: None,
             css: None,
+            layout: None,
             clear: None,
             client_request_id: "k-stopped-theme".into(),
         },
@@ -412,6 +417,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
                 colors: None,
                 variants: None,
                 css: None,
+                layout: None,
                 clear: None,
                 client_request_id: "k-fenced-ok".into(),
             },
@@ -448,4 +454,312 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
             .map(|t| t.id.as_str()),
         Some("fenced-ok")
     );
+}
+
+// ---- Layout slots, the agent theme review and theme history (devlog 2026-12-11, D2/D3) ----
+
+fn layout_set(key: &str, layout: serde_json::Value) -> AppearanceThemeSetInput {
+    serde_json::from_value(serde_json::json!({"clientRequestId": key, "layout": layout})).unwrap()
+}
+
+fn warm_theme(key: &str, layout: Option<serde_json::Value>) -> AppearanceThemeSetInput {
+    let mut args = serde_json::json!({
+        "clientRequestId": key,
+        "themeId": "warm-paper",
+        "label": "Warm Paper",
+        "appearance": "light",
+        "colors": {"canvas": "#f7f1e3", "text": "#2b2620", "accent": "#9a4f1c", "accentForeground": "#ffffff"}
+    });
+    if let Some(layout) = layout {
+        args["layout"] = layout;
+    }
+    serde_json::from_value(args).unwrap()
+}
+
+fn ok_value(res: SurfaceResult) -> serde_json::Value {
+    match res {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("expected ok, got {other:?}"),
+    }
+}
+
+fn expire_review_now(host: &Host) {
+    host.appearance_store()
+        .update_client(|c| {
+            if let Some(review) = c.theme_review.as_mut() {
+                review.expires_at = "2000-01-01T00:00:00.000Z".into();
+            }
+        })
+        .unwrap();
+}
+
+async fn wait_for(mut done: impl FnMut() -> bool, what: &str) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn one_call_sets_colors_and_layout_and_the_host_reverts_it_with_no_window_open() {
+    let (dir, host, engine) = open_test_host().await;
+    let cwd = dir.path().display().to_string();
+    host.settings_store()
+        .update(|s| s.enable_agent_theme_writes = true)
+        .unwrap();
+    let (_tid, caller) = start_active_caller(&host, &engine, "appearance-layout", &cwd).await;
+
+    let value = ok_value(
+        goat2_host_core::appearance::mcp::theme_set(
+            &host,
+            &caller,
+            warm_theme(
+                "k-warm",
+                Some(serde_json::json!({
+                    "composerStyle": "docked", "toolbarDensity": "compact", "cornerRadius": "soft",
+                    "sidebarStyle": "compact", "chatWidth": "narrow",
+                    "toolbarVisibility": {"voice": false}
+                })),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(value["layout"]["composerStyle"], "docked");
+    assert_eq!(value["review"]["generation"], 1);
+    let read = ok_value(goat2_host_core::appearance::mcp::theme_read(&host).await);
+    assert_eq!(read["activeThemeId"], "warm-paper");
+    assert_eq!(read["layout"]["toolbarVisibility"]["voice"], false);
+    assert!(read["themeReview"]["expiresAt"].is_string());
+
+    // Nobody keeps it: the host itself puts the previous look back at the deadline.
+    expire_review_now(&host);
+    host.appearance_store().arm_review_timer();
+    wait_for(
+        || host.appearance_store().read_client().theme_review.is_none(),
+        "host never reverted the review",
+    )
+    .await;
+    let client = host.appearance_store().read_client();
+    assert_eq!(client.theme_id, None);
+    assert_eq!(client.environment_theme, None);
+    assert_eq!(client.layout, None);
+}
+
+#[tokio::test]
+async fn layout_cannot_hide_protected_controls_and_the_toggle_still_gates_it() {
+    let (dir, host, engine) = open_test_host().await;
+    let cwd = dir.path().display().to_string();
+    let (_tid, caller) = start_active_caller(&host, &engine, "appearance-protected", &cwd).await;
+
+    // Toggle off: a layout-only write is AGENT_THEME_DISABLED like any other.
+    let res = goat2_host_core::appearance::mcp::theme_set(
+        &host,
+        &caller,
+        layout_set("k-off", serde_json::json!({"composerStyle": "minimal"})),
+    )
+    .await;
+    match res {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::FailedPrecondition);
+            assert_eq!(
+                error.reason,
+                CssSanitizerErrorCode::AgentThemeDisabled.as_str()
+            );
+        }
+        other => panic!("expected AGENT_THEME_DISABLED, got {other:?}"),
+    }
+
+    host.settings_store()
+        .update(|s| s.enable_agent_theme_writes = true)
+        .unwrap();
+    for (key, refused, code) in [
+        ("send", "k-send", CssSanitizerErrorCode::ProtectedUiHidden),
+        ("stop", "k-stop", CssSanitizerErrorCode::ProtectedUiHidden),
+        (
+            "approval",
+            "k-approval",
+            CssSanitizerErrorCode::ProtectedUiHidden,
+        ),
+        (
+            "settings",
+            "k-settings",
+            CssSanitizerErrorCode::ProtectedUiHidden,
+        ),
+        ("sidebar", "k-sidebar", CssSanitizerErrorCode::CssParseError),
+    ] {
+        let res = goat2_host_core::appearance::mcp::theme_set(
+            &host,
+            &caller,
+            layout_set(
+                refused,
+                serde_json::json!({"toolbarVisibility": {key: false}}),
+            ),
+        )
+        .await;
+        match res {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::InvalidRequest, "{key}");
+                assert_eq!(error.reason, code.as_str(), "{key}");
+            }
+            other => panic!("{key}: expected refusal, got {other:?}"),
+        }
+        // The precheck (before approval) refuses it the same way.
+        let args = serde_json::json!({"clientRequestId": "p", "layout": {"toolbarVisibility": {key: false}}});
+        assert!(
+            goat2_host_core::appearance::mcp::precheck(&host, "appearance.theme_set", &args)
+                .is_err()
+        );
+    }
+    let client = host.appearance_store().read_client();
+    assert!(client.layout.is_none() && client.theme_review.is_none());
+}
+
+#[tokio::test]
+async fn layout_only_keeps_the_persons_palette_and_person_actions_answer_the_review() {
+    let (dir, host, engine) = open_test_host().await;
+    let cwd = dir.path().display().to_string();
+    host.settings_store()
+        .update(|s| s.enable_agent_theme_writes = true)
+        .unwrap();
+    let (_tid, caller) = start_active_caller(&host, &engine, "appearance-actions", &cwd).await;
+    host.update_appearance(goat2_contracts::ClientAppearancePatch {
+        theme_id: Some(Some("grove".into())),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let value = ok_value(
+        goat2_host_core::appearance::mcp::theme_set(
+            &host,
+            &caller,
+            layout_set("k-layout", serde_json::json!({"composerStyle": "minimal"})),
+        )
+        .await,
+    );
+    let generation = value["review"]["generation"].as_u64().unwrap() as u32;
+    let client = host.appearance_store().read_client();
+    assert_eq!(client.theme_id.as_deref(), Some("grove"));
+    assert!(client.environment_theme.is_none());
+
+    // A stale generation changes nothing; the right one keeps it.
+    let stale = host
+        .update_appearance(goat2_contracts::ClientAppearancePatch {
+            theme_action: Some(goat2_contracts::AppearanceThemeAction::Revert {
+                generation: generation + 7,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(stale.theme_review.is_some());
+    let kept = host
+        .update_appearance(goat2_contracts::ClientAppearancePatch {
+            theme_action: Some(goat2_contracts::AppearanceThemeAction::Keep {
+                generation,
+                save_as: None,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(kept.theme_review.is_none());
+    assert!(kept.layout.is_some());
+
+    // Reset to default goes into history and can be restored.
+    let reset = host
+        .update_appearance(goat2_contracts::ClientAppearancePatch {
+            theme_action: Some(goat2_contracts::AppearanceThemeAction::ResetToDefault),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(reset.layout.is_none() && reset.theme_id.is_none());
+    let snapshot = reset.theme_history[0].clone();
+    assert_eq!(snapshot.theme_id.as_deref(), Some("grove"));
+    let restored = host
+        .update_appearance(goat2_contracts::ClientAppearancePatch {
+            theme_action: Some(goat2_contracts::AppearanceThemeAction::Restore {
+                snapshot_id: snapshot.id,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(restored.theme_id.as_deref(), Some("grove"));
+    assert_eq!(
+        restored.layout.and_then(|l| l.composer_style),
+        Some(goat2_contracts::ComposerStyle::Minimal)
+    );
+    // An unknown snapshot is refused and writes nothing.
+    assert!(
+        host.update_appearance(goat2_contracts::ClientAppearancePatch {
+            theme_action: Some(goat2_contracts::AppearanceThemeAction::Restore {
+                snapshot_id: "missing".into(),
+            }),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    // Save preset is atomic with Keep.
+    let value = ok_value(
+        goat2_host_core::appearance::mcp::theme_set(&host, &caller, warm_theme("k-warm2", None))
+            .await,
+    );
+    let generation = value["review"]["generation"].as_u64().unwrap() as u32;
+    let saved = host
+        .update_appearance(goat2_contracts::ClientAppearancePatch {
+            theme_action: Some(goat2_contracts::AppearanceThemeAction::Keep {
+                generation,
+                save_as: Some(goat2_contracts::AppearanceThemeSaveAs {
+                    id: "custom-warm-paper".into(),
+                    label: "Warm Paper".into(),
+                }),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(saved.theme_review.is_none());
+    assert_eq!(
+        saved.custom_themes.last().map(|t| t.id.as_str()),
+        Some("custom-warm-paper")
+    );
+}
+
+#[tokio::test]
+async fn a_review_left_open_by_a_stopped_host_is_reverted_when_the_host_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_dir = dir.path().join("settings");
+    std::fs::create_dir_all(&settings_dir).unwrap();
+    // As an earlier run left it: an agent theme under review whose deadline passed while stopped,
+    // and a field only a newer build knows (kept through the write).
+    let file = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "themeMode": "system",
+            "themeId": "warm-paper",
+            "environmentTheme": {"id": "warm-paper", "label": "Warm", "appearance": "light",
+                "colors": {"canvas": "#f7f1e3", "text": "#2b2620"}, "updatedAt": "2026-12-11T00:00:00.000Z"},
+            "layout": {"composerStyle": "docked"},
+            "themeHistory": [{"id": "base", "savedAt": "2026-12-11T00:00:00.000Z", "themeId": "grove"}],
+            "themeReview": {"generation": 1, "snapshotId": "base", "expiresAt": "2026-12-11T00:00:15.000Z",
+                "applied": {"themeId": "warm-paper", "environmentThemeUpdatedAt": "2026-12-11T00:00:00.000Z",
+                    "layout": {"composerStyle": "docked"}}},
+            "themeReviewGeneration": 1,
+            "laterField": [1, 2]
+        }
+    });
+    std::fs::write(
+        settings_dir.join("client.json"),
+        serde_json::to_vec_pretty(&file).unwrap(),
+    )
+    .unwrap();
+    let store = goat2_host_core::appearance::AppearanceStore::open(dir.path());
+    let store = Arc::new(store);
+    assert!(store.read_client().theme_review.is_some());
+    store.settle_review().unwrap();
+    let client = store.read_client();
+    assert!(client.theme_review.is_none());
+    assert_eq!(client.theme_id.as_deref(), Some("grove"));
+    assert!(client.layout.is_none());
+    assert!(client.environment_theme.is_none());
+    let disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(settings_dir.join("client.json")).unwrap()).unwrap();
+    assert_eq!(disk["settings"]["laterField"], serde_json::json!([1, 2]));
 }

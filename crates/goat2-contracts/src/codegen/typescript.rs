@@ -277,6 +277,17 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<EnvironmentThemeVariants>(&cfg)?;
         export::<EnvironmentThemeRecord>(&cfg)?;
         export::<MachineColorRecord>(&cfg)?;
+        export::<ComposerStyle>(&cfg)?;
+        export::<ToolbarDensity>(&cfg)?;
+        export::<CornerRadius>(&cfg)?;
+        export::<SidebarStyle>(&cfg)?;
+        export::<LayoutChatWidth>(&cfg)?;
+        export::<AppearanceLayoutSlots>(&cfg)?;
+        export::<AppearanceThemeSnapshot>(&cfg)?;
+        export::<AppearanceReviewApplied>(&cfg)?;
+        export::<AppearanceThemeReview>(&cfg)?;
+        export::<AppearanceThemeSaveAs>(&cfg)?;
+        export::<AppearanceThemeAction>(&cfg)?;
         export::<ClientAppearanceSettings>(&cfg)?;
         export::<ClientAppearanceSettingsFile>(&cfg)?;
         export::<KeybindingEntry>(&cfg)?;

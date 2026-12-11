@@ -1,6 +1,7 @@
 // Helper for Appearance settings: built-in palette selection, editor/native theme JSON import,
 // localStorage cache persistence, strict WCAG contrast & alpha checks, and live CSS custom property
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
+import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,
@@ -794,7 +795,7 @@ function resolvePaletteCss(
 
 /** Applies (or clears) the selected palette CSS custom properties (both [data-v1] and --goat2-* shell chrome) on documentElement. */
 export function applyThemePaletteToDom(
-  paletteId: string,
+  requestedPaletteId: string,
   appearance: ThemeAppearance,
   customThemes: ReadonlyArray<ImportedThemePalette>,
   environmentTheme?: ImportedThemePalette | null,
@@ -802,6 +803,8 @@ export function applyThemePaletteToDom(
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   if (!root) return;
+  // Appearance safe mode paints the default look: no palette, no theme CSS.
+  const paletteId = isSafeAppearance() ? DEFAULT_THEME_PALETTE_ID : requestedPaletteId;
 
   // Always clear previously applied tokens first so switching palettes never leaves stale overrides behind.
   for (const prop of APPLIED_CSS_PROPERTIES) {

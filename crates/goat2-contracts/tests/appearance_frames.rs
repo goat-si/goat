@@ -94,3 +94,122 @@ fn host_status_advertises_appearance_sync() {
     let with: HostFrame = serde_json::from_value(status).unwrap();
     assert_eq!(serde_json::to_value(with).unwrap()["appearanceSync"], true);
 }
+
+#[test]
+fn theme_actions_decode_round_trip_and_stay_closed() {
+    for action in [
+        json!({"kind": "keep", "generation": 3}),
+        json!({"kind": "keep", "generation": 3, "saveAs": {"id": "custom-warm", "label": "Warm"}}),
+        json!({"kind": "revert", "generation": 4}),
+        json!({"kind": "restore", "snapshotId": "snap-1"}),
+        json!({"kind": "resetToDefault"}),
+    ] {
+        let frame = json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+            "themeAction": action});
+        let parsed: ClientFrame =
+            serde_json::from_value(frame.clone()).unwrap_or_else(|e| panic!("{frame}: {e}"));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    }
+    for action in [
+        json!(null),
+        json!({"kind": "approve"}),
+        json!({"kind": "keep"}),
+        json!({"kind": "keep", "generation": 1, "note": 1}),
+        json!({"kind": "revert", "generation": "1"}),
+        json!({"kind": "restore"}),
+        json!({"kind": "keep", "generation": 1, "saveAs": {"id": "x"}}),
+    ] {
+        let frame = json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+            "themeAction": action});
+        assert!(
+            serde_json::from_value::<ClientFrame>(frame.clone()).is_err(),
+            "accepted {frame}"
+        );
+    }
+}
+
+#[test]
+fn theme_set_layout_input_is_strict() {
+    use goat2_contracts::AppearanceThemeSetInput;
+    let ok = json!({"clientRequestId": "k", "layout": {
+        "composerStyle": "docked", "toolbarDensity": "compact", "cornerRadius": "soft",
+        "sidebarStyle": "compact", "chatWidth": "narrow",
+        "toolbarVisibility": {"voice": false, "attach": true}
+    }});
+    let parsed: AppearanceThemeSetInput = serde_json::from_value(ok.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), ok);
+    for layout in [
+        json!({"composerStyle": "hidden"}),
+        json!({"chatWidth": "full"}),
+        json!({"display": "none"}),
+        json!({"toolbarVisibility": {"send": "no"}}),
+    ] {
+        let input = json!({"clientRequestId": "k", "layout": layout});
+        assert!(
+            serde_json::from_value::<AppearanceThemeSetInput>(input.clone()).is_err(),
+            "accepted {input}"
+        );
+    }
+}
+
+#[test]
+fn persisted_layout_history_and_review_decode_leniently() {
+    use goat2_contracts::{ClientAppearanceSettings, ComposerStyle};
+    // A newer build's values: unknown slot values and keys, a malformed history entry, a review
+    // in a shape this build does not know. None of it may refuse the file.
+    let raw = json!({
+        "themeMode": "dark",
+        "layout": {"composerStyle": "docked", "chatWidth": "ultra", "futureSlot": 1,
+            "toolbarVisibility": {"voice": false, "laterAccessory": false, "bad": "x"}},
+        "themeHistory": [
+            {"id": "s1", "savedAt": "2026-12-11T00:00:00Z", "themeId": "dusk",
+                "layout": {"cornerRadius": "round"}},
+            {"id": 7},
+            "nonsense"
+        ],
+        "themeReview": {"generation": "soon"},
+        "someNewerField": {"kept": true}
+    });
+    let settings: ClientAppearanceSettings = serde_json::from_value(raw).unwrap();
+    let layout = settings.layout.clone().unwrap();
+    assert_eq!(layout.composer_style, Some(ComposerStyle::Docked));
+    assert_eq!(layout.chat_width, None);
+    let visibility = layout.toolbar_visibility.unwrap();
+    assert_eq!(visibility.get("voice"), Some(&false));
+    assert!(!visibility.contains_key("bad"));
+    assert_eq!(settings.theme_history.len(), 1);
+    assert_eq!(
+        settings.theme_history[0]
+            .layout
+            .as_ref()
+            .unwrap()
+            .corner_radius,
+        None
+    );
+    assert!(settings.theme_review.is_none());
+    // Unknown top-level keys survive a write (how an older build keeps this lane's fields).
+    let written = serde_json::to_value(&settings).unwrap();
+    assert_eq!(written["someNewerField"], json!({"kept": true}));
+}
+
+#[test]
+fn host_status_advertises_appearance_review() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/host_frame/host_status.json"
+    );
+    let mut status: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let without: HostFrame = serde_json::from_value(status.clone()).unwrap();
+    assert!(
+        serde_json::to_value(without)
+            .unwrap()
+            .get("appearanceReview")
+            .is_none()
+    );
+    status["appearanceReview"] = json!(true);
+    let with: HostFrame = serde_json::from_value(status).unwrap();
+    assert_eq!(
+        serde_json::to_value(with).unwrap()["appearanceReview"],
+        true
+    );
+}

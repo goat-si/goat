@@ -3,8 +3,8 @@
     "path": "appearance.theme_read",
     "name": "goat_appearance_theme_read",
     "summary": "Read active appearance theme, agent theme write policy, and machine accent color.",
-    "description": "Read the current appearance state on this host, including whether agent theme writes are enabled, the active theme identifier, color mode, environment theme record, and machine accent color.",
-    "guide": "Inspect the host's current appearance configuration and policy toggle (enableAgentThemeWrites) before calling appearance.theme_set or machine.color_set, or to reconcile after an uncertain write outcome.",
+    "description": "Read the current appearance state on this host: whether agent theme writes are enabled, the active theme identifier, color mode, environment theme record, layout slots, any open review of an agent change, and the machine accent color.",
+    "guide": "Inspect the host's appearance and policy toggle (enableAgentThemeWrites) before calling appearance.theme_set or machine.color_set, or to reconcile after an uncertain write. themeReview is present while an agent change waits for the person's Keep; the host reverts it at themeReview.expiresAt.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
@@ -29,10 +29,13 @@
   {
     "path": "appearance.theme_set",
     "name": "goat_appearance_theme_set",
-    "aliases": ["theme.set", "goat_theme_set"],
-    "summary": "Publish or clear a sanitized environment theme on this host.",
-    "description": "Set or clear the host environment theme colors and optional custom CSS. Requires enableAgentThemeWrites to be enabled and enforces CSS sanitization and contrast rules. Requires clientRequestId; reconcile with appearance.theme_read.",
-    "guide": "Publish or clear an environment theme on this host. Requires enableAgentThemeWrites (returns AGENT_THEME_DISABLED when off) and validates color contrast, selectors, resource URLs, protected UI rules, and CSS size before persisting. Pass clear: true to remove the environment theme. Reconcile with appearance.theme_read.",
+    "aliases": [
+      "theme.set",
+      "goat_theme_set"
+    ],
+    "summary": "Restyle this host's GOAT in one call: colors, light/dark variants, optional CSS and layout slots.",
+    "description": "Set or clear the host environment theme (colors, variants, optional sanitized CSS) and the layout slots (composer style, toolbar density, corner radius, sidebar style, chat width, hideable composer accessories). Requires enableAgentThemeWrites. Every change opens a 15 second review on every open GOAT window and paired phone: unless the person presses Keep, the host restores the previous look by itself. Requires clientRequestId; reconcile with appearance.theme_read.",
+    "guide": "Turn a person's description (or a reference screenshot) into one call. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout: composerStyle floating|docked|minimal, toolbarDensity compact|default|comfortable, cornerRadius sharp|default|soft, sidebarStyle default|compact, chatWidth narrow|standard|wide, toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to change structure and keep the current colors; send layout {} to restore the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots instead. Returns AGENT_THEME_DISABLED while the person has not allowed agent theme changes (Settings > Appearance > Customize with a prompt turns it on). Tell the person to press Keep in the review bar within 15 seconds if they like it; otherwise it reverts. Reconcile with appearance.theme_read.",
     "effect": "write",
     "capability": "settings.write",
     "idempotency": "key",
@@ -58,12 +61,17 @@
         },
         "appearance": {
           "type": "string",
-          "enum": ["light", "dark"],
+          "enum": [
+            "light",
+            "dark"
+          ],
           "description": "Base appearance polarity of the theme."
         },
         "colors": {
           "type": "object",
-          "additionalProperties": { "type": "string" },
+          "additionalProperties": {
+            "type": "string"
+          },
           "description": "Semantic theme color role map."
         },
         "variants": {
@@ -71,11 +79,15 @@
           "properties": {
             "light": {
               "type": "object",
-              "additionalProperties": { "type": "string" }
+              "additionalProperties": {
+                "type": "string"
+              }
             },
             "dark": {
               "type": "object",
-              "additionalProperties": { "type": "string" }
+              "additionalProperties": {
+                "type": "string"
+              }
             }
           },
           "description": "Optional light and dark color role variants."
@@ -84,9 +96,73 @@
           "type": "string",
           "description": "Optional custom CSS (sanitized and bounded to 20,000 bytes)."
         },
+        "layout": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Layout slots; replaces the current layout ({} = default structure). Absent leaves the layout unchanged. Layout alone leaves the colors unchanged.",
+          "properties": {
+            "composerStyle": {
+              "type": "string",
+              "enum": [
+                "floating",
+                "docked",
+                "minimal"
+              ],
+              "description": "floating: today's card; docked: flush to the bottom edge; minimal: no rim or elevation."
+            },
+            "toolbarDensity": {
+              "type": "string",
+              "enum": [
+                "compact",
+                "default",
+                "comfortable"
+              ]
+            },
+            "cornerRadius": {
+              "type": "string",
+              "enum": [
+                "sharp",
+                "default",
+                "soft"
+              ]
+            },
+            "sidebarStyle": {
+              "type": "string",
+              "enum": [
+                "default",
+                "compact"
+              ]
+            },
+            "chatWidth": {
+              "type": "string",
+              "enum": [
+                "narrow",
+                "standard",
+                "wide"
+              ],
+              "description": "Reading width; the person's own Chat width setting wins when they changed it."
+            },
+            "toolbarVisibility": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Composer accessories to show (true) or hide (false). Only these three can be hidden.",
+              "properties": {
+                "attach": {
+                  "type": "boolean"
+                },
+                "voice": {
+                  "type": "boolean"
+                },
+                "contextStrip": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
         "clear": {
           "type": "boolean",
-          "description": "When true, clears the active environment theme."
+          "description": "When true, clears the environment theme and the layout (the default look)."
         },
         "clientRequestId": {
           "type": "string",
@@ -94,7 +170,9 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["clientRequestId"]
+      "required": [
+        "clientRequestId"
+      ]
     },
     "examples": [
       {
@@ -108,6 +186,49 @@
             "text": "#eceff4"
           },
           "clientRequestId": "theme-set-1"
+        }
+      },
+      {
+        "title": "Warm paper colors with a docked, compact composer in one call",
+        "args": {
+          "themeId": "warm-paper",
+          "label": "Warm Paper",
+          "appearance": "light",
+          "colors": {
+            "canvas": "#f7f1e3",
+            "surface": "#fbf7ee",
+            "text": "#2b2620",
+            "accent": "#9a4f1c",
+            "accentForeground": "#ffffff"
+          },
+          "variants": {
+            "dark": {
+              "canvas": "#1d1a16",
+              "surface": "#24201b",
+              "text": "#efe6d8",
+              "accent": "#d08a4f",
+              "accentForeground": "#1d1a16"
+            }
+          },
+          "layout": {
+            "composerStyle": "docked",
+            "toolbarDensity": "compact",
+            "cornerRadius": "soft",
+            "toolbarVisibility": {
+              "voice": false
+            }
+          },
+          "clientRequestId": "theme-set-2"
+        }
+      },
+      {
+        "title": "Change only the layout and keep the current colors",
+        "args": {
+          "layout": {
+            "chatWidth": "wide",
+            "sidebarStyle": "compact"
+          },
+          "clientRequestId": "theme-set-3"
         }
       }
     ],
@@ -154,7 +275,9 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["clientRequestId"]
+      "required": [
+        "clientRequestId"
+      ]
     },
     "examples": [
       {

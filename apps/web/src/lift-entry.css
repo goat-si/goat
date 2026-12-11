@@ -158,6 +158,12 @@
   --chat-rich-max-width: 100%;
 }
 
+/* Narrow reading width: an appearance layout slot (appearanceLayout.ts), never the person's own setting. */
+[data-v1]:is([data-chat-width="narrow"], [data-chat-width="narrow"] *) {
+  --chat-content-max-width: 40rem;
+  --chat-rich-max-width: min(calc(100cqi - 64px), 60rem);
+}
+
 [data-v1]:is([data-diff-color-scheme="blue-orange"] *) {
   --diff-addition: var(--blue);
   --diff-deletion: light-dark(var(--color-orange-600), var(--color-orange-400));

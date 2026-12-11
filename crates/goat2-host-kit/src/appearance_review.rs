@@ -1,0 +1,277 @@
+//! Pure transitions of the agent theme review and theme history (Settings > Appearance).
+//!
+//! Every function here edits a [ClientAppearanceSettings] in memory; the host runs it inside one
+//! `AppearanceStore::update_client` call, so each transition is atomic against the file and every
+//! watcher. Rules (devlog `2026-12-11-prompt-theme-layout-slots-safe-recovery.md`, D3):
+//!
+//! - An agent write with no review open snapshots the current confirmed state (the baseline) into
+//!   history and opens a review with a hard deadline [THEME_REVIEW_SECONDS] away.
+//! - An agent write while a review is open keeps the baseline and the deadline; only the
+//!   generation moves on. The unconfirmed interim state never enters history.
+//! - Every transition first settles a review whose deadline passed ([settle_expired]).
+//! - The baseline is restored only while the state on screen is still the one the review applied;
+//!   if anything else changed it, the review just closes, so a newer change is never overwritten.
+//! - Keep and revert carry the review generation; a stale one changes nothing.
+
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use goat2_contracts::{
+    AppearanceLayoutSlots, AppearanceReviewApplied, AppearanceThemeAction, AppearanceThemeReview,
+    AppearanceThemeSnapshot, ClientAppearanceSettings, EnvironmentThemeRecord, MAX_THEME_HISTORY,
+    THEME_REVIEW_SECONDS,
+};
+
+/// What an agent's `appearance.theme_set` changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentAppearanceWrite {
+    /// `Some(Some(theme))` publishes and selects a theme, `Some(None)` clears it, `None` leaves it.
+    pub theme: Option<Option<EnvironmentThemeRecord>>,
+    /// `Some(layout)` replaces the layout (an empty one is the default), `None` leaves it.
+    pub layout: Option<AppearanceLayoutSlots>,
+}
+
+/// Why a person's action wrote nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThemeActionError {
+    /// No history entry has that id.
+    UnknownSnapshot,
+    /// Save preset needs an environment theme on screen.
+    NothingToSave,
+}
+
+impl std::fmt::Display for ThemeActionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnknownSnapshot => "themeAction.snapshotId names no saved theme",
+            Self::NothingToSave => "themeAction.saveAs needs an environment theme on screen",
+        })
+    }
+}
+
+fn stamp(now: DateTime<Utc>) -> String {
+    now.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn parse(at: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(at)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
+fn layout_or_none(layout: Option<AppearanceLayoutSlots>) -> Option<AppearanceLayoutSlots> {
+    layout.filter(|l| !l.is_empty())
+}
+
+/// What is on screen now, as a review compares it.
+pub fn applied_state(settings: &ClientAppearanceSettings) -> AppearanceReviewApplied {
+    AppearanceReviewApplied {
+        theme_id: settings.theme_id.clone(),
+        environment_theme_updated_at: settings
+            .environment_theme
+            .as_ref()
+            .map(|t| t.updated_at.clone()),
+        layout: layout_or_none(settings.layout.clone()),
+    }
+}
+
+fn snapshot_of(
+    settings: &ClientAppearanceSettings,
+    id: String,
+    now: DateTime<Utc>,
+) -> AppearanceThemeSnapshot {
+    AppearanceThemeSnapshot {
+        id,
+        saved_at: stamp(now),
+        theme_id: settings.theme_id.clone(),
+        environment_theme: settings.environment_theme.clone(),
+        layout: layout_or_none(settings.layout.clone()),
+    }
+}
+
+fn same_look(a: &AppearanceThemeSnapshot, b: &AppearanceThemeSnapshot) -> bool {
+    a.theme_id == b.theme_id && a.environment_theme == b.environment_theme && a.layout == b.layout
+}
+
+fn push_history(settings: &mut ClientAppearanceSettings, snapshot: AppearanceThemeSnapshot) {
+    if settings
+        .theme_history
+        .first()
+        .is_some_and(|top| same_look(top, &snapshot))
+    {
+        return;
+    }
+    settings.theme_history.insert(0, snapshot);
+    settings.theme_history.truncate(MAX_THEME_HISTORY);
+}
+
+fn take_snapshot(
+    settings: &mut ClientAppearanceSettings,
+    id: &str,
+) -> Option<AppearanceThemeSnapshot> {
+    let index = settings.theme_history.iter().position(|s| s.id == id)?;
+    Some(settings.theme_history.remove(index))
+}
+
+fn put_back(settings: &mut ClientAppearanceSettings, snapshot: AppearanceThemeSnapshot) {
+    settings.theme_id = snapshot.theme_id;
+    settings.environment_theme = snapshot.environment_theme;
+    settings.layout = layout_or_none(snapshot.layout);
+}
+
+/// Restores the review's baseline while the screen still shows what the review applied, then
+/// closes the review. Returns true when anything changed.
+fn revert_review(settings: &mut ClientAppearanceSettings) -> bool {
+    let Some(review) = settings.theme_review.take() else {
+        return false;
+    };
+    if applied_state(settings) == review.applied
+        && let Some(baseline) = take_snapshot(settings, &review.snapshot_id)
+    {
+        put_back(settings, baseline);
+    }
+    true
+}
+
+/// When a review's deadline has passed: revert it (see [revert_review]). Returns true when anything
+/// changed. A review whose deadline does not parse is treated as expired.
+pub fn settle_expired(settings: &mut ClientAppearanceSettings, now: DateTime<Utc>) -> bool {
+    let due = match &settings.theme_review {
+        None => return false,
+        Some(review) => parse(&review.expires_at).is_none_or(|at| at <= now),
+    };
+    due && revert_review(settings)
+}
+
+/// When the open review (if any) expires.
+pub fn review_deadline(settings: &ClientAppearanceSettings) -> Option<DateTime<Utc>> {
+    settings
+        .theme_review
+        .as_ref()
+        .map(|r| parse(&r.expires_at).unwrap_or(DateTime::<Utc>::MIN_UTC))
+}
+
+/// Applies an agent's change and opens (or continues) the review. Returns the review.
+pub fn apply_agent_write(
+    settings: &mut ClientAppearanceSettings,
+    write: AgentAppearanceWrite,
+    now: DateTime<Utc>,
+    new_id: impl FnOnce() -> String,
+) -> AppearanceThemeReview {
+    settle_expired(settings, now);
+    let (snapshot_id, expires_at) = match &settings.theme_review {
+        Some(open) => (open.snapshot_id.clone(), open.expires_at.clone()),
+        None => {
+            let id = new_id();
+            let baseline = snapshot_of(settings, id.clone(), now);
+            // The baseline always enters history, even when it looks like the top entry, so the
+            // review can take it back out without touching an older entry.
+            settings.theme_history.insert(0, baseline);
+            settings.theme_history.truncate(MAX_THEME_HISTORY);
+            (id, stamp(now + Duration::seconds(THEME_REVIEW_SECONDS)))
+        }
+    };
+    if let Some(theme) = write.theme {
+        match theme {
+            Some(theme) => {
+                settings.theme_id = Some(theme.id.clone());
+                settings.environment_theme = Some(theme);
+            }
+            None => {
+                if let Some(old) = settings.environment_theme.take()
+                    && settings.theme_id.as_deref() == Some(old.id.as_str())
+                {
+                    settings.theme_id = None;
+                }
+            }
+        }
+    }
+    if let Some(layout) = write.layout {
+        settings.layout = layout_or_none(Some(layout));
+    }
+    settings.theme_review_generation = settings.theme_review_generation.wrapping_add(1).max(1);
+    let review = AppearanceThemeReview {
+        generation: settings.theme_review_generation,
+        snapshot_id,
+        expires_at,
+        applied: applied_state(settings),
+    };
+    settings.theme_review = Some(review.clone());
+    review
+}
+
+/// A person changed the selected palette (`update_appearance` `themeId`): they chose, so an open
+/// review closes; its baseline stays in history.
+pub fn close_review_for_person_choice(settings: &mut ClientAppearanceSettings) {
+    settings.theme_review = None;
+}
+
+/// Runs a person's [AppearanceThemeAction]. Ok(true) when anything changed, Ok(false) for a stale
+/// keep or revert (the caller answers with the current value).
+pub fn apply_person_action(
+    settings: &mut ClientAppearanceSettings,
+    action: AppearanceThemeAction,
+    now: DateTime<Utc>,
+    new_id: impl FnOnce() -> String,
+) -> Result<bool, ThemeActionError> {
+    let settled = settle_expired(settings, now);
+    let open_generation = settings.theme_review.as_ref().map(|r| r.generation);
+    match action {
+        AppearanceThemeAction::Keep {
+            generation,
+            save_as,
+        } => {
+            if open_generation != Some(generation) {
+                return Ok(settled);
+            }
+            if let Some(save_as) = save_as {
+                let Some(theme) = settings.environment_theme.clone() else {
+                    return Err(ThemeActionError::NothingToSave);
+                };
+                let copy = EnvironmentThemeRecord {
+                    id: save_as.id,
+                    label: save_as.label,
+                    updated_at: stamp(now),
+                    ..theme
+                };
+                settings.custom_themes.retain(|t| t.id != copy.id);
+                settings.custom_themes.push(copy);
+            }
+            settings.theme_review = None;
+            Ok(true)
+        }
+        AppearanceThemeAction::Revert { generation } => {
+            if open_generation != Some(generation) {
+                return Ok(settled);
+            }
+            Ok(revert_review(settings))
+        }
+        AppearanceThemeAction::Restore { snapshot_id } => {
+            let reviewing = settings.theme_review.take().is_some();
+            let Some(target) = take_snapshot(settings, &snapshot_id) else {
+                return Err(ThemeActionError::UnknownSnapshot);
+            };
+            if !reviewing {
+                // The current look is confirmed: keep it reachable. (An unconfirmed one is not.)
+                push_history(settings, snapshot_of(settings, new_id(), now));
+            }
+            put_back(settings, target);
+            Ok(true)
+        }
+        AppearanceThemeAction::ResetToDefault => {
+            let reviewing = settings.theme_review.take().is_some();
+            let is_default = settings.environment_theme.is_none()
+                && settings.theme_id.is_none()
+                && layout_or_none(settings.layout.clone()).is_none();
+            if !reviewing && !is_default {
+                push_history(settings, snapshot_of(settings, new_id(), now));
+            }
+            settings.environment_theme = None;
+            settings.theme_id = None;
+            settings.layout = None;
+            Ok(reviewing || !is_default || settled)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "appearance_review_tests.rs"]
+mod tests;

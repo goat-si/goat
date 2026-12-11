@@ -3,6 +3,7 @@ import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts
 // Keeps all shortcut execution logic and the ModelChip toggle bus out of App.tsx so App.tsx stays minimal.
 // References GOAT 1 @916b5ccc1b2: apps/web/src/components/ChatView.tsx, Sidebar.tsx,
 // components/chat/composerShortcuts.ts, components/chat/useThreadLifecycle.tsx, components/chat/OpenInPicker.tsx.
+import { resetAppearanceToDefault } from "../appearance/appearanceRecovery.ts";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import {
   closeThreadRightPanelTab,
@@ -645,6 +646,11 @@ export function dispatchForwardedCommand(command: string, deps: DailyShortcutDis
       settingsPath: deps.state.ui.settingsPath ?? SETTINGS_GENERAL_PATH,
       settingsSearch: {},
     });
+    return true;
+  }
+  if (command === "reset-appearance") {
+    // View > Reset Appearance to Default (Desktop, CmdOrCtrl+Alt+Shift+R): runs whatever is open or focused.
+    void resetAppearanceToDefault();
     return true;
   }
   if (command === "open-shortcuts-help") {

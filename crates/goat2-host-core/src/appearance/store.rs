@@ -430,6 +430,82 @@ impl AppearanceStore {
         Ok(())
     }
 
+    /// Applies an agent's `appearance.theme_set` change and opens (or continues) the review
+    /// (`goat2_host_kit::appearance_review::apply_agent_write`), in one write. Returns what was saved
+    /// and the review. The caller arms [Self::arm_review_timer].
+    pub fn apply_agent_write(
+        &self,
+        write: goat2_host_kit::appearance_review::AgentAppearanceWrite,
+    ) -> Result<
+        (
+            ClientAppearanceSettings,
+            goat2_contracts::AppearanceThemeReview,
+        ),
+        String,
+    > {
+        let mut review = None;
+        let saved = self.update_client(|client| {
+            review = Some(goat2_host_kit::appearance_review::apply_agent_write(
+                client,
+                write,
+                chrono::Utc::now(),
+                || uuid::Uuid::new_v4().to_string(),
+            ));
+        })?;
+        let review = review.ok_or("appearance review was not opened")?;
+        Ok((saved, review))
+    }
+
+    /// Reverts a review whose deadline has passed (no-op otherwise). Returns the deadline of the
+    /// review still open afterwards, if any.
+    pub fn settle_review(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+        if self.read_client().theme_review.is_none() {
+            return Ok(None);
+        }
+        let saved = self.update_client(|client| {
+            goat2_host_kit::appearance_review::settle_expired(client, chrono::Utc::now());
+        })?;
+        Ok(goat2_host_kit::appearance_review::review_deadline(&saved))
+    }
+
+    /// Makes the host revert an open review at its deadline, whether or not any window is open.
+    /// Safe to call many times (settling is idempotent). Outside a Tokio runtime it does nothing;
+    /// [Self::settle_review] at open and before every write still covers a missed deadline.
+    pub fn arm_review_timer(self: &std::sync::Arc<Self>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Some(mut deadline) =
+            goat2_host_kit::appearance_review::review_deadline(&self.read_client())
+        else {
+            return;
+        };
+        let store = self.clone();
+        runtime.spawn(async move {
+            let mut failures = 0u32;
+            loop {
+                let wait = (deadline - chrono::Utc::now()).to_std().unwrap_or_default();
+                tokio::time::sleep(wait + std::time::Duration::from_millis(20)).await;
+                match store.settle_review() {
+                    Ok(Some(next)) if next > chrono::Utc::now() => deadline = next,
+                    Ok(Some(_)) => {
+                        // Still due (a write raced the deadline): settle again shortly.
+                        deadline = chrono::Utc::now() + chrono::Duration::milliseconds(200);
+                    }
+                    Ok(None) => return,
+                    Err(error) => {
+                        failures += 1;
+                        tracing::warn!(%error, failures, "appearance review could not be reverted yet");
+                        if failures >= 12 {
+                            return;
+                        }
+                        deadline = chrono::Utc::now() + chrono::Duration::seconds(5);
+                    }
+                }
+            }
+        });
+    }
+
     pub fn set_machine_color(
         &self,
         record: MachineColorRecord,

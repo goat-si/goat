@@ -159,6 +159,12 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "Vec<crate::EnvironmentThemeRecord>", length(max = 256))]
                 custom_themes: Option<Vec<crate::EnvironmentThemeRecord>>,
+                /// Keep, undo, restore or reset ([crate::AppearanceThemeAction]); sent only when
+                /// `host_status.appearanceReview` is true. A phone may send this field and nothing else.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::AppearanceThemeAction")]
+                theme_action: Option<crate::AppearanceThemeAction>,
             },
             /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
             /// With `machine` (another Pen-linked machine, `ui_remote_panels.projects/1`) the list is that

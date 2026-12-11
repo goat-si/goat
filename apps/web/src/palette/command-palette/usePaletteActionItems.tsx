@@ -32,6 +32,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
+  UndoIcon as ResetAppearanceIcon,
 } from "../../components/solar";
 import { requestSshThreadHandoff } from "../../components/chat/sshThreadHandoffActionBus";
 import { usePreviewFindAvailable } from "../../components/preview/findAvailability";
@@ -58,6 +59,7 @@ import { toastManager } from "../../components/ui/toast";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
 import { useWebT } from "../../i18n/index.ts";
+import { resetAppearanceToDefault } from "../../appearance/appearanceRecovery.ts";
 import { useSyncExternalStore } from "react";
 import { getArtifactPaletteTarget, openArtifactsStudio, subscribeArtifactPaletteTarget, type ArtifactPaletteAction } from "../artifactPalette.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
@@ -566,6 +568,17 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
   actionItems.push(changeAppearanceItem);
   if (changeStyleItem !== null) actionItems.push(changeStyleItem);
   actionItems.push(themeEditorItem);
+  // Appearance recovery (Layer 2): back to the default look; the current look stays in Recent themes.
+  actionItems.push({
+    kind: "action",
+    value: "action:reset-appearance",
+    searchTerms: ["reset appearance", "default theme", "safe", "undo theme", "layout", "broken"],
+    title: tr("settings.appearance.palette.resetAppearance"),
+    icon: <ResetAppearanceIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await resetAppearanceToDefault();
+    },
+  });
   if (
     environments.some(
       (environment) => environment.serverConfig?.environment.capabilities.pullRequests === true,

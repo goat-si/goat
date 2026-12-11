@@ -25,6 +25,14 @@ fn rejection_to_surface(rejection: CssSanitizerRejection) -> SurfaceResult {
     err.into()
 }
 
+/// What a validated `appearance.theme_set` call changes.
+struct ValidatedAppearanceWrite {
+    /// `Some(Some)` publish, `Some(None)` clear, `None` leave the environment theme.
+    theme: Option<Option<ValidatedThemeSet>>,
+    /// `Some` replaces the layout (empty = defaults).
+    layout: Option<goat2_contracts::AppearanceLayoutSlots>,
+}
+
 struct ValidatedThemeSet {
     id: String,
     label: String,
@@ -43,7 +51,7 @@ struct ValidatedMachineColorSet {
 fn validate_theme_set_args(
     host: &Host,
     args: &AppearanceThemeSetInput,
-) -> Result<Option<ValidatedThemeSet>, SurfaceResult> {
+) -> Result<ValidatedAppearanceWrite, SurfaceResult> {
     // Policy gate always runs first.
     if let Err(rej) = sanitizer::ensure_agent_theme_writes_enabled(
         host.inner.settings.get().enable_agent_theme_writes,
@@ -52,9 +60,42 @@ fn validate_theme_set_args(
     }
 
     if args.clear == Some(true) {
-        return Ok(None);
+        // Clear is the default look: no environment theme and no layout.
+        return Ok(ValidatedAppearanceWrite {
+            theme: Some(None),
+            layout: Some(goat2_contracts::AppearanceLayoutSlots::default()),
+        });
     }
 
+    if let Some(layout) = &args.layout
+        && let Err(rej) = goat2_host_kit::appearance_layout::validate_layout(layout)
+    {
+        return Err(rejection_to_surface(rej));
+    }
+    let touches_theme = args.theme_id.is_some()
+        || args.label.is_some()
+        || args.appearance.is_some()
+        || args.colors.is_some()
+        || args.variants.is_some()
+        || args.css.is_some();
+    if !touches_theme && args.layout.is_some() {
+        // Layout only: the colors on screen (whatever palette is active) stay as they are.
+        return Ok(ValidatedAppearanceWrite {
+            theme: None,
+            layout: args.layout.clone(),
+        });
+    }
+    let theme = validate_theme_fields(args)?;
+    Ok(ValidatedAppearanceWrite {
+        theme: Some(Some(theme)),
+        layout: args.layout.clone(),
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_theme_fields(
+    args: &AppearanceThemeSetInput,
+) -> Result<ValidatedThemeSet, SurfaceResult> {
     let raw_id = args.theme_id.as_deref().unwrap_or("environment").trim();
     if raw_id.is_empty()
         || raw_id.len() > 128
@@ -118,14 +159,14 @@ fn validate_theme_set_args(
         _ => None,
     };
 
-    Ok(Some(ValidatedThemeSet {
+    Ok(ValidatedThemeSet {
         id: raw_id.to_owned(),
         label: raw_label.to_owned(),
         appearance: appearance.to_owned(),
         colors,
         variants: args.variants.clone(),
         sanitized_css,
-    }))
+    })
 }
 
 #[allow(clippy::result_large_err)]
@@ -235,6 +276,8 @@ pub async fn theme_read(host: &Host) -> SurfaceResult {
         theme_mode: client.theme_mode,
         environment_theme: client.environment_theme,
         machine_color: client.machine_color,
+        layout: client.layout,
+        theme_review: client.theme_review,
     };
     serialize_result(&result)
 }
@@ -266,38 +309,41 @@ pub async fn theme_set(
         return rejection_to_surface(rej);
     }
 
-    let Some(valid) = validated else {
-        if let Err(err) = host.inner.appearance.clear_environment_theme() {
-            return SurfaceResult::err(ErrorCode::Internal, "appearance_write_failed", err, false);
-        }
-        return serialize_result(&AppearanceThemeSetResult {
-            applied: true,
-            theme: None,
-            sanitized_css: None,
-        });
+    let now = crate::util::now_rfc3339();
+    let mut sanitized_css = None;
+    let theme = validated.theme.map(|theme| {
+        theme.map(|valid| {
+            sanitized_css = valid.sanitized_css.clone();
+            EnvironmentThemeRecord {
+                id: valid.id,
+                label: valid.label,
+                appearance: valid.appearance,
+                colors: valid.colors,
+                variants: valid.variants,
+                css: valid.sanitized_css,
+                updated_at: now.clone(),
+            }
+        })
+    });
+    let write = goat2_host_kit::appearance_review::AgentAppearanceWrite {
+        theme,
+        layout: validated.layout,
     };
-
-    let record = EnvironmentThemeRecord {
-        id: valid.id,
-        label: valid.label,
-        appearance: valid.appearance,
-        colors: valid.colors,
-        variants: valid.variants,
-        css: valid.sanitized_css.clone(),
-        updated_at: crate::util::now_rfc3339(),
-    };
-
-    let saved = match host.inner.appearance.set_environment_theme(record) {
-        Ok(saved) => saved,
+    let (saved, review) = match host.inner.appearance.apply_agent_write(write) {
+        Ok(done) => done,
         Err(err) => {
             return SurfaceResult::err(ErrorCode::Internal, "appearance_write_failed", err, false);
         }
     };
+    // The host reverts at the deadline unless the person keeps it, with or without open windows.
+    host.inner.appearance.arm_review_timer();
 
     serialize_result(&AppearanceThemeSetResult {
         applied: true,
-        theme: Some(saved),
-        sanitized_css: valid.sanitized_css,
+        theme: saved.environment_theme,
+        sanitized_css,
+        layout: saved.layout,
+        review: Some(review),
     })
 }
 
