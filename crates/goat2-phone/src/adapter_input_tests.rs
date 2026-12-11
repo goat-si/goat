@@ -2833,7 +2833,11 @@ async fn a_cleared_probe_drops_a_stale_secure_box_and_an_incomplete_probe_keeps_
             crossing(SwipeMotion::Flick, DigitizerEdge::None),
         )
         .await;
-    assert_eq!(kept.error_code.as_deref(), Some("policy_denied"), "{kept:?}");
+    assert_eq!(
+        kept.error_code.as_deref(),
+        Some("policy_denied"),
+        "{kept:?}"
+    );
     assert!(kept.nothing_sent);
 
     // A complete probe without a secure element clears the stale box.
@@ -2861,7 +2865,11 @@ async fn a_cleared_probe_drops_a_stale_secure_box_and_an_incomplete_probe_keeps_
             crossing(SwipeMotion::Flick, DigitizerEdge::None),
         )
         .await;
-    assert_eq!(again.error_code.as_deref(), Some("policy_denied"), "{again:?}");
+    assert_eq!(
+        again.error_code.as_deref(),
+        Some("policy_denied"),
+        "{again:?}"
+    );
     assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
 
     // Another app comes to the front: the swipe is refused for the switch, so the agent re-observes.

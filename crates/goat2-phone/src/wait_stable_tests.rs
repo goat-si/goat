@@ -46,6 +46,7 @@ fn curtain() -> Arc<PrivacyCurtainGate> {
 
 /// An observation that takes `latency` (paused clock) and then returns `receipt`.
 async fn slow(latency: Duration, receipt: CommandReceipt) -> CommandReceipt {
+    // discipline-allow: test-fixed-sleep the sleep is the simulated observation latency on a paused clock; no child or file is read back
     tokio::time::sleep(latency).await;
     receipt
 }
@@ -61,7 +62,12 @@ async fn a_stable_window_equal_to_the_timeout_settles_on_an_unchanging_screen() 
             "phone.waitStable",
             1_000,
             1_000,
-            || slow(Duration::from_millis(latency_ms), frame(labelled("Settings"))),
+            || {
+                slow(
+                    Duration::from_millis(latency_ms),
+                    frame(labelled("Settings")),
+                )
+            },
             || gate.snapshot("d1"),
         )
         .await;
@@ -228,4 +234,3 @@ async fn text_only_elements_that_keep_changing_never_settle() {
     .await;
     assert_eq!(out.error_code.as_deref(), Some("wait_timeout"), "{out:?}");
 }
-
