@@ -27,6 +27,17 @@
   min-width: 0;
 }
 
+.artifact-viewer-title-row input {
+  background: var(--surface-code-well);
+  border: 0.0625rem solid var(--border-subtle);
+  border-radius: 0.375rem;
+  color: var(--fg-primary);
+  font: inherit;
+  line-height: 1.5;
+  min-width: 0;
+  padding: 0.25rem 0.375rem;
+}
+
 .artifact-viewer-kind {
   color: var(--fg-muted);
   display: inline-flex;
@@ -439,7 +450,7 @@
 }
 
 .artifact-delete-confirm .artifact-delete-confirm-action {
-  color: var(--signal-danger-text);
+  color: var(--signal-danger-text, var(--goat2-danger));
 }
 
 .artifact-edit textarea {
