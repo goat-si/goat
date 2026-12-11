@@ -19,7 +19,7 @@ const BUNDLED_ROOTS = [
   "packages/bot-face/src",
 ];
 /** Array methods Hermes lacks; each has a copy-then-mutate spelling that runs everywhere. */
-const MISSING_ON_HERMES = /\.(toSorted|toReversed|toSpliced)\s*\(/;
+const MISSING_ON_HERMES = /(?:\?\.|\.)\s*(toSorted|toReversed|toSpliced)\s*\(|\[\s*["'`](toSorted|toReversed|toSpliced)["'`]\s*\]/g;
 
 function isBundledSource(path: string): boolean {
   if (!/\.(ts|tsx|js|mjs)$/.test(path) || /\.d\.ts$/.test(path)) return false;
@@ -40,13 +40,14 @@ function findHermesMissingCalls(roots: ReadonlyArray<string>): string[] {
   const found: string[] = [];
   for (const root of roots) {
     for (const file of sourceFiles(NodePath.join(WORKSPACE_ROOT, root))) {
-      const lines = NodeFS.readFileSync(file, "utf8").split("\n");
-      lines.forEach((line, index) => {
-        const code = line.replace(/\/\/.*$/, "");
-        if (MISSING_ON_HERMES.test(code)) {
-          found.push(NodePath.relative(WORKSPACE_ROOT, file) + ":" + String(index + 1) + ": " + line.trim());
-        }
-      });
+      // The whole file at once, comments blanked (newlines kept for line numbers), so a call split across lines
+      // (`list\n  .toSorted(`) or written as `list["toSorted"](` is still found.
+      const source = NodeFS.readFileSync(file, "utf8");
+      const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (comment) => comment.replace(/[^\n]/g, " "));
+      for (const match of code.matchAll(MISSING_ON_HERMES)) {
+        const line = code.slice(0, match.index).split("\n").length;
+        found.push(NodePath.relative(WORKSPACE_ROOT, file) + ":" + String(line) + ": " + (match[1] ?? match[2]));
+      }
     }
   }
   return found;

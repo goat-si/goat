@@ -51,6 +51,10 @@ owner's screenshot.
 
 - RED first: `hermesBuiltins.test.ts` and the Hermes render test (deletes `Array.prototype.toSorted`, renders, opens a
   terminal) failed on base with the TypeError and pass now.
+- Review: gpt-6.1-terra (high), round 1 PASS with 0 P0/P1. Its three P2s are fixed in this branch: the folder choice
+  now belongs to the machine it was picked on (an offline machine's typed path does not carry over to the default),
+  a backing chat that finishes after the launcher closed no longer navigates, and the Hermes guard scans whole files
+  with comments blanked, so split calls and `x["toSorted"](` are caught. Each fix has a test that fails without it.
 - Simulator, after the fix: Terminals empty card with the button, dock "+ New terminal", "+" sheet with both rows, the
   launcher in place, Open terminal → live zsh prompt in the seeded project folder, no error boundary.
 

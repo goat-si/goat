@@ -240,6 +240,34 @@ it("shows progress and sends one creation while it is pending", async () => {
   expect(mocks.openTerminalInThread).toHaveBeenCalledTimes(1);
 });
 
+it("closing the launcher while its chat is being created opens no terminal afterwards", async () => {
+  mocks.shells = [];
+  let finish!: (value: unknown) => void;
+  mocks.create.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  await render();
+  await act(() => openButton()?.click());
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await act(() => finish({ _tag: "Success", value: { threadId: "created-thread" } }));
+  expect(mocks.openTerminalInThread).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("when the picked machine goes offline, the default machine starts from its own folder", async () => {
+  const lab = { environmentId: "env-2", label: "Lab", status: "online" };
+  mocks.fleet = [studio, lab];
+  mocks.shells = [studioChat, { ...studioChat, id: "lab-chat", environmentId: "env-2", worktreePath: "/lab/repo", updatedAt: "2026-12-09T10:00:00Z" }];
+  await render();
+  await act(() => byTestId("terminal-launcher-machine-env-2")?.click());
+  await type("terminal-launcher-custom-folder", "/lab/other");
+  expect(container.textContent).toContain("Lab · /lab/other");
+  mocks.fleet = [studio, { ...lab, status: "offline" }];
+  await render();
+  expect(byTestId("terminal-launcher-machine-env-1")?.getAttribute("aria-selected")).toBe("true");
+  expect(byTestId<HTMLInputElement>("terminal-launcher-custom-folder")?.value).toBe("");
+  expect(container.textContent).toContain("Studio · /work/app");
+});
+
 it("a linked machine without a chat, or without terminal access, says why and cannot be picked", async () => {
   mocks.fleet = [
     studio,

@@ -17,7 +17,7 @@ import {
 } from "@goat/contracts";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { useNavigation } from "@react-navigation/native";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -78,10 +78,24 @@ export function NewTerminalLauncher(props: { readonly onClose: () => void }) {
   const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const [query, setQuery] = useState("");
   const [pickedMachine, setPickedMachine] = useState<string | null>(lastTerminalMachineId);
-  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
-  const [customFolder, setCustomFolder] = useState("");
+  // The folder picked or typed belongs to the machine it was chosen on; another machine (picked, or the default after
+  // that one went offline) starts from its own folders.
+  const [folderChoice, setFolderChoice] = useState<{
+    readonly machineId: string | null;
+    readonly picked: string | null;
+    readonly typed: string;
+  }>({ machineId: null, picked: null, typed: "" });
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
+  // A backing chat can finish after the launcher closed; it must not open a terminal the person walked away from.
+  const mountedRef = useRef(true);
+  // oxlint-disable-next-line goat/react-effect-budget -- marks the launcher closed so a chat creation that settles later does not navigate
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [creationError, setCreationError] = useState<string | null>(null);
 
   const folderOf = (shell: (typeof shells)[number]) =>
@@ -130,6 +144,11 @@ export function NewTerminalLauncher(props: { readonly onClose: () => void }) {
       return path === null ? [] : [{ path, usedAt: usedAt(shell) }];
     }),
   );
+  const choice = folderChoice.machineId === machineId ? folderChoice : { picked: null, typed: "" };
+  const pickedFolder = choice.picked;
+  const customFolder = choice.typed;
+  const setPickedFolder = (path: string) => setFolderChoice({ machineId, picked: path, typed: "" });
+  const setCustomFolder = (typed: string) => setFolderChoice({ machineId, picked: pickedFolder, typed });
   const remembered = machineId === null ? null : lastTerminalFolder(machineId);
   const custom = customFolder.trim().length > 0 ? resolveTerminalSheetFolder(customFolder) : null;
   const folder = custom?.ok
@@ -197,6 +216,7 @@ export function NewTerminalLauncher(props: { readonly onClose: () => void }) {
         (error: unknown) => ({ ok: false as const, error }),
       );
       creatingRef.current = false;
+      if (!mountedRef.current) return;
       setCreating(false);
       if (!created.ok) {
         setCreationError(created.error instanceof Error ? created.error.message : gt("An error occurred."));
@@ -242,8 +262,6 @@ export function NewTerminalLauncher(props: { readonly onClose: () => void }) {
         disabled={row.disabled}
         onPress={() => {
           setPickedMachine(row.id);
-          setPickedFolder(null);
-          setCustomFolder("");
           setCreationError(null);
         }}
         style={{
@@ -362,10 +380,7 @@ export function NewTerminalLauncher(props: { readonly onClose: () => void }) {
                   entry.path,
                   entry.label,
                   custom === null && entry.path === folder,
-                  () => {
-                    setCustomFolder("");
-                    setPickedFolder(entry.path);
-                  },
+                  () => setPickedFolder(entry.path),
                   "terminal-launcher-folder-" + entry.label,
                 ),
               )}
