@@ -188,6 +188,13 @@ describe("GeneralSettingsScreen component integration", () => {
     await flushMacrotasks();
     expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", followChangeRequestTemplates: false }));
 
+    const finalConfirm = container.querySelector<HTMLElement>('[role="switch"][aria-label="Final confirmation before external actions"]');
+    expect(finalConfirm).not.toBeNull();
+    expect(finalConfirm?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => { finalConfirm!.click(); });
+    await flushMacrotasks();
+    expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", finalConfirm: true }));
+
     client.close();
   }, 15_000);
 

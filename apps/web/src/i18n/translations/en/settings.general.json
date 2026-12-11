@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "Hide whitespace-only line changes by default in diff panels and inline file diffs.",
   "settings.general.diff.whitespaceResetLabel": "ignore whitespace in diffs",
   "settings.general.diff.whitespaceTitle": "Ignore whitespace in diffs",
+  "settings.general.finalConfirm.description": "Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.",
+  "settings.general.finalConfirm.title": "Final confirmation before external actions",
   "settings.general.hostLoading": "Loading host settings…",
   "settings.general.hostUnavailable": "Host settings are not available on this connection.",
   "settings.general.jump.composer": "Composer",

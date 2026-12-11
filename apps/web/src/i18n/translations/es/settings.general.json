@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "Oculta de forma predeterminada los cambios de línea que solo afectan a espacios en blanco en los paneles de diff y en los diffs de archivos integrados.",
   "settings.general.diff.whitespaceResetLabel": "ignorar espacios en blanco en los diffs",
   "settings.general.diff.whitespaceTitle": "Ignorar espacios en blanco en los diffs",
+  "settings.general.finalConfirm.description": "Desactivado por defecto: completa las tareas de principio a fin. Activado: pausa una vez para preguntar antes de enviar, publicar, comprar, eliminar o enviar finalmente.",
+  "settings.general.finalConfirm.title": "Confirmación final antes de acciones externas",
   "settings.general.hostLoading": "Cargando ajustes del host…",
   "settings.general.hostUnavailable": "Los ajustes del host no están disponibles en esta conexión.",
   "settings.general.jump.composer": "Editor de mensajes",

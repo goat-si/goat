@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "머신 관리",
   "settings.bot.computers.title": "컴퓨터와 채널",
   "settings.bot.discard": "되돌리기",
+  "settings.bot.finalConfirm.description": "기본 꺼짐: 멈추지 않고 끝까지 완료합니다. 켜면 전송, 게시, 결제, 삭제, 최종 제출 전에 한 번 확인을 요청합니다.",
+  "settings.bot.finalConfirm.title": "외부 작업 전 최종 확인",
   "settings.bot.identity.color": "색상",
   "settings.bot.identity.colorAria": "색상 {color}",
   "settings.bot.identity.description": "이 봇의 모습과 용도예요.",

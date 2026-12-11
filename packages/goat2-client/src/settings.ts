@@ -70,6 +70,7 @@ const defaults = {
   automaticServerUpdates: true,
   computerUseEnabled: true,
   cuaStrictInputGuards: true,
+  finalConfirm: false,
   enableAgentBrowserAccess: true,
   blockedBrowserHosts: [],
   showAgentCursor: true,

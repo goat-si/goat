@@ -85,14 +85,14 @@ impl ReceiptLang {
             ),
             Progress::Working(steps) => {
                 let words: Vec<&str> = steps.iter().map(|s| self.step(*s)).collect();
-                // Work a worker has is not the session stalling: say who reports back.
+                // Background work is active (not stalled): keep the wait line natural, with no worker jargon.
                 let delegated = steps.contains(&Step::Delegated);
                 Some(match self {
                     Self::En => format!(
                         "Still on it. So far I've {}. {}",
                         english_list(&words),
                         if delegated {
-                            "I'll reply here when it reports back."
+                            "I'll reply here once it's ready."
                         } else {
                             "I'll reply here when it's done."
                         }
@@ -101,7 +101,7 @@ impl ReceiptLang {
                         "아직 작업 중이에요. 지금까지 한 일: {}. {}",
                         words.join(", "),
                         if delegated {
-                            "작업자가 보고하면 여기로 답할게요."
+                            "정리되는 대로 여기로 답할게요."
                         } else {
                             "끝나면 여기로 답할게요."
                         }
@@ -110,7 +110,7 @@ impl ReceiptLang {
                         "まだ作業中です。ここまでに{}ました。{}",
                         words.join("、"),
                         if delegated {
-                            "ワーカーから報告が来たらここで返信します。"
+                            "まとまり次第ここで返信します。"
                         } else {
                             "終わったらここで返信します。"
                         }
@@ -119,7 +119,7 @@ impl ReceiptLang {
                         "还在处理中。目前已经{}。{}",
                         words.join("、"),
                         if delegated {
-                            "等工作者汇报后会在这里回复。"
+                            "整理好后会在这里回复。"
                         } else {
                             "完成后会在这里回复。"
                         }
@@ -128,7 +128,7 @@ impl ReceiptLang {
                         "Всё ещё работаю. Пока что: {}. {}",
                         words.join(", "),
                         if delegated {
-                            "Отвечу здесь, когда исполнитель отчитается."
+                            "Отвечу здесь, как только будет готово."
                         } else {
                             "Отвечу здесь, когда закончу."
                         }
@@ -160,36 +160,36 @@ impl ReceiptLang {
             (Self::En, Step::WebSearch) => "searched the web",
             (Self::En, Step::FileSearch) => "searched the files",
             (Self::En, Step::FileChange) => "started on a file change",
-            (Self::En, Step::Helper) => "asked a helper to pitch in",
-            (Self::En, Step::Delegated) => "handed the longer part to a worker",
+            (Self::En, Step::Helper) => "started a parallel check",
+            (Self::En, Step::Delegated) => "started the deeper work in the background",
             (Self::Ko, Step::Checks) => "몇 가지 확인 실행",
             (Self::Ko, Step::Lookups) => "몇 가지 찾아보기",
             (Self::Ko, Step::WebSearch) => "웹 검색",
             (Self::Ko, Step::FileSearch) => "파일 검색",
             (Self::Ko, Step::FileChange) => "파일 수정 시작",
-            (Self::Ko, Step::Helper) => "도우미에게 도움 요청",
-            (Self::Ko, Step::Delegated) => "긴 작업을 작업자에게 맡김",
+            (Self::Ko, Step::Helper) => "추가 확인 진행",
+            (Self::Ko, Step::Delegated) => "자세히 확인하는 중",
             (Self::Ja, Step::Checks) => "いくつか確認を実行し",
             (Self::Ja, Step::Lookups) => "いくつか調べ",
             (Self::Ja, Step::WebSearch) => "ウェブを検索し",
             (Self::Ja, Step::FileSearch) => "ファイルを検索し",
             (Self::Ja, Step::FileChange) => "ファイルの変更に着手し",
-            (Self::Ja, Step::Helper) => "ヘルパーに協力を頼み",
-            (Self::Ja, Step::Delegated) => "長い作業をワーカーに任せ",
+            (Self::Ja, Step::Helper) => "追加の確認を進め",
+            (Self::Ja, Step::Delegated) => "詳しく確認を進めてい",
             (Self::Zh, Step::Checks) => "运行了几项检查",
             (Self::Zh, Step::Lookups) => "查了一些资料",
             (Self::Zh, Step::WebSearch) => "搜索了网页",
             (Self::Zh, Step::FileSearch) => "搜索了文件",
             (Self::Zh, Step::FileChange) => "开始修改文件",
-            (Self::Zh, Step::Helper) => "请了一个助手帮忙",
-            (Self::Zh, Step::Delegated) => "把较长的部分交给了工作者",
+            (Self::Zh, Step::Helper) => "进行了补充检查",
+            (Self::Zh, Step::Delegated) => "开始深入处理",
             (Self::Ru, Step::Checks) => "несколько проверок",
             (Self::Ru, Step::Lookups) => "поиск нужных сведений",
             (Self::Ru, Step::WebSearch) => "поиск в интернете",
             (Self::Ru, Step::FileSearch) => "поиск по файлам",
             (Self::Ru, Step::FileChange) => "начатые правки в файле",
-            (Self::Ru, Step::Helper) => "помощь ассистента",
-            (Self::Ru, Step::Delegated) => "длинная часть передана исполнителю",
+            (Self::Ru, Step::Helper) => "дополнительная проверка",
+            (Self::Ru, Step::Delegated) => "начата детальная проработка",
         }
     }
 }
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(
             ko.progress_line(&Progress::Working(vec![Step::WebSearch, Step::Delegated]))
                 .unwrap(),
-            "아직 작업 중이에요. 지금까지 한 일: 웹 검색, 긴 작업을 작업자에게 맡김. 작업자가 보고하면 여기로 답할게요."
+            "아직 작업 중이에요. 지금까지 한 일: 웹 검색, 자세히 확인하는 중. 정리되는 대로 여기로 답할게요."
         );
         assert_eq!(
             ko.session_working(),

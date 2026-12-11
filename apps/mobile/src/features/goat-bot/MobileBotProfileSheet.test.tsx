@@ -63,6 +63,26 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
+  Switch: ({
+    accessibilityLabel,
+    value,
+    disabled,
+    onValueChange,
+  }: {
+    accessibilityLabel?: string;
+    value?: boolean;
+    disabled?: boolean;
+    onValueChange?: (next: boolean) => void;
+  }) => (
+    <input
+      type="checkbox"
+      role="switch"
+      aria-label={accessibilityLabel}
+      checked={Boolean(value)}
+      disabled={disabled}
+      onChange={(event) => onValueChange?.(event.target.checked)}
+    />
+  ),
 }));
 
 import { MobileBotProfileSheet } from "./MobileBotProfileSheet";
@@ -75,6 +95,17 @@ it("saves a bot's selected runtime mode", async () => {
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Supervised"]')!.click());
   await act(async () => save().click());
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ runtimeMode: "approval-required" });
+});
+
+it("defaults final confirmation to off and saves when toggled on", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit);
+  const toggle = container.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Final confirmation before external actions"]')!;
+  expect(toggle).not.toBeNull();
+  expect(toggle.checked).toBe(false);
+  await act(async () => toggle.click());
+  await act(async () => save().click());
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ finalConfirm: true });
 });
 
 it("does not offer a face picker for the main bot or send an avatar when renaming", async () => {

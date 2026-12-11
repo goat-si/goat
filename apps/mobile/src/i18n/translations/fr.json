@@ -3325,5 +3325,8 @@
   "ffd49822d34cbd30": "Autoriser les modifications des mainteneurs",
   "fffc443072c8d72e": "Aucune routine dans ce projet sur {machine}.",
   "fffe4b4a5ee40c3a": "Tous les états",
-  "e68f231029dbe35e": "Depuis l'environnement"
+  "e68f231029dbe35e": "Depuis l'environnement",
+  "445106b6185f093c": "Confirmation finale",
+  "0f799431cb914ff3": "Confirmation finale avant les actions externes",
+  "51b472230f25e48e": "Désactivé par défaut : exécute de bout en bout. Activé : marque une pause pour demander avant d’envoyer, publier, acheter, supprimer ou soumettre."
 }

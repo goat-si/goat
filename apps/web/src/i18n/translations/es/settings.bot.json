@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "Gestionar equipos",
   "settings.bot.computers.title": "Equipos y canales",
   "settings.bot.discard": "Descartar",
+  "settings.bot.finalConfirm.description": "Desactivado por defecto: completa las tareas de principio a fin. Activado: pausa una vez para preguntar antes de enviar, publicar, comprar, eliminar o enviar finalmente.",
+  "settings.bot.finalConfirm.title": "Confirmación final antes de acciones externas",
   "settings.bot.identity.color": "Color",
   "settings.bot.identity.colorAria": "Color {color}",
   "settings.bot.identity.description": "Cómo se ve este bot y para qué sirve.",
