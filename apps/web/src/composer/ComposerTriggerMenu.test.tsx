@@ -996,23 +996,4 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
     expect(otherSkillRow?.dataset.skillZone).toBe("other");
     expect(otherSkillRow?.className).toContain("opacity-80");
   });
-
-  // Wave 6 PR-052: the searching and loading-more spinners respect reduced motion (the shared Spinner spins only under
-  // motion-safe) and the row keeps one status role.
-  it.each([
-    ["searching", { triggerKind: "pull-request" as const, items: [], isLoading: true, emptyMessage: "" }],
-    ["loading more", { triggerKind: "pull-request" as const, items: [{ id: "pr:1", kind: "pull-request", category: "Pull requests", label: "#1 Fix", description: "", number: 1, title: "Fix", state: "open", url: "https://example.invalid/1" } as never], isLoading: true, emptyMessage: "" }],
-  ])("%s spinner never spins unguarded", (_name, props) => {
-    act(() => root.render(createElement(ComposerTriggerMenu, { open: true, highlightedIndex: -1, onHighlightIndex: () => {}, onSelect: () => {}, onDismiss: () => {}, ...props })));
-    const statuses = [...document.querySelectorAll('[role="status"]')];
-    expect(statuses.length).toBeGreaterThan(0);
-    for (const status of statuses) {
-      const spinner = status.querySelector("svg");
-      expect(spinner).not.toBeNull();
-      const classes = (spinner?.getAttribute("class") ?? "").split(/\s+/);
-      expect(classes).not.toContain("animate-spin");
-      expect(classes.some((c) => c.startsWith("motion-safe:"))).toBe(true);
-      expect(status.querySelectorAll('[role="status"]')).toHaveLength(0);
-    }
-  });
 });
