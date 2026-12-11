@@ -92,7 +92,7 @@ Suites on the branch head (exact SHA in the PR):
   passed.
 - `pnpm check:ratchets` exit 0; `pnpm check:parity` 0 findings; `pnpm check:i18n` 0 problems;
   `python3 scripts/v1-lift.py --check` 0 problems.
-- TYPECHECK_LINE
+- `NODE_OPTIONS=--max-old-space-size=6144 pnpm -r --workspace-concurrency=1 typecheck`: exit 0.
 
 NOT RUN: Swift build and the goat-pen Swift tests (no `swiftc` on this Linux machine); iOS Simulator and Android emulator
 runs, so no simulator screenshot for the PR Evidence check; device energy and temperature measurement.
