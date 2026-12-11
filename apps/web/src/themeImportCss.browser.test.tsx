@@ -93,11 +93,23 @@ function importError(container: HTMLElement): string | null {
   return container.querySelector("[data-theme-import-error]")?.textContent ?? null;
 }
 
+function themeIds(): ReadonlyArray<string> {
+  return getAppearancePaletteState().customThemes.map((theme) => theme.id);
+}
+
 // A theme with CSS joins the list while the host checks it. Under load that can take longer than vi.waitFor's 1 s default,
 // so callers wait WAIT; an import the window refused (offline, invalid) fails here with its error instead of an empty list.
-function expectProvisionalTheme(container: HTMLElement, id: string): void {
+// The theme joins the list before the host is asked, so this fails on the host's frames when the import never got that
+// far (file read or CSS check) and on the list when the window dropped the theme after asking.
+function expectProvisionalTheme(fake: FakeHost, container: HTMLElement, id: string): void {
   expect(importError(container)).toBeNull();
-  expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual([id]);
+  const asked = fake.received.some(
+    (frame) =>
+      (frame as { type?: string }).type === "update_appearance" &&
+      ((frame as { customThemes?: ReadonlyArray<EnvironmentThemeRecord> }).customThemes ?? []).some((theme) => theme.id === id),
+  );
+  expect(asked, "the host was asked to save " + id).toBe(true);
+  expect(themeIds()).toEqual([id]);
 }
 
 function savedThemes(fake: FakeHost): ReadonlyArray<EnvironmentThemeRecord> | undefined {
@@ -239,7 +251,7 @@ describe("Settings › Appearance › theme file CSS", () => {
     fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
     const container = await renderScreen();
     await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
-    await vi.waitFor(() => expectProvisionalTheme(container, "custom-harbor-night"), WAIT);
+    await vi.waitFor(() => expectProvisionalTheme(fake, container, "custom-harbor-night"), WAIT);
 
     const plain = JSON.stringify({ name: "Sand Dune", colors: { canvas: "#101010", text: "#f5f5f5" } });
     await upload(container, "sand-dune.json", plain);
@@ -259,7 +271,7 @@ describe("Settings › Appearance › theme file CSS", () => {
     fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
     const container = await renderScreen();
     await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
-    await vi.waitFor(() => expectProvisionalTheme(container, "custom-harbor-night"), WAIT);
+    await vi.waitFor(() => expectProvisionalTheme(fake, container, "custom-harbor-night"), WAIT);
     await act(async () => {
       setActiveThemePalette("ocean");
     });
@@ -271,6 +283,34 @@ describe("Settings › Appearance › theme file CSS", () => {
     expect(importError(container)).toBeNull();
   });
 
+  it("keeps a theme whose CSS the host is checking when the window reads the host again meanwhile", async () => {
+    const fake = await connected();
+    let answer: () => void = () => {};
+    fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
+    const container = await renderScreen();
+    await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
+    await vi.waitFor(() => expectProvisionalTheme(fake, container, "custom-harbor-night"), WAIT);
+
+    // The host stops and starts advertising appearance sync while it checks the CSS, so the window reads the host again.
+    // That answer predates the unanswered save and must not take the theme out of the list.
+    const reads = () => fake.received.filter((frame) => (frame as { type?: string }).type === "read_appearance").length;
+    const readsBefore = reads();
+    fake.setAppearanceSyncSupported(false);
+    await vi.waitFor(() => expect(getAppearancePaletteState().hostSyncStatus).toBe("unsupported"), WAIT);
+    fake.setAppearanceSyncSupported(true);
+    await vi.waitFor(() => expect(reads()).toBe(readsBefore + 1), WAIT);
+    await vi.waitFor(() => expect(getAppearancePaletteState().hostSyncStatus).toBe("synced"), WAIT);
+    expect(themeIds()).toEqual(["custom-harbor-night"]);
+
+    fake.holdAppearanceUpdates(null);
+    await act(async () => answer());
+    await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(["custom-harbor-night"]), WAIT);
+    await vi.waitFor(() => expect(getAppearancePaletteState().activePaletteId).toBe("custom-harbor-night"), WAIT);
+    expect(themeIds()).toEqual(["custom-harbor-night"]);
+    expect(fake.getAppearance().themeId).toBe("custom-harbor-night");
+    expect(importError(container)).toBeNull();
+  });
+
   it("never brings back a theme removed while the host checks its CSS", async () => {
     const fake = await connected();
     let answer: () => void = () => {};
@@ -278,7 +318,7 @@ describe("Settings › Appearance › theme file CSS", () => {
     const container = await renderScreen();
     const sand = JSON.stringify({ version: 1, name: "Sand Dune", appearance: "dark", colors: { canvas: "#101010", text: "#f5f5f5" }, css: SIDEBAR_CSS });
     await upload(container, "sand-dune.json", sand);
-    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]), WAIT);
+    await vi.waitFor(() => expectProvisionalTheme(fake, container, "custom-sand-dune"), WAIT);
     await act(async () => {
       removeImportedCustomTheme("custom-sand-dune");
     });
