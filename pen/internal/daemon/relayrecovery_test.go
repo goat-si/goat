@@ -39,15 +39,15 @@ func knockRelay(t *testing.T) (*httptest.Server, *atomic.Int64) {
 }
 
 // recoveryMesh founds a mesh on r1 for a, joins b over it and moves b to r2 only (the mesh migrated while a slept).
-// Both run with list as their build's relays.
-func recoveryMesh(t *testing.T, ctx context.Context, r1, r2 *relaytest.Server, list ...string) (a, b *node) {
+// aList and bList are a's and b's build's relays.
+func recoveryMesh(t *testing.T, ctx context.Context, r1, r2 *relaytest.Server, aList, bList []string) (a, b *node) {
 	t.Helper()
 	ast := shortDir(t)
 	aid := identity(t, ast, r1.URL, "a")
 	if _, err := mesh.Found(ast, aid, "a", 1); err != nil {
 		t.Fatal(err)
 	}
-	a = startWith(t, ctx, r1, ast, recoveryOpts(testFallbackAfter, list...))
+	a = startWith(t, ctx, r1, ast, recoveryOpts(testFallbackAfter, aList...))
 	tok := a.invite(t, time.Minute)
 	bst := shortDir(t)
 	bid := identity(t, bst, tok.Relays[0], "b")
@@ -58,7 +58,7 @@ func recoveryMesh(t *testing.T, ctx context.Context, r1, r2 *relaytest.Server, l
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	b = startWith(t, ctx, r1, bst, recoveryOpts(testFallbackAfter, list...))
+	b = startWith(t, ctx, r1, bst, recoveryOpts(testFallbackAfter, bList...))
 	if err := Call(b.st, Request{Op: "relays", Relays: []string{r2.URL}}, new(any)); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +122,19 @@ func waitRecoveryTicks(t *testing.T, ctx context.Context, n *node, k int64) {
 	}
 }
 
+// waitOffline waits until rs no longer holds an uplink for n: a cancelled uplink stays registered until its socket
+// ends.
+func waitOffline(t *testing.T, ctx context.Context, rs *relaytest.Server, n *node) {
+	t.Helper()
+	for rs.Online(n.d.NodeID()) {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s still holds an uplink for %s", rs.URL, n.d.NodeID())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func learnedOnFile(t *testing.T, n *node) []string {
 	t.Helper()
 	var f learnedRelaysFile
@@ -136,7 +149,8 @@ func TestADormantNodeWhoseRelaysAreGoneFallsBackToTheBuildsRelaysAndRejoinsTheMe
 	defer cancel()
 	r1, r2 := relaytest.New(), relaytest.New()
 	t.Cleanup(r2.Close)
-	a, b := recoveryMesh(t, ctx, r1, r2, r1.URL, r2.URL)
+	both := []string{r1.URL, r2.URL}
+	a, b := recoveryMesh(t, ctx, r1, r2, both, both)
 	// The relay a still has configured is retired while a sleeps.
 	r1.Close()
 	if err := r2.WaitOnline(ctx, a.d.NodeID()); err != nil {
@@ -165,7 +179,11 @@ func TestANodeLearnsTheRelayAMemberAnsweredOnAndKeepsItWhenItsOwnRelayDies(t *te
 	r1, r2 := relaytest.New(), relaytest.New()
 	t.Cleanup(r1.Close)
 	t.Cleanup(r2.Close)
-	a, b := recoveryMesh(t, ctx, r1, r2, r1.URL, r2.URL)
+	// b runs a build whose list no longer names r1. With both relays on its list, b's own push to a (as its r2 uplink
+	// comes up) would find a on r1 and learn it, and a's push would then reach b over r1 and learn nothing: b's list
+	// keeps b off r1, so a can find b only on r2.
+	a, b := recoveryMesh(t, ctx, r1, r2, []string{r1.URL, r2.URL}, []string{r2.URL})
+	waitOffline(t, ctx, r1, b)
 	// r1 still answers, but b is no longer on it: a's push finds b on the build's other relay.
 	if got := pushOutcome(t, a, "b"); got != "taken" {
 		t.Fatalf("a's push to b: %q, want taken", got)
