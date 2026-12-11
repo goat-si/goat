@@ -490,7 +490,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       ? undoState
       : null;
 
-  const cardAllowsRollback = card === null || (card.kind !== "bot" && !card.sideChatOf && !card.fenced);
+  // A thread with no card here is not one this host can read checkpoints for (no list, so no load banner).
+  const cardAllowsRollback = card !== null && card.kind !== "bot" && !card.sideChatOf && !card.fenced;
   const rollbackSurfaceEligible =
     (enableCheckpointRollback ?? (variant === "thread" && !stopped && Boolean(cwd))) &&
     cardAllowsRollback && remoteCheckpoints.rollback &&
