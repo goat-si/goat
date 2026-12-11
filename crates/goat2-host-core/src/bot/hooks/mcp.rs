@@ -1,11 +1,11 @@
 //! Host-core's side of `crate::bot::mcp` (goat2-host-bot): `bot.notes_read` and `bot.notes_change`.
 
-pub(crate) use goat2_host_memory::bot::mcp::NOTES_LOCK;
+pub use goat2_host_memory::bot::mcp::NOTES_LOCK;
 
 use crate::api::{BotNotesChangeArgs, BotNotesReadArgs, Caller, SurfaceResult};
 use crate::core::Host;
 
-pub(crate) async fn notes_read(
+pub async fn notes_read(
     host: &Host,
     caller: &Caller,
     args: BotNotesReadArgs,
@@ -13,7 +13,7 @@ pub(crate) async fn notes_read(
     host.bot_runtime().notes_read(host, caller, args).await
 }
 
-pub(crate) async fn notes_change(
+pub async fn notes_change(
     host: &Host,
     caller: &Caller,
     args: BotNotesChangeArgs,

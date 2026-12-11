@@ -15,6 +15,10 @@ workspace = true
 [package.metadata.goat2]
 layer = 6
 
+[features]
+# Test hooks for the crates above this one (goat2-host-mcp-dispatch tests drive the bot services).
+test-support = ["goat2-host-core/test-support"]
+
 [dependencies]
 goat2-contracts.workspace = true
 goat2-control.workspace = true

@@ -7,6 +7,7 @@
 //! authorization, `<remote_reports>` prompt-injection framing, and completion wakes.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 #[path = "remote_dispatch_pen2/agent_attachments.rs"]
@@ -162,7 +163,8 @@ async fn make_peer_with(
 ) -> PeerNodeHarness {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY);
     opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
     opts.bot_tools_enabled = true; // bot tool limits behind their switch (lane goat2_p7_host_events)
@@ -543,8 +545,8 @@ async fn wait_for_active_caller(host: &Host, fake: &FakeEngine, tid: &ThreadId) 
             } if thread_id == *tid => Some(mcp_token),
             _ => None,
         });
-        if let Some(grant) = token.as_deref().and_then(|t| host.grant(t))
-            && let Ok(caller) = host.caller(&grant).await
+        if let Some(grant) = token.as_deref().and_then(|t| host.mcp().grant(t))
+            && let Ok(caller) = host.mcp().caller(&grant).await
         {
             return caller;
         }
@@ -600,6 +602,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -632,6 +635,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
     let status = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_status(
                 &coord_caller,
                 ThreadStatusArgs {
@@ -649,6 +653,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
     let rpt = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .origin_report(
                 &child_caller,
                 OriginReportArgs {
@@ -727,6 +732,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(&coord_caller, launch_args.clone())
             .await,
     );
@@ -740,7 +746,13 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     );
 
     // Idempotent retry returns the same threadId without creating a duplicate on Peer B.
-    let retry = unwrap_ok(peer_a.host.thread_launch(&coord_caller, launch_args).await);
+    let retry = unwrap_ok(
+        peer_a
+            .host
+            .mcp()
+            .thread_launch(&coord_caller, launch_args)
+            .await,
+    );
     assert_eq!(retry["threadId"], remote_tid.as_str());
     assert_eq!(retry["deduplicated"], true);
 
@@ -755,6 +767,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     .await;
     let escalated = peer_a
         .host
+        .mcp()
         .thread_launch(
             &restricted_caller,
             ThreadLaunchArgs {
@@ -798,6 +811,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     let task_res = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &full_caller,
                 TaskCreateArgs {
@@ -844,6 +858,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     };
     let worker_launch = peer_b
         .host
+        .mcp()
         .thread_launch(
             &worker_caller,
             ThreadLaunchArgs {
@@ -925,6 +940,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_1,
                 ThreadLaunchArgs {
@@ -955,6 +971,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let st = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_status(
                 &coord_1,
                 ThreadStatusArgs {
@@ -971,6 +988,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let sent = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_send(
                 &coord_1,
                 ThreadSendArgs {
@@ -995,6 +1013,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let resent = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_send(
                 &coord_1,
                 ThreadSendArgs {
@@ -1017,6 +1036,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let read = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_read(
                 &coord_1,
                 ThreadReadArgs {
@@ -1046,6 +1066,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let private_read = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_read(
                 &coord_1,
                 ThreadReadArgs {
@@ -1067,6 +1088,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_send(
                 &coord_1,
                 ThreadSendArgs {
@@ -1110,6 +1132,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let read_by_other = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_read(
                 &coord_2,
                 ThreadReadArgs {
@@ -1143,6 +1166,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let after = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_read(
                 &coord_2,
                 ThreadReadArgs {
@@ -1163,6 +1187,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_send(
                 &coord_2,
                 ThreadSendArgs {
@@ -1186,6 +1211,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
         let st = unwrap_ok(
             peer_a
                 .host
+                .mcp()
                 .thread_status(
                     caller,
                     ThreadStatusArgs {
@@ -1202,7 +1228,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
         "host": "peer-b", "allProjects": true, "includeSubagents": true
     }))
     .unwrap();
-    let remote_list = unwrap_ok(peer_a.host.thread_list(&coord_1, target_args).await);
+    let remote_list = unwrap_ok(peer_a.host.mcp().thread_list(&coord_1, target_args).await);
     assert!(
         remote_list["threads"]
             .as_array()
@@ -1219,7 +1245,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             "allHosts": true, "includeSubagents": true, "limit": 1, "cursor": cursor
         }))
         .unwrap();
-        let page = unwrap_ok(peer_a.host.thread_list(&coord_1, args).await);
+        let page = unwrap_ok(peer_a.host.mcp().thread_list(&coord_1, args).await);
         assert!(page.to_string().len() <= 8192);
         assert!(
             page["unavailableHosts"]
@@ -1294,7 +1320,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             "allHosts": true, "includeSubagents": true, "limit": 100, "cursor": cursor
         }))
         .unwrap();
-        let page = unwrap_ok(peer_a.host.thread_list(&coord_1, args).await);
+        let page = unwrap_ok(peer_a.host.mcp().thread_list(&coord_1, args).await);
         assert!(page.to_string().len() <= 7200);
         budget_split |= page["truncatedByBudget"] == true;
         for item in page["threads"].as_array().unwrap() {
@@ -1399,6 +1425,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
     };
     let denied = a
         .host
+        .mcp()
         .thread_send(&restricted, send(target.clone(), "denied"))
         .await;
     assert!(
@@ -1406,6 +1433,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
     );
     unwrap_ok(
         a.host
+            .mcp()
             .thread_send(&full, send(target.clone(), "from full"))
             .await,
     );
@@ -1433,6 +1461,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
         .unwrap();
     let retry = unwrap_ok(
         a.host
+            .mcp()
             .thread_send(
                 &full,
                 ThreadSendArgs {
@@ -1459,6 +1488,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
     }
     let after_stop = a
         .host
+        .mcp()
         .thread_send(&full, send(target.clone(), "after stop"))
         .await;
     assert!(
@@ -1519,6 +1549,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
         .unwrap();
     let launched = unwrap_ok(
         a.host
+            .mcp()
             .thread_launch(
                 &restricted,
                 ThreadLaunchArgs {
@@ -1560,11 +1591,13 @@ async fn remote_send_respects_mode_and_worker_scope() {
     b.access.set_member_role("peer-a", PeerRole::Worker);
     unwrap_ok(
         a.host
+            .mcp()
             .thread_send(&restricted, send(child.clone(), "own child"))
             .await,
     );
     let denied = a
         .host
+        .mcp()
         .thread_send(&full, send(target.clone(), "worker denied"))
         .await;
     assert!(matches!(denied, SurfaceResult::Error { error } if error.reason == "not_authorized"));
@@ -1579,14 +1612,14 @@ async fn remote_send_respects_mode_and_worker_scope() {
         run_limit: None,
         max_chars_per_item: None,
     };
-    unwrap_ok(a.host.thread_read(&restricted, read(child)).await);
+    unwrap_ok(a.host.mcp().thread_read(&restricted, read(child)).await);
     assert!(
-        matches!(a.host.thread_read(&full, read(target)).await, SurfaceResult::Error { error } if error.reason == "not_authorized")
+        matches!(a.host.mcp().thread_read(&full, read(target)).await, SurfaceResult::Error { error } if error.reason == "not_authorized")
     );
     let args: ThreadListArgs =
         serde_json::from_value(serde_json::json!({"host":"peer-b"})).unwrap();
     assert!(
-        matches!(a.host.thread_list(&full, args).await, SurfaceResult::Error { error } if error.reason == "not_authorized")
+        matches!(a.host.mcp().thread_list(&full, args).await, SurfaceResult::Error { error } if error.reason == "not_authorized")
     );
     a.host.shutdown().await;
     b.host.shutdown().await;
@@ -1617,6 +1650,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -1718,6 +1752,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
     let report_res = unwrap_ok(
         peer_b
             .host
+            .mcp()
             .origin_report(
                 &worker_b_caller,
                 OriginReportArgs {
@@ -1739,6 +1774,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
     let report_retry = unwrap_ok(
         peer_b
             .host
+            .mcp()
             .origin_report(
                 &worker_b_caller,
                 OriginReportArgs {
@@ -1755,6 +1791,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
 
     let report_conflict = peer_b
         .host
+        .mcp()
         .origin_report(
             &worker_b_caller,
             OriginReportArgs {
@@ -1886,6 +1923,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
     for res in [
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -1911,6 +1949,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .await,
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -1942,6 +1981,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .await,
         peer_a
             .host
+            .mcp()
             .thread_send(
                 &coord_caller,
                 ThreadSendArgs {
@@ -1959,6 +1999,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .await,
         peer_a
             .host
+            .mcp()
             .thread_read(
                 &coord_caller,
                 ThreadReadArgs {
@@ -1976,6 +2017,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .await,
         peer_a
             .host
+            .mcp()
             .thread_status(
                 &coord_caller,
                 ThreadStatusArgs {
@@ -2005,6 +2047,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
         .set_members(BTreeSet::from(["peer-b".to_owned()]));
     let revoked = peer_a
         .host
+        .mcp()
         .thread_launch(
             &coord_caller,
             ThreadLaunchArgs {
@@ -2042,7 +2085,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
     let mcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mcp_addr = mcp_listener.local_addr().unwrap();
     let mcp_router = goat2_host::mcp::router_with_challenge_store(
-        Arc::new(peer_a.host.clone()),
+        Arc::new(goat2_host_mcp_dispatch::McpSurface(peer_a.host.clone())),
         Arc::new(goat2_host::http_guard::McpChallengeStore::new()),
         false,
     );
@@ -2141,6 +2184,7 @@ async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_win
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -2227,6 +2271,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
     let local_launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -2275,6 +2320,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
     let local_task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -2318,6 +2364,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
     let remote_launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -2364,6 +2411,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
     let remote_task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -2685,7 +2733,8 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
     .unwrap();
 
     // Open Host and run startup (invokes restore_watchers).
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
     opts.memory_sample = Duration::from_secs(3600);
     let (store, _) = LaneAStore::open(&path).unwrap();
@@ -2975,6 +3024,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
     let local_res = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -3024,17 +3074,25 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
     let remote_res = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(&coord_caller, remote_args.clone())
             .await,
     );
     let remote_tid = ThreadId::new(remote_res["threadId"].as_str().unwrap().to_owned());
-    let remote_retry = unwrap_ok(peer_a.host.thread_launch(&coord_caller, remote_args).await);
+    let remote_retry = unwrap_ok(
+        peer_a
+            .host
+            .mcp()
+            .thread_launch(&coord_caller, remote_args)
+            .await,
+    );
     assert_eq!(remote_retry["deduplicated"], true);
 
     // 3. Local & remote task.create must NOT emit TurnItemBody::ThreadCreated.
     let local_task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -3070,6 +3128,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
     let remote_task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -3311,6 +3370,7 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
     unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -3416,29 +3476,30 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
         let key = key.to_owned();
         async move {
             let res = unwrap_ok(
-                host.thread_launch(
-                    &caller,
-                    ThreadLaunchArgs {
-                        capabilities: None,
-                        interaction_mode: None,
-                        title,
-                        host: None,
-                        project_id: None,
-                        cwd: Some("/tmp".into()),
-                        scratch: Some(true),
-                        generate_title: None,
-                        model_selection: None,
-                        runtime_mode: None,
-                        workspace_strategy: None,
-                        message: Some("Run launched work".into()),
-                        notify_on_completion: Some(false),
-                        report_delivery: None,
-                        client_request_id: Some(key),
-                        bot_work_kind: None,
-                        attachments: None,
-                    },
-                )
-                .await,
+                host.mcp()
+                    .thread_launch(
+                        &caller,
+                        ThreadLaunchArgs {
+                            capabilities: None,
+                            interaction_mode: None,
+                            title,
+                            host: None,
+                            project_id: None,
+                            cwd: Some("/tmp".into()),
+                            scratch: Some(true),
+                            generate_title: None,
+                            model_selection: None,
+                            runtime_mode: None,
+                            workspace_strategy: None,
+                            message: Some("Run launched work".into()),
+                            notify_on_completion: Some(false),
+                            report_delivery: None,
+                            client_request_id: Some(key),
+                            bot_work_kind: None,
+                            attachments: None,
+                        },
+                    )
+                    .await,
             );
             ThreadId::new(res["threadId"].as_str().unwrap().to_owned())
         }
@@ -3451,6 +3512,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     let listed = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_list(&coord_caller, ThreadListArgs::default())
             .await,
     );
@@ -3467,6 +3529,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     // not interrupt or stop it.
     let watched = peer_a
         .host
+        .mcp()
         .thread_wait(
             &other_caller,
             ThreadWaitArgs {
@@ -3488,6 +3551,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     for res in [
         peer_a
             .host
+            .mcp()
             .thread_interrupt(
                 &other_caller,
                 ThreadInterruptArgs {
@@ -3502,6 +3566,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
             .await,
         peer_a
             .host
+            .mcp()
             .thread_stop(
                 &other_caller,
                 ThreadStopArgs {
@@ -3526,6 +3591,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     let wait_tid = launched_1.clone();
     let waiter = tokio::spawn(async move {
         wait_host
+            .mcp()
             .thread_wait(
                 &wait_caller,
                 ThreadWaitArgs {
@@ -3562,6 +3628,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     let interrupted = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_interrupt(
                 &coord_caller,
                 ThreadInterruptArgs {
@@ -3583,6 +3650,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     let stopped = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_stop(
                 &coord_caller,
                 ThreadStopArgs {
@@ -3638,6 +3706,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     let local_wt = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -3699,6 +3768,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     let remote_wt = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -3762,6 +3832,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     let local_via_machine = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_start(
                 &coord_caller,
                 ThreadStartMcpInput {
@@ -3787,6 +3858,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     let remote_via_machine = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_start(
                 &coord_caller,
                 ThreadStartMcpInput {
@@ -3808,6 +3880,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
 
     let host_machine_conflict = peer_a
         .host
+        .mcp()
         .task_create(
             &coord_caller,
             TaskCreateArgs {
@@ -3844,6 +3917,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     let review_round_1 = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
@@ -3880,6 +3954,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     // Busy child refuses continueFrom with Conflict / thread_busy.
     let busy_res = peer_a
         .host
+        .mcp()
         .task_create(
             &coord_caller,
             TaskCreateArgs {
@@ -3919,6 +3994,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         let status = unwrap_ok(
             peer_a
                 .host
+                .mcp()
                 .thread_status(
                     &coord_caller,
                     ThreadStatusArgs {
@@ -3938,6 +4014,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     // Another caller cannot continue coord's child.
     let wrong_owner = peer_a
         .host
+        .mcp()
         .task_create(
             &other_caller,
             TaskCreateArgs {
@@ -4115,7 +4192,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         },
     ];
     for case in conflict_cases {
-        match peer_a.host.task_create(&coord_caller, case).await {
+        match peer_a.host.mcp().task_create(&coord_caller, case).await {
             SurfaceResult::Error { error } => {
                 assert_eq!(error.code, ErrorCode::InvalidRequest);
                 assert_eq!(error.reason, "invalid_params");
@@ -4149,6 +4226,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     let cont_res = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(&coord_caller, cont_args.clone())
             .await,
     );
@@ -4165,7 +4243,13 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         "continueFrom must reuse the existing child thread"
     );
 
-    let cont_retry = unwrap_ok(peer_a.host.task_create(&coord_caller, cont_args).await);
+    let cont_retry = unwrap_ok(
+        peer_a
+            .host
+            .mcp()
+            .task_create(&coord_caller, cont_args)
+            .await,
+    );
     assert_eq!(cont_retry["deduplicated"], true);
     assert_eq!(cont_retry["started"]["childThreadId"], review_tid.as_str());
 
@@ -4342,7 +4426,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         "title":"Plan remote launch", "host":"peer-b", "interactionMode":"plan", "scratch":true
     }))
     .unwrap();
-    let result = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
+    let result = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, launch).await);
     assert!(
         peer_b.fake.probes() > 0,
         "receiving peer probes before admission"
@@ -4360,7 +4444,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         "task":"Plan remote task", "host":"peer-b", "interactionMode":"plan"
     }))
     .unwrap();
-    let result = unwrap_ok(peer_a.host.task_create(&caller, task).await);
+    let result = unwrap_ok(peer_a.host.mcp().task_create(&caller, task).await);
     let card = peer_b
         .host
         .store()
@@ -4375,7 +4459,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         "task":"Unsupported remote Plan", "host":"peer-b", "interactionMode":"plan"
     }))
     .unwrap();
-    let denied = peer_a.host.task_create(&caller, denied).await;
+    let denied = peer_a.host.mcp().task_create(&caller, denied).await;
     assert!(
         matches!(denied, SurfaceResult::Error { ref error }
         if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed" && error.message.contains("codex")),
@@ -4540,6 +4624,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     let res = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -4580,7 +4665,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         "title":"Plan on old peer", "host":"peer-legacy", "interactionMode":"plan", "scratch":true
     }))
     .unwrap();
-    let denied = peer_a.host.thread_launch(&coord_caller, launch).await;
+    let denied = peer_a.host.mcp().thread_launch(&coord_caller, launch).await;
     assert!(
         matches!(denied, SurfaceResult::Error { ref error }
         if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"),
@@ -4602,7 +4687,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         "task":"Plan on old peer", "host":"peer-legacy", "interactionMode":"plan"
     }))
     .unwrap();
-    let denied = peer_a.host.task_create(&full_caller, task).await;
+    let denied = peer_a.host.mcp().task_create(&full_caller, task).await;
     assert!(
         matches!(denied, SurfaceResult::Error { ref error }
         if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"),
@@ -4618,7 +4703,11 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         "capabilities":goat2_contracts::bot::BotSessionCapabilities::INCOGNITO_CAPABILITIES
     }))
     .unwrap();
-    let denied = peer_a.host.thread_launch(&coord_caller, narrowed).await;
+    let denied = peer_a
+        .host
+        .mcp()
+        .thread_launch(&coord_caller, narrowed)
+        .await;
     assert!(
         matches!(denied, SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied"),
         "{denied:?}"
@@ -4635,6 +4724,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     let refused = surface_error(
         peer_a
             .host
+            .mcp()
             .thread_send(
                 &coord_caller,
                 ThreadSendArgs {
@@ -4662,6 +4752,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     let refused = surface_error(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &coord_caller,
                 goat2_host::api::ThreadWaitArgs {
@@ -4689,6 +4780,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     let refused = surface_error(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &coord_caller,
                 goat2_host::api::ThreadWaitArgs {
@@ -4728,7 +4820,11 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         "title":"Legacy Target Launch", "host":"peer-legacy", "botWorkKind":"coding", "scratch":true
     }))
     .unwrap();
-    let denied = peer_a.host.thread_launch(&bot_caller, bot_launch).await;
+    let denied = peer_a
+        .host
+        .mcp()
+        .thread_launch(&bot_caller, bot_launch)
+        .await;
     assert!(
         matches!(denied, SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied"),
         "{denied:?}"
@@ -4746,6 +4842,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     let res = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &bot_caller,
                 ThreadLaunchArgs {
@@ -4913,6 +5010,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &caller,
                 ThreadLaunchArgs {
@@ -4961,6 +5059,7 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &bot_caller,
                 ThreadLaunchArgs {
@@ -4994,6 +5093,7 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
     let task = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .task_create(
                 &bot_caller,
                 TaskCreateArgs {
@@ -5048,6 +5148,7 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
     let launched = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
@@ -5080,6 +5181,7 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
     let wait_tid = launched_tid.clone();
     let waiter = tokio::spawn(async move {
         wait_host
+            .mcp()
             .thread_wait(
                 &wait_caller,
                 ThreadWaitArgs {
@@ -5506,6 +5608,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
     };
     let refused = a
         .host
+        .mcp()
         .thread_launch(&caller, launch(None, Some(worktree)))
         .await;
     assert!(
@@ -5537,6 +5640,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
         .id;
     let placed = unwrap_ok(
         a.host
+            .mcp()
             .thread_launch(
                 &caller,
                 launch(Some(root.join("src").display().to_string()), None),
@@ -5626,7 +5730,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
             "Git repository",
         ),
     ] {
-        let refused = a.host.thread_launch(&caller, args).await;
+        let refused = a.host.mcp().thread_launch(&caller, args).await;
         assert!(
             matches!(&refused, SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
                 && error.reason == "remote_target_folder_required"
@@ -5644,6 +5748,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
     // scratch: true is the explicit way to use peer-b's default folder, outside any project.
     let scratch = unwrap_ok(
         a.host
+            .mcp()
             .thread_launch(
                 &caller,
                 ThreadLaunchArgs {
@@ -5685,6 +5790,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
         .id;
     let by_project = unwrap_ok(
         a.host
+            .mcp()
             .thread_launch(
                 &caller,
                 ThreadLaunchArgs {
@@ -5828,6 +5934,7 @@ async fn remote_launch_running(
 ) -> (ThreadId, RunId) {
     let launched = unwrap_ok(
         a.host
+            .mcp()
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
@@ -5939,7 +6046,7 @@ async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
     let stop: ThreadStopArgs =
         serde_json::from_value(serde_json::json!({"threadId": tid, "host": "peer-b"})).unwrap();
     // A thread above the caller's runtime mode is refused on the owning machine.
-    let refused = surface_error(a.host.thread_stop(&other, stop.clone()).await);
+    let refused = surface_error(a.host.mcp().thread_stop(&other, stop.clone()).await);
     assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
     assert_eq!(
         refused.reason, "runtime_mode_escalation_denied",
@@ -5949,7 +6056,7 @@ async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
         b.host.store().card(&tid).unwrap().active_run_id.as_ref(),
         Some(&run)
     );
-    let stopped = unwrap_ok(a.host.thread_stop(&coord, stop).await);
+    let stopped = unwrap_ok(a.host.mcp().thread_stop(&coord, stop).await);
     assert_eq!(stopped["threadId"], tid.as_str(), "{stopped}");
     assert_eq!(stopped["stoppedRunId"], run.as_str(), "{stopped}");
     assert_eq!(stopped["host"], "peer-b", "{stopped}");
@@ -5972,20 +6079,30 @@ async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
         "clientRequestId": "remote-int-1"
     }))
     .unwrap();
-    let refused = surface_error(a.host.thread_interrupt(&other, interrupt.clone()).await);
+    let refused = surface_error(
+        a.host
+            .mcp()
+            .thread_interrupt(&other, interrupt.clone())
+            .await,
+    );
     assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
     assert_eq!(
         refused.reason, "runtime_mode_escalation_denied",
         "{refused:?}"
     );
-    let interrupted = unwrap_ok(a.host.thread_interrupt(&coord, interrupt.clone()).await);
+    let interrupted = unwrap_ok(
+        a.host
+            .mcp()
+            .thread_interrupt(&coord, interrupt.clone())
+            .await,
+    );
     assert_eq!(interrupted["status"], "interrupted", "{interrupted}");
     assert_eq!(interrupted["host"], "peer-b", "{interrupted}");
     assert_eq!(
         wait_run_finished(&b.host, &tid, &run).await,
         goat2_contracts::RunOutcome::Interrupted
     );
-    let again = unwrap_ok(a.host.thread_interrupt(&coord, interrupt).await);
+    let again = unwrap_ok(a.host.mcp().thread_interrupt(&coord, interrupt).await);
     assert_ne!(again["status"], "interrupted", "{again}");
     assert_eq!(
         accepted_inputs(&b.host, &tid),
@@ -6063,8 +6180,8 @@ async fn remote_stop_to_an_older_peer_is_refused_before_sending() {
     }))
     .unwrap();
     for error in [
-        surface_error(a.host.thread_stop(&coord, stop).await),
-        surface_error(a.host.thread_interrupt(&coord, interrupt).await),
+        surface_error(a.host.mcp().thread_stop(&coord, stop).await),
+        surface_error(a.host.mcp().thread_interrupt(&coord, interrupt).await),
     ] {
         assert_eq!(error.reason, "remote_outdated", "{error:?}");
         assert!(error.message.contains("Update GOAT"), "{}", error.message);
@@ -6202,7 +6319,7 @@ async fn lost_reply_to_a_remote_stop_is_an_unknown_outcome_not_a_retry() {
     .await;
     let stop: ThreadStopArgs =
         serde_json::from_value(serde_json::json!({"threadId": "t", "host": "peer-b"})).unwrap();
-    let error = surface_error(a.host.thread_stop(&coord, stop).await);
+    let error = surface_error(a.host.mcp().thread_stop(&coord, stop).await);
     assert_eq!(error.code, ErrorCode::UnknownOutcome, "{error:?}");
     assert!(!error.retryable, "{error:?}");
     assert!(
@@ -6555,7 +6672,12 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
         host: Some("peer-a".into()),
     };
 
-    let sent = unwrap_ok(b.host.thread_send(&sender, send("hello from B")).await);
+    let sent = unwrap_ok(
+        b.host
+            .mcp()
+            .thread_send(&sender, send("hello from B"))
+            .await,
+    );
     assert_eq!(sent["threadId"], target.as_str(), "{sent}");
     assert_eq!(sent["host"], "peer-a", "{sent}");
     let log = a.host.store().read_after(&target, 0).unwrap();
@@ -6564,17 +6686,17 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
             if input.text.contains("hello from B") && input.text.contains(sender.thread_id.as_str()))),
         "machine A never took the message"
     );
-    let page = unwrap_ok(b.host.thread_read(&sender, read()).await);
+    let page = unwrap_ok(b.host.mcp().thread_read(&sender, read()).await);
     assert_eq!(page["host"], "peer-a");
     assert_eq!(page["card"]["threadId"], target.as_str());
     assert!(page["lines"].to_string().contains("hello from B"), "{page}");
-    let st = unwrap_ok(b.host.thread_status(&sender, status()).await);
+    let st = unwrap_ok(b.host.mcp().thread_status(&sender, status()).await);
     assert_eq!(st["threadId"], target.as_str(), "{st}");
     assert_eq!(st["host"], "peer-a", "{st}");
     assert_eq!(st["title"], "Target on A", "{st}");
 
     // A caller in a narrower runtime mode reads and checks the broader thread but cannot message it.
-    let up = surface_error(b.host.thread_send(&narrow, send("escalate")).await);
+    let up = surface_error(b.host.mcp().thread_send(&narrow, send("escalate")).await);
     assert_eq!(up.reason, "runtime_mode_escalation_denied", "{up:?}");
     let log = a.host.store().read_after(&target, 0).unwrap();
     assert!(
@@ -6583,16 +6705,16 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
             if input.text.contains("escalate"))),
         "a refused send reached machine A"
     );
-    unwrap_ok(b.host.thread_read(&narrow, read()).await);
-    unwrap_ok(b.host.thread_status(&narrow, status()).await);
+    unwrap_ok(b.host.mcp().thread_read(&narrow, read()).await);
+    unwrap_ok(b.host.mcp().thread_status(&narrow, status()).await);
 
     // A worker member of the mesh keeps its limits: no messages, reads or status for threads it did
     // not launch.
     a.access.set_member_role("peer-b", PeerRole::Worker);
     for refused in [
-        b.host.thread_send(&sender, send("as a worker")).await,
-        b.host.thread_read(&sender, read()).await,
-        b.host.thread_status(&sender, status()).await,
+        b.host.mcp().thread_send(&sender, send("as a worker")).await,
+        b.host.mcp().thread_read(&sender, read()).await,
+        b.host.mcp().thread_status(&sender, status()).await,
     ] {
         assert_eq!(surface_error(refused).reason, "not_authorized");
     }
@@ -6670,21 +6792,22 @@ async fn send_while_the_caller_changes(
         let target = target.clone();
         let text = text.clone();
         tokio::spawn(async move {
-            host.thread_send(
-                &caller,
-                ThreadSendArgs {
-                    thread_id: target,
-                    host: Some("peer-b".into()),
-                    text,
-                    mode: None,
-                    client_request_id: None,
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
-                },
-            )
-            .await
+            host.mcp()
+                .thread_send(
+                    &caller,
+                    ThreadSendArgs {
+                        thread_id: target,
+                        host: Some("peer-b".into()),
+                        text,
+                        mode: None,
+                        client_request_id: None,
+                        wait_for_reply: None,
+                        wait_timeout_ms: None,
+                        reply_to: None,
+                        attachments: None,
+                    },
+                )
+                .await
         })
     };
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -6974,29 +7097,30 @@ async fn a_remote_launch_racing_a_tools_narrowing_leaves_nothing_running() {
     let host = a.host.clone();
     let caller = bot_caller.clone();
     let launch = tokio::spawn(async move {
-        host.thread_launch(
-            &caller,
-            ThreadLaunchArgs {
-                capabilities: None,
-                title: "In flight".into(),
-                host: Some("peer-b".into()),
-                project_id: None,
-                cwd: Some("/tmp".into()),
-                scratch: Some(true),
-                generate_title: None,
-                model_selection: None,
-                runtime_mode: None,
-                interaction_mode: None,
-                workspace_strategy: None,
-                message: Some("Work until stopped".into()),
-                notify_on_completion: Some(false),
-                report_delivery: None,
-                client_request_id: Some("tools-in-flight".into()),
-                bot_work_kind: None,
-                attachments: None,
-            },
-        )
-        .await
+        host.mcp()
+            .thread_launch(
+                &caller,
+                ThreadLaunchArgs {
+                    capabilities: None,
+                    title: "In flight".into(),
+                    host: Some("peer-b".into()),
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    interaction_mode: None,
+                    workspace_strategy: None,
+                    message: Some("Work until stopped".into()),
+                    notify_on_completion: Some(false),
+                    report_delivery: None,
+                    client_request_id: Some("tools-in-flight".into()),
+                    bot_work_kind: None,
+                    attachments: None,
+                },
+            )
+            .await
     });
     let start = Instant::now();
     while !entered.load(Ordering::SeqCst) {
@@ -7143,6 +7267,7 @@ async fn a_remote_cancel_reaches_the_threads_the_remote_worker_started_there() {
     let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
     let started = b
         .host
+        .mcp()
         .thread_start(
             &worker,
             goat2_host::api::ThreadStartMcpInput {
@@ -7200,6 +7325,7 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
 
     let launched = unwrap_ok(
         a.host
+            .mcp()
             .thread_launch(
                 &coord,
                 ThreadLaunchArgs {
@@ -7232,6 +7358,7 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
 
     unwrap_ok(
         a.host
+            .mcp()
             .thread_send(
                 &coord,
                 ThreadSendArgs {
@@ -7479,6 +7606,7 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     };
     let asked = b
         .host
+        .mcp()
         .request_ask(
             &worker,
             RequestAskArgs {
@@ -7509,6 +7637,7 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     // The launcher lists it, with the machine it is on and itself as the parent.
     let listed = unwrap_ok(
         a.host
+            .mcp()
             .decision_list(&coord, DecisionListArgs::default())
             .await,
     );
@@ -7525,6 +7654,7 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     // Another thread of the launcher's machine lists nothing and reads nothing there.
     let theirs = unwrap_ok(
         a.host
+            .mcp()
             .decision_list(&other, DecisionListArgs::default())
             .await,
     );
@@ -7535,16 +7665,18 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     };
     let refused = surface_error(
         a.host
+            .mcp()
             .decision_read(&other, read_args(Some("peer-b")))
             .await,
     );
     assert_eq!(refused.reason, "decision_not_found", "{refused:?}");
     // The launcher reads it by id alone (its launch names the machine) or with host.
-    let read = unwrap_ok(a.host.decision_read(&coord, read_args(None)).await);
+    let read = unwrap_ok(a.host.mcp().decision_read(&coord, read_args(None)).await);
     assert_eq!(read["item"]["title"], "Pick a database", "{read}");
     assert_eq!(read["host"], "peer-b", "{read}");
     unwrap_ok(
         a.host
+            .mcp()
             .decision_read(&coord, read_args(Some("peer-b")))
             .await,
     );
@@ -7560,6 +7692,7 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     };
     let refused = surface_error(
         a.host
+            .mcp()
             .decision_answer(
                 &other,
                 goat2_contracts::DecisionAnswerInput {
@@ -7572,6 +7705,7 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     assert_eq!(refused.reason, "decision_not_found", "{refused:?}");
     let done = unwrap_ok(
         a.host
+            .mcp()
             .decision_answer(&coord, answer("Use DuckDB, it is embedded"))
             .await,
     );
@@ -7592,7 +7726,7 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     // Answered: no longer open anywhere.
     let inbox = goat2_host::bot::decisions::inbox(&b.host).unwrap();
     assert!(!inbox.items.iter().any(|i| i.id == id));
-    let again = surface_error(a.host.decision_answer(&coord, answer("again")).await);
+    let again = surface_error(a.host.mcp().decision_answer(&coord, answer("again")).await);
     assert_eq!(again.reason, "decision_not_found", "{again:?}");
     a.host.shutdown().await;
     b.host.shutdown().await;
@@ -7678,6 +7812,7 @@ async fn decisions_on_an_older_peer_are_refused_before_sending() {
     .await;
     let read = surface_error(
         a.host
+            .mcp()
             .decision_read(
                 &coord,
                 DecisionReadArgs {
@@ -7690,6 +7825,7 @@ async fn decisions_on_an_older_peer_are_refused_before_sending() {
     assert_eq!(read.reason, "remote_outdated", "{read:?}");
     let answer = surface_error(
         a.host
+            .mcp()
             .decision_answer(
                 &coord,
                 goat2_contracts::DecisionAnswerInput {
@@ -7707,6 +7843,7 @@ async fn decisions_on_an_older_peer_are_refused_before_sending() {
     assert_eq!(answer.reason, "remote_outdated", "{answer:?}");
     let listed = unwrap_ok(
         a.host
+            .mcp()
             .decision_list(
                 &coord,
                 DecisionListArgs {
@@ -7764,6 +7901,7 @@ async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
     for n in 0..101 {
         let asked = b
             .host
+            .mcp()
             .request_ask(
                 &worker,
                 RequestAskArgs {
@@ -7788,14 +7926,14 @@ async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
         cursor,
         ..Default::default()
     };
-    let first = unwrap_ok(a.host.decision_list(&coord, page(None)).await);
+    let first = unwrap_ok(a.host.mcp().decision_list(&coord, page(None)).await);
     assert_eq!(first["items"].as_array().unwrap().len(), 100);
     assert_eq!(first["truncated"], true, "the first page is not the last");
     let cursor = first["nextCursor"]
         .as_str()
         .expect("a next page")
         .to_owned();
-    let second = unwrap_ok(a.host.decision_list(&coord, page(Some(cursor))).await);
+    let second = unwrap_ok(a.host.mcp().decision_list(&coord, page(Some(cursor))).await);
     assert_eq!(second["items"].as_array().unwrap().len(), 1, "{second}");
     assert_eq!(second["truncated"], false);
     let mut ids: Vec<String> = first["items"]
@@ -7848,6 +7986,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     // A failed or finished worker is what one archives; stop it first so nothing is running.
     unwrap_ok(
         a.host
+            .mcp()
             .thread_stop(
                 &coord,
                 goat2_host::api::ThreadStopArgs {
@@ -7861,6 +8000,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
 
     let archived = unwrap_ok(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -7878,6 +8018,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     // The caller's view of that machine shows the archived card.
     let listed = unwrap_ok(
         a.host
+            .mcp()
             .thread_list(
                 &coord,
                 ThreadListArgs {
@@ -7914,6 +8055,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
         .unwrap();
     let again = unwrap_ok(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -7931,6 +8073,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     );
     let mismatch = surface_error(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -7945,6 +8088,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     // Pin, snooze and settle land there too.
     unwrap_ok(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -7960,6 +8104,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     );
     unwrap_ok(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -7975,6 +8120,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     );
     unwrap_ok(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -7995,6 +8141,7 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     // With host, threadId is required (the caller's own thread is not on that machine).
     let missing = surface_error(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -8036,7 +8183,12 @@ async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
         }))
     };
     // A full peer's other thread may organize any thread there, but not one above its own mode.
-    let above = surface_error(a.host.thread_organize(&other, archive("orgr-1")).await);
+    let above = surface_error(
+        a.host
+            .mcp()
+            .thread_organize(&other, archive("orgr-1"))
+            .await,
+    );
     assert_eq!(above.reason, "runtime_mode_escalation_denied", "{above:?}");
     // A worker member reaches only its own launches: the launcher still may, another thread not.
     b.access.set_member_role("peer-a", PeerRole::Worker);
@@ -8053,9 +8205,14 @@ async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
         RuntimeMode::FullAccess,
     )
     .await;
-    let denied = surface_error(a.host.thread_organize(&peer_full, pin("orgr-2")).await);
+    let denied = surface_error(
+        a.host
+            .mcp()
+            .thread_organize(&peer_full, pin("orgr-2"))
+            .await,
+    );
     assert_eq!(denied.reason, "not_authorized", "{denied:?}");
-    unwrap_ok(a.host.thread_organize(&coord, pin("orgr-3")).await);
+    unwrap_ok(a.host.mcp().thread_organize(&coord, pin("orgr-3")).await);
     let card = b.host.store().card(&tid).unwrap();
     assert!(card.pinned_at.is_some(), "the launcher pinned it");
     assert!(card.archived_at.is_none(), "nothing refused was applied");
@@ -8127,6 +8284,7 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
     .await;
     let refused = surface_error(
         a.host
+            .mcp()
             .thread_organize(
                 &coord,
                 organize(serde_json::json!({
@@ -8205,7 +8363,12 @@ async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
             "action": "archive", "threadId": tid, "host": "peer-b", "clientRequestId": key,
         }))
     };
-    let above = surface_error(a.host.thread_organize(&coord, archive("orgs-1")).await);
+    let above = surface_error(
+        a.host
+            .mcp()
+            .thread_organize(&coord, archive("orgs-1"))
+            .await,
+    );
     assert_eq!(above.reason, "runtime_mode_escalation_denied", "{above:?}");
     assert!(above.message.contains(side.as_str()), "{}", above.message);
     assert!(b.host.store().card(&tid).unwrap().archived_at.is_none());
@@ -8224,7 +8387,12 @@ async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
         })
         .await
         .unwrap();
-    unwrap_ok(a.host.thread_organize(&coord, archive("orgs-2")).await);
+    unwrap_ok(
+        a.host
+            .mcp()
+            .thread_organize(&coord, archive("orgs-2"))
+            .await,
+    );
     assert!(b.host.store().card(&tid).unwrap().archived_at.is_some());
     assert!(b.host.store().card(&side).unwrap().archived_at.is_some());
     a.host.shutdown().await;
@@ -8278,6 +8446,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
     {
         unwrap_ok(
             a.host
+                .mcp()
                 .thread_send(
                     &coord,
                     ThreadSendArgs {
@@ -8319,6 +8488,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
     // Explicit Interrupt is preserved over Pen 2.
     unwrap_ok(
         a.host
+            .mcp()
             .thread_send(
                 &coord,
                 ThreadSendArgs {
@@ -8345,6 +8515,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
     // Unknown mode is still rejected with invalid_params.
     let bad = surface_error(
         a.host
+            .mcp()
             .thread_send(
                 &coord,
                 ThreadSendArgs {
@@ -8451,6 +8622,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
         unwrap_ok(
             sender
                 .host
+                .mcp()
                 .thread_send(
                     &wire_coord,
                     ThreadSendArgs {

@@ -1,4 +1,5 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use goat2_contracts::{
@@ -73,8 +74,8 @@ async fn organize_checks_ownership_and_pins_child() {
                 } if thread_id == parent => Some(mcp_token),
                 _ => None,
             });
-            if let Some(grant) = token.as_deref().and_then(|token| host.grant(token))
-                && let Ok(caller) = host.caller(&grant).await
+            if let Some(grant) = token.as_deref().and_then(|token| host.mcp().grant(token))
+                && let Ok(caller) = host.mcp().caller(&grant).await
             {
                 break caller;
             }
@@ -121,30 +122,37 @@ async fn organize_checks_ownership_and_pins_child() {
         .unwrap()
     };
     assert!(
-        host.authorize_thread_organize(&caller, &input(None))
+        host.mcp()
+            .authorize_thread_organize(&caller, &input(None))
             .await
             .is_ok()
     );
     assert!(
-        host.authorize_thread_organize(&caller, &input(Some("child")))
+        host.mcp()
+            .authorize_thread_organize(&caller, &input(Some("child")))
             .await
             .is_ok()
     );
     assert_eq!(
-        host.authorize_thread_organize(&caller, &input(Some("stranger")))
+        host.mcp()
+            .authorize_thread_organize(&caller, &input(Some("stranger")))
             .await
             .unwrap_err()
             .reason,
         "not_your_child"
     );
     assert_eq!(
-        host.authorize_thread_organize(&caller, &input(Some("missing")))
+        host.mcp()
+            .authorize_thread_organize(&caller, &input(Some("missing")))
             .await
             .unwrap_err()
             .reason,
         "thread_not_found"
     );
-    let result = host.thread_organize(&caller, input(Some("child"))).await;
+    let result = host
+        .mcp()
+        .thread_organize(&caller, input(Some("child")))
+        .await;
     assert!(result.is_ok(), "{result:?}");
     assert!(
         host.store()

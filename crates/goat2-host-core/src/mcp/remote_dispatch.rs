@@ -37,10 +37,9 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api::{
-    Caller, ErrorCode, McpHost, OriginReportArgs, OriginReportStatus, ReportDeliveryMode,
-    SurfaceResult, TaskCreateArgs, ThreadLaunchArgs, ThreadListArgs, ThreadLive, ThreadReadArgs,
-    ThreadSendArgs, ThreadStartMcpInput, ThreadStartMcpTarget, ThreadStatusArgs, ThreadWaitArgs,
-    WsHost,
+    Caller, ErrorCode, OriginReportArgs, OriginReportStatus, ReportDeliveryMode, SurfaceResult,
+    TaskCreateArgs, ThreadLaunchArgs, ThreadListArgs, ThreadLive, ThreadReadArgs, ThreadSendArgs,
+    ThreadStartMcpInput, ThreadStartMcpTarget, ThreadStatusArgs, ThreadWaitArgs, WsHost,
 };
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
@@ -104,25 +103,25 @@ pub use framing::*;
 mod state;
 pub use state::*;
 
-struct DispatchState {
-    persisted: PersistedState,
-    watchers: HashMap<ThreadId, AbortHandle>,
-    in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
+pub struct DispatchState {
+    pub persisted: PersistedState,
+    pub watchers: HashMap<ThreadId, AbortHandle>,
+    pub in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
     /// Peer organize keys being applied now ([OrganizeInFlight]).
-    in_flight_organize: HashSet<String>,
+    pub in_flight_organize: HashSet<String>,
     /// Tracks whether a local launched thread's finished run was already delivered to a live
     /// `thread.wait` caller so `deliver_local_run_completion` skips a duplicate wake input.
-    local_run_wait_delivered: HashMap<(ThreadId, RunId), bool>,
-    local_run_wait_resolvers: HashMap<(ThreadId, RunId), Vec<oneshot::Sender<bool>>>,
+    pub local_run_wait_delivered: HashMap<(ThreadId, RunId), bool>,
+    pub local_run_wait_resolvers: HashMap<(ThreadId, RunId), Vec<oneshot::Sender<bool>>>,
     /// Threads a person has open: live thread subscriptions on this host (desktop or phone), counted
     /// per subscription. The machines they launched children on keep a card link
     /// ([RemoteDispatchService::refresh_child_machines]).
-    viewed_threads: HashMap<ThreadId, usize>,
+    pub viewed_threads: HashMap<ThreadId, usize>,
     /// Threads on other machines a person has open through this host (forwarded thread
     /// subscriptions), by view: each machine their `thread_created` items named, with the latest
     /// launch time (microseconds). At most [MAX_CHILD_MACHINES] machines per view.
-    remote_views: HashMap<u64, HashMap<String, i64>>,
-    next_remote_view: u64,
+    pub remote_views: HashMap<u64, HashMap<String, i64>>,
+    pub next_remote_view: u64,
 }
 
 mod views;
@@ -136,7 +135,7 @@ pub struct RemoteDispatchService {
     persist_blocked: bool,
     dialer: Mutex<Option<Arc<dyn PeerDialer>>>,
     rpc_timeout: Mutex<Duration>,
-    state: Mutex<DispatchState>,
+    pub state: Mutex<DispatchState>,
     /// A person's attachments arriving from another machine for this host's threads.
     attachments: crate::mcp::remote_attachments::Receiver,
     /// Artifact read and put sessions other machines hold here (lane AT PR 4).
@@ -151,12 +150,12 @@ pub struct RemoteDispatchService {
     /// ([Self::wake_admission]).
     wake_admission: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Tests only: named points where a test holds an unwatch or a wake ([Self::pause_at]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pauses: Mutex<PausePoints>,
 }
 
-#[cfg(test)]
-type PausePoints = HashMap<String, (oneshot::Sender<()>, oneshot::Receiver<()>)>;
+#[cfg(any(test, feature = "test-support"))]
+pub type PausePoints = HashMap<String, (oneshot::Sender<()>, oneshot::Receiver<()>)>;
 
 mod service;
 
@@ -164,140 +163,140 @@ mod service;
 
 /// An authenticated, handshaked `/mesh/rpc` client socket bound to a single overall deadline.
 pub struct PeerRpcClient {
-    socket: WebSocketStream<PeerIo>,
-    peer_node_id: String,
-    peer_device_id: String,
+    pub socket: WebSocketStream<PeerIo>,
+    pub peer_node_id: String,
+    pub peer_device_id: String,
     /// What the peer's hello advertised ([PeerRpcClient::supports]).
-    capabilities: Vec<String>,
-    peer_machine: MachineRef,
-    peer_name: String,
-    supports_lineage: bool,
-    supports_session_caps: bool,
+    pub capabilities: Vec<String>,
+    pub peer_machine: MachineRef,
+    pub peer_name: String,
+    pub supports_lineage: bool,
+    pub supports_session_caps: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
-    supports_bot_work_kind: bool,
+    pub supports_bot_work_kind: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE].
-    supports_brain_fence: bool,
+    pub supports_brain_fence: bool,
     /// What an agent-origin write on this stream carries of the Pool's brain ([BrainStamp]).
-    brain: BrainStamp,
-    supports_interaction_mode: bool,
-    supports_send_mode: bool,
-    supports_remote_stop: bool,
+    pub brain: BrainStamp,
+    pub supports_interaction_mode: bool,
+    pub supports_send_mode: bool,
+    pub supports_remote_stop: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL].
-    supports_remote_cancel: bool,
+    pub supports_remote_cancel: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ORGANIZE].
-    supports_remote_organize: bool,
+    pub supports_remote_organize: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_RESEND].
-    supports_remote_resend: bool,
+    pub supports_remote_resend: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
-    supports_remote_decisions: bool,
+    pub supports_remote_decisions: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS].
-    supports_remote_diagnostics: bool,
-    supports_ui_start: bool,
-    supports_ui_start_interaction: bool,
-    supports_ui_new_thread_options: bool,
-    supports_ui_list_refs: bool,
-    supports_ui_thread_control: bool,
-    supports_ui_thread_artifacts: bool,
-    supports_ui_remote_panels: bool,
-    supports_ui_review_hunks: bool,
+    pub supports_remote_diagnostics: bool,
+    pub supports_ui_start: bool,
+    pub supports_ui_start_interaction: bool,
+    pub supports_ui_new_thread_options: bool,
+    pub supports_ui_list_refs: bool,
+    pub supports_ui_thread_control: bool,
+    pub supports_ui_thread_artifacts: bool,
+    pub supports_ui_remote_panels: bool,
+    pub supports_ui_review_hunks: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
-    supports_ui_issue_get: bool,
-    supports_ui_issue_comments: bool,
-    supports_ui_issue_search: bool,
-    supports_ui_issue_write: bool,
-    supports_ui_remote_pr_worktree: bool,
+    pub supports_ui_issue_get: bool,
+    pub supports_ui_issue_comments: bool,
+    pub supports_ui_issue_search: bool,
+    pub supports_ui_issue_write: bool,
+    pub supports_ui_remote_pr_worktree: bool,
     /// Peer accepts deployment reads and review actions.
-    supports_ui_remote_pr_deployments: bool,
-    supports_ui_remote_pr_templates: bool,
-    supports_ui_remote_repository_parent: bool,
-    supports_ui_remote_create_pr_fork: bool,
-    supports_ui_remote_settings: bool,
+    pub supports_ui_remote_pr_deployments: bool,
+    pub supports_ui_remote_pr_templates: bool,
+    pub supports_ui_remote_repository_parent: bool,
+    pub supports_ui_remote_create_pr_fork: bool,
+    pub supports_ui_remote_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
-    supports_ui_remote_add_project: bool,
+    pub supports_ui_remote_add_project: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECTS] (its project list as a feed).
-    supports_ui_remote_projects: bool,
+    pub supports_ui_remote_projects: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MCP_APPS] (its threads' MCP app requests).
-    supports_ui_mcp_apps: bool,
+    pub supports_ui_mcp_apps: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP].
-    supports_ui_remote_provider_setup: bool,
+    pub supports_ui_remote_provider_setup: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS].
-    supports_ui_remote_provider_flows: bool,
+    pub supports_ui_remote_provider_flows: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE].
-    supports_ui_remote_storage: bool,
+    pub supports_ui_remote_storage: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
-    supports_ui_remote_skills_mcp: bool,
+    pub supports_ui_remote_skills_mcp: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
-    supports_ui_remote_mcp_edit: bool,
-    supports_ui_watch_policy: bool,
+    pub supports_ui_remote_mcp_edit: bool,
+    pub supports_ui_watch_policy: bool,
     /// Peer advertises [goat2_contracts::LIVE_ACCESS_CAPABILITY] (it enforces remote live access).
-    supports_live_access: bool,
+    pub supports_live_access: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL].
-    supports_ui_remote_source_control: bool,
+    pub supports_ui_remote_source_control: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE].
-    supports_ui_remote_computer_use: bool,
+    pub supports_ui_remote_computer_use: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES].
-    supports_ui_remote_devices: bool,
+    pub supports_ui_remote_devices: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY].
-    supports_ui_remote_phone_relay: bool,
+    pub supports_ui_remote_phone_relay: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING].
-    supports_ui_remote_fleet_routing: bool,
+    pub supports_ui_remote_fleet_routing: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY].
-    supports_ui_remote_memory: bool,
+    pub supports_ui_remote_memory: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS].
-    supports_ui_remote_bots: bool,
+    pub supports_ui_remote_bots: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS].
-    supports_ui_remote_secrets: bool,
-    supports_ui_mark_read: bool,
-    supports_ui_attachments: bool,
+    pub supports_ui_remote_secrets: bool,
+    pub supports_ui_mark_read: bool,
+    pub supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
-    supports_ui_thread_commands: bool,
+    pub supports_ui_thread_commands: bool,
     /// Peer advertises [goat2_contracts::BOT_MODEL_POLICY_CAPABILITY] (S5c-C1b).
-    supports_bot_model_policy: bool,
+    pub supports_bot_model_policy: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION].
-    supports_ui_thread_interaction: bool,
+    pub supports_ui_thread_interaction: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
-    supports_ui_delete_archive: bool,
+    pub supports_ui_delete_archive: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS].
-    supports_ui_secret_answers: bool,
+    pub supports_ui_secret_answers: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ASSETS].
-    supports_ui_assets: bool,
+    pub supports_ui_assets: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ARTIFACTS] (GOAT Artifacts P1-C).
-    supports_ui_artifacts: bool,
+    pub supports_ui_artifacts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
-    supports_ui_remote_skills: bool,
+    pub supports_ui_remote_skills: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK].
-    supports_ui_side_chat_fork: bool,
+    pub supports_ui_side_chat_fork: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS].
-    supports_ui_more_thread_commands: bool,
-    supports_ui_thread_workspace: bool,
-    supports_ui_remove_worktree: bool,
-    supports_ui_merge_receipts: bool,
+    pub supports_ui_more_thread_commands: bool,
+    pub supports_ui_thread_workspace: bool,
+    pub supports_ui_remove_worktree: bool,
+    pub supports_ui_merge_receipts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_WORKTREE_SCRIPTS].
-    supports_ui_worktree_scripts: bool,
+    pub supports_ui_worktree_scripts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
-    supports_opencodex_child_sync: bool,
+    pub supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].
-    supports_fleet_update_report: bool,
+    pub supports_fleet_update_report: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY].
-    supports_fleet_update_apply: bool,
+    pub supports_fleet_update_apply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_IDLE_GATE].
-    supports_fleet_update_idle_gate: bool,
+    pub supports_fleet_update_idle_gate: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN] (#4438).
-    supports_machine_drain: bool,
+    pub supports_machine_drain: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DECOMMISSION] (#4437).
-    supports_machine_decommission: bool,
+    pub supports_machine_decommission: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_FORGET] (#4437).
-    supports_machine_forget: bool,
+    pub supports_machine_forget: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
-    supports_wait_reply: bool,
+    pub supports_wait_reply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_RUN].
-    supports_wait_run: bool,
+    pub supports_wait_run: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
-    supports_agent_attachments: bool,
+    pub supports_agent_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS].
-    supports_report_attachments: bool,
+    pub supports_report_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ARTIFACTS].
-    supports_artifacts: bool,
+    pub supports_artifacts: bool,
     pub deadline: tokio::time::Instant,
 }
 
@@ -306,7 +305,7 @@ pub struct PeerRpcClient {
 /// write on a stream nobody stamped is refused before it is sent, so a new dispatch path cannot
 /// skip the fence by accident.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum BrainStamp {
+pub enum BrainStamp {
     /// Not decided: an agent write is refused unsent.
     #[default]
     Unstamped,
@@ -327,7 +326,7 @@ pub(crate) fn caller_brain_stamp(
     caller: &Caller,
 ) -> Result<BrainStamp, SurfaceResult> {
     if caller.kind != ThreadKind::Bot
-        || crate::core::mcp_ops::outside_client_for_caller(caller).is_some()
+        || goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some()
     {
         return Ok(BrainStamp::NotGated);
     }
@@ -371,7 +370,6 @@ impl PeerRpcClient {
 }
 
 mod peer_handshake;
-use peer_handshake::*;
 
 mod peer_rpc;
 pub use peer_rpc::*;
@@ -434,13 +432,13 @@ mod remote_diagnostics_tests;
 mod remote_read;
 pub use remote_read::*;
 
-mod remote_queue;
+pub mod remote_queue;
 use remote_queue::{handle_remote_projects, handle_remote_queue};
-pub(crate) use remote_queue::{project_remote, queue_remote};
+pub use remote_queue::{project_remote, queue_remote};
 
 mod remote_surface;
-use remote_surface::handle_remote_surface;
-pub(crate) use remote_surface::surface_with_host;
+pub use remote_surface::handle_remote_surface;
+pub use remote_surface::surface_with_host;
 
 mod remote_list;
 pub use remote_list::*;
@@ -449,13 +447,12 @@ mod origin_report;
 pub use origin_report::*;
 
 mod decisions;
-pub(crate) use decisions::*;
+pub use decisions::*;
 
 mod peer_entry;
 pub use peer_entry::*;
 
 mod peer_dispatch;
-use peer_dispatch::*;
 
 mod peer_ui;
 pub(crate) use peer_ui::*;
@@ -479,7 +476,7 @@ mod ui_panel;
 pub(crate) use ui_panel::*;
 
 mod peer_launch;
-pub(crate) use peer_launch::*;
+pub use peer_launch::*;
 
 mod peer_auth;
 pub(crate) use peer_auth::*;
@@ -491,7 +488,6 @@ mod peer_thread_ops;
 use peer_thread_ops::*;
 
 mod deliver_report;
-use deliver_report::*;
 
 // ------------------------------------------------------------------ Durable artifacts (P1-C)
 
@@ -503,10 +499,10 @@ use artifacts_peer::ui_artifact_read;
 // ------------------------------------------------------------------ Completion watchers
 
 #[path = "artifact_transfer.rs"]
-pub(crate) mod artifact_transfer;
+pub mod artifact_transfer;
 
 #[path = "completion_gate.rs"]
-mod completion_gate;
+pub mod completion_gate;
 use completion_gate::{
     AwaitedResult, CompletionGate, RunEndDecision, completion_wakes, due_held_completion,
     gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
@@ -516,69 +512,31 @@ mod completion;
 use completion::*;
 
 mod unwatch;
-pub(crate) use unwatch::thread_unwatch;
+pub use unwatch::thread_unwatch;
+
+// What the remote dispatch tests in goat2-host-mcp-dispatch name (they moved up with the MCP effects).
+#[cfg(any(test, feature = "test-support"))]
+pub use self::completion::spawn_local_completion_watcher;
+pub use self::deliver_report::handle_deliver_origin_report;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::peer_auth::AgentFiles;
+pub use self::peer_dispatch::handle_peer_rpc_body;
+pub use self::peer_handshake::open_and_handshake_peer_rpc;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::peer_rpc::rpc_round_trip;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::peer_thread_ops::{
+    handle_remote_cancel, handle_remote_interrupt, handle_remote_stop,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use self::state::{LaunchReceipt, args_fingerprint, manifest_digest, receipt_pending};
 
 #[cfg(test)]
 mod unit_tests;
 
 #[cfg(test)]
-#[path = "remote_dispatch_agent_files_tests.rs"]
-mod agent_files_tests;
-/// The remote dispatch internals the Pool brain fence tests drive (goat2-host-bot
-/// `bot::remote_dispatch_brain_tests`: two hosts, one Pool record, a real `/mesh/rpc` link).
-#[cfg(any(test, feature = "test-support"))]
-pub mod brain_test_support {
-    pub use super::completion::spawn_local_completion_watcher;
-    pub use super::peer_dispatch::handle_peer_rpc_body;
-    pub use super::peer_handshake::open_and_handshake_peer_rpc;
-    pub use super::peer_rpc::rpc_round_trip;
-
-    /// Records a thread this host dispatched to another machine, under `correlation_id`.
-    pub fn insert_dispatched(
-        service: &super::RemoteDispatchService,
-        correlation_id: String,
-        dispatched: super::DispatchedThread,
-    ) {
-        let mut state = service.state.lock().unwrap_or_else(|p| p.into_inner());
-        state
-            .persisted
-            .dispatched
-            .insert(correlation_id, dispatched);
-    }
-
-    /// Records a local launch binding for `thread` (a child another thread launched here).
-    pub fn insert_local_launch(
-        service: &super::RemoteDispatchService,
-        thread: String,
-        binding: super::LocalLaunchBinding,
-    ) {
-        let mut state = service.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.persisted.local_launches.insert(thread, binding);
-    }
-}
-#[cfg(test)]
-#[path = "remote_dispatch_launch_recovery_tests.rs"]
-mod launch_recovery_tests;
-
-#[cfg(test)]
 #[path = "remote_dispatch_security_tests.rs"]
 mod security_tests;
-
-#[cfg(test)]
-#[path = "remote_dispatch_unwatch_tests.rs"]
-mod unwatch_tests;
-
-#[cfg(test)]
-#[path = "remote_dispatch_cancel_pending_start_tests.rs"]
-mod cancel_pending_start_tests;
-
-#[cfg(test)]
-#[path = "remote_dispatch_symmetry_tests.rs"]
-mod symmetry_tests;
-
-#[cfg(test)]
-#[path = "remote_dispatch_surface_tests.rs"]
-mod surface_tests;
 
 /// Why this machine cannot run `selection`'s model, when its provider lists models and that one
 /// is not among them (slug or alias). A remote launch may carry the sender's own selection

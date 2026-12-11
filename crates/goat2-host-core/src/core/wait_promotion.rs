@@ -12,18 +12,18 @@ use tokio::sync::oneshot;
 use super::Host;
 
 #[derive(Clone, Debug)]
-pub(crate) enum PromotionReason {
+pub enum PromotionReason {
     QueuedFollowUp,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PromotionSignal {
+pub struct PromotionSignal {
     pub reason: PromotionReason,
     pub trigger_input_id: InputId,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum InflightWaitKind {
+pub enum InflightWaitKind {
     Child,
     RunEnd,
     Reply,
@@ -48,7 +48,7 @@ pub(crate) struct WaitPromotionHub {
     background_stopping: bool,
 }
 
-pub(crate) struct InflightWaitGuard {
+pub struct InflightWaitGuard {
     host: Host,
     caller: ThreadId,
     id: u64,
@@ -56,7 +56,7 @@ pub(crate) struct InflightWaitGuard {
 }
 
 impl InflightWaitGuard {
-    pub(crate) fn detached_flag(&self) -> Arc<AtomicBool> {
+    pub fn detached_flag(&self) -> Arc<AtomicBool> {
         self.detached.clone()
     }
 }
@@ -79,7 +79,7 @@ impl Drop for InflightWaitGuard {
 }
 
 impl Host {
-    pub(crate) fn spawn_background_wait(
+    pub fn spawn_background_wait(
         &self,
         future: impl std::future::Future<Output = ()> + Send + 'static,
     ) {
@@ -105,7 +105,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn completion_wake_covered(
+    pub fn completion_wake_covered(
         &self,
         caller: &ThreadId,
         target: &ThreadId,
@@ -125,7 +125,7 @@ impl Host {
                 .completion_wake_covered(caller, target, peer)
     }
 
-    pub(crate) async fn wake_wait_completion(
+    pub async fn wake_wait_completion(
         &self,
         caller: &ThreadId,
         target: &ThreadId,
@@ -164,7 +164,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn register_inflight_wait(
+    pub fn register_inflight_wait(
         &self,
         caller: &ThreadId,
         run: &RunId,
@@ -198,7 +198,7 @@ impl Host {
         )
     }
 
-    pub(crate) fn promote_inflight_waits(
+    pub fn promote_inflight_waits(
         &self,
         caller: &ThreadId,
         run: &RunId,

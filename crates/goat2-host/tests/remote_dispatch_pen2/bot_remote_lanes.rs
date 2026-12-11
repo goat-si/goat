@@ -73,6 +73,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
 
     let first = unwrap_ok(
         a.host
+            .mcp()
             .task_create(&caller, remote("Remote one", "bot-remote-1"))
             .await,
     );
@@ -91,6 +92,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     let before = workers(&b.host);
     let queued = unwrap_ok(
         a.host
+            .mcp()
             .task_create(&caller, remote("Remote two", "bot-remote-2"))
             .await,
     );
@@ -100,6 +102,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     // A keyed retry reaches the peer, which answers it from its record; nothing new is held.
     let again = unwrap_ok(
         a.host
+            .mcp()
             .task_create(&caller, remote("Remote one", "bot-remote-1"))
             .await,
     );
@@ -112,6 +115,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     let worker_caller = wait_for_active_caller(&b.host, &b.fake, &worker).await;
     unwrap_ok(
         b.host
+            .mcp()
             .origin_report(
                 &worker_caller,
                 OriginReportArgs {
@@ -154,6 +158,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     let caller = wait_for_active_caller(&a.host, &a.fake, &caller.thread_id).await;
     let replay = unwrap_ok(
         a.host
+            .mcp()
             .task_create(&caller, remote("Remote one", "bot-remote-1"))
             .await,
     );
@@ -185,6 +190,7 @@ async fn a_bots_remote_launch_that_never_started_frees_its_lane_at_once() {
         .set_members(["peer-b".to_owned()].into_iter().collect());
     let unreachable = a
         .host
+        .mcp()
         .task_create(&caller, remote("Never sent", "bot-never-sent"))
         .await;
     assert!(
@@ -204,6 +210,7 @@ async fn a_bots_remote_launch_that_never_started_frees_its_lane_at_once() {
     let too_long = format!("Refused {}", "x".repeat(200));
     let refused = a
         .host
+        .mcp()
         .task_create(&caller, remote(&too_long, "bot-refused"))
         .await;
     match refused {
@@ -217,6 +224,7 @@ async fn a_bots_remote_launch_that_never_started_frees_its_lane_at_once() {
     // The one lane is free for the next piece.
     let started = unwrap_ok(
         a.host
+            .mcp()
             .task_create(&caller, remote("Accepted", "bot-accepted"))
             .await,
     );

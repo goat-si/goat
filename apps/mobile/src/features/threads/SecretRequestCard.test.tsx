@@ -6,6 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({ answer: vi.fn() }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: (atom: unknown) => atom }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));

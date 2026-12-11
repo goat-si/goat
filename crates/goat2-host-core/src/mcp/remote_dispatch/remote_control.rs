@@ -17,7 +17,7 @@ pub async fn thread_send_remote(
     }
     // The peer cannot see the sender's interaction mode, so a thread in Plan mode sends nothing
     // remote (the router's Plan fence refuses thread.send too; this covers a mode change since).
-    if crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
+    if goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_none()
         && host.is_thread_in_plan_mode(&caller.thread_id)
     {
         return crate::core::plan_mode_read_only_error("thread.send");
@@ -82,7 +82,7 @@ pub async fn thread_send_remote(
     // Nor may it have turned to Plan mode meanwhile: the router refused a Plan caller only when the
     // call came in (GOAT 1: a remote write needs a caller in default interaction mode, checked again
     // right before the request, HostToolAuthorization.ts:23-28, SshRemoteDispatch.ts:1775-1790).
-    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+    if host.is_caller_in_plan_mode(caller) {
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "caller_changed",
@@ -94,7 +94,9 @@ pub async fn thread_send_remote(
         );
     }
     let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
-        let Some(outside_client) = crate::core::mcp_ops::outside_client_for_caller(caller) else {
+        let Some(outside_client) =
+            goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller)
+        else {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
@@ -373,7 +375,7 @@ pub async fn thread_interrupt_remote(
     }
     // An outside MCP client carries its runtime-mode ceiling to the owning machine, which checks it
     // against the thread's current mode in the thread's actor (local: interrupt_thread_with_ceiling).
-    let ceiling = match crate::core::mcp_ops::outside_client_for_caller(caller) {
+    let ceiling = match goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller) {
         None => None,
         Some(client) => match client.runtime_mode_ceiling() {
             Some(ceiling) => Some(ceiling),
@@ -401,7 +403,7 @@ pub async fn thread_interrupt_remote(
 /// `thread.interrupt` with `stopCascade` on this machine, as GOAT 1 stops a whole thread
 /// (`OrchestratorMcpService.ts:3615-3651` @ 916b5ccc1b2): cancelled as `task.cancel` does (run
 /// ended, start withdrawn, queue held), then the threads it started or launched here.
-pub(crate) async fn stop_cascade_here(
+pub async fn stop_cascade_here(
     host: &Host,
     id: &ThreadId,
     reason: Option<String>,

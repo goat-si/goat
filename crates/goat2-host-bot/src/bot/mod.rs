@@ -26,19 +26,13 @@ pub mod pool_sync;
 pub mod pool_view;
 pub mod proposals;
 pub mod receipt_lang;
-#[cfg(test)]
-mod remote_dispatch_brain_tests;
 pub mod runtime;
 #[cfg(test)]
 mod runtime_mode_tests;
 pub(crate) mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;
-#[cfg(test)]
-mod work_kind_moved_tests;
 pub mod work_ledger;
-#[cfg(test)]
-mod work_ledger_tests;
 
 use std::sync::Mutex;
 
@@ -71,7 +65,7 @@ pub struct BotState {
     /// One Pool join run at a time ([pool::reconcile]).
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
-    pub(crate) pool_on: std::sync::atomic::AtomicBool,
+    pub pool_on: std::sync::atomic::AtomicBool,
     /// Where the Pool's main bot lives when it is not on this machine ([pool_view]).
     pub(crate) pool_main_view: Mutex<Option<goat2_contracts::PoolMainBot>>,
     /// The Pool's brain for clients: who answers, the primary computer, failover ([pool_view]).
@@ -96,7 +90,7 @@ pub struct BotState {
     /// not read yet) ([pool_sync::failback_pending]).
     pub(crate) pool_absorb_pending: Mutex<Option<bool>>,
     /// What bots delegated ([work_ledger], [watchdog]).
-    pub(crate) work: Mutex<work_ledger::Book>,
+    pub work: Mutex<work_ledger::Book>,
     /// The work rows last sent per bot ([watchdog::publish_rows]).
     pub(crate) work_rows_sent:
         Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,

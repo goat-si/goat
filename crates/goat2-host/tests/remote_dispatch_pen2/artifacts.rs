@@ -56,7 +56,7 @@ async fn coordinator_and_worker() -> (
         "clientRequestId": "artifacts-launch",
     }))
     .unwrap();
-    let launched = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
+    let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, launch).await);
     let worker = ThreadId::new(launched["threadId"].as_str().unwrap());
     (peer_a, peer_b, dialer_b, coord, caller, worker)
 }
@@ -77,6 +77,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let pulled = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_pull(&caller, pull("peer-b", &worker, &remote, "pull-1"))
             .await,
     );
@@ -91,6 +92,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let again = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_pull(&caller, pull("peer-b", &worker, &remote, "pull-1"))
             .await,
     );
@@ -101,6 +103,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
         refusal(
             peer_a
                 .host
+                .mcp()
                 .artifact_pull(&caller, pull("peer-b", &worker, "/etc/hosts", "pull-1"))
                 .await
         ),
@@ -114,6 +117,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let resumed = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_pull(&caller, pull("peer-b", &worker, &remote, "pull-2"))
             .await,
     );
@@ -129,6 +133,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
         refusal(
             peer_a
                 .host
+                .mcp()
                 .artifact_pull(&caller, pull("peer-b", &worker, &remote, "pull-3"))
                 .await
         ),
@@ -138,6 +143,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let whole = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_pull(&caller, pull("peer-b", &worker, &remote, "pull-4"))
             .await,
     );
@@ -149,6 +155,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
         let resumed = unwrap_ok(
             peer_a
                 .host
+                .mcp()
                 .artifact_pull(
                     &caller,
                     pull("peer-b", &worker, &remote, &format!("whole-{n}")),
@@ -168,6 +175,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
         refusal(
             peer_a
                 .host
+                .mcp()
                 .artifact_pull(&caller, pull("peer-b", &worker, &missing, "miss-1"))
                 .await
         ),
@@ -177,6 +185,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
         refusal(
             peer_a
                 .host
+                .mcp()
                 .artifact_pull(&caller, pull("peer-b", &worker, &remote, "miss-1"))
                 .await
         ),
@@ -199,6 +208,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
             refusal(
                 peer_a
                     .host
+                    .mcp()
                     .artifact_pull(
                         &caller,
                         pull("peer-b", &worker, &path, &format!("bad-{reason}"))
@@ -222,6 +232,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let read = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_pull(&caller, pull("peer-b", &other, &theirs, "full-peer"))
             .await,
     );
@@ -232,6 +243,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let pushed = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_push(&caller, push("peer-b", &worker, &outgoing, "push-1"))
             .await,
     );
@@ -245,6 +257,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let same = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_push(&caller, push("peer-b", &worker, &outgoing, "push-2"))
             .await,
     );
@@ -267,6 +280,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     let renamed = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .artifact_push(&caller, push("peer-b", &worker, &other_bytes, "push-3"))
             .await,
     );
@@ -277,6 +291,7 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
         refusal(
             peer_a
                 .host
+                .mcp()
                 .artifact_push(&caller, push("peer-b", &worker, &hidden, "push-4"))
                 .await
         ),
@@ -354,6 +369,7 @@ async fn a_peer_without_artifacts_is_refused_before_anything_is_sent() {
     assert_eq!(
         refusal(
             a.host
+                .mcp()
                 .artifact_pull(&caller, pull("peer-b", &worker, "/x/y.log", "old-pull"))
                 .await
         ),
@@ -362,6 +378,7 @@ async fn a_peer_without_artifacts_is_refused_before_anything_is_sent() {
     assert_eq!(
         refusal(
             a.host
+                .mcp()
                 .artifact_push(&caller, push("peer-b", &worker, &file, "old-push"))
                 .await
         ),

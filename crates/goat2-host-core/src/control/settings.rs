@@ -34,7 +34,7 @@ fn setting_entry_json(host: &Host, settings: &HostSettings, key: &str) -> Value 
 }
 
 /// `environment.settings_read` handler (read-only; no approval prompt).
-pub(crate) async fn read(
+pub async fn read(
     host: &Host,
     _caller: &Caller,
     args: EnvironmentSettingsReadArgs,
@@ -82,7 +82,7 @@ pub(crate) async fn read(
 }
 
 /// `environment.settings_update` handler (gated by `settings.write` outside `full-access`).
-pub(crate) async fn update(
+pub async fn update(
     host: &Host,
     caller: &Caller,
     args: EnvironmentSettingsUpdateArgs,

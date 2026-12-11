@@ -82,7 +82,7 @@ fn diagnosis(host: &Host, entry: &ServerProviderEntry) -> Value {
     out
 }
 
-pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> SurfaceResult {
+pub async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> SurfaceResult {
     let arrived = tokio::time::Instant::now();
     if args
         .instance_id
@@ -310,7 +310,7 @@ fn project_addable_drivers(
         .collect()
 }
 
-pub(crate) async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> SurfaceResult {
+pub async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> SurfaceResult {
     let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
         Ok(target) => target,
         Err(res) => return res,

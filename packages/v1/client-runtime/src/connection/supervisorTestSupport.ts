@@ -11,6 +11,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type * as RpcSession from "../rpc/session.ts";
+import type * as ClientCapabilities from "../platform/capabilities.ts";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
@@ -84,6 +85,15 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
    * session is open and before it counts as ready: sleep for connect time, fail for a refused dial.
    */
   readonly replacement?: (replacement: number) => Effect.Effect<void, ConnectionAttemptError>;
+  /** The path each session's socket took (by session number, from 1); unset: the route cannot tell. */
+  readonly penPath?: (session: number) => ClientCapabilities.Goat2PenPath | null;
+  /**
+   * Offers the Pen upgrade dial on every lease. Like replacement: its effect runs while the
+   * upgrade session is open and before it counts as ready.
+   */
+  readonly upgrade?: (upgrade: number) => Effect.Effect<void, ConnectionAttemptError>;
+  /** Every lease's direct-candidate events. */
+  readonly directCandidates?: Stream.Stream<void>;
   readonly checkHost?: (prepared: PreparedConnection) => Effect.Effect<ConnectionDriver.RouteCheck>;
   readonly checkRoute?: (route: ConnectionRoute) => Effect.Effect<ConnectionDriver.RouteCheck>;
   readonly preflight?: (
@@ -97,6 +107,8 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   const sessionCount = yield* Ref.make(0);
   const releaseCount = yield* Ref.make(0);
   const replacementCount = yield* Ref.make(0);
+  const upgradeCount = yield* Ref.make(0);
+  const sessionNumbers = new WeakMap<RpcSession.RpcSession, number>();
   const maxOpenSessions = yield* Ref.make(0);
   const wakeups = yield* SubscriptionRef.make<{
     readonly sequence: number;
@@ -134,7 +146,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     yield* Ref.update(maxOpenSessions, (max) => Math.max(max, open));
     const closed = yield* Deferred.make<never, ConnectionTransientError>();
     yield* Ref.update(closedSessions, (sessions) => [...sessions, closed]);
-    return yield* Effect.acquireRelease(
+    const session = yield* Effect.acquireRelease(
       Effect.succeed({
         client: TEST_RPC_CLIENT,
         initialConfig:
@@ -156,27 +168,45 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
       } satisfies RpcSession.RpcSession),
       () => Ref.update(releaseCount, (count) => count + 1),
     );
+    sessionNumbers.set(session, attempt);
+    return session;
   });
 
   const routeConnection = (
     prepared: PreparedConnection,
     session: RpcSession.RpcSession,
-  ): ConnectionDriver.RouteConnection => ({
-    prepared,
-    session,
-    openProbeSocket: options?.openProbeSocket ?? Effect.fail(transient()),
-    ...(options?.replacement === undefined
-      ? {}
-      : {
-          openReplacement: Effect.gen(function* () {
-            const replacement = yield* Ref.updateAndGet(replacementCount, (count) => count + 1);
-            const next = yield* openSession();
-            yield* options.replacement!(replacement);
-            yield* next.ready;
-            return routeConnection(prepared, next);
+  ): ConnectionDriver.RouteConnection => {
+    const number = sessionNumbers.get(session) ?? 0;
+    return {
+      prepared,
+      session,
+      openProbeSocket: options?.openProbeSocket ?? Effect.fail(transient()),
+      ...(options?.replacement === undefined
+        ? {}
+        : {
+            openReplacement: Effect.gen(function* () {
+              const replacement = yield* Ref.updateAndGet(replacementCount, (count) => count + 1);
+              const next = yield* openSession();
+              yield* options.replacement!(replacement);
+              yield* next.ready;
+              return routeConnection(prepared, next);
+            }),
           }),
-        }),
-  });
+      ...(options?.upgrade === undefined
+        ? {}
+        : {
+            openUpgrade: Effect.gen(function* () {
+              const upgrade = yield* Ref.updateAndGet(upgradeCount, (count) => count + 1);
+              const next = yield* openSession();
+              yield* options.upgrade!(upgrade);
+              yield* next.ready;
+              return routeConnection(prepared, next);
+            }),
+          }),
+      ...(options?.penPath === undefined ? {} : { penPath: Effect.sync(() => options.penPath!(number)) }),
+      ...(options?.directCandidates === undefined ? {} : { directCandidates: options.directCandidates }),
+    };
+  };
 
   const connectRoute = Effect.fn("TestConnectionDriver.connectRoute")(function* (
     target: ConnectionTarget,
@@ -243,6 +273,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     sessionCount,
     releaseCount,
     replacementCount,
+    upgradeCount,
     maxOpenSessions,
     setNetworkStatus: (status: NetworkStatus) => SubscriptionRef.set(networkStatus, status),
     wake: (reason: ConnectionWakeups.ConnectionWakeup) =>

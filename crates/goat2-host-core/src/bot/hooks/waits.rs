@@ -6,7 +6,7 @@ use goat2_contracts::ThreadId;
 use crate::api::{BotCancelWaitArgs, BotListWaitsArgs, BotWaitUntilArgs, Caller, SurfaceResult};
 use crate::core::Host;
 
-pub(crate) fn claim_wake_fence(
+pub fn claim_wake_fence(
     host: &Host,
     thread: &ThreadId,
     request: &str,
@@ -14,11 +14,11 @@ pub(crate) fn claim_wake_fence(
     host.bot_runtime().claim_wake_fence(host, thread, request)
 }
 
-pub(crate) fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
+pub fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
     host.bot_runtime().wake_fence_valid(host, thread)
 }
 
-pub(crate) async fn wait_until(
+pub async fn wait_until(
     host: &Host,
     caller: &Caller,
     args: BotWaitUntilArgs,
@@ -26,10 +26,10 @@ pub(crate) async fn wait_until(
     host.bot_runtime().wait_until(host, caller, args).await
 }
 
-pub(crate) fn list_waits(host: &Host, caller: &Caller, args: BotListWaitsArgs) -> SurfaceResult {
+pub fn list_waits(host: &Host, caller: &Caller, args: BotListWaitsArgs) -> SurfaceResult {
     host.bot_runtime().list_waits(host, caller, args)
 }
 
-pub(crate) fn cancel_wait(host: &Host, caller: &Caller, args: BotCancelWaitArgs) -> SurfaceResult {
+pub fn cancel_wait(host: &Host, caller: &Caller, args: BotCancelWaitArgs) -> SurfaceResult {
     host.bot_runtime().cancel_wait(host, caller, args)
 }

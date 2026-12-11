@@ -262,7 +262,7 @@ pub(crate) fn suppresses_local_main(data_dir: &Path) -> bool {
 }
 
 /// The control record as the join sees it.
-pub(crate) trait PoolRecord: Send + Sync {
+pub trait PoolRecord: Send + Sync {
     /// Commits `cmd` through the leader and answers the record's response.
     fn propose(&self, cmd: Command) -> impl Future<Output = Result<Response, String>> + Send;
     /// The Pool's main bot in this replica (may lag the leader).
@@ -277,7 +277,7 @@ pub(crate) trait PoolRecord: Send + Sync {
 }
 
 /// The host's control node.
-pub(crate) struct NodeRecord(pub Arc<ControlNode>);
+pub struct NodeRecord(pub Arc<ControlNode>);
 
 impl PoolRecord for NodeRecord {
     async fn declare_worker(&self, machine: &str) -> Result<(), String> {
@@ -335,7 +335,7 @@ impl PoolRecord for NodeRecord {
 
 /// This machine in the record.
 #[derive(Debug, Clone)]
-pub(crate) struct JoinCtx {
+pub struct JoinCtx {
     pub machine: String,
     /// This machine's node in the record.
     pub node: u64,
@@ -359,7 +359,7 @@ pub(crate) enum Point {
 
 /// What a run did, for logs and tests.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct JoinReport {
+pub struct JoinReport {
     pub local_main: LocalMain,
     pub renamed: Vec<(BotId, String)>,
 }
@@ -369,7 +369,7 @@ fn crashed(point: Point) -> String {
 }
 
 /// One join run (production: no crash points).
-pub(crate) async fn reconcile(
+pub async fn reconcile(
     host: &Host,
     record: &impl PoolRecord,
     ctx: &JoinCtx,

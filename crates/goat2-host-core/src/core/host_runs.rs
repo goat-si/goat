@@ -42,10 +42,7 @@ impl Host {
 
     /// The stored card (which never holds wire-only fields) with the thread's in-memory fence
     /// overlaid. `WsHost::serve_card` adds the UI state (unread) on top for cards subscriptions.
-    pub(crate) fn with_fence(
-        &self,
-        card: goat2_contracts::ThreadCard,
-    ) -> goat2_contracts::ThreadCard {
+    pub fn with_fence(&self, card: goat2_contracts::ThreadCard) -> goat2_contracts::ThreadCard {
         self.inner.with_fence(card)
     }
 
@@ -218,7 +215,7 @@ impl Host {
     /// stopped at once (a person's stop when hold, as the Stop button; unmarked otherwise, as an
     /// agent's or a peer's thread.stop) and Msg::Stop follows unawaited; a start still entering
     /// begin_run registers already stopped. Otherwise the actor answers as before.
-    pub(crate) async fn stop_thread(
+    pub async fn stop_thread(
         &self,
         id: &ThreadId,
         hold: bool,
@@ -862,7 +859,7 @@ impl Host {
     }
 
     /// Records that `thread`'s read state was served again (mark_read) without a new cardSeq.
-    pub(crate) fn note_read_refreshed(&self, thread: &ThreadId) {
+    pub fn note_read_refreshed(&self, thread: &ThreadId) {
         let head = self.inner.store.card_head();
         self.inner
             .read_refreshes
@@ -873,7 +870,7 @@ impl Host {
 
     /// Threads whose read state changed while the newest cardSeq was `card_seq` or later: a cards
     /// cursor at `card_seq` was taken before that change or at the same point, so it may lack it.
-    pub(crate) fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
+    pub fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
         let log = self.inner.read_refreshes.lock().expect("read refreshes");
         log.iter()
             .filter(|(_, head)| **head >= card_seq)
@@ -967,7 +964,7 @@ impl Host {
 
     /// For a GOAT call that found no active run: when a start is in flight for this process
     /// generation, wait (at most turn_started_hold) for its TurnStarted or its end.
-    pub(crate) async fn await_start_gate(&self, id: &ThreadId, process_generation: u64) {
+    pub async fn await_start_gate(&self, id: &ThreadId, process_generation: u64) {
         let gate = self.runtime_of(id).and_then(|rt| rt.start_gate);
         let Some(gate) = gate.filter(|g| g.process_generation == process_generation) else {
             return;
@@ -1024,7 +1021,7 @@ impl Host {
     }
 
     /// Children the given parent run is blocked on (live waits) or started in wait mode.
-    pub(crate) fn wait_mode_children(&self, parent_run: &RunId) -> Vec<ThreadId> {
+    pub fn wait_mode_children(&self, parent_run: &RunId) -> Vec<ThreadId> {
         let mut children: HashSet<ThreadId> = self
             .inner
             .waiters
@@ -1052,7 +1049,7 @@ impl Host {
         children.into_iter().collect()
     }
 
-    pub(crate) fn record_wait_mode(&self, parent_run: &RunId, child: &ThreadId) {
+    pub fn record_wait_mode(&self, parent_run: &RunId, child: &ThreadId) {
         self.inner
             .wait_mode
             .lock()
@@ -1065,12 +1062,7 @@ impl Host {
     /// A promoted wait: the child leaves the run's wait mode (its wait call returned), and when
     /// it is the caller's own child (started in wait mode by this run, or a direct child it was
     /// waiting on) it stays in the run's Stop set. Peers and remote threads are never stopped.
-    pub(crate) fn detach_wait_mode_child(
-        &self,
-        caller: &ThreadId,
-        parent_run: &RunId,
-        child: &ThreadId,
-    ) {
+    pub fn detach_wait_mode_child(&self, caller: &ThreadId, parent_run: &RunId, child: &ThreadId) {
         let started_in_wait_mode = self
             .inner
             .wait_mode
@@ -1171,7 +1163,7 @@ impl Host {
     }
 
     /// Drop waiters whose call already returned (timeout).
-    pub(crate) fn prune_waiters(&self, child: &ThreadId) {
+    pub fn prune_waiters(&self, child: &ThreadId) {
         let mut waiters = self.inner.waiters.lock().expect("waiters");
         if let Some(ws) = waiters.get_mut(child) {
             ws.retain(|w| !w.tx.is_closed());
@@ -1182,13 +1174,13 @@ impl Host {
     }
 
     /// Refusal message when a parent hits its configured concurrent-child budget.
-    pub(crate) fn child_budget_message(&self) -> String {
+    pub fn child_budget_message(&self) -> String {
         self.inner.opts.child_budget_message()
     }
 
     /// Reserve one child slot under the parent's cap, atomically with the busy count. The slot
     /// is released when the guard drops (after the child's first input made it busy).
-    pub(crate) fn reserve_child(&self, parent: &ThreadId) -> Option<ChildReservation> {
+    pub fn reserve_child(&self, parent: &ThreadId) -> Option<ChildReservation> {
         let mut reserved = self.inner.child_reservations.lock().expect("reservations");
         let pending = reserved.get(parent).copied().unwrap_or(0);
         if self.busy_children(parent) + pending >= self.inner.opts.max_children {
@@ -1211,7 +1203,7 @@ impl Host {
     }
 
     /// Detach any live waiters and wait-mode ownership referencing a promoted child thread.
-    pub(crate) fn detach_child_waiters(&self, child: &ThreadId) {
+    pub fn detach_child_waiters(&self, child: &ThreadId) {
         self.inner.waiters.lock().expect("waiters").remove(child);
         for children in self.inner.wait_mode.lock().expect("wait_mode").values_mut() {
             children.remove(child);
@@ -1227,7 +1219,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn add_waiter_with_detached(
+    pub fn add_waiter_with_detached(
         &self,
         child: &ThreadId,
         caller_thread: &ThreadId,
@@ -1253,7 +1245,7 @@ impl Host {
     }
 
     /// Deliver a child outcome to its waiters. True if a wait received it.
-    pub(crate) fn deliver_to_waiters(&self, outcome: &ChildOutcome) -> bool {
+    pub fn deliver_to_waiters(&self, outcome: &ChildOutcome) -> bool {
         self.deliver_to_waiters_for(outcome, None)
     }
 

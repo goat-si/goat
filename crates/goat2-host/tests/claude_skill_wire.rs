@@ -1,4 +1,5 @@
 //! Host formatting and selected Claude-instance skills at the actual stream-json boundary.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -344,10 +345,10 @@ async fn worker_brief_preserves_authored_skill_range_on_claude_wire() {
     })
     .await
     .unwrap();
-    let grant = w.host.grant(&token).unwrap();
+    let grant = w.host.mcp().grant(&token).unwrap();
     let caller = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            if let Ok(c) = w.host.caller(&grant).await {
+            if let Ok(c) = w.host.mcp().caller(&grant).await {
                 break c;
             }
             tokio::task::yield_now().await;
@@ -360,7 +361,7 @@ async fn worker_brief_preserves_authored_skill_range_on_claude_wire() {
     target.provider_instance_id = Some("claude-private".into());
     target.model = Some("claude-sonnet-5-5".into());
     args.target = Some(target);
-    let started = w.host.thread_start(&caller, args).await;
+    let started = w.host.mcp().thread_start(&caller, args).await;
     assert!(matches!(started, SurfaceResult::Ok { .. }), "{started:?}");
     let content = w.wire().await;
     w.assert_wire(&content);

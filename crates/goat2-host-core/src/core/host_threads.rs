@@ -53,7 +53,7 @@ impl Host {
             .await
     }
 
-    pub(crate) async fn stop_idle_session_for_workspace_generation(
+    pub async fn stop_idle_session_for_workspace_generation(
         &self,
         id: &ThreadId,
         generation: Option<u64>,
@@ -143,7 +143,7 @@ impl Host {
 
     /// Like [`Self::interrupt_thread`], enforcing `ceiling` inside the target thread actor before
     /// interrupting.
-    pub(crate) async fn interrupt_thread_with_ceiling(
+    pub async fn interrupt_thread_with_ceiling(
         &self,
         args: crate::api::InterruptArgs,
         hold_queue: bool,
@@ -175,7 +175,7 @@ impl Host {
 
     /// Like [`Self::organize`], enforcing `ceiling` atomically against the target card's live
     /// `runtime_mode` under the card write lock.
-    pub(crate) async fn organize_with_ceiling(
+    pub async fn organize_with_ceiling(
         &self,
         id: &ThreadId,
         op: crate::thread_actions::OrganizeOp,
@@ -219,7 +219,7 @@ impl Host {
 
     /// The actor mailbox for a thread, spawning the actor if needed. `None` if the thread is
     /// not in the store.
-    pub(crate) fn actor(&self, id: &ThreadId) -> Option<mpsc::UnboundedSender<Msg>> {
+    pub fn actor(&self, id: &ThreadId) -> Option<mpsc::UnboundedSender<Msg>> {
         let mut actors = self.inner.actors.lock().expect("actors");
         if let Some(tx) = actors.get(id)
             && !tx.is_closed()
@@ -278,7 +278,7 @@ impl Host {
 
     /// Re-publish a thread's card after its PR links or watch state changed (without advancing
     /// `cardSeq`), marking read-refresh state so resuming subscribers see the updated card.
-    pub(crate) fn refresh_pr_card(&self, id: &ThreadId) {
+    pub fn refresh_pr_card(&self, id: &ThreadId) {
         self.note_read_refreshed(id);
         self.publish_refreshed(id);
     }
@@ -433,7 +433,7 @@ impl Host {
     /// The providers list for a caller that needs it now (agent paths, CLI control): starts the
     /// initial probes when nothing subscribed yet (a headless host has no UI that would) and
     /// waits up to `within` for the first list. `None` while the first probes are still running.
-    pub(crate) async fn providers_ready(
+    pub async fn providers_ready(
         &self,
         within: std::time::Duration,
     ) -> crate::providers::ProviderList {

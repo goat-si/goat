@@ -206,36 +206,56 @@ impl Outcome {
     }
 }
 
-/// Whether the instance runs with an API key: its launch environment's, else the host's (the child
-/// inherits it).
+/// Whether the instance runs with an API key: its launch environment's, else the host's the child
+/// inherits, unless the instance points at another backend (crate::stored_sign_in::Scope).
 pub(crate) fn uses_api_key(target: &ProviderTarget) -> bool {
-    let set = |value: &str| !value.trim().is_empty();
-    match target
-        .launch
-        .as_ref()
-        .and_then(|launch| launch.env.get("CURSOR_API_KEY"))
-    {
-        Some(value) => set(value),
-        None => std::env::var("CURSOR_API_KEY").is_ok_and(|value| set(&value)),
+    crate::stored_sign_in::Scope::from_env(target, None)
+        .api_key
+        .is_some()
+}
+
+/// A probe command with the instance's credential scope: the host's key or token removed for
+/// another backend, GOAT's stored sign-in as `CURSOR_API_KEY`.
+fn scoped(mut launch: Launch, scope: &crate::stored_sign_in::Scope) -> Launch {
+    launch
+        .env_remove
+        .extend(scope.remove.iter().map(std::ffi::OsString::from));
+    if let Some((name, value)) = scope.child_env() {
+        launch.env_set.retain(|(n, _)| n != name);
+        launch.env_set.push((name.into(), value.into()));
     }
+    launch
 }
 
 /// Install, version, sign-in state and models of one instance, from the CLI's own commands
 /// (`--version`, `status`, `--list-models`). The shared ACP probe is not used for Cursor: it serves
 /// Grok, fx, Antigravity and registry agents and has no `cursor` driver.
 pub async fn probe(target: &ProviderTarget) -> ProviderProbeResult {
-    let checked_at = goat2_engine_api::now_rfc3339();
-    probe_outcome(target).await.into_result(checked_at)
+    probe_with(target, None).await
 }
 
-async fn probe_outcome(target: &ProviderTarget) -> Outcome {
+/// [probe] that also knows GOAT's stored browser sign-ins under `data_dir` (crate::stored_sign_in).
+pub async fn probe_with(
+    target: &ProviderTarget,
+    data_dir: Option<&std::path::Path>,
+) -> ProviderProbeResult {
+    let checked_at = goat2_engine_api::now_rfc3339();
+    probe_outcome(target, data_dir)
+        .await
+        .into_result(checked_at)
+}
+
+async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Path>) -> Outcome {
+    let scope = crate::stored_sign_in::Scope::from_env(target, data_dir);
     let command = |name: &str| instance_command(target, name);
     let (version_launch, status_launch, models_launch) = match (
         command("--version"),
         command("status"),
         command("--list-models"),
     ) {
-        (Ok(version), Ok(status), Ok(models)) => (version, status, models),
+        (Ok(version), Ok(status), Ok(models)) => {
+            (version, scoped(status, &scope), scoped(models, &scope))
+        }
         _ => {
             return Outcome::failed(
                 false,
@@ -270,8 +290,10 @@ async fn probe_outcome(target: &ProviderTarget) -> Outcome {
         Ok((_, text)) => parse_status(&text),
         Err(_) => (ServerProviderAuthStatus::Unknown, None),
     };
-    let api_key = uses_api_key(target);
-    if api_key {
+    let api_key = scope.api_key.is_some();
+    // GOAT's stored sign-in is checked like an API key: cursor-agent gets it as CURSOR_API_KEY.
+    let stored = scope.stored.as_ref();
+    if api_key || stored.is_some() {
         status = ServerProviderAuthStatus::Authenticated;
     }
     let mut account = auth(status);
@@ -297,7 +319,7 @@ async fn probe_outcome(target: &ProviderTarget) -> Outcome {
             }
             .into(),
         );
-        account.email = email;
+        account.email = stored.and_then(|s| s.email.clone()).or(email);
         account.can_logout = Some(!api_key);
     }
     let models = match run(&models_launch, MODELS_TIMEOUT).await {

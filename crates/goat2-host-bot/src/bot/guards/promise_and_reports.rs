@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn schedule_created(host: &Host, run: &RunId) {
+pub fn schedule_created(host: &Host, run: &RunId) {
     host.bot_services()
         .guards
         .lock()
@@ -9,7 +9,7 @@ pub(crate) fn schedule_created(host: &Host, run: &RunId) {
         .insert(run.clone());
 }
 
-pub(crate) fn schedule_finished(host: &Host, run: &RunId) {
+pub fn schedule_finished(host: &Host, run: &RunId) {
     host.bot_services()
         .guards
         .lock()
@@ -18,7 +18,7 @@ pub(crate) fn schedule_finished(host: &Host, run: &RunId) {
         .remove(run);
 }
 
-pub(crate) fn mark_fast_tier(host: &Host, run: &RunId) {
+pub fn mark_fast_tier(host: &Host, run: &RunId) {
     host.bot_services()
         .guards
         .lock()
@@ -27,7 +27,7 @@ pub(crate) fn mark_fast_tier(host: &Host, run: &RunId) {
         .insert(run.clone());
 }
 
-pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
+pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
     use crate::bot::async_promise::{
         OpenObligations, PromiseCheck, check_unbacked_async_promise,
         check_unexecuted_immediate_intent, reply_may_be_unexecuted_immediate_intent,
@@ -282,7 +282,7 @@ pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &
     goat2_secret_redaction::redact_text(&text)
 }
 
-pub(crate) fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
+pub fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
     host.bot_services()
         .guards
         .lock()
@@ -291,7 +291,7 @@ pub(crate) fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
         .retain(|_, r| &r.thread != thread);
 }
 
-pub(crate) fn child_reports_stopped(host: &Host, run: &RunId) {
+pub fn child_reports_stopped(host: &Host, run: &RunId) {
     host.bot_services()
         .guards
         .lock()
@@ -300,7 +300,7 @@ pub(crate) fn child_reports_stopped(host: &Host, run: &RunId) {
         .retain(|_, r| r.run.as_ref() != Some(run));
 }
 
-pub(crate) fn watch_child_report(
+pub fn watch_child_report(
     host: &Host,
     thread: &ThreadId,
     outcome: &crate::core::ChildOutcome,

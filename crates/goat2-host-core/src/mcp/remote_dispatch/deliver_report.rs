@@ -6,7 +6,7 @@ use super::*;
 
 // discipline-allow: suppression-reason moved unchanged out of remote_dispatch.rs (PART_HOT W3 slice 6); the peer report carries this many fields.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn handle_deliver_origin_report(
+pub async fn handle_deliver_origin_report(
     host: &Host,
     peer: &Peer,
     correlation_id: String,

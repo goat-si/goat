@@ -2,6 +2,7 @@
 //! model on another provider instance is refused instead of running on the old driver.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -456,10 +457,10 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    let grant = host.grant(&token).expect("token valid");
+    let grant = host.mcp().grant(&token).expect("token valid");
     let start = Instant::now();
     let me = loop {
-        match host.caller(&grant).await {
+        match host.mcp().caller(&grant).await {
             Ok(caller) => break caller,
             Err(_) if start.elapsed() < Duration::from_secs(30) => {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -469,6 +470,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
     };
     let before = host.store().cards().len();
     let refused = host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -492,6 +494,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
     }
     assert_eq!(host.store().cards().len(), before, "no child was created");
     let refused = host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -515,6 +518,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
     }
     assert_eq!(host.store().cards().len(), before, "no child was created");
     let started = host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {

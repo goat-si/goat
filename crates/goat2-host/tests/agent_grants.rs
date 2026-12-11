@@ -3,6 +3,7 @@
 //! the run's end closes an unanswered request.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -100,10 +101,10 @@ async fn person_run(
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let grant = host.grant(&token).expect("token valid");
+    let grant = host.mcp().grant(&token).expect("token valid");
     let start = Instant::now();
     let caller = loop {
-        match host.caller(&grant).await {
+        match host.mcp().caller(&grant).await {
             Ok(caller) => break caller,
             Err(_) if start.elapsed() < Duration::from_secs(30) => {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -250,10 +251,10 @@ async fn wait_for_caller(host: &Host, codex: &FakeEngine, id: &ThreadId) -> Call
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let grant = host.grant(&token).expect("token valid");
+    let grant = host.mcp().grant(&token).expect("token valid");
     let start = Instant::now();
     loop {
-        match host.caller(&grant).await {
+        match host.mcp().caller(&grant).await {
             Ok(caller) => return caller,
             Err(_) if start.elapsed() < Duration::from_secs(30) => {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -364,6 +365,7 @@ async fn full_access_never_bypasses_dock_approval_and_carries_live_dock_item() {
 
     // The agent cannot withdraw a host-opened grant request via handoff.withdraw.
     match host
+        .mcp()
         .handoff_withdraw(
             &me,
             HandoffWithdrawArgs {
@@ -522,7 +524,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
         "cwd": "/tmp",
     }))
     .unwrap();
-    let child_id = match host.thread_start(&parent, start_args).await {
+    let child_id = match host.mcp().thread_start(&parent, start_args).await {
         SurfaceResult::Ok { value, .. } => ThreadId::new(
             value["started"]["childThreadId"]
                 .as_str()
@@ -564,6 +566,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
     // Parent agent tries to answer the worker's grant request via decision.answer -> refused human_required.
     let decision_id = format!("pending:{child_id}:{req_id}");
     match host
+        .mcp()
         .decision_answer(
             &parent,
             DecisionAnswerInput {

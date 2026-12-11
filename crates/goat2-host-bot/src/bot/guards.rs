@@ -112,7 +112,7 @@ pub struct Guards {
 
 mod promise_and_reports;
 pub use promise_and_reports::format_child_fallback;
-pub(crate) use promise_and_reports::{
+pub use promise_and_reports::{
     check_promise, child_reports_answered_by_thread, child_reports_stopped, mark_fast_tier,
     schedule_created, schedule_finished, watch_child_report,
 };
@@ -501,7 +501,7 @@ fn progress(host: &Host, p: &Pending) -> Progress {
 }
 
 /// A person's message to a bot was accepted: start its guard.
-pub(crate) fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang) {
+pub fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang) {
     reset_promise_chain(
         &mut host
             .bot_services()

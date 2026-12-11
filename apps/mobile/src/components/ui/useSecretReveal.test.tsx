@@ -2,6 +2,7 @@
 import { PROTECTED_SECRET_ARM_DELAY_MS, PROTECTED_SECRET_AUTO_HIDE_MS } from "@goat2/client";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { Platform } from "react-native";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({
@@ -114,6 +115,54 @@ afterEach(() => {
 });
 
 describe("Mobile 4-layer protected secret controls", () => {
+  for (const outcome of ["resolve", "reject"] as const) {
+    it(`keeps the secret masked until protection ${outcome}s`, async () => {
+      vi.useFakeTimers();
+      (Platform as { OS: string }).OS = "android";
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const pending = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+      const setSecureWindow = vi.fn((active: boolean) => active ? pending : Promise.resolve());
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal("expo", { modules: { GoatNativeControls: { setSecureWindow } } });
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      try {
+        await act(async () => root.render(<ProtectedSecretValue value="example-secret" />));
+        await act(async () => vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS));
+        await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!.click());
+        expect(container.textContent).not.toContain("example-secret");
+        await act(async () => { if (outcome === "resolve") resolve(); else reject(new Error("failure")); });
+        if (outcome === "resolve") expect(container.textContent).toContain("example-secret");
+        else { expect(container.textContent).not.toContain("example-secret"); expect(warning).toHaveBeenCalled(); }
+      } finally {
+        await act(async () => root.unmount());
+        (Platform as { OS: string }).OS = "ios";
+        vi.unstubAllGlobals();
+        warning.mockRestore();
+      }
+    });
+  }
+  it("holds the secure window while a value is revealed and releases it on unmount", async () => {
+    vi.useFakeTimers();
+    (Platform as { OS: string }).OS = "android";
+    const setSecureWindow = vi.fn();
+    vi.stubGlobal("expo", { modules: { GoatNativeControls: { setSecureWindow } } });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<ProtectedSecretValue value="example" />));
+      await act(async () => vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS));
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!.click());
+      expect(setSecureWindow).toHaveBeenCalledWith(true);
+      await act(async () => root.unmount());
+      expect(setSecureWindow).toHaveBeenLastCalledWith(false);
+    } finally {
+      (Platform as { OS: string }).OS = "ios";
+      vi.unstubAllGlobals();
+      (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    }
+  });
   it("starts unarmed on cold boot when native GoatSecretInput.hasWindowFocus() reports false before any JS blur event arrives", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("expo", {

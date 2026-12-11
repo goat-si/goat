@@ -16,15 +16,15 @@ pub enum PrimarySetError {
     Refused(String),
 }
 
-pub(crate) fn for_clients(host: &Host) -> Option<PoolMainBot> {
+pub fn for_clients(host: &Host) -> Option<PoolMainBot> {
     host.bot_runtime().pool_main_for_clients(host)
 }
 
-pub(crate) fn brain_for_clients(host: &Host) -> Option<PoolBrainStatus> {
+pub fn brain_for_clients(host: &Host) -> Option<PoolBrainStatus> {
     host.bot_runtime().pool_brain_for_clients(host)
 }
 
-pub(crate) async fn set_primary(
+pub async fn set_primary(
     host: &Host,
     machine: Option<String>,
 ) -> Result<PoolPrimaryResult, PrimarySetError> {

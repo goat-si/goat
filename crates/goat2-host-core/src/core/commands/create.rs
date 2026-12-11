@@ -175,7 +175,7 @@ pub fn create_thread(
 }
 
 /// Create a thread with an optional workspace strategy recorded atomically on its initial card.
-pub(crate) fn create_thread_with_workspace(
+pub fn create_thread_with_workspace(
     host: &Host,
     id: Option<ThreadId>,
     t: NewThread,

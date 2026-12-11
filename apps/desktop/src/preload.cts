@@ -843,6 +843,7 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:start-file-drag", { path }),
   setPowerSaveBlock: (key: string, mode: PowerSaveBlockMode | null): Promise<void> =>
     ipcRenderer.invoke("goat2:set-power-save-block", { key, mode }),
+  setSecretCapture: (active: boolean, token: string): Promise<{ applied: boolean }> => ipcRenderer.invoke("goat2:set-secret-capture", { active, token }),
   onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;

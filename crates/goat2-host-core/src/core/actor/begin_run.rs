@@ -452,7 +452,7 @@ impl Actor {
                 pending.withhold_notes_in(first);
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::core::commands::pause_test_memory(&format!("session-check-pause:{}", self.id)).await;
         // After the turn's check: a change that lands between the two is seen here, and one
         // after this by the gate below (whatever the turn check found, the session's own memory

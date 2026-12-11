@@ -832,7 +832,7 @@ pub(super) fn remote_send_ceiling(
     host: &Host,
     caller: &Caller,
 ) -> Result<RuntimeMode, SurfaceResult> {
-    if let Some(client) = crate::core::mcp_ops::outside_client_for_caller(caller) {
+    if let Some(client) = goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller) {
         return client.runtime_mode_ceiling().ok_or_else(|| {
             SurfaceResult::err(
                 ErrorCode::PermissionDenied,

@@ -33,7 +33,8 @@ flowchart BT
   subgraph L5["L5 host parts"]
     core["-core"]; ws["-ws"]; mcp["-mcp"]; cli["-cli"]
   end
-  facade["L6 goat2-host (facade: server, Pen service, logging, bins, tests)"]
+  dispatch["L7 goat2-host-mcp-dispatch (the MCP effects: McpSurface, impl McpHost)"]
+  facade["L8 goat2-host (facade: server, Pen service, logging, bins, tests)"]
   L2 --> L1
   cua --> screen
   projects --> worktree
@@ -45,6 +46,8 @@ flowchart BT
   mesh --> memory
   L4 --> L3
   L5 --> L4
+  dispatch --> L5
+  facade --> dispatch
   facade --> L5
 ```
 
@@ -82,6 +85,7 @@ flowchart BT
 | `goat2-host-mcp` | 5 | W2-mcp: the agent MCP router: `mcp/mod.rs` (`Service`, `router*`), `describe`, `code_run` (with the router-only task-local `ACTIVE_MCP_PROGRESS`), `circuit_breaker`, `operations` and their tests (`registry_contract` included), and the router halves (`validate` / `prevalidate` / `dispatch` / `is_write_path` / `write_gate_target` / `PART5_PATHS`) of `extra_dispatch`, `part5_ops`, `control_extended` and `device_dispatch`. It reaches the host only through `McpHost`. The host halves (`handle_host`, `authorize_*`, `precheck_write`), `host_status`, `schedule` (scheduler status), `remote_dispatch` and the `keys` shim stay in the facade, each split file re-exporting its router half; the router tests that open a whole `Host` stay there too (`mcp/host_tests.rs`, two in `extra_dispatch.rs`) | 19.1k | real (W2-mcp, `be597e8fb17`) |
 | `goat2-host-cli` | 5 | W2-cli: `cli` (the `goat2` CLI) and `connect` (`goat2 connect`), one crate because they name each other. They reach `redact_value` in goat2-host-secrets, the control validators, settings parsing and `ScheduleStore` in goat2-host-ports, `service`, `config`, `update` and the host-process helpers (`get_health`, `status`, `read_host_json`, W2-service) in goat2-host-service, and `pen_node` in goat2-host-peer. `goat2 update check` reads the version from `build_info`, which `server::run_cli` stamps first. Facade shims `src/cli.rs` and `src/connect/mod.rs` | 18.4k | real (W2-cli, `cf97ad28d24`) |
 | `goat2-host-bot` | 6 | Wave B S3 (docs/design/adr-host-core-upward-mcp-bot-split.md): the bot services above host-core: `bot::{brief, guards, receipt_lang, waits, waits_ssrf, pool, pool_brain, pool_sync, pool_view, work_ledger, watchdog, proposals, mcp, chat_tabs}` and the turn hooks, behind `BotService` (implements host-core's `BotRuntime`; the facade installs it through `HostOptions.bot_runtime`). `goat2_host::bot` re-exports this crate's `bot`, which re-exports host-core's kernel modules at their old paths | 14.6k | real (Wave B S3) |
+| `goat2-host-mcp-dispatch` | 7 | the MCP effects, moved up out of goat2-host-core (`docs/design/adr-host-core-upward-mcp-bot-split.md`, slices S1 and S2): `core::mcp_ops` (`impl McpHost`, on `McpSurface(Host)` because of the orphan rule) and the host halves `mcp::{artifacts, control_extended, device_dispatch, docs, environment, extra_dispatch, host_status, part5_ops, ssh_connect}`, with the tests that call `McpHost` on a whole `Host`. Host-core reaches it only through `PeerToolSurface` (`core/peer_tools.rs`), which the facade installs (`McpDispatch`). Layer 7 leaves layer 6 for `goat2-host-bot` (slice S4) | 26k | real (S1/S2) |
 | `goat2-host` | 8 | facade and composition root: `server` (listener, version stamps, `start*`), `pen_service`, `pen_supervisor`, `logging`, `shell_environment`, 3 bins, `tests/`; `lib.rs` is one line per module (`pub use goat2_host_core::<m>;`, or a local module holding a router half and a host half, or keeping facade tests: `mcp`, `ws`, `search`, `cua`, `core`, `auth`, `http_guard`, `pen_links`, `cli`, `connect`, `phone_pairing`) | src 17.3k (17,291 lines) | real (W2-core, `e152788a075`) |
 
 Wave 2 (design and lane table in `docs/lanes/PART_HOT_W2.md`) added L1 `goat2-host-mcp-catalog`, L2 `goat2-host-device` and `goat2-host-service`, L3 `goat2-host-mesh`, L4 `goat2-host-ports` (`WsHost`, `McpHost` and the types they name), L5 `goat2-host-core` / `-ws` / `-mcp` / `-cli` (independent of each other) and left L6 `goat2-host` (server, Pen service, bins, tests). All of them have landed.
@@ -91,6 +95,7 @@ Wave 2 (design and lane table in `docs/lanes/PART_HOT_W2.md`) added L1 `goat2-ho
 - Folders stay flat: `crates/goat2-host-<module>`, folder name = crate name, root `members = ["crates/*"]`, every internal path and external version in root `[workspace.dependencies]`. The 16 existing crates do not move.
 - Each crate declares `[package.metadata.goat2] layer = N`. A crate depends (normal, build or dev) only on lower layers; a same-layer dependency must be listed in `same_layer_deps`. `scripts/check-layers.py` (run by `pnpm check:ratchets`) enforces it, plus two ratchets: `crates/goat2-host/src` line count only goes down, and no crate without a layer.
 - The crates that existed before the split are layer 0 (below every host crate) and list their layer-0 dependencies in `same_layer_deps`, except `goat2-host` (8) and `goat2-parity` (9, above the facade it drives over the wire). Layers 6 and 7 hold the crates that moved up out of goat2-host-core (`goat2-host-bot` at 6; the ADR reserves 7 for `goat2-host-mcp-dispatch`).
+- The crates that existed before the split are layer 0 (below every host crate) and list their layer-0 dependencies in `same_layer_deps`, except `goat2-host` (8) and `goat2-parity` (9, above the facade it drives over the wire).
 - A moved module's shim in the facade takes the other module-path form, so every moved file is a pure git rename and open lanes' edits follow it: a file module `util.rs` leaves `src/util/mod.rs` (`pub use goat2_host_kit::util::*;`), a folder module `auth/` leaves `src/auth.rs`. Tests that need the facade (a whole `Host`, `server::start`, `logging`, `diagnostics`) stay in that shim file.
 - New behaviour goes into a feature crate; the facade only wires. Feature crates expose non-generic interfaces (`&dyn`, `Arc<dyn>`).
 - Paths `goat2_host::<module>::...` keep working: each moved module's `mod.rs` in the facade re-exports the new crate. Nobody edits `crates/goat2-host/src/lib.rs` during the split.

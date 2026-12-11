@@ -92,7 +92,7 @@ impl Host {
 
     /// Build `CodeCellApprovalMeta` and bind the ephemeral redacted script + journal pin when an
     /// approval request is opened from inside an active `goat_run` code cell (`ACTIVE_CODE_CELL_CALL`).
-    pub(crate) fn code_cell_approval_for_request(
+    pub fn code_cell_approval_for_request(
         &self,
         thread: &ThreadId,
         request_id: &RequestId,

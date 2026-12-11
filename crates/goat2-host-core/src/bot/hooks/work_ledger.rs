@@ -17,22 +17,22 @@ impl LaneHold {
     }
 
     /// The worker exists (made, not yet sent its task).
-    pub(crate) fn bind(&mut self, child: &ThreadId) {
+    pub fn bind(&mut self, child: &ThreadId) {
         self.0.bind(child)
     }
 
     /// The worker's task is about to be queued for it.
-    pub(crate) fn sending(&mut self) {
+    pub fn sending(&mut self) {
         self.0.sending()
     }
 
     /// The worker accepted its task: the lane is its own.
-    pub(crate) fn started(self) {
+    pub fn started(self) {
         self.0.started()
     }
 
     /// The start failed for certain.
-    pub(crate) fn failed(self) {
+    pub fn failed(self) {
         self.0.failed()
     }
 }
@@ -47,22 +47,22 @@ impl RemoteLaneHold {
     }
 
     /// The launch frame `correlation_id` is about to leave (Err: it must not leave).
-    pub(crate) fn sending(&mut self, correlation_id: &str) -> Result<(), String> {
+    pub fn sending(&mut self, correlation_id: &str) -> Result<(), String> {
         self.0.sending(correlation_id)
     }
 
     /// The peer started the work.
-    pub(crate) fn started(self, correlation_id: &str, thread: Option<&ThreadId>) {
+    pub fn started(self, correlation_id: &str, thread: Option<&ThreadId>) {
         self.0.started(correlation_id, thread)
     }
 
     /// Nothing started on the peer for this call.
-    pub(crate) fn failed(self) {
+    pub fn failed(self) {
         self.0.failed()
     }
 }
 
-pub(crate) fn admit_child_start(
+pub fn admit_child_start(
     host: &Host,
     caller_thread: &ThreadId,
     title: &str,
@@ -73,7 +73,7 @@ pub(crate) fn admit_child_start(
         .admit_child_start(host, caller_thread, title, task, client_request_id)
 }
 
-pub(crate) fn admit_replayed_child(
+pub fn admit_replayed_child(
     host: &Host,
     caller_thread: &ThreadId,
     child: &ThreadCard,
@@ -84,7 +84,7 @@ pub(crate) fn admit_replayed_child(
         .admit_replayed_child(host, caller_thread, child, task, client_request_id)
 }
 
-pub(crate) fn admit_remote_start(
+pub fn admit_remote_start(
     host: &Host,
     caller_thread: &ThreadId,
     title: &str,
@@ -102,7 +102,7 @@ pub(crate) fn admit_remote_start(
     )
 }
 
-pub(crate) fn remote_reported(
+pub fn remote_reported(
     host: &Host,
     correlation_id: &str,
     remote_thread: &ThreadId,

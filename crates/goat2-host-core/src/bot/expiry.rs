@@ -9,7 +9,7 @@ use crate::core::Host;
 use crate::core::actor::{Msg, Resolution};
 
 /// Close every open agent ask whose expiry passed. Returns how many were sent to their thread.
-pub(crate) async fn sweep(host: &Host) -> usize {
+pub async fn sweep(host: &Host) -> usize {
     let due: Vec<_> = host
         .store()
         .cards()

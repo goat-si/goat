@@ -32,34 +32,34 @@ impl Default for GuardOptions {
     }
 }
 
-pub(crate) fn nudge_is_stale(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+pub fn nudge_is_stale(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
     host.bot_runtime().nudge_is_stale(host, thread, run)
 }
 
-pub(crate) fn schedule_created(host: &Host, run: &RunId) {
+pub fn schedule_created(host: &Host, run: &RunId) {
     host.bot_runtime().schedule_created(host, run)
 }
 
-pub(crate) fn schedule_finished(host: &Host, run: &RunId) {
+pub fn schedule_finished(host: &Host, run: &RunId) {
     host.bot_runtime().schedule_finished(host, run)
 }
 
-pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
+pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
     host.bot_runtime()
         .check_promise(host, thread, run, answer)
         .await
 }
 
-pub(crate) fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
+pub fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
     host.bot_runtime()
         .child_reports_answered_by_thread(host, thread)
 }
 
-pub(crate) fn child_reports_stopped(host: &Host, run: &RunId) {
+pub fn child_reports_stopped(host: &Host, run: &RunId) {
     host.bot_runtime().child_reports_stopped(host, run)
 }
 
-pub(crate) fn watch_child_report(
+pub fn watch_child_report(
     host: &Host,
     thread: &ThreadId,
     outcome: &ChildOutcome,
@@ -71,14 +71,14 @@ pub(crate) fn watch_child_report(
         .watch_child_report(host, thread, outcome, title, input, run)
 }
 
-pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
+pub fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     host.bot_runtime().observed(host, thread, lines)
 }
 
-pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
+pub fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
     host.bot_runtime().may_send(host, run, kind)
 }
 
-pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
+pub fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
     host.bot_runtime().sent(host, run, kind, text)
 }

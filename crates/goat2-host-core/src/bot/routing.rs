@@ -133,7 +133,7 @@ pub async fn test_opened(host: Host, child: ThreadId, request: RequestOpened) {
     opened(host, child, request).await
 }
 
-pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
+pub async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
     if request.kind == RequestKind::UsageLimit {
         return;
     }

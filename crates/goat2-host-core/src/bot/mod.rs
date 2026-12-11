@@ -31,8 +31,6 @@ pub mod registry;
 pub mod routing;
 pub mod runtime;
 pub mod tools;
-#[cfg(test)]
-mod tools_cancel_tests;
 pub mod untrusted;
 
 use std::sync::Mutex;
@@ -151,13 +149,13 @@ pub(crate) fn input_accepted(
 /// Hook (the MCP router's brain fence for every non-read tool, and the write fence of a bot run):
 /// the Pool's main bot changes anything only while this machine holds the Pool's brain under a
 /// fence a quorum confirmed ([pool_brain]). Always allowed with the Pool off or outside a Pool.
-pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
+pub async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
     host.bot_runtime().output_allowed(host, thread).await
 }
 
 /// Hook (right before a reply of a bot run is written, under the same fence): the brain
 /// confirmation [output_allowed] got is still good now (the machine did not pause or sleep).
-pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), String> {
+pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), String> {
     host.bot_runtime().output_still_valid(host, thread)
 }
 

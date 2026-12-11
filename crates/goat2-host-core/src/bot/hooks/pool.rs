@@ -3,10 +3,10 @@
 
 use crate::core::Host;
 
-pub(crate) fn remember_role_from_env(host: &Host) {
+pub fn remember_role_from_env(host: &Host) {
     host.bot_runtime().remember_role_from_env(host)
 }
 
-pub(crate) fn blocks_local_main(host: &Host) -> Option<&'static str> {
+pub fn blocks_local_main(host: &Host) -> Option<&'static str> {
     host.bot_runtime().blocks_local_main(host)
 }

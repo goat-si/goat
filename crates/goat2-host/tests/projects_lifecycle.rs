@@ -6,6 +6,7 @@
 //! - runAsCheck project scripts on run completion (v1 ObservedCheckService)
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::path::Path;
@@ -588,6 +589,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     let val = |r: SurfaceResult| serde_json::to_value(r).unwrap();
     assert_eq!(
         val(host
+            .mcp()
             .project_list(
                 &bot,
                 ProjectListInput {
@@ -602,6 +604,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     );
     assert_eq!(
         val(host
+            .mcp()
             .project_read(
                 &bot,
                 ProjectReadInput {
@@ -615,7 +618,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     let create_args: ProjectCreateArgs =
         serde_json::from_value(json!({"title":"x","clientRequestId":"k"})).unwrap();
     assert_eq!(
-        val(host.project_create(&bot, create_args).await)["error"]["reason"],
+        val(host.mcp().project_create(&bot, create_args).await)["error"]["reason"],
         "projects_unavailable"
     );
 }
@@ -1501,8 +1504,8 @@ async fn force_delete_does_not_deadlock_with_concurrent_project_update_on_runnin
                 } if id == thread_id => Some(mcp_token),
                 _ => None,
             });
-            if let Some(grant) = token.as_deref().and_then(|t| host.grant(t))
-                && let Ok(caller) = host.caller(&grant).await
+            if let Some(grant) = token.as_deref().and_then(|t| host.mcp().grant(t))
+                && let Ok(caller) = host.mcp().caller(&grant).await
             {
                 break caller;
             }
@@ -1530,7 +1533,7 @@ async fn force_delete_does_not_deadlock_with_concurrent_project_update_on_runnin
     // Run both concurrently under a tight timeout: neither may deadlock.
     let (upd_res, del_res) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
-            host.project_update(&caller, update_args),
+            host.mcp().project_update(&caller, update_args),
             host.command(delete_cmd)
         )
     })

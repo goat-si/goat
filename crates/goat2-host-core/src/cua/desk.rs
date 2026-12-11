@@ -91,4 +91,4 @@ pub use super::desk_log::{
     person_card_base_for, person_card_due, person_facing_thread, person_started_in, request_id,
     resume_request_id, revoke_request_base, run_inputs_authorized_in,
 };
-pub(crate) use approval::is_full_access_cua_run;
+pub use approval::is_full_access_cua_run;

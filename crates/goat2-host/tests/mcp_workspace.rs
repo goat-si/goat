@@ -1,4 +1,5 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use goat2_contracts::{
@@ -162,79 +163,83 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     let mut in_managed = read("note.txt");
     in_managed.thread_id = Some(ThreadId::from("managed"));
     assert_eq!(
-        value(host.workspace_read(&caller, in_managed).await)["contents"],
+        value(host.mcp().workspace_read(&caller, in_managed).await)["contents"],
         "inside data"
     );
     let mut in_private = read("note.txt");
     in_private.thread_id = Some(ThreadId::from("private"));
     assert_eq!(
-        failure(host.workspace_read(&caller, in_private).await)["reason"],
+        failure(host.mcp().workspace_read(&caller, in_private).await)["reason"],
         "workspace_path_outside_root"
     );
-    let full = value(host.workspace_read(&caller, read("file.txt")).await);
+    let full = value(host.mcp().workspace_read(&caller, read("file.txt")).await);
     assert_eq!(full["contents"], "abcdefghij");
     assert_eq!(full["eof"], true);
     assert!(full["version"].is_string());
     let mut page = read("file.txt");
     page.max_bytes = Some(4);
-    let first = value(host.workspace_read(&caller, page.clone()).await);
+    let first = value(host.mcp().workspace_read(&caller, page.clone()).await);
     assert_eq!(first["contents"], "abcd");
     assert_eq!(first["nextOffset"], 4);
     assert_eq!(first["eof"], false);
     assert!(first.get("version").is_none());
     page.offset = Some(4);
-    let second = value(host.workspace_read(&caller, page.clone()).await);
+    let second = value(host.mcp().workspace_read(&caller, page.clone()).await);
     assert_eq!(second["contents"], "efgh");
     assert!(second.get("version").is_none());
     page.offset = Some(8);
-    let last = value(host.workspace_read(&caller, page).await);
+    let last = value(host.mcp().workspace_read(&caller, page).await);
     assert_eq!(last["contents"], "ij");
     assert_eq!(last["nextOffset"], 10);
     assert_eq!(last["eof"], true);
     assert!(last.get("version").is_none());
     assert_eq!(
-        failure(host.workspace_read(&caller, read("missing")).await)["reason"],
+        failure(host.mcp().workspace_read(&caller, read("missing")).await)["reason"],
         "not_found"
     );
     assert_eq!(
-        failure(host.workspace_read(&caller, read("binary")).await)["reason"],
+        failure(host.mcp().workspace_read(&caller, read("binary")).await)["reason"],
         "binary_file"
     );
     assert_eq!(
-        failure(host.workspace_read(&caller, read(".git/config")).await)["reason"],
+        failure(
+            host.mcp()
+                .workspace_read(&caller, read(".git/config"))
+                .await
+        )["reason"],
         "invalid_params"
     );
     #[cfg(unix)]
     assert_eq!(
-        failure(host.workspace_read(&caller, read("escape/a")).await)["reason"],
+        failure(host.mcp().workspace_read(&caller, read("escape/a")).await)["reason"],
         "invalid_workspace_path"
     );
     #[cfg(unix)]
     assert_eq!(
-        failure(host.workspace_read(&caller, read("dangling")).await)["reason"],
+        failure(host.mcp().workspace_read(&caller, read("dangling")).await)["reason"],
         "invalid_workspace_path"
     );
     let mut child = read("child.txt");
     child.thread_id = Some(ThreadId::from("child"));
     assert_eq!(
-        value(host.workspace_read(&caller, child).await)["contents"],
+        value(host.mcp().workspace_read(&caller, child).await)["contents"],
         "child data"
     );
     let mut stranger = read("file.txt");
     stranger.thread_id = Some(ThreadId::from("stranger"));
     assert_eq!(
-        failure(host.workspace_read(&caller, stranger).await)["reason"],
+        failure(host.mcp().workspace_read(&caller, stranger).await)["reason"],
         "not_your_child"
     );
     let mut project = read("file.txt");
     project.project_id = Some(ProjectId::new("own"));
     assert_eq!(
-        value(host.workspace_read(&caller, project.clone()).await)["contents"],
+        value(host.mcp().workspace_read(&caller, project.clone()).await)["contents"],
         "abcdefghij"
     );
     project.project_id = Some(ProjectId::new("other"));
     assert_eq!(
-        failure(host.workspace_read(&caller, project).await)["reason"],
+        failure(host.mcp().workspace_read(&caller, project).await)["reason"],
         "not_your_project"
     );
     let mut search = WorkspaceSearchArgs {
@@ -248,7 +253,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         whole_word: None,
         use_regex: None,
     };
-    let names = value(host.workspace_search(&caller, search.clone()).await);
+    let names = value(host.mcp().workspace_search(&caller, search.clone()).await);
     assert!(
         names["entries"]
             .as_array()
@@ -257,7 +262,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
             .any(|e| e["path"] == "file.txt")
     );
     search.query = "git".into();
-    let names = value(host.workspace_search(&caller, search.clone()).await);
+    let names = value(host.mcp().workspace_search(&caller, search.clone()).await);
     assert!(
         names["entries"]
             .as_array()
@@ -267,7 +272,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     );
     search.query = "abcdefghij".into();
     search.kind = Some("content".into());
-    let contents = value(host.workspace_search(&caller, search.clone()).await);
+    let contents = value(host.mcp().workspace_search(&caller, search.clone()).await);
     assert!(
         contents["matches"]
             .as_array()
@@ -279,7 +284,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     search.query = "child".into();
     search.thread_id = Some(ThreadId::from("child"));
     assert!(
-        value(host.workspace_search(&caller, search.clone()).await)["entries"]
+        value(host.mcp().workspace_search(&caller, search.clone()).await)["entries"]
             .as_array()
             .unwrap()
             .iter()
@@ -287,28 +292,29 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     );
     search.thread_id = Some(ThreadId::from("stranger"));
     assert_eq!(
-        failure(host.workspace_search(&caller, search.clone()).await)["reason"],
+        failure(host.mcp().workspace_search(&caller, search.clone()).await)["reason"],
         "not_your_child"
     );
     search.thread_id = None;
     search.project_id = Some(ProjectId::new("other"));
     assert_eq!(
-        failure(host.workspace_search(&caller, search).await)["reason"],
+        failure(host.mcp().workspace_search(&caller, search).await)["reason"],
         "not_your_project"
     );
     let listing = value(
-        host.workspace_list(
-            &caller,
-            WorkspaceListArgs {
-                host: None,
-                project_id: None,
-                thread_id: None,
-                path: None,
-                limit: None,
-                cursor: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .workspace_list(
+                &caller,
+                WorkspaceListArgs {
+                    host: None,
+                    project_id: None,
+                    thread_id: None,
+                    path: None,
+                    limit: None,
+                    cursor: None,
+                },
+            )
+            .await,
     );
     let entries = listing["entries"].as_array().unwrap();
     assert!(entries.iter().any(|e| e["path"] == "file.txt"));
@@ -325,11 +331,19 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         limit: Some(1),
         cursor: None,
     };
-    let first_page = value(host.workspace_list(&caller, listing_args.clone()).await);
+    let first_page = value(
+        host.mcp()
+            .workspace_list(&caller, listing_args.clone())
+            .await,
+    );
     assert_eq!(first_page["entries"].as_array().unwrap().len(), 1);
     assert_eq!(first_page["truncated"], true);
     listing_args.cursor = Some(first_page["nextCursor"].as_str().unwrap().to_owned());
-    let next_page = value(host.workspace_list(&caller, listing_args.clone()).await);
+    let next_page = value(
+        host.mcp()
+            .workspace_list(&caller, listing_args.clone())
+            .await,
+    );
     assert_eq!(next_page["entries"].as_array().unwrap().len(), 1);
     assert_ne!(
         first_page["entries"][0]["path"],
@@ -338,7 +352,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     assert_eq!(next_page["truncated"], false);
     listing_args.thread_id = Some(ThreadId::from("child"));
     assert_eq!(
-        failure(host.workspace_list(&caller, listing_args).await)["reason"],
+        failure(host.mcp().workspace_list(&caller, listing_args).await)["reason"],
         "invalid_params"
     );
     // A missing directory is not_found; a link out of the workspace or into .git is refused.
@@ -356,7 +370,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
             cursor: None,
         };
         assert_eq!(
-            failure(host.workspace_list(&caller, args).await)["reason"],
+            failure(host.mcp().workspace_list(&caller, args).await)["reason"],
             reason,
             "{path}"
         );
@@ -412,49 +426,49 @@ async fn workspace_write_is_conditional_and_authorized() {
         text_format: None,
         client_request_id: "key".into(),
     };
-    let created = value(host.workspace_write(&caller, args.clone()).await);
+    let created = value(host.mcp().workspace_write(&caller, args.clone()).await);
     assert!(created["version"].is_string());
     assert_eq!(
-        failure(host.workspace_write(&caller, args.clone()).await)["code"],
+        failure(host.mcp().workspace_write(&caller, args.clone()).await)["code"],
         "conflict"
     );
     assert_eq!(std::fs::read(root.join("note")).unwrap(), b"first");
-    let read_version = value(host.workspace_read(&caller, read("note")).await)["version"]
+    let read_version = value(host.mcp().workspace_read(&caller, read("note")).await)["version"]
         .as_str()
         .unwrap()
         .to_owned();
     args.expected_version = Some(read_version);
     args.contents = "second".into();
-    value(host.workspace_write(&caller, args.clone()).await);
+    value(host.mcp().workspace_write(&caller, args.clone()).await);
     args.contents = "stale".into();
     assert_eq!(
-        failure(host.workspace_write(&caller, args.clone()).await)["code"],
+        failure(host.mcp().workspace_write(&caller, args.clone()).await)["code"],
         "conflict"
     );
     assert_eq!(std::fs::read(root.join("note")).unwrap(), b"second");
     args.expected_version = None;
     args.path = ".git/config".into();
     assert_eq!(
-        failure(host.workspace_write(&caller, args.clone()).await)["reason"],
+        failure(host.mcp().workspace_write(&caller, args.clone()).await)["reason"],
         "invalid_params"
     );
     #[cfg(unix)]
     {
         args.path = "escape/out".into();
         assert_eq!(
-            failure(host.workspace_write(&caller, args.clone()).await)["reason"],
+            failure(host.mcp().workspace_write(&caller, args.clone()).await)["reason"],
             "invalid_workspace_path"
         );
     }
     args.path = "note".into();
     args.project_id = Some(ProjectId::new("other"));
     assert_eq!(
-        failure(host.workspace_write(&caller, args.clone()).await)["reason"],
+        failure(host.mcp().workspace_write(&caller, args.clone()).await)["reason"],
         "not_your_project"
     );
     args.project_id = None;
     args.thread_id = Some(ThreadId::from("managed"));
-    value(host.workspace_write(&caller, args.clone()).await);
+    value(host.mcp().workspace_write(&caller, args.clone()).await);
     assert_eq!(std::fs::read(managed.join("note")).unwrap(), b"stale");
     args.thread_id = None;
     let approval = Caller {
@@ -463,7 +477,7 @@ async fn workspace_write_is_conditional_and_authorized() {
         ..caller
     };
     assert_eq!(
-        failure(host.workspace_write(&approval, args).await)["reason"],
+        failure(host.mcp().workspace_write(&approval, args).await)["reason"],
         "edit_mode_required"
     );
 }
@@ -524,7 +538,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
 
     // The home workspace: its own files show; the data folder never does.
     let caller = as_thread("caller");
-    let top = value(host.workspace_list(&caller, list(None)).await);
+    let top = value(host.mcp().workspace_list(&caller, list(None)).await);
     let names: Vec<_> = top["entries"]
         .as_array()
         .unwrap()
@@ -535,14 +549,14 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     assert!(!names.iter().any(|n| n.starts_with(".goat2")), "{names:?}");
     // A missing private folder answers like an existing one: no existence oracle (review B P2).
     for path in [".goat2", ".goat2/worktrees/own/wt", ".goat2/no-such-dir"] {
-        let answer = failure(host.workspace_list(&caller, list(Some(path))).await);
+        let answer = failure(host.mcp().workspace_list(&caller, list(Some(path))).await);
         assert_eq!(answer["reason"], refused, "{path}");
     }
     for path in [
         ".goat2/secret-token.txt",
         ".goat2/worktrees/own/wt/kept.txt",
     ] {
-        let answer = failure(host.workspace_read(&caller, read(path)).await);
+        let answer = failure(host.mcp().workspace_read(&caller, read(path)).await);
         assert_eq!(answer["reason"], refused, "{path}");
     }
     // Search walks the workspace without entering the data folder (files::search excluding):
@@ -555,7 +569,11 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         ("kept", "name", false),
         ("worktree", "content", false),
     ] {
-        let found = value(host.workspace_search(&caller, search(query, kind)).await);
+        let found = value(
+            host.mcp()
+                .workspace_search(&caller, search(query, kind))
+                .await,
+        );
         let text = found.to_string();
         assert_eq!(text.contains("notes.txt"), own, "{kind} {query}: {found}");
         assert!(!text.contains(".goat2"), "{kind} {query}: {found}");
@@ -571,19 +589,20 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         client_request_id: "k".into(),
     };
     assert_eq!(
-        failure(host.workspace_write(&caller, write).await)["reason"],
+        failure(host.mcp().workspace_write(&caller, write).await)["reason"],
         refused
     );
     assert!(!data.join("planted.txt").exists());
 
     // A managed worktree that is the thread's own workspace works normally.
     let worktree = as_thread("wt-thread");
-    let own = value(host.workspace_list(&worktree, list(None)).await);
+    let own = value(host.mcp().workspace_list(&worktree, list(None)).await);
     assert_eq!(own["entries"][0]["path"], "kept.txt", "{own}");
-    let kept = value(host.workspace_read(&worktree, read("kept.txt")).await);
+    let kept = value(host.mcp().workspace_read(&worktree, read("kept.txt")).await);
     assert_eq!(kept["contents"], "worktree");
     let found = value(
-        host.workspace_search(&worktree, search("worktree", "content"))
+        host.mcp()
+            .workspace_search(&worktree, search("worktree", "content"))
             .await,
     );
     assert!(found.to_string().contains("kept.txt"), "{found}");
@@ -591,30 +610,39 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     // A workspace in the private part of the data folder: nothing listed, read or searched.
     let inner = as_thread("inside-data");
     assert_eq!(
-        failure(host.workspace_list(&inner, list(None)).await)["reason"],
+        failure(host.mcp().workspace_list(&inner, list(None)).await)["reason"],
         refused
     );
-    let secret = failure(host.workspace_read(&inner, read("secret-token.txt")).await);
+    let secret = failure(
+        host.mcp()
+            .workspace_read(&inner, read("secret-token.txt"))
+            .await,
+    );
     assert_eq!(secret["reason"], refused);
     for kind in ["name", "content"] {
-        let answer = failure(host.workspace_search(&inner, search("secret", kind)).await);
+        let answer = failure(
+            host.mcp()
+                .workspace_search(&inner, search("secret", kind))
+                .await,
+        );
         assert_eq!(answer["reason"], no_search, "{kind}");
     }
 
     // The worktrees container and a project folder in it are not managed worktrees.
     for id in ["container", "project-dir"] {
         let thread = as_thread(id);
-        let listed = failure(host.workspace_list(&thread, list(None)).await);
+        let listed = failure(host.mcp().workspace_list(&thread, list(None)).await);
         assert_eq!(listed["reason"], refused, "{id}");
         let path = if id == "container" {
             "own/wt/kept.txt"
         } else {
             "wt/kept.txt"
         };
-        let answer = failure(host.workspace_read(&thread, read(path)).await);
+        let answer = failure(host.mcp().workspace_read(&thread, read(path)).await);
         assert_eq!(answer["reason"], refused, "{id}");
         let found = failure(
-            host.workspace_search(&thread, search("worktree", "content"))
+            host.mcp()
+                .workspace_search(&thread, search("worktree", "content"))
                 .await,
         );
         assert_eq!(found["reason"], no_search, "{id}");
@@ -628,7 +656,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
             client_request_id: id.into(),
         };
         assert_eq!(
-            failure(host.workspace_write(&thread, write).await)["reason"],
+            failure(host.mcp().workspace_write(&thread, write).await)["reason"],
             refused,
             "{id}"
         );
@@ -697,11 +725,15 @@ async fn workspace_tools_refuse_unreadable_missing_and_preparing_worktrees() {
         args
     };
     assert_eq!(
-        value(host.workspace_read(&caller, in_thread("readable")).await)["contents"],
+        value(
+            host.mcp()
+                .workspace_read(&caller, in_thread("readable"))
+                .await
+        )["contents"],
         "inside"
     );
     for id in ["missing", "preparing"] {
-        let refused = host.workspace_read(&caller, in_thread(id)).await;
+        let refused = host.mcp().workspace_read(&caller, in_thread(id)).await;
         assert!(
             matches!(refused, SurfaceResult::Error { .. }),
             "{id}: {refused:?}"
@@ -709,7 +741,10 @@ async fn workspace_tools_refuse_unreadable_missing_and_preparing_worktrees() {
     }
     // Running as root every folder is listable; the case then proves nothing.
     if !listable {
-        let refused = host.workspace_read(&caller, in_thread("unreadable")).await;
+        let refused = host
+            .mcp()
+            .workspace_read(&caller, in_thread("unreadable"))
+            .await;
         assert!(
             matches!(refused, SurfaceResult::Error { .. }),
             "an unlistable worktree must not be a workspace: {refused:?}"

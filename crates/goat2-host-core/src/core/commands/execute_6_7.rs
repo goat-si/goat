@@ -336,7 +336,7 @@ pub type StallStopHook = (
 pub static STALL_STOP_HOOK: std::sync::Mutex<Option<StallStopHook>> = std::sync::Mutex::new(None);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) async fn pause_stall_stop(thread: &goat2_contracts::ThreadId) {
+pub async fn pause_stall_stop(thread: &goat2_contracts::ThreadId) {
     let hook = {
         let mut slot = STALL_STOP_HOOK.lock().unwrap();
         if slot.as_ref().is_some_and(|(id, _, _)| id == thread) {

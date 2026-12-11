@@ -7,7 +7,7 @@ use crate::core::Host;
 
 pub use goat2_host_ports::bot::watchdog::*;
 
-pub(crate) fn serves_rows(host: &Host) -> bool {
+pub fn serves_rows(host: &Host) -> bool {
     host.bot_runtime().serves_rows(host)
 }
 
@@ -15,7 +15,7 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<BotWorkRow> {
     host.bot_runtime().work_rows(host, bot_id)
 }
 
-pub(crate) fn stall_can_stop(
+pub fn stall_can_stop(
     host: &Host,
     thread: &ThreadId,
     run_id: &RunId,

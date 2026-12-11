@@ -17,6 +17,7 @@ import { BotsTabScreen } from "./BotsTabScreen";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
 import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
 import { NewChatOrTerminalSheet } from "./NewChatOrTerminalSheet";
+import { NewTerminalSheet } from "../terminal/NewTerminalSheet";
 import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
 import { WorkspaceFloatingDockClearanceContext } from "./workspace-bottom-clearance-context";
@@ -38,6 +39,8 @@ export function WorkspaceRootScreen(props: {
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   // MUX-4: "+" opens the unified [Chat | Terminal] sheet; Chat runs the usual new chat.
   const [newSheetOpen, setNewSheetOpen] = useState(false);
+  const [terminalLauncherOpen, setTerminalLauncherOpen] = useState(false);
+  const openTerminalLauncher = () => setTerminalLauncherOpen(true);
   const threadsFilter = useThreadsTabFilter();
   const workspace = useWorkspaceTabs()!;
   const { dispatch } = workspace;
@@ -130,7 +133,11 @@ export function WorkspaceRootScreen(props: {
                     {/* The header above already takes the top safe area. */}
                     <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                       <WorkspaceTabHeaderAboveContext value>
-                        {threadsFilter === "terminals" ? <ThreadsTerminalsView /> : <HomeRouteScreen />}
+                        {threadsFilter === "terminals" ? (
+                          <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
+                        ) : (
+                          <HomeRouteScreen />
+                        )}
                       </WorkspaceTabHeaderAboveContext>
                     </SafeAreaInsetsContext>
                   </View>
@@ -140,10 +147,18 @@ export function WorkspaceRootScreen(props: {
               }
             />
           )}
-          <WorkspaceMuseDock onNewTask={() => setNewSheetOpen(true)} />
+          <WorkspaceMuseDock
+            onNewTask={() => setNewSheetOpen(true)}
+            onNewTerminal={openTerminalLauncher}
+            composer={threadsFilter === "terminals" ? "terminal" : "thread"}
+          />
           {newSheetOpen ? (
-            <NewChatOrTerminalSheet onNewChat={startNewTask} onClose={() => setNewSheetOpen(false)} />
+            <NewChatOrTerminalSheet
+              onNewChat={startNewTask}
+              onClose={() => setNewSheetOpen(false)}
+            />
           ) : null}
+          {terminalLauncherOpen ? <NewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
           <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
         </View>
       </WorkspaceFloatingDockClearanceContext>

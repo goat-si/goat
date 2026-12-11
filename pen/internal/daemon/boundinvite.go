@@ -17,7 +17,7 @@ import (
 // and invite.status with kept terminal entries and invite.ack.
 // direct.set/1 is op direct.set and the status/snapshot fields direct and lanAdvice (contract "Direct listener", v1.12).
 // service.dial/1 is op service.dial (contract "Service dial", v1.13).
-var Features = []string{"invite.subject/1", "invite.cancel/1", "invite.mint/1", "invite.status/1", "direct.set/1", DirectModeFeature, ServiceDialFeature, CodeJoinRelayFeature, CodeJoinMagicDNSFeature, ServiceDialDirectFeature}
+var Features = []string{"invite.subject/1", "invite.cancel/1", "invite.mint/1", "invite.status/1", "direct.set/1", DirectModeFeature, ServiceDialFeature, CodeJoinRelayFeature, CodeJoinMagicDNSFeature, ServiceDialDirectFeature, ServiceDialPrimaryFeature}
 
 // statusFeatures is Features, with DirectServeFeature where tailnet mode runs behind tailscale serve (Windows).
 func statusFeatures() []string {

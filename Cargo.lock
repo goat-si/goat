@@ -1395,6 +1395,7 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-mcp",
  "goat2-host-mcp-catalog",
+ "goat2-host-mcp-dispatch",
  "goat2-host-memory",
  "goat2-host-mesh",
  "goat2-host-peer",
@@ -1953,6 +1954,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-mcp-dispatch"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-control",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-engine-claude",
+ "goat2-engine-codex",
+ "goat2-engine-sdk",
+ "goat2-fleet",
+ "goat2-host-api",
+ "goat2-host-assets",
+ "goat2-host-bot",
+ "goat2-host-channels",
+ "goat2-host-checkpoint",
+ "goat2-host-core",
+ "goat2-host-cua",
+ "goat2-host-device",
+ "goat2-host-diagnostics",
+ "goat2-host-engines",
+ "goat2-host-forge",
+ "goat2-host-kit",
+ "goat2-host-mcp",
+ "goat2-host-mcp-catalog",
+ "goat2-host-memory",
+ "goat2-host-mesh",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-screen",
+ "goat2-host-secrets",
+ "goat2-host-service",
+ "goat2-host-store",
+ "goat2-host-terminal",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-memory",
+ "goat2-thread-store",
+ "libc",
+ "rand 0.9.5",
+ "ref-cast",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-host-media-gen"
 version = "0.0.0"
 dependencies = [
@@ -2416,6 +2479,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
@@ -2423,6 +2487,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zstd",
 ]
 
 [[package]]

@@ -292,6 +292,7 @@ async fn persisted_blocked_report_wins_over_latest_answer_after_restart() {
             );
             let result = t
                 .host
+                .mcp()
                 .report_result(
                     &caller,
                     goat2_host::api::ReportResultArgs {
@@ -469,10 +470,10 @@ async fn mcp_child_followup_registers_before_restart() {
                 reply_to: None,
                 attachments: None,
             };
-            let sent = t.host.thread_send(&me, args.clone()).await;
+            let sent = t.host.mcp().thread_send(&me, args.clone()).await;
             assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
             eventually("second run running", || running(&t, &child)).await;
-            let retry = t.host.thread_send(&me, args).await;
+            let retry = t.host.mcp().thread_send(&me, args).await;
             assert!(matches!(retry, SurfaceResult::Ok { .. }));
             (parent, child)
         })
@@ -501,17 +502,18 @@ async fn completed_wait_result_is_not_rewoken_after_restart() {
             let me = caller(&t, &parent).await;
             let host = t.host.clone();
             let waiting = tokio::spawn(async move {
-                host.thread_start(
-                    &me,
-                    ThreadStartMcpInput {
-                        capabilities: None,
-                        interaction_mode: None,
-                        task: "wait result".into(),
-                        mode: Some(StartMode::Wait),
-                        ..thread_start_input("")
-                    },
-                )
-                .await
+                host.mcp()
+                    .thread_start(
+                        &me,
+                        ThreadStartMcpInput {
+                            capabilities: None,
+                            interaction_mode: None,
+                            task: "wait result".into(),
+                            mode: Some(StartMode::Wait),
+                            ..thread_start_input("")
+                        },
+                    )
+                    .await
             });
             eventually("wait child exists", || {
                 t.host
@@ -612,6 +614,7 @@ async fn request_ask_explicitly_supersedes_a_recovered_question() {
     let caller = caller(&t, &id).await;
     let answer = t
         .host
+        .mcp()
         .request_ask(
             &caller,
             goat2_host::api::RequestAskArgs {
@@ -659,6 +662,7 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
             let parent_caller = caller(&t, &parent).await;
             let child = child_id(
                 &t.host
+                    .mcp()
                     .thread_start(
                         &parent_caller,
                         ThreadStartMcpInput {
@@ -675,6 +679,7 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
             let child_caller = caller(&t, &child).await;
             let reported = t
                 .host
+                .mcp()
                 .report_result(
                     &child_caller,
                     goat2_host::api::ReportResultArgs {
@@ -700,6 +705,7 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
             *fail_type.lock().unwrap() = Some("input.accepted");
             let continued = t
                 .host
+                .mcp()
                 .thread_start(
                     &parent_caller,
                     ThreadStartMcpInput {

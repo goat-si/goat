@@ -125,21 +125,21 @@ pub fn deadline_refusal() -> crate::api::SurfaceResult {
     )
 }
 
-pub(crate) fn output_permit(
+pub fn output_permit(
     host: &Host,
     thread: &ThreadId,
 ) -> Result<Option<BrainPermit>, BrainRefusal> {
     host.bot_runtime().output_permit(host, thread)
 }
 
-pub(crate) fn dispatch_fence(
+pub fn dispatch_fence(
     host: &Host,
     thread: &ThreadId,
 ) -> Result<Option<PeerBrainFence>, BrainRefusal> {
     host.bot_runtime().dispatch_fence(host, thread)
 }
 
-pub(crate) async fn verify_peer_fence(
+pub async fn verify_peer_fence(
     host: &Host,
     peer: &str,
     fence: Option<&PeerBrainFence>,

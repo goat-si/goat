@@ -1,4 +1,4 @@
-import { resolveLocaleSelection, SYSTEM_LANGUAGE } from "@goat/client-runtime/locales";
+import { resolveLocaleSelection, SYSTEM_LANGUAGE } from "@goat2/client/locales";
 import { describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "../../i18n/locales";

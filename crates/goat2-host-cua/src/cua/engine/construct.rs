@@ -87,7 +87,7 @@ impl CuaAppEngine {
         let live_control_state =
             crate::cua::live_control::DesktopLiveControlState::new(live_frames_signal.clone());
         desk.set_live_frames_signal(live_frames_signal.clone());
-        Self {
+        let engine = Self {
             data_dir,
             boot,
             desk,
@@ -194,14 +194,20 @@ impl CuaAppEngine {
             overlay_bridge: Arc::new(std::sync::Mutex::new(NativeOverlayBridge::new())),
             overlay_hub_wired: std::sync::atomic::AtomicBool::new(false),
             live_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            live_frames_hub: std::sync::Mutex::new(std::sync::Weak::new()),
+            live_frames_hub: Arc::new(std::sync::Mutex::new(std::sync::Weak::new())),
+            idle_reclaim: Arc::new(idle_reclaim::ReclaimActivity::new(
+                live_frames_signal.clone(),
+            )),
+            idle_reclaim_task: std::sync::Mutex::new(None),
             live_target_bounds: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_approved: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_denied: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_person_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_frames_signal,
             live_control_state,
-        }
+        };
+        engine.ensure_idle_reclaim_task();
+        engine
     }
 
     /// Overrides the driver wire transport (primarily for stdio-specific tests or opt-out).

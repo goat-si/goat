@@ -72,7 +72,7 @@ pub(super) fn is_native_skill_author(q: &QueuedInput) -> bool {
 /// Effective send mode for MCP and agent-to-agent `thread.send` calls: preserves explicit
 /// `Interrupt` and leaves unknown modes untouched so validation still rejects them, while
 /// coercing omitted/`Followup`/`Collect` modes to `Steer`.
-pub(crate) fn agent_send_mode(requested: Option<InputMode>) -> Option<InputMode> {
+pub fn agent_send_mode(requested: Option<InputMode>) -> Option<InputMode> {
     match requested {
         Some(InputMode::Interrupt) => Some(InputMode::Interrupt),
         Some(InputMode::Unknown(u)) => Some(InputMode::Unknown(u)),
@@ -190,7 +190,7 @@ fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput)
 /// Recomputes the live [SessionCapabilityMask] for a running engine session from current host
 /// settings, relay/app-engine attachment, provider code-mode setting, sandbox probe, and MCP
 /// surface listing.
-pub(crate) fn compute_live_capability_mask(
+pub fn compute_live_capability_mask(
     host: &Host,
     has_goat_tools: bool,
     screen_capable_driver: bool,
@@ -639,9 +639,9 @@ pub struct Resolution {
 
 /// The host's one-use delivery after a person approves a pending escalation.
 pub struct ApprovedDelivery {
-    pub(crate) input: NewInput,
-    pub(crate) pending: Box<crate::bot::escalation::Pending>,
-    pub(crate) grant: crate::bot::escalation::Grant,
+    pub input: NewInput,
+    pub pending: Box<crate::bot::escalation::Pending>,
+    pub grant: crate::bot::escalation::Grant,
 }
 
 /// Result of `task.cancel` on an actor across running, starting, slot-wait, preparing, and idle phases.
@@ -1086,7 +1086,7 @@ async fn await_start_with_stop_watch(
 /// `provider.switched` rules, C5-24 / lane A), as the person reads it; None when it can move.
 /// `runless`: also the open runless engine requests (checked after the old session ended, which
 /// closes its own).
-fn switch_blocker(fold: &goat2_contracts::Fold, runless: bool) -> Option<&'static str> {
+pub fn switch_blocker(fold: &goat2_contracts::Fold, runless: bool) -> Option<&'static str> {
     if fold.active_run_id.is_some()
         || !fold.pending_steers.is_empty()
         || !fold.starting_input_ids.is_empty()
@@ -1424,7 +1424,7 @@ struct Session {
 
 /// Outcome of resolving a thread's owning bot lineage.
 #[derive(Debug, Clone)]
-pub(crate) enum OwningBotResolution {
+pub enum OwningBotResolution {
     /// Thread belongs to a live bot profile (directly or via local ancestor lineage).
     Found(Box<goat2_contracts::BotProfile>),
     /// Thread itself is `ThreadKind::Bot` or names/descends from a bot whose profile no longer
@@ -1441,7 +1441,7 @@ pub(crate) enum OwningBotResolution {
 ///   `card.launched_by`, or side chats via `card.side_chat_of`), walks ancestors up to depth 8 with
 ///   cycle protection so sub-threads or threads launched by a bot (or by its workers) inherit its
 ///   `exclude_shared_memory` boundary and can never bypass isolation.
-pub(crate) fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> OwningBotResolution {
+pub fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> OwningBotResolution {
     let lookup_by_bot_id = |bot_id: &goat2_contracts::BotId| {
         host.inner
             .bot
@@ -3075,7 +3075,7 @@ fn native_subagent_limit(kind: &goat2_contracts::ThreadKind, max_children: usize
 ///
 /// Scoped to threads with an explicit `worktree_path` so non-worktree threads (e.g. `$HOME`) do
 /// not create unmanaged scratch directories that worktree cleanup would never reclaim.
-pub(crate) fn resolve_thread_scratch_dir(
+pub fn resolve_thread_scratch_dir(
     workspace: Option<&goat2_contracts::ThreadWorkspace>,
     _cwd: &str,
     home: Option<&std::path::Path>,
@@ -3145,6 +3145,3 @@ mod fork_guard_tests;
 
 #[cfg(test)]
 mod external_mcp_session_tests;
-
-#[cfg(test)]
-mod switch_blocker_tests;

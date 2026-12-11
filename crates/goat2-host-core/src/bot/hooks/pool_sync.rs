@@ -116,7 +116,7 @@ pub enum PushError {
     Unreachable(String),
 }
 
-pub(crate) async fn receive(
+pub async fn receive(
     host: &Host,
     peer: &str,
     replica: PoolReplica,

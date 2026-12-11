@@ -168,10 +168,7 @@ fn save_bot_record(host: &Host, record: &BotRecord) -> Result<(), StoreError> {
 
 /// Read any persisted pending deferred provider switch for a bot thread from `bots/<botId>.json`.
 /// Safe to call during startup settlement before `load_bots` fills the bot profiles (`host.inner.bot.lock_bots()`).
-pub(crate) fn persisted_pending_deferred_switch(
-    host: &Host,
-    card: &ThreadCard,
-) -> Option<ModelSelection> {
+pub fn persisted_pending_deferred_switch(host: &Host, card: &ThreadCard) -> Option<ModelSelection> {
     if card.kind != ThreadKind::Bot {
         return None;
     }
@@ -307,8 +304,8 @@ fn target_enabled(host: &Host, selection: &ModelSelection) -> bool {
         .is_some_and(|i| i.enabled)
 }
 
-#[cfg(test)]
-pub(crate) fn create_bot(
+#[cfg(any(test, feature = "test-support"))]
+pub fn create_bot(
     host: &Host,
     name: String,
     purpose: String,
