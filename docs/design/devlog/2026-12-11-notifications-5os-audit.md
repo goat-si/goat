@@ -36,9 +36,9 @@ defect with a regression that failed first.
 - The first list of each connection is a baseline: opening the app never replays old work.
 - Review round 1 (two P1s): local alerts stand down for a computer whose push gateway holds this phone's registration
   (its pushes already follow the computer's holds and presence), so one event never alerts twice. Without push, an
-  ask in the background waits out \`heldEscalationSecs\` and posts only if the same request still waits, and other
-  background alerts follow \`phoneOnlyWhenAway\`. With the app in front, alerts post now. Stopped (interrupted),
-  archived and snoozed threads never report a finished turn, like the computer's \`quiet_or_archived\` rule.
+  ask in the background waits out `heldEscalationSecs` and posts only if the same request still waits, and other
+  background alerts follow `phoneOnlyWhenAway`. With the app in front, alerts post now. Stopped (interrupted),
+  archived and snoozed threads never report a finished turn, like the computer's `quiet_or_archived` rule.
 - Computers that serve the older attention feed keep it alone, so one bot event never alerts twice.
 - The `OS-NOTIFY` allowlist entry for `apps/web/src/NotificationSettingsScreen.tsx` grew from 3 to 5 for the test
   notification banner and its prompt, both from the person's button.
@@ -49,7 +49,7 @@ defect with a regression that failed first.
   desktop file id. Aligning it changes an existing test expectation, so it is left for its owner.
 - Local alerts run only while the app's JavaScript runs; alerts with the app closed still need the push relay.
 - The GOAT 2 shell projection carries no run outcome, so a turn the person stopped without a fence reads as finished;
-  projecting \`latestRunOutcome\` would let the phone say "Stopped" as the web announcer does.
+  projecting `latestRunOutcome` would let the phone say "Stopped" as the web announcer does.
 - Local needs-you doorbells carry no request id (the doorbell decoder reads none), so dismissing one of several asks
   on one thread leaves the others' banners until the thread has no open ask.
 
