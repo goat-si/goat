@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "./Input.ts";
-import type { PreviewTabState } from "./Manager.ts";
-import type { KeybindingShortcut } from "./previewContracts.ts";
+import { createPreviewManager, type PreviewTabState } from "./Manager.ts";
+import { runtimeTabIdFor } from "./automation/AutomationPorts.ts";
+import type { DesktopPreviewDownloadRecord, KeybindingShortcut } from "./previewContracts.ts";
 import {
   calls,
   flush,
@@ -15,6 +16,7 @@ import {
   makeListenedWebContents,
   makeSourcePng,
   makeTestManager,
+  makeTestPort,
   makeTestPreviewWebContents,
 } from "../test-fixtures/previewTestkit.ts";
 
@@ -718,5 +720,144 @@ describe("PreviewManager", () => {
     // Stopping find on a closed tab is a clean no-op.
     await manager.stopFindInPage("tab_find");
     unsubscribe();
+  });
+
+  it("routes agent tab & agent popup downloads with thread attribution while preserving person tab dialog mode", async () => {
+    const downloads: Array<DesktopPreviewDownloadRecord> = [];
+    const kit = makeTestPort("darwin");
+    const manager = createPreviewManager(kit.port, {
+      downloads: () => downloads,
+      egress: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+    });
+    const agentGuest = makeListenedWebContents(501);
+    let agentWindowOpenHandler: ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | undefined;
+    Object.assign(agentGuest.webContents, {
+      setWindowOpenHandler: (fn: (details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) => {
+        agentWindowOpenHandler = fn;
+      },
+    });
+    const personGuest = makeListenedWebContents(502);
+    const byId = new Map<number, unknown>([
+      [501, agentGuest.webContents],
+      [502, personGuest.webContents],
+    ]);
+    kit.setFromId((id) => (byId.get(id) as never) ?? null);
+
+    // Open a person tab directly (not via AutomationPorts).
+    await manager.createTab("tab_person");
+    await manager.registerWebview("tab_person", 502);
+    assert.equal(manager.isAgentOrBackgroundWebContents(502), false, "person tab keeps native Save dialog");
+    assert.equal(manager.agentDownloadThreadId(502), null);
+
+    // Open an agent tab through AutomationPorts and attach its guest.
+    const threadKey = "goat2-local:thr_dl_handoff";
+    const unsubscribeAgent = manager.subscribeAgentTabRequests((req) => {
+      if (req.action === "open") {
+        const rt = runtimeTabIdFor(req.threadKey, req.tabId);
+        assert.ok(rt, "runtime tab id must resolve");
+        void manager.createTab(rt).then(async () => {
+          await manager.registerWebview(rt, 501);
+          agentGuest.listeners.get("did-finish-load")?.();
+        });
+      }
+    });
+    const port = manager.automation.portFor(threadKey);
+    const opened = await port.openAgentTab({
+      requestId: `${manager.automation.epoch}.host0123456789abcdef-1:1`,
+      url: "https://example.com/",
+    });
+    unsubscribeAgent();
+    assert.ok(!("kind" in opened), `agent tab must open: ${JSON.stringify(opened)}`);
+    assert.equal(manager.isAgentOrBackgroundWebContents(501), true, "agent tab auto-saves headlessly");
+    assert.equal(manager.agentDownloadThreadId(501), "thr_dl_handoff");
+
+    // Download attributed to the agent tab resolves waitForDownload with path, filename, and bytes.
+    const startedAt = Date.now();
+    downloads.push({
+      id: "dl-agent-1",
+      url: "https://example.com/files/report.csv",
+      filename: "report.csv",
+      mimeType: "text/csv",
+      savePath: "/tmp/goat2-data/agent-downloads/t-thr_dl_handoff-000000000000/report.csv",
+      totalBytes: 64,
+      receivedBytes: 64,
+      state: "completed",
+      startedAt,
+      completedAt: startedAt,
+      webContentsId: 501,
+    });
+    const waited = await port.waitForDownload?.(opened, { filename: "report.csv", timeoutMs: 500 });
+    assert.ok(waited && !("kind" in waited), `waitForDownload must succeed: ${JSON.stringify(waited)}`);
+    assert.equal(waited.value.met, true);
+    assert.equal(waited.value.download?.filename, "report.csv");
+    assert.equal(waited.value.download?.bytes, 64);
+    assert.equal(
+      waited.value.download?.path,
+      "/tmp/goat2-data/agent-downloads/t-thr_dl_handoff-000000000000/report.csv",
+    );
+
+    // Visible popup opened by the agent tab still auto-saves into the opener's thread bucket and
+    // attributes its download to the opener tab even after the blank download popup auto-closes.
+    const popupGuest = makeListenedWebContents(503);
+    const popupWinListeners = new Map<string, (...args: unknown[]) => void>();
+    const popupWindow = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      close: () => {
+        popupWinListeners.get("closed")?.();
+      },
+      on: (event: string, listener: (...args: unknown[]) => void) => popupWinListeners.set(event, listener),
+      once: (event: string, listener: (...args: unknown[]) => void) => popupWinListeners.set(event, listener),
+      off: (event: string) => popupWinListeners.delete(event),
+      webContents: popupGuest.webContents,
+    };
+    byId.set(503, popupGuest.webContents);
+    assert.ok(agentWindowOpenHandler, "TabLife must install setWindowOpenHandler on agent guest");
+    const openDecision = agentWindowOpenHandler({
+      url: "https://example.com/files/popup-export.csv",
+      disposition: "new-window",
+      frameName: "_blank",
+      features: "width=400,height=300",
+    } as Electron.HandlerDetails);
+    assert.equal(openDecision.action, "allow");
+    agentGuest.listeners.get("did-create-window")?.(popupWindow as never);
+    assert.equal(manager.listPopups(opened.tabId).length, 1, "popup registered under agent opener");
+    assert.equal(manager.isAgentOrBackgroundWebContents(503), true, "agent popup auto-saves headlessly");
+    assert.equal(manager.agentDownloadThreadId(503), "thr_dl_handoff");
+
+    // Simulate a download started on the popup before the popup closes immediately.
+    const popupDlStarted = Date.now();
+    downloads.push({
+      id: "dl-popup-1",
+      url: "https://example.com/files/popup-export.csv",
+      filename: "popup-export.csv",
+      mimeType: "text/csv",
+      savePath: "/tmp/goat2-data/agent-downloads/t-thr_dl_handoff-000000000000/popup-export.csv",
+      totalBytes: 99,
+      receivedBytes: 99,
+      state: "completed",
+      startedAt: popupDlStarted,
+      completedAt: popupDlStarted,
+      webContentsId: 503,
+    });
+    popupWindow.close();
+    assert.equal(manager.listPopups(opened.tabId).length, 0, "download popup closed");
+    const popupWaited = await port.waitForDownload?.(opened, { filename: "popup-export.csv", timeoutMs: 500 });
+    assert.ok(popupWaited && !("kind" in popupWaited), `closed-popup download must still resolve: ${JSON.stringify(popupWaited)}`);
+    assert.equal(popupWaited.value.met, true);
+    assert.equal(popupWaited.value.download?.filename, "popup-export.csv");
+    assert.equal(popupWaited.value.download?.bytes, 99);
+
+    // Explicit human takeover immediately restores native Save dialog mode.
+    await manager.setExplicitHumanTakeover(opened.tabId, true);
+    assert.equal(manager.isAgentOrBackgroundWebContents(501), false, "human takeover restores Save dialog");
+    await manager.setExplicitHumanTakeover(opened.tabId, false);
+    assert.equal(manager.isAgentOrBackgroundWebContents(501), true);
+
+    // Person tab remains dialog mode throughout.
+    assert.equal(manager.isAgentOrBackgroundWebContents(502), false);
+    assert.equal(manager.agentDownloadThreadId(502), null);
+    port.dispose();
+    await manager.destroy();
   });
 });
