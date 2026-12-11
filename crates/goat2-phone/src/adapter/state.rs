@@ -480,6 +480,51 @@ impl Goat2PhoneAdapter {
         self.observe_with_image(target, false).await
     }
 
+    /// One `background: true` sidecar observation for a wait that reports no elements (`waitStable`):
+    /// the same redaction and policy check as [Self::observe], but nothing reaches the snapshot cache,
+    /// so a later bare `@eN` action still targets the snapshot the caller saw, never a frame sampled
+    /// while waiting.
+    pub(super) async fn observe_background_for_wait(
+        &self,
+        target: &CommandTarget,
+    ) -> CommandReceipt {
+        let mut receipt = match self.sidecar.observe_background_with_identity(target).await {
+            Ok((r, _peer)) => r,
+            Err(err) => return sidecar_error_receipt("phone.observe", &err, false),
+        };
+        crate::protocol::redact_secure_element_values(&mut receipt.detail);
+        if receipt.verdict == CommandVerdict::Confirmed {
+            let fg_bundle = parse_cached_observation(&receipt).foreground_bundle;
+            let platform = self.resolve_device_platform(&target.device_id).await;
+            if let PolicyDecision::Deny { code, reason } =
+                self.policy_guard.evaluate(&PolicyContext {
+                    device_id: target.device_id.clone(),
+                    platform,
+                    foreground_bundle: fg_bundle,
+                    allow_control: false,
+                    method: "phone.observe".to_owned(),
+                    is_mutating: false,
+                    secret_handle: None,
+                })
+            {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some(code),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.observe",
+                        "reason": reason,
+                        "privacyCurtainActive": true,
+                        "elements": [],
+                    }),
+                };
+            }
+        }
+        receipt
+    }
+
     /// Captures a fresh observation, optionally asking the sidecar for an inline PNG screenshot
     /// (`includeImage: true`) subject to caller-side fail-closed privacy checks.
     pub async fn observe_with_image(

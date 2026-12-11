@@ -105,19 +105,25 @@ impl Goat2PhoneAdapter {
                 };
             }
             let receipt = if self.use_sidecar_for(&device_id).await {
-                // Sampled from observations here, as the text waits above: every frame must carry
-                // explicit clear flags. The daemon's own waitStable reply carries none (the pinned
-                // agent-iphone answers {method, stableMs, timeoutMs}), so it cannot prove the screen
-                // it waited on was unlocked and uncurtained.
+                // Sampled here from background observations: every frame must carry explicit clear
+                // flags. The daemon's own waitStable reply carries none (the pinned agent-iphone
+                // answers {method, stableMs, timeoutMs}), so it cannot prove the screen it waited on
+                // was unlocked and uncurtained. Background frames never replace the caller's
+                // snapshot, and the reply names none of them: waitStable shows no elements.
                 let curtain = Arc::clone(&self.privacy_curtain);
-                crate::wait::wait_until_stable(
+                let mut settled = crate::wait::wait_until_stable(
                     method,
                     stable_ms,
                     timeout_ms,
-                    || self.observe(target.clone()),
+                    || self.observe_background_for_wait(&target),
                     || curtain.snapshot(&device_id),
                 )
-                .await
+                .await;
+                settled.snapshot_id = None;
+                if let Some(detail) = settled.detail.as_object_mut() {
+                    detail.remove("snapshotId");
+                }
+                settled
             } else {
                 self.engine
                     .execute_one_with_secret_provider(target, command, None)
