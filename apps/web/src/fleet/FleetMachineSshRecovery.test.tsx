@@ -17,11 +17,15 @@ const snapshot = { machines: [
   { status: { machine: { nodeId: "peer-b", name: "Peer B" }, state: "online" } },
 ] } as unknown as FleetSnapshot;
 
+const client = { getSnapshot: () => ({ connection: "open" }), command: vi.fn(), setDocumentHidden: vi.fn() } as unknown as HostClient;
+/** Renders the table from a fresh fleet view, as each fleet update does. */
+function renderTable() {
+  const view = createGoat2FleetAdapter(() => Date.parse("2026-12-02T00:00:00Z"))(snapshot, true, false);
+  act(() => root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><FleetMachinesTable view={view} live selected={null} hostControls={{}} statusNotice={null} onSelect={vi.fn()} onOpenSettings={vi.fn()} dotOf={() => "currentColor"} machineLine={() => "Offline"} /></HostProvider></V1I18n>));
+}
 beforeEach(() => {
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
-  const view = createGoat2FleetAdapter(() => Date.parse("2026-12-02T00:00:00Z"))(snapshot, true, false);
-  const client = { getSnapshot: () => ({ connection: "open" }), command: vi.fn(), setDocumentHidden: vi.fn() } as unknown as HostClient;
-  act(() => root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><FleetMachinesTable view={view} live selected={null} hostControls={{}} statusNotice={null} onSelect={vi.fn()} onOpenSettings={vi.fn()} dotOf={() => "currentColor"} machineLine={() => "Offline"} /></HostProvider></V1I18n>));
+  renderTable();
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); });
 function click(selector: string) {
@@ -40,7 +44,9 @@ it("offers recovery only for the offline row and opens guidance from its menu", 
   openRecovery();
   const dialog = document.querySelector('[role="dialog"]');
   expect(dialog?.textContent).toContain("Peer A");
-  expect(dialog?.textContent).toContain("2026-12-01");
+  // Last seen in the reader's locale, not the raw timestamp.
+  expect(dialog?.textContent).toContain(new Date("2026-12-01T12:00:00Z").toLocaleString("en"));
+  expect(dialog?.textContent).not.toContain("2026-12-01T12:00:00Z");
   expect(dialog?.textContent).toContain("goat2-host service status");
   expect(dialog?.textContent).toContain("goat2-host service restart");
   expect(dialog?.textContent).toContain("ssh <user>@<address>");
@@ -48,6 +54,15 @@ it("offers recovery only for the offline row and opens guidance from its menu", 
   expect(dialog?.textContent).toMatch(/service-installed host/i);
   act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it("keeps keyboard focus where the reader put it when the fleet updates", () => {
+  openRecovery();
+  const restart = document.querySelectorAll<HTMLButtonElement>("[data-fleet-copy-recovery]")[2]!;
+  act(() => restart.focus());
+  expect(document.activeElement).toBe(restart);
+  renderTable();
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(document.activeElement).toBe(restart);
 });
 it.each([true, false])("reports clipboard outcome: success=%s", async (success) => {
   const writeText = success ? vi.fn().mockResolvedValue(undefined) : vi.fn().mockRejectedValue(new Error("denied"));
