@@ -9,7 +9,9 @@ import {
   hostedHttp,
   isHostedWeb,
   onClearHostedAssetBlobs,
+  onHostedHttpReady,
 } from "../hosted/hostedHttp.ts";
+import { withMachineQuery } from "../media-gen/api.ts";
 
 export interface BotAvatarUploadResult {
   readonly avatarPath: string;
@@ -48,47 +50,59 @@ export function isBotAvatarApiAvailable(): boolean {
 
 /**
  * Resolves a validated host-relative bot avatar path (`/api/bots/avatars/av_<hex>.<ext>`) to a direct
- * desktop/local HTTP img src URL. On hosted web (`http://goat2.pen` is a virtual Pen fetch origin that
- * browser `<img>` tags cannot reach directly), this returns `null` — use `useBotAvatarSrc` instead.
+ * desktop/local HTTP img src URL (appending `?machine=<nodeId>` for remote fleet bots). On hosted web
+ * (`http://goat2.pen` is a virtual Pen fetch origin that browser `<img>` tags cannot reach directly),
+ * this returns `null` — use `useBotAvatarSrc` instead.
  */
-export function resolveBotAvatarUrl(path: string | null | undefined): string | null {
+export function resolveBotAvatarUrl(
+  path: string | null | undefined,
+  machineId?: string | null,
+): string | null {
   const safe = sanitizeBotAvatarPath(path);
   if (!safe || isHostedWeb()) return null;
+  const target = withMachineQuery(safe, machineId);
   const base = hostHttpBase();
-  return base ? `${base}${safe}` : safe;
+  return base ? `${base}${target}` : target;
 }
 
 /**
  * Resolves a validated bot avatar path to a browser-renderable `<img src>`: direct host HTTP URL on
  * desktop/local web, or a same-origin `blob:` URL fetched through the E2EE Pen tunnel on hosted web.
+ * Automatically clears revoked blobs on disconnect and retries when the hosted Pen transport reopens.
  */
-export function useBotAvatarSrc(path: string | null | undefined): string | null {
+export function useBotAvatarSrc(
+  path: string | null | undefined,
+  machineId?: string | null,
+): string | null {
   const safe = sanitizeBotAvatarPath(path);
+  const target = safe ? withMachineQuery(safe, machineId) : null;
   const hosted = isHostedWeb();
-  const direct = hosted ? null : resolveBotAvatarUrl(safe);
+  const direct = hosted ? null : resolveBotAvatarUrl(safe, machineId);
   const [blob, setBlob] = useState<{ readonly key: string; readonly url: string | null } | null>(null);
-  // ratchet-allow react-effect-hooks -- fetches validated bot avatars over the hosted Pen tunnel into same-origin blob URLs.
+  // ratchet-allow react-effect-hooks -- fetches validated bot avatars over the hosted Pen tunnel into same-origin blob URLs and reloads on reconnect.
   useEffect(() => {
-    if (!hosted || !safe) return;
+    if (!hosted || !target) return;
     let alive = true;
     const load = () => {
-      void fetchHostedAssetBlobUrl(safe).then((url) => {
-        if (alive) setBlob({ key: safe, url });
+      void fetchHostedAssetBlobUrl(target).then((url) => {
+        if (alive) setBlob({ key: target, url });
       });
     };
     load();
-    const unsubscribe = onClearHostedAssetBlobs(() => {
-      if (!alive) return;
-      setBlob(null);
-      load();
+    const unsubClear = onClearHostedAssetBlobs(() => {
+      if (alive) setBlob(null);
+    });
+    const unsubReady = onHostedHttpReady(() => {
+      if (alive) load();
     });
     return () => {
       alive = false;
-      unsubscribe();
+      unsubClear();
+      unsubReady();
     };
-  }, [hosted, safe]);
+  }, [hosted, target]);
   if (!hosted) return direct;
-  return safe && blob && blob.key === safe ? blob.url : null;
+  return target && blob && blob.key === target ? blob.url : null;
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
@@ -126,8 +140,12 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   return parsed as T;
 }
 
-/** Uploads a local raster image file (PNG/JPEG/WebP/GIF, max 5 MiB) as a durable host bot avatar. */
-export async function uploadBotAvatarImage(file: Blob, signal?: AbortSignal): Promise<BotAvatarUploadResult> {
+/** Uploads a local raster image file (PNG/JPEG/WebP/GIF, max 5 MiB) as a durable host bot avatar (optionally proxied to a remote machine). */
+export async function uploadBotAvatarImage(
+  file: Blob,
+  signal?: AbortSignal,
+  machineId?: string | null,
+): Promise<BotAvatarUploadResult> {
   const endpoint = resolveEndpoint();
   if (!endpoint) {
     throw { code: "no_host", message: "No connected host is available.", status: 0 } satisfies BotAvatarApiError;
@@ -137,17 +155,24 @@ export async function uploadBotAvatarImage(file: Blob, signal?: AbortSignal): Pr
     "Content-Type": file.type || "application/octet-stream",
   };
   if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
-  const res = await endpoint.fetchFn(`${endpoint.base}/api/bots/avatars`, {
-    method: "POST",
-    headers,
-    body: file,
-    ...(signal ? { signal } : {}),
-  });
+  const res = await endpoint.fetchFn(
+    `${endpoint.base}${withMachineQuery("/api/bots/avatars", machineId)}`,
+    {
+      method: "POST",
+      headers,
+      body: file,
+      ...(signal ? { signal } : {}),
+    },
+  );
   return parseJsonOrThrow<BotAvatarUploadResult>(res);
 }
 
 /** Promotes a generated Media Library item into a durable host bot avatar that outlives short-lived tokens. */
-export async function adoptMediaItemAsBotAvatar(libraryItemId: string, signal?: AbortSignal): Promise<BotAvatarUploadResult> {
+export async function adoptMediaItemAsBotAvatar(
+  libraryItemId: string,
+  signal?: AbortSignal,
+  machineId?: string | null,
+): Promise<BotAvatarUploadResult> {
   const endpoint = resolveEndpoint();
   if (!endpoint) {
     throw { code: "no_host", message: "No connected host is available.", status: 0 } satisfies BotAvatarApiError;
@@ -157,11 +182,14 @@ export async function adoptMediaItemAsBotAvatar(libraryItemId: string, signal?: 
     "Content-Type": "application/json",
   };
   if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
-  const res = await endpoint.fetchFn(`${endpoint.base}/api/bots/avatars/from-media`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ libraryItemId }),
-    ...(signal ? { signal } : {}),
-  });
+  const res = await endpoint.fetchFn(
+    `${endpoint.base}${withMachineQuery("/api/bots/avatars/from-media", machineId)}`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ libraryItemId }),
+      ...(signal ? { signal } : {}),
+    },
+  );
   return parseJsonOrThrow<BotAvatarUploadResult>(res);
 }

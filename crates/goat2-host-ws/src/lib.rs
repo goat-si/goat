@@ -13,6 +13,7 @@ pub mod fleet_routing_http;
 pub mod http_wire;
 pub mod mcp_oauth_http;
 pub mod media_gen_http;
+pub(crate) mod peer_http_proxy;
 pub mod phone_pairing;
 pub mod remote_mcp_http;
 pub mod ws;
@@ -50,6 +51,7 @@ pub fn auth_routing_router(
         auth.2.clone(),
     ))
     .merge(bot_avatar_http::router(
+        host.0.clone(),
         auth.0,
         auth.1.clone(),
         auth.2.clone(),

@@ -10,6 +10,12 @@ const mediaApi = vi.hoisted(() => ({
   generateImageViaApi: vi.fn(),
   isMediaGenApiAvailable: vi.fn(() => true),
   resolveMediaFileUrl: vi.fn((url: string | null | undefined) => (url ? `http://localhost:4242${url}` : null)),
+  withMachineQuery: vi.fn((path: string, machineId?: string | null) => {
+    const trimmed = machineId?.trim();
+    if (!trimmed) return path;
+    const sep = path.includes("?") ? "&" : "?";
+    return `${path}${sep}machine=${encodeURIComponent(trimmed)}`;
+  }),
 }));
 
 const avatarApi = vi.hoisted(() => ({
@@ -183,6 +189,7 @@ describe("BotFacePicker", () => {
         model: "nano-banana",
       }),
       expect.any(AbortSignal),
+      null,
     );
     expect(host.querySelector<HTMLImageElement>("[data-face-ai-preview] img")?.src).toContain(
       "/api/media-gen/files/gen_item_42.png",
@@ -192,7 +199,7 @@ describe("BotFacePicker", () => {
     await act(async () => {
       host.querySelector<HTMLButtonElement>("[data-face-ai-apply]")!.click();
     });
-    expect(avatarApi.adoptMediaItemAsBotAvatar).toHaveBeenCalledWith("gen_item_42", expect.any(AbortSignal));
+    expect(avatarApi.adoptMediaItemAsBotAvatar).toHaveBeenCalledWith("gen_item_42", expect.any(AbortSignal), null);
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
         imageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png",
@@ -288,31 +295,96 @@ describe("BotFacePicker", () => {
     expect(studioApi.openMediaStudio).toHaveBeenCalledTimes(1);
   });
 
-  it("disables custom upload and AI generation for remote machine bots while allowing vector shapes", () => {
+  it("routes upload and AI avatar generation through the owning remote machineId", async () => {
+    mediaApi.fetchMediaCapabilities.mockResolvedValue({
+      models: [
+        {
+          provider: "openai",
+          modelId: "gpt-image-1.5",
+          displayName: "GPT Image 1.5",
+          kind: "image",
+          operations: ["generate_image"],
+          configured: true,
+        },
+      ],
+    } as unknown as MediaCapabilitiesResponse);
+    mediaApi.generateImageViaApi.mockResolvedValue({
+      libraryItemId: "remote_gen_9",
+      provider: "openai",
+      model: "gpt-image-1.5",
+    });
+    mediaApi.fetchMediaLibraryViaApi.mockResolvedValue({
+      items: [
+        {
+          id: "remote_gen_9",
+          kind: "image",
+          url: "/api/media-gen/file/tok9",
+          thumbUrl: "/api/media-gen/file/tok9",
+        },
+      ],
+    });
+    avatarApi.adoptMediaItemAsBotAvatar.mockResolvedValue({
+      avatarPath: "/api/bots/avatars/av_abcdef0123456789abcdef0123456789.png",
+      mimeType: "image/png",
+      sizeBytes: 512,
+    });
+
     const onChange = vi.fn();
     const host = render(
       <BotFacePicker
-        face={{ ...DEFAULT_FACE, imageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png" }}
+        face={DEFAULT_FACE}
         isMain={false}
         botName="RemoteScout"
-        remoteBot
+        machineId="peer-studio"
         onChange={onChange}
       />,
     );
-    // Opens on animated face tab even if remote bot carries a remote-local imageUrl
-    expect(host.querySelector<HTMLButtonElement>('button[data-face-tab="face"]')?.getAttribute("aria-selected")).toBe("true");
-    // Vector shape edits still work
-    act(() => host.querySelector<HTMLButtonElement>('button[data-shape="cat"]')!.click());
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ shape: "cat", goat: false }));
 
-    // Generate & Upload tabs show remote-unavailable notice and never query local host
-    act(() => host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click());
-    expect(host.querySelector("[data-face-remote-unavailable]")).not.toBeNull();
-    expect(mediaApi.fetchMediaCapabilities).not.toHaveBeenCalled();
+    // Generate tab queries capabilities, generates, reads library, previews, and adopts on "peer-studio"
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mediaApi.fetchMediaCapabilities).toHaveBeenCalledWith(expect.any(AbortSignal), "peer-studio");
 
-    act(() => host.querySelector<HTMLButtonElement>('button[data-face-tab="upload"]')!.click());
-    expect(host.querySelector("[data-face-remote-unavailable]")).not.toBeNull();
-    expect(host.querySelector("[data-face-upload-drop]")).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-face-ai-generate]")!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mediaApi.generateImageViaApi).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({ model: "gpt-image-1.5" }),
+      expect.any(AbortSignal),
+      "peer-studio",
+    );
+    expect(mediaApi.fetchMediaLibraryViaApi).toHaveBeenCalledWith(
+      "?kind=image&limit=10",
+      expect.any(AbortSignal),
+      "peer-studio",
+    );
+    expect(host.querySelector<HTMLImageElement>("[data-face-ai-preview] img")?.src).toContain(
+      "/api/media-gen/file/tok9?machine=peer-studio",
+    );
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-face-ai-apply]")!.click();
+    });
+    expect(avatarApi.adoptMediaItemAsBotAvatar).toHaveBeenCalledWith(
+      "remote_gen_9",
+      expect.any(AbortSignal),
+      "peer-studio",
+    );
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        imageUrl: "/api/bots/avatars/av_abcdef0123456789abcdef0123456789.png",
+      }),
+    );
   });
 
   it("aborts in-flight upload and does not call onChange if the picker unmounts before completion", async () => {

@@ -134,6 +134,8 @@ interface FaceLook {
   readonly seed?: string | null | undefined;
   /** Live preview mode (Face Picker / Gallery): animates when visible & reduced motion is off. */
   readonly alwaysAnimate?: boolean | undefined;
+  /** Owning machine ID when rendering a remote machine's bot avatar over Pen 2. */
+  readonly machineId?: string | null | undefined;
 }
 
 export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; readonly readingSince?: number | null; readonly workSince?: number | null }) {
@@ -152,6 +154,7 @@ export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; 
       title={props.title}
       seed={props.seed}
       alwaysAnimate={props.alwaysAnimate}
+      machineId={props.machineId}
       state={state}
       since={since}
     />
@@ -162,7 +165,7 @@ export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; 
 export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceState; readonly since?: number | null }) {
   const { state } = props;
   const seed = props.seed ?? `${props.shape}:${props.color}`;
-  const resolvedImage = useBotAvatarSrc(props.imageUrl);
+  const resolvedImage = useBotAvatarSrc(props.imageUrl, props.machineId);
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const showCustomImage = resolvedImage !== null && failedImage !== resolvedImage;
   const { watch, motion } = useGoatBotFaceMotion(
@@ -252,6 +255,7 @@ export function V1BotFaceForCards(props: {
   readonly reading?: boolean;
   readonly title?: string;
   readonly seed?: string | null | undefined;
+  readonly machineId?: string | null | undefined;
 }) {
   const cardAt = props.card ? Date.parse(props.card.updatedAt) : Number.NaN;
   const queuedAt = props.card?.status === "queued" ? props.card.updatedAt : null;
@@ -274,6 +278,7 @@ export function V1BotFaceForCards(props: {
       input={input}
       title={props.title}
       seed={props.seed}
+      machineId={props.machineId}
       readingSince={readingSince}
       workSince={taskSince ?? runSince}
     />

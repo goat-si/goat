@@ -26,7 +26,7 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
   const dirty = Object.keys(changes).length > 0;
   const nameMissing = value.name.trim() === "";
   const isMain = bot.role === "main";
-  const isRemoteBot = useRemoteBots() !== null;
+  const remoteMachineId = useRemoteBots()?.machine.nodeId ?? null;
   const edit = (patch: Partial<IdentityDraft>) => { setDraft((d) => editIdentity(bot, d, patch, sent)); cmd.setError(null); };
   const save = async () => {
     if (!dirty || nameMissing || !editable || cmd.busy) return;
@@ -45,7 +45,7 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
       </>}>
       <div style={{ alignItems: "flex-start", display: "flex", gap: 16 }}>
         <div aria-hidden="true" style={{ alignItems: "center", backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 14, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 64, justifyContent: "center", width: 64 }}>
-          <V1BotFaceAt shape={value.face.shape} color={value.face.color} imageUrl={isRemoteBot ? null : value.face.imageUrl} imageCrop={value.face.imageCrop} main={isMain} size={48} place="header" state="idle" seed={bot.botId} />
+          <V1BotFaceAt shape={value.face.shape} color={value.face.color} imageUrl={value.face.imageUrl} imageCrop={value.face.imageCrop} main={isMain} size={48} place="header" state="idle" seed={bot.botId} machineId={remoteMachineId} />
         </div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 10, minWidth: 0 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -65,7 +65,7 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
         isMain={isMain}
         botName={value.name}
         disabled={!editable || cmd.busy}
-        remoteBot={isRemoteBot}
+        machineId={remoteMachineId}
         onChange={(face) => edit({ face: { ...face, goat: false } })}
         onOpenMediaSettings={() => openMediaStudio()}
       />

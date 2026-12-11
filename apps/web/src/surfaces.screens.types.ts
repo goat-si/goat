@@ -94,6 +94,7 @@ export declare const V1BotFace: ComponentType<{
   readonly reading?: boolean;
   readonly title?: string;
   readonly seed?: string | null | undefined;
+  readonly machineId?: string | null | undefined;
 }>;
 /** A face in a given state with v1's drawing and motion (face gallery, new-bot preview). */
 export declare const V1BotFaceAt: ComponentType<{
@@ -108,6 +109,7 @@ export declare const V1BotFaceAt: ComponentType<{
   readonly title?: string | undefined;
   readonly seed?: string | null | undefined;
   readonly alwaysAnimate?: boolean | undefined;
+  readonly machineId?: string | null | undefined;
 }>;
 
 /** v1's thread notification mode (packages/contracts/src/settings.ts NotificationMode; default "off"). */

@@ -566,6 +566,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onOpenRoutines={() => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId })}
               onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } })}
               onOpenMediaStudio={() => leaveBotFor({ mode: "media" })}
+              activeTab={activeInspectorTab}
               onTabChange={(nextTab) => setInspectorTabState({ botId: bot.botId, tab: nextTab })} /></DeferredMount>)
     : null;
   const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;

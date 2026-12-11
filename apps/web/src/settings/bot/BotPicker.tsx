@@ -7,16 +7,17 @@ import { V1BotFaceAt } from "../../surfaces.ts";
 import { Chevron, FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import type { OrderedBots } from "./botSettingsModel.ts";
 import { BORDER, SUBTLE, SURFACE } from "./ui.tsx";
+import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { useWebT } from "../../i18n/index.ts";
 
-function BotRow({ bot, selected, unsaved, onSelect }: { bot: BotProfile; selected: boolean; unsaved: boolean; onSelect: (botId: string) => void }) {
+function BotRow({ bot, selected, unsaved, machineId, onSelect }: { bot: BotProfile; selected: boolean; unsaved: boolean; machineId: string | null; onSelect: (botId: string) => void }) {
   const tr = useWebT();
   const main = bot.role === "main";
   return (
     <button type="button" data-bot-id={bot.botId} aria-current={selected ? "true" : undefined} onClick={() => onSelect(bot.botId)}
       style={{ all: "unset", alignItems: "center", backgroundColor: selected ? "var(--goat2-selected, #F0F0F2)" : undefined, borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 10, minHeight: 44, padding: "6px 8px", width: "100%" }}>
       <span aria-hidden="true" style={{ display: "flex", flexShrink: 0, opacity: bot.archivedAt ? 0.6 : 1 }}>
-        <V1BotFaceAt shape={bot.face.shape} color={bot.face.color} imageUrl={bot.face.imageUrl} imageCrop={bot.face.imageCrop} main={main} size={28} place="list" state="idle" seed={bot.botId} />
+        <V1BotFaceAt shape={bot.face.shape} color={bot.face.color} imageUrl={bot.face.imageUrl} imageCrop={bot.face.imageCrop} main={main} size={28} place="list" state="idle" seed={bot.botId} machineId={machineId} />
       </span>
       <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
         <span style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
@@ -32,11 +33,12 @@ function BotRow({ bot, selected, unsaved, onSelect }: { bot: BotProfile; selecte
 
 export function BotPicker({ ordered, selectedId, unsavedIds, onSelect }: { ordered: OrderedBots; selectedId: string | null; unsavedIds: ReadonlySet<string>; onSelect: (botId: string) => void }) {
   const tr = useWebT();
+  const remoteMachineId = useRemoteBots()?.machine.nodeId ?? null;
   const selectedArchived = ordered.archived.some((b) => b.botId === selectedId);
   // null until the person toggles it: then their choice wins, also while an archived bot is selected.
   const [archivedOpen, setArchivedOpen] = useState<boolean | null>(null);
   const showArchived = archivedOpen ?? selectedArchived;
-  const row = (b: BotProfile) => <BotRow key={b.botId} bot={b} selected={b.botId === selectedId} unsaved={unsavedIds.has(b.botId)} onSelect={onSelect} />;
+  const row = (b: BotProfile) => <BotRow key={b.botId} bot={b} selected={b.botId === selectedId} unsaved={unsavedIds.has(b.botId)} machineId={remoteMachineId} onSelect={onSelect} />;
   return (
     <nav aria-label={tr("settings.bot.title")} data-bot-picker=""
       style={{ alignSelf: "flex-start", backgroundColor: SURFACE, border: "1px solid " + BORDER, borderRadius: 12, boxSizing: "border-box", display: "flex", flex: "0 0 240px", flexDirection: "column", gap: 2, padding: 6 }}>

@@ -28,7 +28,6 @@
   "botFace.crop.label": "边框",
   "botFace.crop.rounded": "圆角",
   "botFace.crop.square": "方形",
-  "botFace.remoteImagesUnavailable": "自定义和 AI 生成的头像只能在机器人所在的设备上更改。动画表情的形状和颜色会在所有设备间同步。",
   "botFace.reset": "重置",
   "botFace.saveFailed": "无法更新机器人头像。",
   "botFace.state.finished": "完成",

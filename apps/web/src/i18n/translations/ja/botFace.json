@@ -28,7 +28,6 @@
   "botFace.crop.label": "フレーム",
   "botFace.crop.rounded": "角丸",
   "botFace.crop.square": "正方形",
-  "botFace.remoteImagesUnavailable": "カスタム画像とAI生成画像は、このボットが動作しているマシンでのみ変更できます。アニメーション顔の形と色はすべての機器で同期されます。",
   "botFace.reset": "リセット",
   "botFace.saveFailed": "ボットの顔を保存できませんでした。",
   "botFace.state.finished": "完了",

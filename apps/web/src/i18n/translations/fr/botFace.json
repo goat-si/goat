@@ -28,7 +28,6 @@
   "botFace.crop.label": "Cadre",
   "botFace.crop.rounded": "Arrondi",
   "botFace.crop.square": "Carré",
-  "botFace.remoteImagesUnavailable": "Les images personnalisées et générées par IA ne peuvent être modifiées que sur la machine propre de ce bot. Les formes et couleurs du visage animé se synchronisent partout.",
   "botFace.reset": "Réinitialiser",
   "botFace.saveFailed": "Impossible de mettre à jour le visage du bot.",
   "botFace.state.finished": "Content",

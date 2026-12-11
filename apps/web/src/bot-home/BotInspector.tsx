@@ -60,6 +60,7 @@ export interface BotInspectorProps {
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
   readonly onOpenMediaStudio?: (() => void) | undefined;
+  readonly activeTab?: InspectorTab | undefined;
   readonly onTabChange?: ((tab: InspectorTab) => void) | undefined;
   readonly focusWorkNonce?: number | undefined;
   /** "Open Work" for this bot, still waiting for its Tasks section to scroll into view (null when none is pending). The
@@ -138,6 +139,7 @@ export function BotInspector({
   onOpenRoutines,
   onOpenChannels,
   onOpenMediaStudio,
+  activeTab,
   onTabChange,
   focusWorkNonce = 0,
   focusWorkRequest = null,
@@ -147,7 +149,12 @@ export function BotInspector({
   const webT = useWebT();
   const client = useClient();
   const ids = useId();
-  const [tab, setTab] = useState<InspectorTab>("activity");
+  const [uncontrolledTab, setUncontrolledTab] = useState<InspectorTab>("activity");
+  const tab = activeTab ?? uncontrolledTab;
+  const setTab = (next: InspectorTab) => {
+    setUncontrolledTab(next);
+    onTabChange?.(next);
+  };
   const [suggestedOpen, setSuggestedOpen] = useState(false);
   const [faceEditorOpen, setFaceEditorOpen] = useState(false);
   const [faceSaving, setFaceSaving] = useState(false);
@@ -222,7 +229,6 @@ export function BotInspector({
 
   const selectTab = (next: InspectorTab) => {
     setTab(next);
-    onTabChange?.(next);
   };
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
@@ -246,14 +252,11 @@ export function BotInspector({
     if (faceSaving) return;
     setFaceSaving(true);
     setFaceSaveError(null);
-    const sanitizedFace: BotFace = remoteMachine
-      ? { shape: nextFace.shape, color: nextFace.color, goat: false }
-      : { ...nextFace, goat: false };
     void client
       .command({
         type: "update_bot",
         botId: bot.botId,
-        face: sanitizedFace,
+        face: { ...nextFace, goat: false },
         ...(remoteMachine ? { machine: remoteMachine } : {}),
       })
       .then(
@@ -312,7 +315,7 @@ export function BotInspector({
                 botName={bot.name}
                 disabled={faceSaving}
                 compact
-                remoteBot={Boolean(remoteMachine)}
+                machineId={remoteMachine?.nodeId}
                 onChange={saveQuickFace}
                 onOpenMediaSettings={() => {
                   setFaceEditorOpen(false);

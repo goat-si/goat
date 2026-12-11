@@ -31,19 +31,45 @@ function TextButton({ el, children, primary = false }: { el: P.El; children: Rea
   );
 }
 
+interface SavedNewBotDraft {
+  readonly name: string;
+  readonly purpose: string;
+  readonly face: Face;
+  readonly modelSelection: Selection | null;
+}
+
+// Preserved when the user jumps out of New Bot to configure Media Studio so unsaved form input is not lost.
+let preservedMediaSetupDraft: SavedNewBotDraft | null = null;
+function takePreservedMediaSetupDraft(): SavedNewBotDraft | null {
+  const saved = preservedMediaSetupDraft;
+  preservedMediaSetupDraft = null;
+  return saved;
+}
+function savePreservedMediaSetupDraft(draft: SavedNewBotDraft): void {
+  preservedMediaSetupDraft = draft;
+}
+function clearPreservedMediaSetupDraft(): void {
+  preservedMediaSetupDraft = null;
+}
+
 export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => void; onCreated: (botId: string) => void; initial?: Partial<{ name: string; purpose: string; face: Face; modelSelection: Selection }> | undefined }) {
   const t = useWebT();
   const client = useClient();
   const ids = useId();
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
-  const [name, setName] = useState(initial?.name ?? "");
-  const [purpose, setPurpose] = useState(initial?.purpose ?? "");
-  const [face, setFace] = useState<Face>({ ...(initial?.face ?? { shape: "squircle", color: "goat" }), goat: false });
-  const [pickedSelection, setPickedSelection] = useState<Selection | null>(initial?.modelSelection ?? null);
-  const [moreOpen, setMoreOpen] = useState(Boolean(initial?.purpose));
+  const [restoredDraft] = useState<SavedNewBotDraft | null>(() => (initial ? null : takePreservedMediaSetupDraft()));
+  const [name, setName] = useState(initial?.name ?? restoredDraft?.name ?? "");
+  const [purpose, setPurpose] = useState(initial?.purpose ?? restoredDraft?.purpose ?? "");
+  const [face, setFace] = useState<Face>({ ...(initial?.face ?? restoredDraft?.face ?? { shape: "squircle", color: "goat" }), goat: false });
+  const [pickedSelection, setPickedSelection] = useState<Selection | null>(initial?.modelSelection ?? restoredDraft?.modelSelection ?? null);
+  const [moreOpen, setMoreOpen] = useState(Boolean(initial?.purpose ?? restoredDraft?.purpose));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const dismissDialog = () => {
+    clearPreservedMediaSetupDraft();
+    onClose();
+  };
   // A saved default applies until the user picks a provider/model explicitly.
   const savedDefault = useWelcomeDefault();
   const selection = pickedSelection ?? savedDefault;
@@ -60,16 +86,20 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
     const modelSelection = selectionToSend(startable.selection, providerEntries ?? []);
     const r = await client.command({ type: "create_bot", name: name.trim(), purpose: purpose.trim(), face, modelSelection });
     setBusy(false);
-    if (r.ok && r.value?.botId) onCreated(r.value.botId);
-    else setError(r.error?.message ?? t("newBot.createFailed"));
+    if (r.ok && r.value?.botId) {
+      clearPreservedMediaSetupDraft();
+      onCreated(r.value.botId);
+    } else {
+      setError(r.error?.message ?? t("newBot.createFailed"));
+    }
   };
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { if (document.querySelector("[data-model-chip-popup]")) return; onClose(); } }}>
-      <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) onClose(); } }}>
+    <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { if (document.querySelector("[data-model-chip-popup]")) return; dismissDialog(); } }}>
+      <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) dismissDialog(); } }}>
         <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 16, boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "auto", width: 640 }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 4, paddingInline: 24, paddingTop: 20 }}>
             <div style={{ color: INK, fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "20px" }}>{t("nav.newBot")}</div>
-            <div {...btn(t("settings.memory.prompt.close"), onClose)} style={{ alignItems: "center", borderRadius: 8, cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
+            <div {...btn(t("settings.memory.prompt.close"), dismissDialog)} style={{ alignItems: "center", borderRadius: 8, cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
               <span aria-hidden="true" style={{ color: "var(--goat2-faint, #8A8A90)", fontFamily: FONT, fontSize: 18, lineHeight: "22px" }}>×</span>
             </div>
           </div>
@@ -92,6 +122,12 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
               disabled={busy}
               onChange={(next) => setFace({ ...next, goat: false })}
               onOpenMediaSettings={() => {
+                savePreservedMediaSetupDraft({
+                  name,
+                  purpose,
+                  face,
+                  modelSelection: pickedSelection,
+                });
                 onClose();
                 openMediaStudio();
               }}
@@ -123,7 +159,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
           </div>
           <div style={{ borderTop: "1px solid " + BORDER, display: "flex", gap: 8, justifyContent: "end", paddingBlock: 16, paddingInline: 24 }}>
             {error ? <div role="alert" style={{ alignSelf: "center", color: MUTED, fontFamily: FONT, fontSize: 13, marginRight: "auto" }}>{error}</div> : null}
-            <TextButton el={btn(t("welcome.bot.cancel"), onClose)}>{t("welcome.bot.cancel")}</TextButton>
+            <TextButton el={btn(t("welcome.bot.cancel"), dismissDialog)}>{t("welcome.bot.cancel")}</TextButton>
             <TextButton primary el={{ ...btn(t("newBot.create"), () => void create()), "aria-busy": busy }}>{busy ? t("newBot.creating") : t("newBot.create")}</TextButton>
           </div>
         </div>

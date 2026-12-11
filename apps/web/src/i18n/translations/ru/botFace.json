@@ -28,7 +28,6 @@
   "botFace.crop.label": "Рамка",
   "botFace.crop.rounded": "Скруглённый",
   "botFace.crop.square": "Квадрат",
-  "botFace.remoteImagesUnavailable": "Пользовательские и созданные ИИ изображения можно менять только на машине самого бота. Анимированные формы и цвета лица синхронизируются везде.",
   "botFace.reset": "Сбросить",
   "botFace.saveFailed": "Не удалось обновить лицо бота.",
   "botFace.state.finished": "Готово",

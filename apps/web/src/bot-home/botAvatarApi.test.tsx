@@ -2,7 +2,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHostedAssetBlobs, setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import {
+  clearHostedAssetBlobs,
+  notifyHostedHttpReady,
+  setHostedHttpSource,
+} from "../hosted/hostedHttp.ts";
 import { resolveBotAvatarUrl } from "./botAvatarApi.ts";
 import { BotFaceDrawing } from "../face/BotFaceV1.tsx";
 
@@ -17,8 +21,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Hosted web custom bot avatars", () => {
-  it("never puts http://goat2.pen directly into img src and tunnels /api/bots/avatars/* into a same-origin blob URL", async () => {
+describe("Hosted web & remote machine custom bot avatars", () => {
+  it("tunnels /api/bots/avatars/* into same-origin blob URLs and automatically reloads after Pen disconnect + reconnect", async () => {
     let seq = 0;
     const revoked: string[] = [];
     vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:https://nightly.app.trygoat.ai/avatar-${++seq}`);
@@ -27,6 +31,7 @@ describe("Hosted web custom bot avatars", () => {
     });
 
     const fetched: string[] = [];
+    let transportOpen = true;
     const penFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       fetched.push(url);
@@ -36,10 +41,12 @@ describe("Hosted web custom bot avatars", () => {
       });
     }) as unknown as typeof fetch;
 
-    setHostedHttpSource(() => penFetch);
+    // Mimics real HostedPenTransport: one registered getter returning fetch only while state === "open".
+    setHostedHttpSource(() => (transportOpen ? penFetch : null));
 
-    // Synchronous URL helper must fail closed on hosted web rather than emitting unreachable http://goat2.pen URLs.
+    // Synchronous URL helper fails closed on hosted web rather than emitting unreachable http://goat2.pen URLs.
     expect(resolveBotAvatarUrl(VALID_AVATAR)).toBeNull();
+    expect(resolveBotAvatarUrl(VALID_AVATAR, "remote-mac")).toBeNull();
 
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -56,6 +63,7 @@ describe("Hosted web custom bot avatars", () => {
           size={48}
           place="header"
           state="idle"
+          machineId="remote-mac"
         />,
       );
     });
@@ -65,15 +73,15 @@ describe("Hosted web custom bot avatars", () => {
       await Promise.resolve();
     });
 
-    const img = host.querySelector<HTMLImageElement>("img");
-    expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toBe("blob:https://nightly.app.trygoat.ai/avatar-1");
-    expect(img?.getAttribute("src")?.startsWith("http://goat2.pen")).toBe(false);
-    expect(fetched).toContain(`http://goat2.pen${VALID_AVATAR}`);
+    expect(host.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
+      "blob:https://nightly.app.trygoat.ai/avatar-1",
+    );
+    expect(fetched).toContain(`http://goat2.pen${VALID_AVATAR}?machine=remote-mac`);
 
-    // Disconnecting hosted session revokes cached blobs and falls back cleanly to the vector face.
+    // Simulate real Pen disconnect (teardownActiveDial nulls http BEFORE calling clearHostedAssetBlobs).
     await act(async () => {
-      setHostedHttpSource(() => null);
+      transportOpen = false;
+      clearHostedAssetBlobs();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -81,7 +89,25 @@ describe("Hosted web custom bot avatars", () => {
     expect(host.querySelector("img")).toBeNull();
     expect(host.querySelector("svg")).not.toBeNull();
 
+    // Simulate real Pen reconnect (penWs open sets state="open" and calls notifyHostedHttpReady).
+    await act(async () => {
+      transportOpen = true;
+      notifyHostedHttpReady();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
+      "blob:https://nightly.app.trygoat.ai/avatar-2",
+    );
+
     act(() => root.unmount());
     host.remove();
+  });
+
+  it("appends ?machine=<nodeId> on desktop/local web direct avatar URLs for remote bots", () => {
+    setHostedHttpSource(null);
+    expect(resolveBotAvatarUrl(VALID_AVATAR)).toBe(VALID_AVATAR);
+    expect(resolveBotAvatarUrl(VALID_AVATAR, "peer-studio")).toBe(`${VALID_AVATAR}?machine=peer-studio`);
   });
 });

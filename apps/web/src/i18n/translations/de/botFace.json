@@ -28,7 +28,6 @@
   "botFace.crop.label": "Rahmen",
   "botFace.crop.rounded": "Abgerundet",
   "botFace.crop.square": "Quadrat",
-  "botFace.remoteImagesUnavailable": "Eigene und KI-generierte Bilder können nur auf dem eigenen Gerät dieses Bots geändert werden. Animierte Gesichtsformen und Farben werden überall synchronisiert.",
   "botFace.reset": "Zurücksetzen",
   "botFace.saveFailed": "Bot-Gesicht konnte nicht gespeichert werden.",
   "botFace.state.finished": "Fertig",

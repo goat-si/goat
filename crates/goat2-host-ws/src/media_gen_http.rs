@@ -9,10 +9,11 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -33,11 +34,15 @@ use crate::account_http::{
 };
 use crate::api::WsHost;
 use crate::http_guard::HttpGuard;
+use crate::peer_http_proxy::{extract_remote_machine, proxy_peer_http};
 
 #[path = "media_gen_library_http.rs"]
 mod library_http;
 
 const MAX_MEDIA_GEN_HTTP_BODY: usize = 256 * 1024;
+const MAX_PEER_JSON_RESPONSE_BYTES: usize = 512 * 1024;
+const PEER_MEDIA_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+const PEER_MEDIA_GENERATE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 struct MediaGenHttpState {
@@ -47,6 +52,7 @@ struct MediaGenHttpState {
     ui_token: Option<String>,
     http_guard: Option<HttpGuard>,
     is_phone_caller: bool,
+    allow_peer_proxy: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +93,7 @@ pub fn router(
         ui_token: Some(ui_token),
         http_guard: Some(http_guard),
         is_phone_caller: false,
+        allow_peer_proxy: true,
     };
     build_routes(state)
 }
@@ -101,8 +108,30 @@ pub fn phone_router(host: Arc<dyn WsHost>, assets: Arc<AssetService>, data_dir: 
         ui_token: None,
         http_guard: None,
         is_phone_caller: true,
+        allow_peer_proxy: true,
     };
     build_routes(state)
+}
+
+/// Peer router for remote bot avatar AI generation (`/api/media-gen/{capabilities,generate-image,library,file/{token}}`).
+/// Mounted behind `PeerCapability::ManageSettings`; forces `is_phone_caller = true` (no arbitrary
+/// host output paths) and `allow_peer_proxy = false` (strictly 1-hop max).
+pub fn peer_bot_avatar_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
+    let state = MediaGenHttpState {
+        host,
+        assets_override: None,
+        data_dir,
+        ui_token: None,
+        http_guard: None,
+        is_phone_caller: true,
+        allow_peer_proxy: false,
+    };
+    Router::new()
+        .route("/api/media-gen/capabilities", get(handle_capabilities))
+        .route("/api/media-gen/generate-image", post(handle_generate_image))
+        .route("/api/media-gen/library", get(library_http::list))
+        .route("/api/media-gen/file/{token}", get(library_http::file))
+        .with_state(state)
 }
 
 fn build_routes(state: MediaGenHttpState) -> Router {
@@ -266,12 +295,87 @@ async fn resolve_exec_ctx(
     })
 }
 
+fn finish_peer_media_json(
+    state: &MediaGenHttpState,
+    headers: &HeaderMap,
+    resp: crate::peer_http_proxy::PeerHttpResponse,
+    outdated_msg: &str,
+) -> Response {
+    if resp.status == StatusCode::NOT_FOUND
+        && !resp
+            .content_type
+            .as_deref()
+            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/json"))
+    {
+        return finish(
+            state,
+            headers,
+            json_response(
+                StatusCode::NOT_IMPLEMENTED,
+                json!({"error": {"code": "remote_outdated", "message": outdated_msg}}),
+            ),
+        );
+    }
+    let parsed: serde_json::Value = match serde_json::from_slice(&resp.body) {
+        Ok(v) => v,
+        Err(_) => {
+            return finish(
+                state,
+                headers,
+                json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({"error": {"code": "remote_error", "message": "The remote machine returned an invalid response."}}),
+                ),
+            );
+        }
+    };
+    finish(state, headers, json_response(resp.status, parsed))
+}
+
 async fn handle_capabilities(
     State(state): State<MediaGenHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers) {
         return *resp;
+    }
+    if state.allow_peer_proxy {
+        match extract_remote_machine(&*state.host, query.as_deref()) {
+            Ok(Some((machine_id, _))) => {
+                return match proxy_peer_http(
+                    &*state.host,
+                    &machine_id,
+                    "GET",
+                    "/api/media-gen/capabilities",
+                    None,
+                    &[],
+                    MAX_PEER_JSON_RESPONSE_BYTES,
+                    PEER_MEDIA_QUERY_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(resp) => finish_peer_media_json(
+                        &state,
+                        &headers,
+                        resp,
+                        "Update GOAT 2 on that machine to generate bot avatars remotely.",
+                    ),
+                    Err(err) => finish(
+                        &state,
+                        &headers,
+                        json_response(
+                            err.status(),
+                            json!({"error": {"code": err.code(), "message": err.message()}}),
+                        ),
+                    ),
+                };
+            }
+            Ok(None) => {}
+            Err(msg) => {
+                return error_response(&state, &headers, MediaGenError::InvalidRequest(msg.into()));
+            }
+        }
     }
     let svc = match service_for(&state) {
         Ok(s) => s,
@@ -286,12 +390,24 @@ async fn handle_capabilities(
 
 async fn handle_generate_image(
     State(state): State<MediaGenHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers) {
         return *resp;
     }
+    let remote_machine = if state.allow_peer_proxy {
+        match extract_remote_machine(&*state.host, query.as_deref()) {
+            Ok(Some((machine_id, _))) => Some(machine_id),
+            Ok(None) => None,
+            Err(msg) => {
+                return error_response(&state, &headers, MediaGenError::InvalidRequest(msg.into()));
+            }
+        }
+    } else {
+        None
+    };
     let bytes = match read_bounded_body(&headers, body, MAX_MEDIA_GEN_HTTP_BODY).await {
         Ok(b) => b,
         Err(resp) => return finish(&state, &headers, *resp),
@@ -306,6 +422,35 @@ async fn handle_generate_image(
             );
         }
     };
+    if let Some(machine_id) = remote_machine {
+        return match proxy_peer_http(
+            &*state.host,
+            &machine_id,
+            "POST",
+            "/api/media-gen/generate-image",
+            Some("application/json"),
+            &bytes,
+            MAX_PEER_JSON_RESPONSE_BYTES,
+            PEER_MEDIA_GENERATE_TIMEOUT,
+        )
+        .await
+        {
+            Ok(resp) => finish_peer_media_json(
+                &state,
+                &headers,
+                resp,
+                "Update GOAT 2 on that machine to generate bot avatars remotely.",
+            ),
+            Err(err) => finish(
+                &state,
+                &headers,
+                json_response(
+                    err.status(),
+                    json!({"error": {"code": err.code(), "message": err.message()}}),
+                ),
+            ),
+        };
+    }
     let svc = match service_for(&state) {
         Ok(s) => s,
         Err(resp) => return finish(&state, &headers, *resp),
@@ -543,6 +688,7 @@ mod tests {
             },
             http_guard: None,
             is_phone_caller,
+            allow_peer_proxy: true,
         };
         (tmp, state)
     }
@@ -600,12 +746,12 @@ mod tests {
     #[tokio::test]
     async fn local_router_enforces_bearer_token_and_returns_capabilities() {
         let (_tmp, state) = make_state(false);
-        let unauth = handle_capabilities(State(state.clone()), HeaderMap::new()).await;
+        let unauth = handle_capabilities(State(state.clone()), RawQuery(None), HeaderMap::new()).await;
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
         let mut headers = HeaderMap::new();
         headers.insert("authorization", "Bearer secret-tok".parse().unwrap());
-        let ok = handle_capabilities(State(state), headers).await;
+        let ok = handle_capabilities(State(state), RawQuery(None), headers).await;
         assert_eq!(ok.status(), StatusCode::OK);
         let body = axum::body::to_bytes(ok.into_body(), 1024 * 1024)
             .await
@@ -661,6 +807,7 @@ mod tests {
         // Traversal threadId -> 400 invalid_request before any input read or vendor call.
         let res_trav = handle_generate_image(
             State(state.clone()),
+            RawQuery(None),
             headers.clone(),
             Body::from(
                 serde_json::to_vec(&json!({
@@ -676,6 +823,7 @@ mod tests {
         // Unknown threadId -> 400 invalid_request.
         let res_unknown = handle_generate_image(
             State(state),
+            RawQuery(None),
             headers.clone(),
             Body::from(
                 serde_json::to_vec(&json!({
