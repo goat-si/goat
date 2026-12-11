@@ -71,4 +71,22 @@ describe("fleet probe regressions", () => {
     expect(probe.getSnapshot().latest?.autoUpdate).toEqual([{ host: "local", state }, { host: "remote", state: { ...state, servers: false } }]);
     h.connect(false);
   });
+
+  it("keeps one entry per machine when a remote retry also reports this machine", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const probe = fleetUpdateProbe(h.client);
+    const state = { runtimes: true, servers: true, outcome: "waiting" as const };
+    const first = probe.request();
+    h.reply({ ok: true, value: { ...settled.value, autoUpdate: [{ host: "local", state }, { host: "remote", state }] } });
+    await first; await flush();
+    // The host always reports its own (local) entry, also when only "remote" was asked for.
+    const retry = probe.request({ hosts: ["remote"] });
+    h.reply({ ok: true, value: { ...settled.value, autoUpdate: [{ host: "local", state: { ...state, runtimes: false } }, { host: "remote", state }] } });
+    await retry; await flush();
+    const entries = probe.getSnapshot().latest?.autoUpdate ?? [];
+    expect(entries.filter((entry) => entry.host === "local")).toEqual([{ host: "local", state: { ...state, runtimes: false } }]);
+    expect(entries.filter((entry) => entry.host === "remote")).toHaveLength(1);
+    h.connect(false);
+  });
 });
