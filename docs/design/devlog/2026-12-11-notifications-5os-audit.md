@@ -33,14 +33,21 @@ defect with a regression that failed first.
 - Phone alerts are the computer's decision (review rounds 1 to 3 showed the phone cannot rebuild it: it cannot see
   desktop presence, a failed turn without output leaves no unread mark, and a stored push registration can be stale).
   The doorbell now always runs: with a push relay it pushes as before, and every alert it admits (output gate, bot
-  alerts, finished-turn mode, quiet hours, desktop hold and presence) is also published to paired phones' live sockets
-  as an unsolicited HostFrame::PhoneAlert (capability phone_alerts/1), after the push attempt, with pushed true only
-  when the relay accepted it for every device. Without a relay the same admission runs and only the socket gets it.
-  goat2-host-core is unchanged: the hub is created in goat2-host and handed to the doorbell (goat2-host-ports) and the
-  Pen phone router (goat2-host-ws WsOptions, which lost Copy).
-- The phone shows each alert as a push doorbell unless pushed is true and this app run confirmed its registration with
-  that computer's own push account using the current token. Older computers without phone_alerts/1 send nothing new,
-  and the phone shows nothing extra for them. Desktop and web connections never get the frame.
+  alerts, finished-turn mode, quiet hours, desktop hold and presence) is published to paired phones' live sockets as an
+  unsolicited HostFrame::PhoneAlert (capability phone_alerts/1) inside admit(), under the lock a settle cancels
+  through, so the phone gets an alert before the dismissal that answers it, or never. One forwarder sends alerts
+  before dismissals whenever both wait. viaPush says the host also sends it to its relay under the same eventId.
+  Without a relay the same admission runs and only the socket gets it. goat2-host-core is unchanged: the hub is
+  created in goat2-host and handed to the doorbell (goat2-host-ports) and the Pen phone router (goat2-host-ws
+  WsOptions, which lost Copy).
+- Only pairings whose live grant holds orchestration:read get phone alerts (they name threads, bots and requests),
+  checked when the forwarder starts and for every alert. Desktop and web connections never get the frame.
+- Round 4 showed the relay's account-wide counters (no device identity) cannot say whether one phone got a push. The
+  phone therefore shows each alert unless the computer pushes it, the app is in the background and this app run
+  itself registered the phone with that relay (a stored fingerprint no longer counts). While the app runs the first of
+  push and socket alert for an eventId wins (claimAlertEvent and the foreground handler), and finished turns and bot
+  replies use the relay's APNs collapse ids, so iOS keeps one banner. Older computers without phone_alerts/1 send
+  nothing new.
 - Computers that serve the older attention feed keep it alone, so one bot event never alerts twice.
 - The `OS-NOTIFY` allowlist entry for `apps/web/src/NotificationSettingsScreen.tsx` grew from 3 to 5 for the test
   notification banner and its prompt, both from the person's button.
@@ -50,10 +57,11 @@ defect with a regression that failed first.
 - `StartupWMClass` in the Linux entry still names the runtime app name; window grouping now matches through the
   desktop file id. Aligning it changes an existing test expectation, so it is left for its owner.
 - Local alerts run only while the app's JavaScript runs; alerts with the app closed still need the push relay.
-- Local needs-you doorbells carry no request id (the doorbell decoder reads none), so dismissing one of several asks
-  on one thread leaves the others' banners until the thread has no open ask.
-- Pre-existing on goat2 (arrived with #5279, untouched here): the mobile React Compiler coverage test fails on
-  apps/mobile/src/features/media-gen/MobileMediaProvidersSheet.tsx.
+- needs_you has no relay collapse id: if a push lands in the short window after the app went to the background with
+  the socket alert already shown, the OS can show both.
+- Pre-existing on goat2 after the second merge (untouched here): 29 mobile test files fail (GoatBot screens:
+  __DEV__ at import, a session mock without usePreparedConnection, react-native parsed as Flow). They fail the same
+  with every mobile source file this branch changes reverted to origin/goat2.
 
 ## Verification
 
