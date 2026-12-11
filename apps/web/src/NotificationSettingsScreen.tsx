@@ -76,6 +76,7 @@ export function NotificationSettingsScreen(props: Props) {
             <SoundPresetRow kind="completed" />
             <SoundPresetRow kind="needs-input" />
             <AllowNotificationsRow />
+            <TestNotificationRow />
             <SettingsRow
               id="thread-alerts"
               title={t("settings.notifications.threadAlertsTitle")}
@@ -414,6 +415,57 @@ function AllowNotificationsRow() {
           }}
         >
           {t("settings.notifications.allowAction")}
+        </Button>
+      }
+    />
+  );
+}
+
+/**
+ * One notification now, through the same system path thread banners take, so the person can check that the OS lets
+ * GOAT through (Windows Focus Assist, macOS Focus, a Linux session without a notification server). The OS never says
+ * whether a banner showed, so the status says where to look when nothing appeared.
+ */
+function TestNotificationRow() {
+  const t = useWebT();
+  const permission = useNotificationPermission();
+  const [message, setMessage] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  if (permission === "unsupported" || typeof window === "undefined" || !window.isSecureContext) return null;
+  const send = async () => {
+    setMessage(null);
+    setSending(true);
+    try {
+      const answer = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
+      if (answer !== "granted") {
+        setMessage(t("settings.notifications.permissionDenied"));
+        return;
+      }
+      const notification = new Notification(t("settings.notifications.test.title"), {
+        body: t("settings.notifications.test.body"),
+        tag: "goat-test-notification",
+      });
+      notification.addEventListener("click", () => {
+        notification.close();
+        window.focus();
+        void window.goat2Desktop?.revealWindow().catch(() => undefined);
+      });
+      setMessage(t("settings.notifications.test.sent"));
+    } catch {
+      setMessage(t("settings.notifications.permissionUnavailable"));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <SettingsRow
+      id="test-notification"
+      title={t("settings.notifications.test.rowTitle")}
+      description={t("settings.notifications.test.description")}
+      status={message}
+      control={
+        <Button variant="outline" size="sm" disabled={sending} onClick={() => void send()}>
+          {t("settings.notifications.test.action")}
         </Button>
       }
     />
