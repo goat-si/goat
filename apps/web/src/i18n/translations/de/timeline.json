@@ -1,5 +1,7 @@
 {
+  "timeline.botSessionReset": "Bot-Sitzung zurückgesetzt",
   "timeline.compactingFor": "Wird seit {duration} komprimiert",
+  "timeline.contextCleared": "Kontext geleert",
   "timeline.copyToComposer": "In Eingabefeld kopieren",
   "timeline.fork.here": "Ab hier abzweigen",
   "timeline.fork.menuAria": "Ab dieser Antwort abzweigen",

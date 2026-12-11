@@ -3,6 +3,7 @@
   "thread.agentActivityUnavailable": "Активность агента недоступна",
   "thread.cancel": "Отмена",
   "thread.cancelEditing": "Отменить редактирование",
+  "thread.clearSessionFailed": "Не удалось очистить сессию.",
   "thread.composerAria": "Сообщение",
   "thread.composerPlaceholder": "Задайте любой вопрос. @ — файлы, $ — навыки, / — команды",
   "thread.dismiss": "Скрыть",

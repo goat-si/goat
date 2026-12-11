@@ -320,6 +320,12 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
           await Effect.runPromise(client[GOAT2_MEMORY_METHODS.forget]({ path }));
         }
       : undefined,
+    onResetBotMemory: client
+      ? async (botId) => {
+          await Effect.runPromise(client[GOAT2_MEMORY_METHODS.resetBotMemory]({ botId }));
+          setRetryVersion((version) => version + 1);
+        }
+      : undefined,
     onLoadFileHistory: client
       ? async (path) => {
           const file = snapshotRef.current?.files.find((entry) => entry.path === path);

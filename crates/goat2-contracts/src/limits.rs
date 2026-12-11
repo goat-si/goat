@@ -30,6 +30,10 @@ pub const PROVIDER_SWITCHED_LINE_VERSION: u32 = 2;
 /// readers that already support the version 2 provider handoff.
 pub const GOAL_LINE_VERSION: u32 = 3;
 
+/// Session-cleared events (`session.cleared`) fence readers predating the session-clear fold so
+/// older builds do not skip the event and continue resuming the cleared native provider session.
+pub const SESSION_CLEARED_LINE_VERSION: u32 = 4;
+
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
 /// Schema `maxLength` alike (v1 `BotInstructions`).
 pub const BOT_INSTRUCTIONS_MAX_CHARS: usize = 16384;

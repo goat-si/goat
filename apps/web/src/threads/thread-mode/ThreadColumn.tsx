@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { useV1ProviderCommands } from "@v1/surfaces";
+import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../compactAvailability.ts";
 import { setupApproveAvailable, setupApproveCommand, setupCancelAvailable, setupSkipCommand } from "../setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "../settledLines.tsx";
@@ -359,6 +360,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         return;
       }
     }
+    if (!editing && card && uploads.items.length === 0 && composer.largePastes.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && isStandaloneClearCommand(snapshot.text)) {
+      composer.clearAfterSend(snapshot.text);
+      void handleClearSession();
+      return;
+    }
     if (!editing && planModeEnabled && dock.active !== "question" && uploads.items.length === 0 && composer.largePastes.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0) {
       const command = parseStandaloneComposerSlashCommand(snapshot.text);
       if (command) { changeInteractionMode(command); composer.clearAfterSend(snapshot.text); return; }
@@ -545,6 +551,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({ threadId: card?.id ?? null, machine: card?.machine ?? null, provider: engineProvider, disabledReason: compactDisabledReason });
+  const handleClearSession = async () => {
+    if (!card || fenced) return;
+    const res = await run({
+      type: "clear_session",
+      threadId: card.id,
+      reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
+      ...threadMachine,
+    });
+    if (res.ok && mounted.current) setError(null);
+  };
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
     ...pullRequestSearchContext(card, newTarget.cwd ?? null, newTarget.machine ?? null),
@@ -556,11 +572,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && !thread.openRequests.some((request) => request.kind !== "usage_limit") && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
+    canClear: Boolean(card && !fenced),
     interactionModeEnabled: planModeEnabled,
     onInteractionModeChange: changeInteractionMode,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
+    onClearSession: () => { void handleClearSession(); },
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     onForkThread: () => {
       if (!card || card.sideChatOf) return;

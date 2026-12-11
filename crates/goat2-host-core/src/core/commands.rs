@@ -45,6 +45,7 @@ mod execute_8_9_14;
 mod merge_back;
 mod providers;
 mod refresh;
+pub(super) mod reset_bot_memory;
 mod routing;
 mod secrets;
 mod send;
@@ -1791,6 +1792,7 @@ fn execute_part(frame: &Command) -> u8 {
         Command::ArchiveBot { .. }
         | Command::CreateBot { .. }
         | Command::DeleteBot { .. }
+        | Command::ResetBotMemory { .. }
         | Command::DeleteProviderInstance { .. }
         | Command::ListBotNotes { .. }
         | Command::ListBotProposals { .. }
@@ -1839,6 +1841,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
+        | Command::ClearSession { .. }
         | Command::ApproveWorktreeScript { .. }
         | Command::UpdateProject { .. } => 8,
         Command::ClientSettingsUpdate { .. }

@@ -197,6 +197,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ArchiveBot { machine, .. }
         | ClientFrame::RestoreBot { machine, .. }
         | ClientFrame::DeleteBot { machine, .. }
+        | ClientFrame::ResetBotMemory { machine, .. }
         | ClientFrame::SlackChannel { machine, .. }
         | ClientFrame::ListSecrets { machine, .. }
         | ClientFrame::CreateSecret { machine, .. }
@@ -266,6 +267,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ArchiveBot { machine, .. }
         | ClientFrame::RestoreBot { machine, .. }
         | ClientFrame::DeleteBot { machine, .. }
+        | ClientFrame::ResetBotMemory { machine, .. }
         | ClientFrame::SlackChannel { machine, .. }
         | ClientFrame::ListSecrets { machine, .. }
         | ClientFrame::CreateSecret { machine, .. }
@@ -392,6 +394,7 @@ pub fn is_bots_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
+            | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }
     )
 }
@@ -494,6 +497,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
+            | ClientFrame::ResetBotMemory { .. }
     ) || matches!(
         frame,
         ClientFrame::SlackChannel { request, .. }

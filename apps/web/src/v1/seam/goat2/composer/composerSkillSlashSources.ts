@@ -40,7 +40,7 @@ import {
   slashCommandItemsForPromptPosition,
 } from "./composerTriggerSearch.ts";
 
-export type ComposerSlashCommandName = "side" | "model" | "fork" | "status" | "plan" | "default";
+export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default";
 
 export type ComposerSkillCategory =
   | "Skills"
@@ -493,11 +493,12 @@ export function buildSkillTriggerItems(
   ];
 }
 
-/** Builds `/` built-in slash command suggestions (`/side`, `/model`, `/fork`, `/status`). */
+/** Builds `/` built-in slash command suggestions (`/side`, `/model`, `/fork`, `/clear`, `/status`). */
 export function buildSlashCommandItems(input: {
   readonly query: string;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  readonly canClear?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
 }): ReadonlyArray<ComposerSlashCommandTriggerItem> {
   const all: ComposerSlashCommandTriggerItem[] = [];
@@ -531,6 +532,16 @@ export function buildSlashCommandItems(input: {
       command: "fork",
       label: "/fork",
       description: webT("composer.slashFork"),
+    });
+  }
+  if (input.canClear) {
+    all.push({
+      id: "slash:clear",
+      kind: "slash-command",
+      category: "Commands",
+      command: "clear",
+      label: "/clear",
+      description: webT("composer.slashClear"),
     });
   }
   all.push({
@@ -663,6 +674,7 @@ export function buildSlashMenuItems(input: {
   readonly isAtPromptStart?: boolean | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  readonly canClear?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
   readonly showSkillsInSlashMenu: boolean;
   readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
@@ -686,6 +698,7 @@ export function buildSlashMenuItems(input: {
     query: normalizedQuery,
     sideChatAvailable: input.sideChatAvailable,
     canFork: input.canFork,
+    canClear: input.canClear,
     interactionModeEnabled: input.interactionModeEnabled,
   });
 
@@ -704,10 +717,14 @@ export function buildSlashMenuItems(input: {
       }).filter((item): item is ComposerSkillTriggerItem => item.kind === "skill")
     : [];
 
+  const filteredProviderSlashCommands = input.providerSlashCommands?.filter((command) => {
+    if (input.compactSlashCommandAvailable === false && command.name === "compact") return false;
+    if (input.canClear && command.name.trim().toLowerCase() === "clear") return false;
+    return true;
+  });
+
   const providerCommandItems = buildProviderSlashCommandItems({
-    providerSlashCommands: input.compactSlashCommandAvailable === false
-      ? input.providerSlashCommands?.filter((command) => command.name !== "compact")
-      : input.providerSlashCommands,
+    providerSlashCommands: filteredProviderSlashCommands,
     visibleSkillNames: allSkills,
     providerDriver: input.providerDriver ?? "provider",
     query: normalizedQuery,

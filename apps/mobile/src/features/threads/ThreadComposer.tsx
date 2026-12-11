@@ -1,4 +1,5 @@
 import { mobileComposerDraftIsLocal } from "./composerLocalCommand";
+import { clearMobileSession } from "../../lib/goat2SessionActions";
 import { resolveModelVideoInput } from "@goat2/client";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { COMPOSER_ATTACHMENT_ENTERING } from "./composerVisualConstants";
@@ -316,6 +317,23 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     remoteSideChatSupported,
   });
   const composerThreadShells = useQuietThreadShells(draftMessage.includes("@"));
+  const canClearSession =
+    !props.isDraft &&
+    props.canOperateThread &&
+    props.connectionState === "connected" &&
+    queuedEdit === null;
+  const runClearSession = () => {
+    if (!canClearSession) return;
+    void clearMobileSession({
+      environmentId: props.environmentId,
+      threadId: String(props.selectedThread.id),
+      reason: "user_clear",
+    }).then((res) => {
+      if (!res.ok) {
+        Dialog.alert("Could not clear the session", res.message);
+      }
+    });
+  };
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
@@ -333,7 +351,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     offersSideChat: sideChatAllowed && props.canOperateThread && queuedEdit === null,
     offersFork: composerFork.offersFork,
     reservesFork: composerFork.interceptsFork,
+    offersClear: canClearSession,
     onFork: composerFork.startFork,
+    onClear: runClearSession,
     hasCompactableConversation: props.hasCompactableConversation,
     onChangeDraftMessage: props.onChangeDraftMessage,
     onOpenModelPicker: openSettings,
@@ -466,6 +486,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     if (intercept === "fork") {
       if (composerFork.offersFork) onChangeDraftMessage("");
       composerFork.startFork();
+      return;
+    }
+    if (intercept === "clear") {
+      if (canClearSession) {
+        onChangeDraftMessage("");
+        runClearSession();
+      }
       return;
     }
     const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);

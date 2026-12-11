@@ -60,6 +60,7 @@
   "sidebar.list.searchResultsAria": "スレッドの検索結果",
   "sidebar.list.showMore": "さらに {count} 件を表示",
   "sidebar.list.threads": "スレッド",
+  "sidebar.menu.clearSession": "セッションをクリア",
   "sidebar.menu.copyThread": "スレッドをコピー",
   "sidebar.organize.advanced": "詳細設定",
   "sidebar.organize.archivedOnly": "アーカイブのみ",

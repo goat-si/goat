@@ -1,0 +1,7 @@
+{
+  "botId": "goat",
+  "removedFiles": ["bots/goat/MEMORY.md"],
+  "removedCount": 1,
+  "scrubbedHistoryEntries": 2,
+  "sessionsInvalidated": 1
+}

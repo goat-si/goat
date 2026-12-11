@@ -60,6 +60,7 @@
   "sidebar.list.searchResultsAria": "Résultats de la recherche de fils",
   "sidebar.list.showMore": "Afficher {count} de plus",
   "sidebar.list.threads": "Fils",
+  "sidebar.menu.clearSession": "Effacer la session",
   "sidebar.menu.copyThread": "Copier le fil",
   "sidebar.organize.advanced": "Avancé",
   "sidebar.organize.archivedOnly": "Archivés uniquement",

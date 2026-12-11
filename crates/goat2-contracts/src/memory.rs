@@ -221,6 +221,18 @@ pub struct MemoryForgetResult {
     pub noop: bool,
 }
 
+/// Result of resetting a single bot's durable memory (`bots/<botId>/*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMemoryResetResult {
+    pub bot_id: crate::BotId,
+    #[serde(default)]
+    pub removed_files: Vec<String>,
+    pub removed_count: u32,
+    pub scrubbed_history_entries: u32,
+    pub sessions_invalidated: u32,
+}
+
 /// Provenance pointer back to a source thread or message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

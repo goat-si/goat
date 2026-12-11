@@ -258,6 +258,8 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ["      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} expanded={expanded} />\n", "      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />\n"],
   ["      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />\n", ""],
   ["      <ViewedToolImages toolImages={row.toolImages} />\n", ""],
+  ['import { SessionClearedDivider } from "../../seam/goat2/timeline/SessionClearedDivider";\n', ""],
+  ['  if (workEntry.id.startsWith("session_cleared:")) return <SessionClearedDivider entryId={workEntry.id} />;\n\n', ""],
 ];
 
 function assertV1AfterAdaptations(source: string) {

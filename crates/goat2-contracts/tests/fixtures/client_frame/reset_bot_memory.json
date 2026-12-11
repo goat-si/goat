@@ -1,0 +1,6 @@
+{
+  "type": "reset_bot_memory",
+  "reqId": "req-reset-bot-mem-1",
+  "clientRequestId": "cli-reset-bot-mem-1",
+  "botId": "goat"
+}

@@ -47,6 +47,7 @@ impl Host {
         self.spawn_cursor_flusher();
         self.spawn_external_mailbox_sweeper();
         crate::bot::registry::load_bots(self).inspect_err(fail)?;
+        commands::reset_bot_memory::recover_in_progress_bot_resets(self).await;
         crate::bot::start(self);
         crate::channels::slack_runtime::start(self);
         inbox_feed::start(self).await;

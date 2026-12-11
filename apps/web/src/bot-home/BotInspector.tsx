@@ -33,6 +33,7 @@ import { suggestions, type SuggestionId } from "./botSuggestions.ts";
 import { useSlackHubState } from "./connectStatus.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
+import { ResetBotMemoryDialog } from "../settings/bot/ResetBotMemoryDialog.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import { taskListState } from "./taskListState.ts";
 import "./botHome.css";
@@ -130,9 +131,13 @@ export function BotInspector({
 }: BotInspectorProps) {
   const copy = useBotSidebarCopy();
   const webT = useWebT();
+  const client = useClient();
   const ids = useId();
   const [tab, setTab] = useState<InspectorTab>("activity");
   const [suggestedOpen, setSuggestedOpen] = useState(false);
+  const [resetSessionBusy, setResetSessionBusy] = useState(false);
+  const [confirmResetMemory, setConfirmResetMemory] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{ readonly kind: "ok" | "error"; readonly text: string } | null>(null);
   const [lastFocusWorkNonce, setLastFocusWorkNonce] = useState(focusWorkNonce);
   if (focusWorkNonce !== lastFocusWorkNonce) {
     setLastFocusWorkNonce(focusWorkNonce);
@@ -406,7 +411,89 @@ export function BotInspector({
                   </button>
                 </div>
               </section>
+              <section aria-labelledby={ids + "settings-reset"} data-inspector-section="reset" className="bh-inspector-section">
+                <div className="bh-section-header">
+                  <h3 id={ids + "settings-reset"} className="bh-section-label">{webT("settings.bot.reset.sectionTitle")}</h3>
+                </div>
+                <div className="bh-group-card">
+                  <button
+                    type="button"
+                    className="bh-group-row"
+                    data-settings-row="reset-session"
+                    disabled={!bot.threadId || resetSessionBusy}
+                    onClick={() => {
+                      if (!bot.threadId || resetSessionBusy) return;
+                      setResetSessionBusy(true);
+                      setResetFeedback(null);
+                      void client
+                        .command({
+                          type: "clear_session",
+                          threadId: bot.threadId,
+                          reason: "bot_session_reset",
+                          ...(remoteMachine ? { machine: remoteMachine } : {}),
+                        })
+                        .then(
+                          (res) => {
+                            if (res.ok) {
+                              setResetFeedback({ kind: "ok", text: webT("settings.bot.session.resetDone") });
+                            } else {
+                              setResetFeedback({ kind: "error", text: res.error?.message ?? webT("settings.bot.session.resetFailed") });
+                            }
+                            setResetSessionBusy(false);
+                          },
+                          () => {
+                            setResetFeedback({ kind: "error", text: webT("settings.bot.session.resetFailed") });
+                            setResetSessionBusy(false);
+                          },
+                        );
+                    }}
+                  >
+                    <span className="bh-settings-row-label">
+                      {resetSessionBusy ? webT("settings.bot.session.resetting") : webT("settings.bot.session.reset")}
+                    </span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                  <button
+                    type="button"
+                    className="bh-group-row"
+                    data-divider="true"
+                    data-settings-row="reset-memory"
+                    onClick={() => {
+                      setResetFeedback(null);
+                      setConfirmResetMemory(true);
+                    }}
+                  >
+                    <span className="bh-settings-row-label" style={{ color: "var(--signal-danger-text)" }}>
+                      {webT("settings.bot.memory.reset")}
+                    </span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                </div>
+                {resetFeedback ? (
+                  <div
+                    role={resetFeedback.kind === "error" ? "alert" : "status"}
+                    data-bot-inspector-reset-feedback={resetFeedback.kind}
+                    style={{
+                      color: resetFeedback.kind === "error" ? "var(--signal-danger-text)" : "var(--fg-muted)",
+                      fontSize: 12,
+                      paddingInline: 4,
+                      paddingTop: 6,
+                    }}
+                  >
+                    {resetFeedback.text}
+                  </div>
+                ) : null}
+              </section>
             </BotOverviewBody>
+            {confirmResetMemory ? (
+              <ResetBotMemoryDialog
+                botId={bot.botId}
+                botName={bot.name}
+                machine={remoteMachine ?? null}
+                onClose={() => setConfirmResetMemory(false)}
+                onReset={() => setResetFeedback({ kind: "ok", text: webT("settings.bot.memory.resetDone") })}
+              />
+            ) : null}
           </div>
         )}
       </div>

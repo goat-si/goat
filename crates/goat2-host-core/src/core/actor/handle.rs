@@ -379,6 +379,14 @@ impl Actor {
                     }
                 }
                 Msg::WithdrawMemory => self.withdraw_session_memory(),
+                Msg::ForceWithdrawMemory { reply } => {
+                    let hit = self.force_withdraw_session_memory().await;
+                    let _ = reply.send(hit);
+                }
+                Msg::ClearSession { reason, reply } => {
+                    let result = self.clear_session(reason).await;
+                    let _ = reply.send(result);
+                }
                 Msg::MemoryWithdrawalFailed { pgen } => {
                     if pgen == self.pgen && self.session.is_some() {
                         self.stop_session(MEMORY_WITHDRAWAL_FAILED).await;

@@ -144,6 +144,7 @@
   "composer.searchMentions": "Escribe para buscar archivos, pestañas, hilos o modelos",
   "composer.sessionStatus": "Estado de sesión",
   "composer.slashBuild": "Cambiar al modo de construcción",
+  "composer.slashClear": "Limpiar contexto e iniciar una sesión nueva",
   "composer.slashCommands": "Comandos con barra",
   "composer.slashFork": "Bifurcar este hilo en una conversación nueva",
   "composer.slashModel": "Cambiar modelo, esfuerzo o velocidad",

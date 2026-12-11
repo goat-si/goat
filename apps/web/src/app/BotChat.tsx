@@ -44,6 +44,7 @@ import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.t
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "../threads/useManualCompaction.ts";
+import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
@@ -281,6 +282,17 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     : fenced ? webTForLocale("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({ threadId: bot.threadId, provider: engineProvider, disabledReason: compactDisabledReason });
+  const handleClearBotSession = async () => {
+    if (!bot.threadId || fenced) return;
+    const res = await client.command({
+      type: "clear_session",
+      threadId: bot.threadId,
+      reason: "bot_session_reset",
+      ...(bot.card?.machine ? { machine: bot.card.machine } : {}),
+    });
+    if (res.ok) setError(null);
+    else setError(res.error?.message ?? webTForLocale("thread.clearSessionFailed", undefined, locale));
+  };
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
     ...pullRequestSearchContext(bot.card, null),
@@ -292,9 +304,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && !thread.openRequests.some((request) => request.kind !== "usage_limit") && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
+    canClear: Boolean(bot.threadId && !fenced),
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
+    onClearSession: () => { void handleClearBotSession(); },
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
   });
   useEffect(() => {
@@ -448,6 +462,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     }
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
+    if (bot.threadId && !fenced && uploads.items.length === 0 && composer.largePastes.length === 0 && isStandaloneClearCommand(snapshot.text)) {
+      composer.clearAfterSend(snapshot.text);
+      void handleClearBotSession();
+      return;
+    }
     if (uploads.pending || uploads.hasFailed) return;
     const sentAttachments = uploads.attachments;
     const uploadedPasteChipIds = uploads.readyPasteChipIdsFor?.(sentAttachments);

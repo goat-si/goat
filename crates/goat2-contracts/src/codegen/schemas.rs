@@ -296,6 +296,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<MemoryEditResult>(&mut files, "MemoryEditResult");
     schema_file::<MemoryRememberResult>(&mut files, "MemoryRememberResult");
     schema_file::<MemoryForgetResult>(&mut files, "MemoryForgetResult");
+    schema_file::<BotMemoryResetResult>(&mut files, "BotMemoryResetResult");
+    schema_file::<SessionClearReason>(&mut files, "SessionClearReason");
+    schema_file::<SessionCleared>(&mut files, "SessionCleared");
+    schema_file::<SessionClearedResult>(&mut files, "SessionClearedResult");
     schema_file::<MemorySourceResult>(&mut files, "MemorySourceResult");
     schema_file::<MemoryBudgetSnapshot>(&mut files, "MemoryBudgetSnapshot");
     schema_file::<MemoryStatusSnapshot>(&mut files, "MemoryStatusSnapshot");

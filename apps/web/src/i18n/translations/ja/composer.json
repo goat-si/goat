@@ -144,6 +144,7 @@
   "composer.searchMentions": "入力してファイル、タブ、スレッド、モデルを検索",
   "composer.sessionStatus": "セッションの状態",
   "composer.slashBuild": "ビルドモードに切り替え",
+  "composer.slashClear": "コンテキストをクリアして新しいセッションを開始",
   "composer.slashCommands": "スラッシュコマンド",
   "composer.slashFork": "このスレッドを新しい会話にフォーク",
   "composer.slashModel": "モデル、推論量、速度を切り替え",
