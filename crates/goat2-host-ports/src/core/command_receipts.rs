@@ -108,7 +108,7 @@ fn unknown_pr_reply(args: &Value) -> CommandReply {
 }
 
 /// A New folder reply as a receipt or the dedupe cache keeps it: without the folder's path or name.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: CommandReply's error is the shared CommandError, as every reply here
 pub fn without_folder_path(reply: CommandReply) -> CommandReply {
     reply.map(|mut value| {
         if let Some(made) = value.workspace_directory_created.as_mut() {
@@ -124,7 +124,7 @@ pub fn without_folder_path(reply: CommandReply) -> CommandReply {
 
 /// A kept New folder reply with its path rebuilt from the retry's own arguments (the same arguments, so the same
 /// folder), as a file save's is; any other reply unchanged.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: CommandReply's error is the shared CommandError, as every reply here
 pub fn with_folder_path(reply: CommandReply, args: &Value) -> CommandReply {
     let text = |field: &str| args.get(field).and_then(Value::as_str).unwrap_or_default();
     reply.map(|mut value| {
