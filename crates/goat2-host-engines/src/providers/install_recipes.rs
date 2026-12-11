@@ -1,6 +1,6 @@
-//! In-app install, update and repair of a provider CLI with its vendor's official installer, for the
-//! drivers whose engine does not install itself (every production driver as of 2026-12-07:
-//! `EngineFactory::install_start` is unsupported). The host runs the recipe as this user (user
+//! In-app install, update and repair of a provider CLI with its vendor's official installer, for
+//! every built-in driver (none of their engines installs itself: `EngineFactory::install_start`
+//! is unsupported). The host runs the recipe as this user (user
 //! scope, never `sudo`), with its own login-shell PATH, and reports `ProviderInstallState`
 //! phases; Settings > Providers shows them on this machine or, through
 //! `ui_remote_panels.provider_flows/1`, on the machine a person picked in another window.
@@ -12,6 +12,9 @@
 //! vendor's documented installer (owner 2026-12-07: "use each provider's official installer
 //! path"): Claude's native installer (`claude.ai/install.sh`, the vendor's recommended method),
 //! Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`. None needs Node.js.
+//! Antigravity, Muse Code and fx have no npm package; each vendor's install page gives one script
+//! (antigravity.google/docs/cli/getting-started, dev.meta.ai/docs/muse-code,
+//! fx.sh/docs/getting-started/installation), and each puts its CLI in `~/.local/bin`.
 //!
 //! npm installs run one at a time on a host (two `npm install -g` into one prefix at once can
 //! corrupt it). A repair of a CLI the check found in an npm global install of the recipe's
@@ -120,6 +123,16 @@ const RECIPES: &[Recipe] = &[
         vendor_bin_dir: Some(".opencode/bin"),
     },
     Recipe {
+        driver: "antigravity",
+        display_name: "Antigravity",
+        binary: "agy",
+        aliases: &[],
+        method: Method::VendorScript {
+            url: "https://antigravity.google/cli/install.sh",
+        },
+        vendor_bin_dir: None,
+    },
+    Recipe {
         driver: "grok",
         display_name: "Grok",
         binary: "grok",
@@ -155,10 +168,31 @@ const RECIPES: &[Recipe] = &[
         },
         vendor_bin_dir: None,
     },
+    Recipe {
+        driver: "muse",
+        display_name: "Muse Code",
+        binary: "muse",
+        aliases: &[],
+        method: Method::VendorScript {
+            url: "https://dev.meta.ai/install.sh",
+        },
+        vendor_bin_dir: None,
+    },
+    Recipe {
+        driver: "fx",
+        display_name: "fx",
+        binary: "fx",
+        aliases: &[],
+        method: Method::VendorScript {
+            url: "https://fx.sh/setup.sh",
+        },
+        vendor_bin_dir: None,
+    },
 ];
 
-/// The recipe for `driver` on this machine: macOS and Linux only (the vendor installers above are
-/// POSIX shell scripts; a Windows install is set up by hand there for now).
+/// The recipe for `driver` on this machine: macOS and Linux only. The recipes run as POSIX shell
+/// scripts, and an installer that is cancelled or runs past its deadline is ended with its whole
+/// process group, which only Unix gives here; a Windows install is set up by hand there for now.
 pub fn recipe_for(driver: &str) -> Option<&'static Recipe> {
     if !cfg!(unix) {
         return None;
@@ -327,13 +361,15 @@ pub fn describe_failure(recipe: &Recipe, exit: Option<i32>, output: &str) -> Str
 }
 
 /// The folders searched for the installed binary after an install: the host's PATH, then the user
-/// folders the installers above write to.
+/// folders the installers above write to and those of the Node managers a person may use
+/// ([goat2_engine_acp::probe::support::USER_BIN_DIRS]).
 pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = path
         .map(|p| goat2_engine_api::path_env::split_paths(p).collect())
         .unwrap_or_default();
     if let Some(home) = home {
-        for extra in [".local/bin", ".opencode/bin", ".npm-global/bin"] {
+        let user = goat2_engine_acp::probe::support::USER_BIN_DIRS;
+        for extra in user.iter().chain(&[".opencode/bin"]) {
             let dir = home.join(extra);
             if !dirs.contains(&dir) {
                 dirs.push(dir);
