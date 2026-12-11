@@ -51,10 +51,12 @@ impl SlackTransport for FakeHelper {
         self.calls.lock().unwrap().push((method.to_owned(), params));
         let delay = *self.start_delay.lock().unwrap();
         if method == "slack/start" && !delay.is_zero() {
+            // discipline-allow: test-fixed-sleep fake helper start delay the test injects (moved verbatim from goat2-host-core)
             tokio::time::sleep(delay).await;
         }
         let delay = *self.stop_delay.lock().unwrap();
         if method == "slack/stop" && !delay.is_zero() {
+            // discipline-allow: test-fixed-sleep fake helper stop delay the test injects (moved verbatim from goat2-host-core)
             tokio::time::sleep(delay).await;
         }
         answer
@@ -195,6 +197,7 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> impl std::future::Future
             if let Some(found) = probe() {
                 return found;
             }
+            // discipline-allow: test-fixed-sleep poll interval of a bounded 5 s probe loop (moved verbatim from goat2-host-core)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("condition at {at} not reached within 5 s");

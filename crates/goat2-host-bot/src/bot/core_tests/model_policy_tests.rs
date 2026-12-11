@@ -77,6 +77,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
             start.elapsed() < Duration::from_secs(10),
             "timed out waiting for: {what}"
         );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

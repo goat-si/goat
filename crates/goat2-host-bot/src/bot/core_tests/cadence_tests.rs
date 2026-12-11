@@ -66,7 +66,9 @@ async fn open_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
 async fn wait_turn(fake: &FakeEngine, thread: &ThreadId) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while fake.active_turn(thread).is_none() {
+        // discipline-allow: test-wall-clock deadline of a bounded wait loop (moved verbatim from goat2-host-core)
         assert!(Instant::now() < deadline, "scheduled turn did not start");
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -81,7 +83,9 @@ async fn wait_settled(svc: &ScheduledTaskService, id: &str) -> TaskView {
         ) {
             return view;
         }
+        // discipline-allow: test-wall-clock deadline of a bounded wait loop (moved verbatim from goat2-host-core)
         assert!(Instant::now() < deadline, "scheduled run did not settle");
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -98,7 +102,9 @@ async fn wait_for_line(
         if lines.iter().any(|line| hit(&line.event)) {
             return;
         }
+        // discipline-allow: test-wall-clock deadline of a bounded wait loop (moved verbatim from goat2-host-core)
         assert!(Instant::now() < deadline, "{what} never reached the log");
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
