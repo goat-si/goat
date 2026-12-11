@@ -4,7 +4,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:?usage: stage-speech-engine.sh <out-dir> [goat2-host]}"
 HOST="${2:-$REPO/target/release/goat2-host}"
-MAX_MB="${GOAT2_SPEECH_ENGINE_MAX_MB:-60}"
+# Ceiling in MiB: the largest pinned engine, linux-x64-cpu-vulkan 0.4.1, is 63.5 MiB; 80 leaves headroom and still
+# stops an accidental multi-hundred-MB engine (scripts/stage-speech-engine.test.ts).
+MAX_MB="${GOAT2_SPEECH_ENGINE_MAX_MB:-80}"
 [[ "$MAX_MB" =~ ^[0-9]+$ ]] || { echo 'invalid GOAT2_SPEECH_ENGINE_MAX_MB' >&2; exit 1; }
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) tuple=darwin-arm64-metal; lib=libtranscribe.dylib ;;
