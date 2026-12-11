@@ -4,9 +4,11 @@
 //!
 //! Those other entries belong to other lanes' providers; this reproduces what the helper answered:
 //! static entries, and the `gh`, `glab` and `origin` version probes run with the helper child's
-//! environment allowlist, a 5 second limit and bounded output. One difference remains: the helper's
-//! GitLab adapter clears its "redirect safety" detail once a redirect proof run against `glab` passes,
-//! which no native backend runs, so the detail always stays.
+//! environment allowlist, a 5 second limit and bounded output. One difference is deliberate: the
+//! helper's GitLab adapter said "credentialed reads are unavailable until redirect safety is verified"
+//! until a redirect proof run against `glab` passed, because its reads went through `glab`. Native
+//! GitLab reads go over HTTP and need no such proof, so the GitLab entry carries no detail here, as
+//! the native GitLab backend's own entry does (`gitlab/status.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,8 +21,6 @@ use super::super::super::NativeProvider;
 use crate::forge::ForgeError;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-const GITLAB_DETAIL: &str =
-    "GitLab credentialed reads are unavailable until redirect safety is verified.";
 
 /// One finished version probe.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -127,23 +127,38 @@ impl Prober for SystemProber {
     }
 
     fn resolve(&self, command: &str) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        goat2_engine_api::path_env::split_paths(&path).find_map(|dir| {
-            let candidate = dir.join(command);
-            let metadata = std::fs::metadata(&candidate).ok()?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if metadata.permissions().mode() & 0o111 == 0 {
+        resolve_in(&std::env::var_os("PATH")?, command, cfg!(windows))
+    }
+}
+
+/// The executable ~command~ names on the search path ~path~: an executable regular file named
+/// ~command~, or ~command.exe~ on Windows (where ~glab~ installs as ~glab.exe~, as the native GitLab
+/// resolver ~gitlab/cli_auth.rs~ ~Glab::resolve~ already expects).
+fn resolve_in(path: &std::ffi::OsStr, command: &str, windows: bool) -> Option<PathBuf> {
+    let names: Vec<String> = if windows && !command.to_ascii_lowercase().ends_with(".exe") {
+        vec![format!("{command}.exe"), command.to_owned()]
+    } else {
+        vec![command.to_owned()]
+    };
+    goat2_engine_api::path_env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .find_map(|dir| {
+            names.iter().find_map(|name| {
+                let candidate = dir.join(name);
+                let metadata = std::fs::metadata(&candidate).ok()?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if metadata.permissions().mode() & 0o111 == 0 {
+                        return None;
+                    }
+                }
+                if !metadata.is_file() {
                     return None;
                 }
-            }
-            if !metadata.is_file() {
-                return None;
-            }
-            std::fs::canonicalize(&candidate).ok()
+                std::fs::canonicalize(&candidate).ok()
+            })
         })
-    }
 }
 
 fn unauthenticated_entry(kind: &str, label: &str, hint: &str) -> Value {
@@ -207,7 +222,7 @@ async fn gitlab(prober: &dyn Prober) -> Value {
     }
     json!({"kind": "gitlab", "label": "GitLab", "executable": "glab",
         "status": if installed { "available" } else { "missing" }, "version": version,
-        "installHint": "Install the GitLab command-line tool (`glab`).", "detail": GITLAB_DETAIL, "auth": unknown_auth(None)})
+        "installHint": "Install the GitLab command-line tool (`glab`).", "detail": null, "auth": unknown_auth(None)})
 }
 
 /// The full provider list with `own` in `kind`'s place.
@@ -304,8 +319,19 @@ pub(in crate::forge::native::providers) mod test_support {
         for (item, reference) in actual.iter().zip(expected) {
             assert_eq!(item["kind"], reference["kind"]);
             if item["kind"] != own_kind {
-                assert_eq!(item, reference, "{}", item["kind"]);
+                assert_eq!(item, &super::native_view(reference), "{}", item["kind"]);
             }
         }
     }
+}
+
+/// A recorded helper entry as native forge answers it: the GitLab entry without the helper's
+/// redirect-safety detail (see the module comment). Recorded fixtures stay byte-identical.
+#[cfg(test)]
+pub(super) fn native_view(recorded: &Value) -> Value {
+    let mut entry = recorded.clone();
+    if entry["kind"] == "gitlab" {
+        entry["detail"] = Value::Null;
+    }
+    entry
 }

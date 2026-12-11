@@ -102,3 +102,20 @@ leaves only these kinds of matches:
   @ `82fda87602`). Probes are injected (`SystemProber` in production, scripted in tests); recorded fixtures are unchanged
   and their replays compare the provider's own entry. RED first: `providers_include_available_gitcafe` failed (GitCafe
   `missing`) before the change (worker slice).
+
+## Review
+
+- Independent final review, gpt-6.1-terra (high), one round, on `f6906beabf`: **P0/P1: none.** The reviewer checked
+  by inspection that the staged legacy entries match the updater and installer requirements of a `df1717c909` host on
+  Linux, Windows and macOS, that every invalid configuration refuses, and that every native dispatch is fenced.
+- P2 (fixed here): `v1_wire/statuses.rs` looked up the literal `glab` on `PATH`, so on Windows (`glab.exe`) every
+  provider list but GitLab's own reported GitLab missing. `resolve_in` now also tries `<command>.exe` on Windows, like
+  `gitlab/cli_auth.rs` `Glab::resolve`; test `resolve_finds_the_windows_exe_and_the_plain_name` (new function).
+- P2 (fixed here): the GitLab entry of every other provider's list repeated the helper's "credentialed reads are
+  unavailable until redirect safety is verified" detail, which the helper cleared after a `glab` redirect proof and
+  which native HTTP reads never needed; it is now `null`, like the native GitLab backend's own entry. RED first:
+  `the_gitlab_entry_carries_no_redirect_safety_detail` failed with the old detail string. Replays of the helper's
+  recorded lists normalize only that field (`statuses::native_view`, `contract_tests.rs` `divergence`); the fixture
+  files are unchanged.
+- Also fixed: `goat2-engine-api` `helpers_and_node_beside_the_host_are_found_only_when_present` now creates
+  `engine-helper` and checks a different absent name (the first edit made both names the same).

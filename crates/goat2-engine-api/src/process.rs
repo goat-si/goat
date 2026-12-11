@@ -448,7 +448,7 @@ mod working_folder_tests {
             super::bundled_helper_entry(&dir, "engine-helper"),
             Some(entry)
         );
-        assert_eq!(super::bundled_helper_entry(&dir, "engine-helper"), None);
+        assert_eq!(super::bundled_helper_entry(&dir, "absent-helper"), None);
         assert_eq!(super::bundled_node(&dir), Some(node));
         std::fs::remove_dir_all(&dir).unwrap();
     }
