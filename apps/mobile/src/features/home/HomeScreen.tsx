@@ -995,6 +995,8 @@ export function HomeScreen(props: HomeScreenProps) {
                   ? {
                       refreshing: props.pullRefresh.refreshing,
                       onRefresh: props.pullRefresh.onRefresh,
+                      // The top edge must stretch for a pull to start, even when the rows fit on screen.
+                      alwaysBounceVertical: true,
                     }
                   : {})}
                 data={threadListV2Items}

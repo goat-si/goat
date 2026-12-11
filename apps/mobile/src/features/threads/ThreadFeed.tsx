@@ -763,7 +763,11 @@ export const ThreadFeed = memo(function ThreadFeed({
             applyWorkaroundForContentInsetHitTestBug
             {...(Platform.OS === "ios" ? { ScrollViewComponent: ThreadFeedScrollView } : {})}
             {...(pullRefresh
-              ? { refreshing: pullRefresh.refreshing, onRefresh: pullRefresh.onRefresh }
+              ? {
+                  refreshing: pullRefresh.refreshing,
+                  onRefresh: pullRefresh.onRefresh,
+                  alwaysBounceVertical: true,
+                }
               : {})}
             // Horizontal Duo reservations are already included in the row padding.
             contentInsetAdjustmentBehavior={

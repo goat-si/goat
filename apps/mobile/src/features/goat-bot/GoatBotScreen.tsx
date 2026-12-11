@@ -883,7 +883,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           <LegendList
             renderScrollComponent={NativeScrollView}
             {...(pullRefresh
-              ? { refreshing: pullRefresh.refreshing, onRefresh: pullRefresh.onRefresh }
+              ? {
+                  refreshing: pullRefresh.refreshing,
+                  onRefresh: pullRefresh.onRefresh,
+                  alwaysBounceVertical: true,
+                }
               : {})}
             // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
             recycleItems={false}
