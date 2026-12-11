@@ -614,10 +614,51 @@ async fn the_store_does_not_open_past_a_revocation_still_pending_in_the_phone_li
 }
 
 #[test]
-fn a_phone_list_that_does_not_read_keeps_the_store_closed() {
+fn a_moved_aside_phone_list_still_holds_its_pending_revocations() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_path(dir.path());
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    let p = Phone::pair(&store);
+    drop(store);
+    // a phone list the host cannot use (a malformed phone entry) that names a pending revocation
+    std::fs::write(
+        db.with_file_name("phones.json"),
+        br#"{"phones":[{"bogus":1}],"offline_unrevoked":["phone-a"]}"#,
+    )
+    .unwrap();
+    // the host moves it aside at load and starts with no phones
+    let _phones = crate::phones::Phones::load(dir.path());
+    assert!(!db.with_file_name("phones.json").exists());
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    let t = store
+        .tombstone(DEVICE)
+        .unwrap()
+        .expect("revocation from the moved-aside list");
+    assert!(t.active && t.epoch_floor == p.epoch);
+}
+
+#[test]
+fn a_phone_list_whose_pending_revocations_do_not_read_keeps_the_store_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_path(dir.path());
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::fs::write(
+        db.with_file_name("phones.json"),
+        br#"{"phones":[],"offline_unrevoked":["pho"#,
+    )
+    .unwrap();
+    let _phones = crate::phones::Phones::load(dir.path());
+    // moved aside, and still refused
+    assert!(!db.with_file_name("phones.json").exists());
+    assert!(open(&db, dek(1), Limits::default()).is_err());
+}
+
+#[test]
+fn an_unreadable_phone_list_without_pending_revocations_does_not_block() {
     let dir = tempfile::tempdir().unwrap();
     let db = db_path(dir.path());
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
     std::fs::write(db.with_file_name("phones.json"), b"{not json").unwrap();
-    assert!(open(&db, dek(1), Limits::default()).is_err());
+    let _phones = crate::phones::Phones::load(dir.path());
+    assert!(open(&db, dek(1), Limits::default()).is_ok());
 }

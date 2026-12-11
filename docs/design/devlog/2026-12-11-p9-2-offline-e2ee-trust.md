@@ -109,6 +109,13 @@ revoke fence and the Go commit-before-replay. Rejected or new P1s, all fixed on 
 
 Per the two-round review rule, no third round ran; the fixes are proven by the tests above.
 
+Follow-up on `c9245ea7801`: the fix above was accepted, and one new P1 found. `Phones::load` moves an
+unusable `phones.json` aside (`phones.json.unreadable-<ms>`), after which the store saw no pending ids.
+Fix: the store reads every moved-aside phone list too. A list that does not mention
+`offline_unrevoked` holds none; one that does is read even when the rest is broken, and if its ids
+do not read the store stays closed until that file is resolved. Red-first observed: the moved-aside
+and the unreadable-ids tests failed on `c9245ea7801` and pass now.
+
 ## Open Gaps
 
 1. The host engine is not yet called from the phone WebSocket routes or the approval executor:

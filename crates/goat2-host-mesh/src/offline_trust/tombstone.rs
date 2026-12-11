@@ -242,28 +242,68 @@ pub(super) fn replay_pending_with_for_test(db: &Path, after_read: impl FnOnce())
     apply_pending_with(&conn, db, &PendingRevocations::new(), after_read)
 }
 
-/// Removed phones the phone list (`phones.json` next to the database) still names as not
-/// tombstoned: a removal whose revocation neither the journal nor the database took, saved with the
-/// removal itself (phones.rs `PhonesFile::offline_unrevoked`).
+/// Removed phones a phone list still names as not tombstoned: a removal whose revocation neither the
+/// journal nor the database took, saved with the removal itself (phones.rs
+/// `PhonesFile::offline_unrevoked`). Read from `phones.json` next to the database and from every list
+/// the host moved aside as unusable (`phones.json.unreadable-<ms>`), which keeps its pending ids. A
+/// list that does not mention `offline_unrevoked` holds none; one that mentions it but whose ids do
+/// not read is an error, so the store stays closed until that file is resolved.
 fn phone_list_pending(db: &Path) -> Result<PendingRevocations> {
-    let raw = match std::fs::read(db.with_file_name("phones.json")) {
-        Ok(raw) => raw,
+    let Some(dir) = db.parent() else {
+        return Ok(PendingRevocations::new());
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PendingRevocations::new()),
         Err(e) => return Err(e.into()),
     };
-    #[derive(serde::Deserialize)]
-    struct PhoneList {
-        #[serde(default)]
-        offline_unrevoked: Vec<String>,
+    let mut pending = PendingRevocations::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name != "phones.json" && !name.starts_with("phones.json.unreadable-") {
+            continue;
+        }
+        let raw = std::fs::read(entry.path())?;
+        // the removal time is in the phone list's own revocation journal; 0 keeps any later time
+        pending.extend(pending_ids_in(&raw)?.into_iter().map(|id| (id, 0)));
     }
-    let list: PhoneList = serde_json::from_slice(&raw)
-        .map_err(|e| OfflineTrustError::Io(std::io::Error::other(e)))?;
-    // the removal time is in the phone list's own revocation journal; 0 keeps any later tombstone time
-    Ok(list
-        .offline_unrevoked
-        .into_iter()
-        .map(|id| (id, 0))
-        .collect())
+    Ok(pending)
+}
+
+const PENDING_KEY: &[u8] = b"\"offline_unrevoked\"";
+
+/// The `offline_unrevoked` ids in one phone list, also from a list that is not valid as a whole.
+fn pending_ids_in(raw: &[u8]) -> Result<Vec<String>> {
+    let unreadable = || {
+        OfflineTrustError::Io(std::io::Error::other(
+            "a phone list names pending offline revocations that do not read",
+        ))
+    };
+    let Some(key_at) = raw
+        .windows(PENDING_KEY.len())
+        .position(|w| w == PENDING_KEY)
+    else {
+        return Ok(Vec::new());
+    };
+    if let Ok(serde_json::Value::Object(list)) = serde_json::from_slice::<serde_json::Value>(raw) {
+        return match list.get("offline_unrevoked") {
+            Some(ids) => serde_json::from_value(ids.clone()).map_err(|_| unreadable()),
+            None => Err(unreadable()),
+        };
+    }
+    // the rest of the list is broken: read the array after the key on its own
+    let after = &raw[key_at + PENDING_KEY.len()..];
+    let open = after
+        .iter()
+        .position(|b| *b == b'[')
+        .ok_or_else(unreadable)?;
+    let close = after[open..]
+        .iter()
+        .position(|b| *b == b']')
+        .ok_or_else(unreadable)?;
+    serde_json::from_slice(&after[open..=open + close]).map_err(|_| unreadable())
 }
 
 /// Opening the store: commits journaled revocations, and those the phone list still holds, before
