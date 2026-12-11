@@ -253,14 +253,14 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         }
         const home = listings?.["~/"]?.parentPath;
         const parent = (frame.parentPath.startsWith("~") && home ? home + frame.parentPath.slice(1) : frame.parentPath).replace(/\/+$/u, "");
-        const key = listings ? Object.keys(listings).find((k) => listings[k]!.parentPath === parent) : undefined;
-        const listing = key !== undefined ? listings![key]! : undefined;
-        if (!listings || !listing) return refuse("not_found", "parent_missing", "The parent folder does not exist.");
+        const found = listings ? Object.entries(listings).find(([, l]) => l.parentPath === parent) : undefined;
+        if (!listings || !found) return refuse("not_found", "parent_missing", "The parent folder does not exist.");
+        const [key, listing] = found;
         if (listing.entries.some((entry) => entry.name === name)) {
           return refuse("conflict", "already_exists", "A file or folder with this name already exists.");
         }
         const made = { name, fullPath: parent + "/" + name };
-        listings[key!] = { ...listing, entries: [...listing.entries, made].sort((a, b) => a.name.localeCompare(b.name)) };
+        listings[key] = { ...listing, entries: [...listing.entries, made].sort((a, b) => a.name.localeCompare(b.name)) };
         const empty = { parentPath: made.fullPath, entries: [] };
         listings[made.fullPath + "/"] = empty;
         if (frame.parentPath.endsWith("/")) listings[frame.parentPath + name + "/"] = empty;

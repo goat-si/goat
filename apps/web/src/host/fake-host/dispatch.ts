@@ -255,9 +255,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.terminals.subscribe(frame);
         return;
       case "subscribe_workspace": {
-        // The demo tree never changes, so a watch only confirms which folders exist.
-        const directories = frame.directories.filter(demoFolderExists);
-        const failed = frame.directories.filter((d) => !demoFolderExists(d));
+        // The demo tree changes only by New folder, so a watch only confirms which folders exist.
+        const created = this.createdWorkspaceFolders.get(frame.cwd);
+        const exists = (d: string) => demoFolderExists(d) || created?.has(d) === true;
+        const directories = frame.directories.filter(exists);
+        const failed = frame.directories.filter((d) => !exists(d));
         this.emit({ type: "workspace_watching", subId: frame.subId, directories, ...(failed.length > 0 ? { failed } : {}) });
         return;
       }

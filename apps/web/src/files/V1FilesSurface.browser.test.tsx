@@ -883,4 +883,6 @@ it("makes a new folder from the tree header: Esc leaves, a taken name stays to f
   expect(host.createFrames.at(-1)).toMatchObject({ cwd: "/w", threadId: "p3f-test" });
   await expect.poll(() => rowAttribute(box, "drafts/", "data-item-path"), { timeout: 10_000 }).toBe("drafts/");
   await expect.poll(() => rowAttribute(box, "drafts/", "aria-selected"), { timeout: 10_000 }).toBe("true");
+  // Keyboard focus lands on the made folder's row, so arrows and Enter go on from there.
+  await expect.poll(() => deepActiveElement()?.getAttribute("data-item-path") ?? deepActiveElement()?.tagName).toBe("drafts/");
 });

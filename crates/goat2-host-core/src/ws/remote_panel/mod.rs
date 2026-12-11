@@ -86,7 +86,6 @@ pub(crate) async fn execute_peer_panel_frame(
     // clientRequestId. Scope it to the sending machine so another machine, or this machine's own UI,
     // that picks the same id never replays or conflicts with this checkout; a retry from the same
     // machine with the same id maps to the same key and replays.
-    // A New folder keeps one too (a late repeat never makes the folder again).
     if let ClientFrame::GitPreparePullRequestThread {
         client_request_id, ..
     }
@@ -341,28 +340,12 @@ async fn execute_workspace_panel(
             })
             .map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
-        // The Files tree's New folder from another machine: the thread's folder checked for writing, then
-        // this host's own command (its checks, durable receipt and search refresh).
-        mut frame @ ClientFrame::WorkspaceCreateDirectory { .. } => {
-            let ClientFrame::WorkspaceCreateDirectory { ref mut cwd, .. } = frame else {
-                unreachable!()
-            };
-            let ws = validate_peer_thread_cwd(
-                host,
-                thread_id,
-                Some(cwd.as_str()),
-                WorkspaceAccess::Write,
-            )
-            .await?
-            .ok_or_else(|| {
-                command_error(Reason::NotAvailable, "Thread has no workspace folder.")
-            })?;
-            *cwd = canonical_project_text(&ws.canonical_cwd)?;
-            let value = super::remote_settings::boxed_command(host, frame).await?;
-            serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
-        }
-        mut frame @ ClientFrame::WorkspaceWriteFile { .. } => {
-            let ClientFrame::WorkspaceWriteFile { ref mut cwd, .. } = frame else {
+        // A save or New folder: the thread's folder checked for writing, then this host's own command.
+        mut frame @ (ClientFrame::WorkspaceWriteFile { .. }
+        | ClientFrame::WorkspaceCreateDirectory { .. }) => {
+            let (ClientFrame::WorkspaceWriteFile { ref mut cwd, .. }
+            | ClientFrame::WorkspaceCreateDirectory { ref mut cwd, .. }) = frame
+            else {
                 unreachable!()
             };
             let ws = validate_peer_thread_cwd(

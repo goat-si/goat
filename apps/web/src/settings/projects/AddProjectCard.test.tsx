@@ -528,7 +528,7 @@ async function pressKey(el: HTMLElement, key: string) {
 }
 
 describe("AddProjectCard -> New folder", () => {
-  const folderInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>("#add-project-folder-input")!;
+  const folderInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>('input[id="add-project-folder-input"]')!;
   const newFolderInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>("[data-new-folder-field] input");
 
   it("makes the folder in the typed parent, then puts its path in the folder field", async () => {

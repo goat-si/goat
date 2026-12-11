@@ -1312,7 +1312,6 @@ async fn locked_admission<'a>(
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
-            // A New folder touches the disk (a slow share): never under the command lock, as a save.
             | Command::WorkspaceCreateDirectory { .. }
             | Command::CreateDirectory { .. }
             | Command::GetTurnItem { .. }

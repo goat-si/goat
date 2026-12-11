@@ -619,6 +619,8 @@ export default function FileBrowserPanel({
     created.select();
     model.scrollToPath(treeKey, { focus: true, offset: "center" });
     followedRevealRef.current = null;
+    // The row draws on the next frame; keyboard focus moves to it then (arrows and Enter go on from the new folder).
+    requestAnimationFrame(() => focusTree());
   });
   const createFolder = async (name: string): Promise<string | null> => {
     if (!onCreateFolder || newFolderParent === null) return null;

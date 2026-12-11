@@ -76,7 +76,6 @@ pub(crate) async fn execute_peer_projects_frame(
                 ..Default::default()
             }
         }
-        // New folder: this host's own command (its checks and durable receipt), as create_project.
         frame @ (ClientFrame::OpenProjectFolder { .. }
         | ClientFrame::CreateProject { .. }
         | ClientFrame::CreateDirectory { .. }) => Box::pin(WsHost::command(host, frame)).await?,
