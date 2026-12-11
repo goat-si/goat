@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Animated, AppState, FlatList, Pressable, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { EnvironmentId } from "@goat/contracts";
 import { balanceMasonryColumns, MEDIA_LIBRARY_FILTERS, mediaAspect, mediaStudioDraftFromItem, type MediaLibraryItem, type MediaPendingJob } from "@goat2/client";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -25,7 +26,6 @@ export function MobileMediaStudioScreen({ route }: StaticScreenProps<{ environme
 export function MobileMediaStudioContent({ controller }: { readonly controller: MobileMediaStudioController }) {
   const gt = useSafeGT();
   const navigation = useNavigation();
-  const insets = useSafeAreaInsets();
   const { store, state } = controller;
   const [viewerId, setViewerId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -53,17 +53,19 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
     else setViewerId(item.id);
   };
   return (
-    <SafeAreaView className="flex-1 bg-screen" edges={["top", "left", "right"]}>
+    <SafeAreaView className="bg-screen" style={{ flex: 1 }} edges={["top", "left", "right"]}>
       <View className="flex-row items-center gap-2 px-3"><Pressable accessibilityRole="button" accessibilityLabel={gt("Back")} onPress={() => navigation.goBack()} className="items-center justify-center p-3"><SymbolView name="chevron.left" size={20} tintColorClassName="accent-icon" /></Pressable><Text className="font-goat-semibold text-base text-foreground">{picking ? gt("Choose image") : gt("Media")}</Text>{picking ? <Pressable onPress={() => setPicking(false)} className="ml-auto p-3"><Text className="text-foreground">{gt("Cancel")}</Text></Pressable> : null}</View>
       <View className="flex-row gap-2 px-4 py-2">{MEDIA_LIBRARY_FILTERS.map((filter) => <Pressable key={filter} accessibilityRole="button" accessibilityState={{ selected: state.filter === filter }} onPress={() => store.setFilter(filter)} className={state.filter === filter ? "rounded-full bg-card-alt px-3 py-2" : "rounded-full px-3 py-2"}><Text className="text-sm text-foreground">{labels[filter]}</Text></Pressable>)}</View>
-      <FlatList data={["gallery"]} keyExtractor={(item) => item} onEndReached={() => { void store.loadMore(); }} onEndReachedThreshold={0.5} refreshing={state.status === "loading"} onRefresh={() => { void store.refresh(); }} contentContainerStyle={{ paddingBottom: insets.bottom + 200 }} renderItem={() => <View className="px-4">
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+      <FlatList style={{ flex: 1 }} data={["gallery"]} keyExtractor={(item) => item} onEndReached={() => { void store.loadMore(); }} onEndReachedThreshold={0.5} refreshing={state.status === "loading"} onRefresh={() => { void store.refresh(); }} contentContainerStyle={{ paddingBottom: 16 }} renderItem={() => <View className="px-4">
         {state.pending.length > 0 ? <View className="flex-row flex-wrap gap-2">{state.pending.map((job) => <PendingTile key={job.id} job={job} now={now} store={store} pulse={pulse} />)}</View> : null}
         {state.status === "error" || state.error ? <View className="items-center gap-2 py-4"><Text className="text-foreground">{gt("Load failed")}</Text><Pressable accessibilityRole="button" onPress={() => { void store.refresh(); }}><Text className="text-foreground">{gt("Retry")}</Text></Pressable></View> : null}
         {(state.status === "loading" || state.status === "idle") && state.items.length === 0 ? <View className="flex-row gap-2"><View className="h-48 flex-1 rounded-xl bg-card-alt" /><View className="h-40 flex-1 rounded-xl bg-card-alt" /></View> : null}
         {state.status === "ready" && state.items.length === 0 && state.pending.length === 0 ? <View className="items-center gap-3 py-12"><SymbolView name="photo" size={32} tintColorClassName="accent-icon-muted" /><Text className="text-foreground-muted">{gt("No media")}</Text><View className="flex-row flex-wrap justify-center gap-2">{[gt("Quiet landscape"), gt("Paper sculpture"), gt("Night city")].map((prompt) => <Pressable key={prompt} onPress={() => controller.setDraft((draft) => ({ ...draft, prompt }))} className="rounded-full bg-card-alt px-3 py-2"><Text className="text-foreground">{prompt}</Text></Pressable>)}</View></View> : null}
         <View className="flex-row gap-2">{columns.map((column, index) => <View key={index} className="flex-1">{column.map((item) => <MobileMediaTile key={item.id} environmentId={controller.environmentId} item={item} onPress={() => pickItem(item)} />)}</View>)}</View>
       </View>} />
-      <View className="absolute bottom-0 left-0 right-0" style={{ paddingBottom: insets.bottom }}><MobileMediaPromptCapsule controller={controller} onConnectKey={() => openSettings(navigation, "SettingsProviderAccounts")} onPickFromLibrary={() => { store.setFilter("images"); setPicking(true); }} /></View>
+      <View><MobileMediaPromptCapsule controller={controller} onConnectKey={() => openSettings(navigation, "SettingsProviderAccounts")} onPickFromLibrary={() => { store.setFilter("images"); setPicking(true); }} /></View>
+      </KeyboardAvoidingView>
       {viewerId ? <MobileMediaViewer environmentId={controller.environmentId} items={state.items} initialId={viewerId} findItem={(id) => store.getState().items.find((item) => item.id === id)} onClose={() => setViewerId(null)} onToggleSaved={(item) => { void store.setSaved(item.id, !item.saved); }} onDelete={(item) => { void store.remove(item.id); setViewerId(null); }} onEdit={(item) => { controller.setDraft((draft) => mediaStudioDraftFromItem(draft, item, "edit")); setViewerId(null); }} onReuse={(item) => { controller.setDraft((draft) => mediaStudioDraftFromItem(draft, item, "reuse")); setViewerId(null); }} /> : null}
     </SafeAreaView>
   );
