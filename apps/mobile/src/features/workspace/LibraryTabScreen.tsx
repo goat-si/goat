@@ -496,6 +496,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                 environmentId={activeEnvironment.environmentId}
                 machineLabel={activeEnvironment.environmentLabel}
                 connected={activeConnected}
+                connecting={activeEnvironment.connectionState === "connecting" || activeEnvironment.connectionState === "reconnecting"}
                 searchQuery={searchQuery}
                 refreshKey={artifactRefreshKey}
                 onOpenArtifact={(artifact) => navigation.navigate("ArtifactViewer", {
