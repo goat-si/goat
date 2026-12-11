@@ -49,7 +49,6 @@ import { startMobileDirectReRace, type MobileDirectReRace } from "./directReRace
 import { attachMobileProactiveSocket } from "../features/goat-bot/proactiveClient";
 
 export interface MobilePenSocketTarget {
-  readonly environmentId?: string;
   readonly nodeId: string;
   readonly noisePub: string;
   readonly relays: ReadonlyArray<string>;
