@@ -32,6 +32,8 @@ pub(super) const HOST_SUPPORTED: Capabilities = Capabilities {
 /// One connection's transport state.
 #[derive(Debug, Default)]
 pub(super) struct ConnTransport {
+    /// What this connection may grant: [HOST_SUPPORTED], or nothing while the switch is off.
+    supported: Capabilities,
     pub(super) granted: Option<Capabilities>,
     /// S2 frames this host sent and the client has not acknowledged.
     pub(super) vt_out: CreditWindow,
@@ -40,6 +42,17 @@ pub(super) struct ConnTransport {
 }
 
 impl ConnTransport {
+    pub(super) fn new(enabled: bool) -> Self {
+        Self {
+            supported: if enabled {
+                HOST_SUPPORTED
+            } else {
+                Capabilities::default()
+            },
+            ..Self::default()
+        }
+    }
+
     /// Binary frames are allowed on this connection.
     pub(super) fn binary(&self) -> bool {
         self.granted.is_some_and(|g| g.binary_allowed())
@@ -85,7 +98,7 @@ impl ConnTransport {
         };
         match Capabilities::from_tokens(tokens) {
             Ok(offer) => {
-                let granted = capability::negotiate(offer, HOST_SUPPORTED);
+                let granted = capability::negotiate(offer, self.supported);
                 self.granted = Some(granted);
                 reply(granted, None)
             }
@@ -100,7 +113,7 @@ mod tests {
 
     #[test]
     fn grants_binary_only_with_the_credit_window_and_never_quic() {
-        let mut t = ConnTransport::default();
+        let mut t = ConnTransport::new(true);
         let reply = t.negotiate(&json!({"type": NEGOTIATE, "reqId": "n1", "offer": [
             "transport/quic-v1", "codec/schema-binary-v1", "flow/credit-window-v1", "codec/zstd-v1", "x/future"
         ]}));
@@ -121,7 +134,7 @@ mod tests {
         assert_eq!(again["error"], "already_negotiated");
         assert!(t.binary(), "the first grant stands");
 
-        let mut codec_only = ConnTransport::default();
+        let mut codec_only = ConnTransport::new(true);
         let reply =
             codec_only.negotiate(&json!({"type": NEGOTIATE, "offer": ["codec/schema-binary-v1"]}));
         assert_eq!(reply["granted"], json!([]));
@@ -138,11 +151,27 @@ mod tests {
             json!({"type": NEGOTIATE, "offer": [1]}),
             json!({"type": NEGOTIATE, "offer": vec!["a"; 17]}),
         ] {
-            let mut t = ConnTransport::default();
+            let mut t = ConnTransport::new(true);
             let reply = t.negotiate(&bad);
             assert_eq!(reply["error"], "bad_offer", "{bad}");
             assert_eq!(reply["granted"], json!([]));
             assert!(!t.binary() && t.granted.is_none());
         }
+    }
+
+    #[test]
+    fn the_switch_off_grants_nothing() {
+        assert!(
+            !crate::ws::schema_binary_from_env(None),
+            "off unless asked for"
+        );
+        assert!(!crate::ws::schema_binary_from_env(Some("0")));
+        for on in ["1", "true", " ON "] {
+            assert!(crate::ws::schema_binary_from_env(Some(on)), "{on:?}");
+        }
+        let mut t = ConnTransport::new(false);
+        let reply = t.negotiate(&json!({"type": NEGOTIATE, "offer": ["codec/schema-binary-v1", "flow/credit-window-v1"]}));
+        assert_eq!(reply["granted"], json!([]));
+        assert!(!t.binary());
     }
 }

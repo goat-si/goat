@@ -58,7 +58,7 @@ pub(super) async fn connection(
     let mut relay_seq: Option<u64> = None;
     // SchemaBinary negotiation and the S2 credit window (Part 9 P9-1): binary frames close with 1003
     // until a grant exists.
-    let mut transport = super::transport_negotiation::ConnTransport::default();
+    let mut transport = super::transport_negotiation::ConnTransport::new(app.options.schema_binary);
     let mut subs: HashMap<String, Sub> = HashMap::new();
     // The notification_dismissed forwarder, started by this connection's first set_client_presence.
     let mut dismiss_forwarder: Option<Sub> = None;

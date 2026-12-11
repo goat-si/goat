@@ -123,7 +123,7 @@ mod tests {
     use serde_json::json;
 
     fn granted(zstd: bool) -> ConnTransport {
-        let mut t = ConnTransport::default();
+        let mut t = ConnTransport::new(true);
         let mut offer = vec!["codec/schema-binary-v1", "flow/credit-window-v1"];
         if zstd {
             offer.push("codec/zstd-v1");
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn unnegotiated_binary_closes_with_1003() {
-        let mut t = ConnTransport::default();
+        let mut t = ConnTransport::new(true);
         let bytes = frame::encode(&Frame::data(StreamId::Control, 0, "{}"), false).unwrap();
         assert_eq!(code(t.inbound_binary(&bytes)), CLOSE_UNSUPPORTED_DATA);
         assert_eq!(
@@ -202,7 +202,7 @@ mod tests {
         let beyond = frame::encode(&Frame::ack(StreamId::VtDelta, 99), false).unwrap();
         assert_eq!(code(t.inbound_binary(&beyond)), CLOSE_PROTOCOL_ERROR);
         // Without a grant terminal output stays text.
-        let mut plain = ConnTransport::default();
+        let mut plain = ConnTransport::new(true);
         assert!(plain.vt_ready());
         assert!(matches!(plain.outbound_vt("{}".into()), Message::Text(_)));
     }

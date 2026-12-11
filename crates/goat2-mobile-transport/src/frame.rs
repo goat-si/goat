@@ -30,6 +30,11 @@ pub const VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 20;
 /// Hard cap on a decoded payload, the same 8 MiB the text channel allows for one frame.
 pub const MAX_DECODED_BYTES: usize = 8 * 1024 * 1024;
+/// Hard cap on a whole encoded frame (header and wire payload): one WebSocket message may carry at
+/// most 8 MiB on either side, so an uncompressed payload is at most [MAX_WIRE_PAYLOAD_BYTES].
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+/// Largest wire payload: [MAX_FRAME_BYTES] less the header.
+pub const MAX_WIRE_PAYLOAD_BYTES: usize = MAX_FRAME_BYTES - HEADER_LEN;
 /// zstd window limit while decoding (2^23 = 8 MiB): a frame asking for a larger window is refused.
 pub const ZSTD_WINDOW_LOG_MAX: u32 = 23;
 /// Payloads smaller than this are never compressed.
@@ -203,7 +208,7 @@ impl Header {
         if decoded_len > cap {
             return Err(FrameError::TooLarge(decoded_len as u64));
         }
-        if wire_len > cap {
+        if wire_len > cap.min(MAX_WIRE_PAYLOAD_BYTES) {
             return Err(FrameError::TooLarge(wire_len as u64));
         }
         if flags & FLAG_ACK != 0 {
@@ -301,6 +306,9 @@ pub fn encode(frame: &Frame, compress: bool) -> Result<Vec<u8>, FrameError> {
             }
         }
     };
+    if wire.len() > MAX_WIRE_PAYLOAD_BYTES {
+        return Err(FrameError::TooLarge((HEADER_LEN + wire.len()) as u64));
+    }
     if frame.idempotent && matches!(frame.kind, FrameKind::Data(_)) {
         flags |= FLAG_IDEMPOTENT;
     }
@@ -410,5 +418,52 @@ mod tests {
             encode(&Frame::data(StreamId::Bulk, 0, too_big), false),
             Err(FrameError::TooLarge(_))
         ));
+    }
+
+    #[test]
+    fn a_whole_frame_fits_one_8_mib_message() {
+        let fits = encode(
+            &Frame::data(StreamId::Bulk, 0, "x".repeat(MAX_WIRE_PAYLOAD_BYTES)),
+            false,
+        )
+        .unwrap();
+        assert_eq!(fits.len(), MAX_FRAME_BYTES);
+        assert_eq!(
+            decode(&fits, DecodeLimits::new(false))
+                .unwrap()
+                .text()
+                .map(str::len),
+            Some(MAX_WIRE_PAYLOAD_BYTES)
+        );
+        assert_eq!(
+            encode(
+                &Frame::data(StreamId::Bulk, 0, "x".repeat(MAX_WIRE_PAYLOAD_BYTES + 1)),
+                false
+            ),
+            Err(FrameError::TooLarge(MAX_FRAME_BYTES as u64 + 1))
+        );
+        // The same payload compressed fits: the decoded cap stays 8 MiB.
+        let packed = encode(
+            &Frame::data(StreamId::Bulk, 0, "x".repeat(MAX_DECODED_BYTES)),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            decode(&packed, DecodeLimits::new(true))
+                .unwrap()
+                .text()
+                .map(str::len),
+            Some(MAX_DECODED_BYTES)
+        );
+        let mut over = header_with(
+            (MAX_WIRE_PAYLOAD_BYTES + 1) as u32,
+            (MAX_WIRE_PAYLOAD_BYTES + 1) as u32,
+            0,
+        );
+        over.resize(MAX_FRAME_BYTES + 1, b'x');
+        assert_eq!(
+            decode(&over, DecodeLimits::new(false)),
+            Err(FrameError::TooLarge(MAX_WIRE_PAYLOAD_BYTES as u64 + 1))
+        );
     }
 }

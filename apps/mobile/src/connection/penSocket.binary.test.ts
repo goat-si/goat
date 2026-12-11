@@ -13,6 +13,7 @@ import {
   STREAM_CONTROL,
   STREAM_VT_DELTA,
   S2AckTracker,
+  SCHEMA_BINARY_MAX_WIRE_BYTES,
   decodeSchemaBinary,
   encodeSchemaBinary,
   encodeSchemaBinaryAck,
@@ -97,6 +98,9 @@ describe("schema-binary codec and negotiation", () => {
   });
 
   it("acknowledges S2 every four frames and refuses gaps", () => {
+    // A whole frame is one 8 MiB message.
+    expect(encodeSchemaBinary(STREAM_CONTROL, 0, "x".repeat(SCHEMA_BINARY_MAX_WIRE_BYTES)).length).toBe(8 * 1024 * 1024);
+    expect(() => encodeSchemaBinary(STREAM_CONTROL, 0, "x".repeat(SCHEMA_BINARY_MAX_WIRE_BYTES + 1))).toThrow("8 MiB");
     const tracker = new S2AckTracker();
     expect([0, 1, 2, 3, 4, 5, 6, 7].map((seq) => tracker.onFrame(seq, 10))).toEqual([null, null, null, 3, null, null, null, 7]);
     expect(() => tracker.onFrame(9, 10)).toThrow("out of order");

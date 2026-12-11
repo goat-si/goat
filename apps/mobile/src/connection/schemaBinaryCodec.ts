@@ -8,6 +8,9 @@
 
 export const SCHEMA_BINARY_HEADER_LEN = 20;
 export const SCHEMA_BINARY_MAX_DECODED_BYTES = 8 * 1024 * 1024;
+/** A whole frame is one WebSocket message of at most 8 MiB; the wire payload gets the rest. */
+export const SCHEMA_BINARY_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+export const SCHEMA_BINARY_MAX_WIRE_BYTES = SCHEMA_BINARY_MAX_FRAME_BYTES - SCHEMA_BINARY_HEADER_LEN;
 export const SB_FLAG_ZSTD = 0x01;
 export const SB_FLAG_ACK = 0x02;
 export const SB_FLAG_IDEMPOTENT = 0x04;
@@ -61,7 +64,7 @@ export function decodeSchemaBinary(bytes: Uint8Array): DecodeResult {
   const seq = view.getUint32(8);
   const decoded = view.getUint32(12);
   const wire = view.getUint32(16);
-  if (decoded > SCHEMA_BINARY_MAX_DECODED_BYTES || wire > SCHEMA_BINARY_MAX_DECODED_BYTES) {
+  if (decoded > SCHEMA_BINARY_MAX_DECODED_BYTES || wire > SCHEMA_BINARY_MAX_WIRE_BYTES) {
     return refused(CLOSE_TOO_BIG, "frame over the 8 MiB cap");
   }
   if (wire !== bytes.length - SCHEMA_BINARY_HEADER_LEN) return refused(CLOSE_PROTOCOL_ERROR, "wire length mismatch");
@@ -93,7 +96,7 @@ function header(stream: StreamId, flags: number, seq: number, length: number): U
   return out;
 }
 
-/** Encodes a data frame (never compressed). Throws over the 8 MiB cap. */
+/** Encodes a data frame (never compressed). Throws when the whole frame would not fit one 8 MiB message. */
 export function encodeSchemaBinary(
   stream: StreamId,
   seq: number,
@@ -101,7 +104,7 @@ export function encodeSchemaBinary(
   options?: { readonly idempotent?: boolean },
 ): Uint8Array<ArrayBuffer> {
   const payload = new TextEncoder().encode(text);
-  if (payload.length > SCHEMA_BINARY_MAX_DECODED_BYTES) throw new RangeError("schema-binary frame over the 8 MiB cap");
+  if (payload.length > SCHEMA_BINARY_MAX_WIRE_BYTES) throw new RangeError("schema-binary frame over the 8 MiB message cap");
   const out = header(stream, options?.idempotent === true ? SB_FLAG_IDEMPOTENT : 0, seq, payload.length);
   out.set(payload, SCHEMA_BINARY_HEADER_LEN);
   return out;

@@ -160,6 +160,35 @@ func TestSchemaBinaryRefusesOversizeCompressedAndOutOfOrderFrames(t *testing.T) 
 
 const sbStreamBulkForTest = 1
 
+// A whole frame is one 8 MiB message: the largest payload is 8 MiB less the header, on both sides.
+func TestSchemaBinaryFrameFitsOneMessage(t *testing.T) {
+	s, p, _ := pair(t)
+	p.SetReadLimit(maxMessageBytes)
+	if err := s.EnableSchemaBinary(SchemaBinaryOffer()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SendSchemaBinary(strings.Repeat("x", schemaBinaryMaxWire+1)); err == nil {
+		t.Fatal("a frame over one message was accepted")
+	}
+	sent := make(chan error, 1)
+	go func() { sent <- s.SendSchemaBinary(strings.Repeat("x", schemaBinaryMaxWire)) }()
+	_, b, err := p.Read(context.Background())
+	if err != nil || len(b) != maxMessageBytes {
+		t.Fatalf("read %d %v", len(b), err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if f, err := decodeSchemaBinary(b); err != nil || len(f.payload) != schemaBinaryMaxWire {
+		t.Fatalf("decode %d %v", len(f.payload), err)
+	}
+	over := encodeSchemaBinary(sbStreamControl, 0, 0, nil)
+	binary.BigEndian.PutUint32(over[16:20], schemaBinaryMaxWire+1)
+	if _, err := decodeSchemaBinary(over); err == nil || !strings.Contains(err.Error(), "8 MiB") {
+		t.Fatalf("over-cap wire length: %v", err)
+	}
+}
+
 // The grant is applied inside RecvText, before it returns: an S2 frame right behind the grant is
 // accepted, never refused with 1003.
 func TestOfferAppliesTheGrantBeforeTheNextFrame(t *testing.T) {

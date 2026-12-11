@@ -452,14 +452,16 @@ func (s *Socket) refuse(code websocket.StatusCode, reason string) {
 const (
 	schemaBinaryHeaderLen  = 20
 	schemaBinaryMaxDecoded = 8 * 1024 * 1024
-	sbFlagZstd             = 0x01
-	sbFlagAck              = 0x02
-	sbFlagIdempotent       = 0x04
-	sbStreamControl        = 0
-	sbStreamVT             = 2
-	creditWindowBytes      = 256 * 1024
-	ackWindowFrames        = 4
-	maxVTFrameBytes        = creditWindowBytes / 2
+	// A whole frame is one WebSocket message, at most maxMessageBytes: the wire payload gets the rest.
+	schemaBinaryMaxWire = maxMessageBytes - schemaBinaryHeaderLen
+	sbFlagZstd          = 0x01
+	sbFlagAck           = 0x02
+	sbFlagIdempotent    = 0x04
+	sbStreamControl     = 0
+	sbStreamVT          = 2
+	creditWindowBytes   = 256 * 1024
+	ackWindowFrames     = 4
+	maxVTFrameBytes     = creditWindowBytes / 2
 
 	capQuic         = "transport/quic-v1"
 	capSchemaBinary = "codec/schema-binary-v1"
@@ -502,7 +504,7 @@ func decodeSchemaBinary(b []byte) (schemaBinaryFrame, error) {
 	seq := binary.BigEndian.Uint32(b[8:12])
 	decoded := binary.BigEndian.Uint32(b[12:16])
 	wire := binary.BigEndian.Uint32(b[16:20])
-	if decoded > schemaBinaryMaxDecoded || wire > schemaBinaryMaxDecoded {
+	if decoded > schemaBinaryMaxDecoded || wire > schemaBinaryMaxWire {
 		return schemaBinaryFrame{}, sbRefused(websocket.StatusMessageTooBig, "frame over the 8 MiB cap")
 	}
 	if int(wire) != len(b)-schemaBinaryHeaderLen {
@@ -653,8 +655,8 @@ func (s *Socket) SendSchemaBinary(text string) error {
 	if !s.schemaBinaryEnabled() {
 		return errors.New("penbridge: schema-binary not negotiated")
 	}
-	if !utf8.ValidString(text) || len(text) > schemaBinaryMaxDecoded {
-		return errors.New("penbridge: schema-binary payload must be UTF-8 within 8 MiB")
+	if !utf8.ValidString(text) || len(text) > schemaBinaryMaxWire {
+		return errors.New("penbridge: schema-binary frame must be UTF-8 and fit one 8 MiB message")
 	}
 	res, err := s.enqueueMessage(string(encodeSchemaBinary(sbStreamControl, 0, 0, []byte(text))), true)
 	if err != nil {

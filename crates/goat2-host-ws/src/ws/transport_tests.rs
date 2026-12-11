@@ -93,6 +93,13 @@ fn created() -> ThreadCreated {
 async fn serve(
     terminals: Option<Arc<crate::terminal::TerminalService>>,
 ) -> (tempfile::TempDir, String) {
+    serve_with(terminals, true).await
+}
+
+async fn serve_with(
+    terminals: Option<Arc<crate::terminal::TerminalService>>,
+    schema_binary: bool,
+) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
     store.create(&ThreadId::from("t"), created()).unwrap();
@@ -104,7 +111,13 @@ async fn serve(
     });
     let listener = super::test_listener();
     let addr = listener.local_addr().unwrap();
-    let router = router_with(host, WsOptions::default());
+    let router = router_with(
+        host,
+        WsOptions {
+            schema_binary,
+            ..WsOptions::default()
+        },
+    );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (dir, format!("ws://{addr}/ws?token=secret"))
 }
@@ -190,6 +203,14 @@ const FULL_OFFER: [&str; 4] = [
 
 #[tokio::test]
 async fn a_binary_frame_without_a_grant_closes_with_1003() {
+    // The default host (switch off): an offer gets an empty grant and binary still closes.
+    let (_off, off_url) = serve_with(None, WsOptions::default().schema_binary).await;
+    let mut ws = connect(&off_url).await;
+    let reply = negotiate(&mut ws, &FULL_OFFER).await;
+    assert_eq!(reply["granted"], json!([]));
+    write_frame(&mut ws, &Frame::data(StreamId::Control, 0, "{}"), false).await;
+    assert_eq!(close_code(&mut ws).await, CloseCode::Unsupported);
+
     let (_dir, url) = serve(None).await;
     let mut ws = connect(&url).await;
     write_frame(&mut ws, &Frame::data(StreamId::Control, 0, "{}"), false).await;
@@ -250,9 +271,11 @@ async fn a_negotiated_frame_takes_the_text_path_and_a_bomb_closes() {
 async fn terminal_output_waits_for_s2_credit_while_control_frames_go_through() {
     use crate::terminal::fake_core::{FakeCore, record};
     let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
+    // The terminal service's data home is this test's own temporary folder, removed when it drops.
+    let terminal_home = tempfile::tempdir().unwrap();
     let terminals = Arc::new(crate::terminal::TerminalService::new(
         crate::terminal::TerminalConfig {
-            data_dir: "/tmp/goat2-transport-test".into(),
+            data_dir: terminal_home.path().to_path_buf(),
             socket: core.socket.clone(),
             hc_program: None,
             history_lines: 5_000,
