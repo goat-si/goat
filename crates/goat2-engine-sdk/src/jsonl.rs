@@ -614,6 +614,7 @@ impl Connection {
     /// the permit and the answer. A record refused ([CallError::SendRefused]) or never written
     /// ([CallError::NotSent]: the deadline passed or the engine's output ended while it waited)
     /// reached nothing; a record whose write began is answered like [Self::call].
+    #[cfg(test)]
     pub async fn call_gated(
         &self,
         id: String,
@@ -624,7 +625,7 @@ impl Connection {
         self.call_gated_until(id, record, gate, timeout, None).await
     }
 
-    /// [Self::call_gated] whose record `cancel` can abandon before its write begins (also when it lands
+    /// A gated call whose record `cancel` can abandon before its write begins (also when it lands
     /// while this call is not polled): it is then never written ([CallError::NotSent] with
     /// [CANCELLED_BEFORE_WRITE]). Once the write began, `cancel` no longer matters.
     pub async fn call_gated_until(

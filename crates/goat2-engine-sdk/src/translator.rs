@@ -3,18 +3,27 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    EngineItemLocator, InputId, ItemId, ProviderInstanceId, ProviderUsageSnapshot, TurnItem,
+    EngineItemLocator, InputId, ItemId, ProviderInstanceId, ProviderUsageSnapshot, RequestKind,
+    TurnItem,
 };
 use goat2_engine_api::{EngineEvent, SteerStatus, TurnOutcome};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::LOG_TAIL_LINES;
-use super::session::{SteerLedger, request_kind};
-use crate::helper_redaction::HelperEventRedactor;
+const LOG_TAIL_LINES: usize = 200;
+
+fn request_kind(kind: &str) -> Result<RequestKind, String> {
+    match kind {
+        "approval" => Ok(RequestKind::Approval),
+        "question" => Ok(RequestKind::Question),
+        "signin" => Ok(RequestKind::Signin),
+        other => Err(format!("unknown request kind {other}")),
+    }
+}
+use crate::event_redaction::EngineEventRedactor;
 use crate::jsonl::Inbound;
 
-/// Turns helper `event` lines into [EngineEvent]s and fills the TurnItem fields only the host
+/// Turns Muse `event` lines into [EngineEvent]s and fills the TurnItem fields only the host
 /// side knows.
 pub(crate) struct Translator {
     pub(super) thread_id: goat2_contracts::ThreadId,
@@ -22,19 +31,16 @@ pub(crate) struct Translator {
     pub(super) engine_ref: String,
     pub(super) ordinal: AtomicU32,
     pub(super) logs: Arc<Mutex<VecDeque<String>>>,
-    pub(super) steers: Option<Arc<Mutex<SteerLedger>>>,
-    pub(super) redactor: HelperEventRedactor,
+    pub(super) redactor: EngineEventRedactor,
 }
 
 impl Translator {
-    /// A translator for an engine that writes helper-protocol events itself (the native Muse driver,
-    /// crate::muse): same item filling, redaction, UsageLimited and Exited handling as the helper path.
-    /// Unread steers are never cancelled on exit (Muse does not report unreadSteersCancelledOnExit).
+    /// Create the translator for native Muse events.
     pub(crate) fn new(
         thread_id: goat2_contracts::ThreadId,
         instance_id: ProviderInstanceId,
         engine_ref: String,
-        redactor: HelperEventRedactor,
+        redactor: EngineEventRedactor,
     ) -> Self {
         Self {
             thread_id,
@@ -42,64 +48,8 @@ impl Translator {
             engine_ref,
             ordinal: AtomicU32::new(0),
             logs: Arc::new(Mutex::new(VecDeque::new())),
-            steers: None,
             redactor,
         }
-    }
-
-    /// Track settlement, so a helper that dies can report its unread steers.
-    fn observe(&self, event: &EngineEvent) {
-        let Some(steers) = &self.steers else { return };
-        let Ok(mut ledger) = steers.lock() else {
-            return;
-        };
-        match event {
-            EngineEvent::SteerUpdated {
-                turn_id, input_ids, ..
-            } => {
-                ledger
-                    .settled
-                    .entry(turn_id.clone())
-                    .or_default()
-                    .extend(input_ids.iter().cloned());
-            }
-            EngineEvent::TurnFinished { turn_id, .. } => {
-                ledger.accepted.remove(turn_id);
-                ledger.settled.remove(turn_id);
-            }
-            _ => {}
-        }
-    }
-
-    /// Before Exited: every accepted steer the helper never settled is reported Cancelled, so the
-    /// host requeues it (the engine takes back what is still in its inbox, e.g. OpenCode 2's
-    /// resume inbox cleanup). A steer delivered just before the helper died, whose steer_updated
-    /// was never written, is reported Cancelled too although the engine read it.
-    fn cancel_unread(&self, events: &mpsc::UnboundedSender<EngineEvent>) {
-        let Some(steers) = &self.steers else { return };
-        let Ok(mut ledger) = steers.lock() else {
-            return;
-        };
-        let accepted = std::mem::take(&mut ledger.accepted);
-        for (turn_id, groups) in accepted {
-            let settled = ledger.settled.remove(&turn_id).unwrap_or_default();
-            for (_, group) in groups {
-                let input_ids: Vec<InputId> = group
-                    .into_iter()
-                    .filter(|id| !settled.contains(id))
-                    .collect();
-                if !input_ids.is_empty() {
-                    let _ = events.send(EngineEvent::SteerUpdated {
-                        turn_id: turn_id.clone(),
-                        input_ids,
-                        status: SteerStatus::Cancelled {
-                            reason: "the engine helper exited before the steer was read".into(),
-                        },
-                    });
-                }
-            }
-        }
-        ledger.settled.clear();
     }
 
     pub(crate) async fn run(
@@ -116,10 +66,8 @@ impl Translator {
                             Ok(event) => {
                                 if matches!(event, EngineEvent::Exited { .. }) {
                                     exited = true;
-                                    self.cancel_unread(&events);
                                 }
                                 for scrubbed in self.redactor.apply(event) {
-                                    self.observe(&scrubbed);
                                     let usage_limited = match &scrubbed {
                                         EngineEvent::ItemCompleted { turn_id, item, .. } => {
                                             match &item.body {
@@ -159,9 +107,7 @@ impl Translator {
                 }
                 Inbound::Closed(reason) => {
                     if !exited {
-                        self.cancel_unread(&events);
                         for scrubbed in self.redactor.apply(EngineEvent::Exited { reason }) {
-                            self.observe(&scrubbed);
                             let _ = events.send(scrubbed);
                         }
                     }

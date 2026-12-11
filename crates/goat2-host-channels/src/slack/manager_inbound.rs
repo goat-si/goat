@@ -67,7 +67,7 @@ impl SlackChannelManager {
         }
 
         // 1b. The bot's own messages (and any bot or app post) never become input: this is the
-        // loop guard behind the engine-helper's routing filter.
+        // loop guard behind the native routing filter.
         if is_own_or_app_message(&cfg, &event) {
             return Ok(SlackIngestOutcome::OwnMessage);
         }

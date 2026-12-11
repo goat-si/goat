@@ -1,0 +1,269 @@
+[
+  [
+    {
+      "answer": {
+        "ok": {
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connecting"
+        }
+      },
+      "call": "slack/start"
+    },
+    {
+      "event": {
+        "status": {
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connecting"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "event": {
+        "status": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connected"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "channelId": "C0OPEN",
+          "hasMore": false,
+          "messages": [
+            {
+              "replyCount": 1,
+              "text": "root",
+              "ts": "1.000001",
+              "userId": "U0A"
+            },
+            {
+              "botId": "B0BOT",
+              "files": [
+                "x.png"
+              ],
+              "text": "",
+              "ts": "1.000002",
+              "username": "goat"
+            }
+          ]
+        }
+      },
+      "call": "slack/thread_read"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"latest must be a Slack message timestamp\" }"
+      },
+      "call": "slack/channel_history"
+    },
+    {
+      "answer": {
+        "ok": {
+          "channelId": "C0OPEN",
+          "members": [
+            {
+              "deleted": false,
+              "id": "U0A",
+              "isBot": true,
+              "mention": "<@U0A>",
+              "name": "a",
+              "realName": "A"
+            }
+          ]
+        }
+      },
+      "call": "slack/members"
+    },
+    {
+      "answer": {
+        "ok": {
+          "users": []
+        }
+      },
+      "call": "slack/user_lookup"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"pass exactly one of userId, email or query\" }"
+      },
+      "call": "slack/user_lookup"
+    },
+    {
+      "answer": {
+        "ok": {
+          "matches": [
+            {
+              "text": "t",
+              "ts": "1.1"
+            }
+          ],
+          "total": 1
+        }
+      },
+      "call": "slack/search"
+    },
+    {
+      "answer": {
+        "ok": {
+          "channelId": "C0OPEN",
+          "ts": "1700000000.000100"
+        }
+      },
+      "call": "slack/tool_post"
+    },
+    {
+      "answer": {
+        "ok": {
+          "deleted": true
+        }
+      },
+      "call": "slack/delete_message"
+    },
+    {
+      "answer": {
+        "ok": {
+          "bytes": 7,
+          "fileId": "F0N"
+        }
+      },
+      "call": "slack/upload"
+    },
+    {
+      "answer": {
+        "ok": {
+          "contentType": "text/plain",
+          "path": "<TEMP>/a.txt",
+          "sizeBytes": 3
+        }
+      },
+      "call": "slack/download_file"
+    },
+    {
+      "answer": {
+        "err": "Slack { slack_error: \"disallowed_redirect\", message: \"refusing a file redirect to http://files.slack.com\" }"
+      },
+      "call": "slack/download_file"
+    }
+  ],
+  [
+    {
+      "auth": "app",
+      "body": {},
+      "method": "apps.connections.open"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "limit": "10",
+        "ts": "1.000001"
+      },
+      "method": "conversations.replies"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "limit": "5"
+      },
+      "method": "conversations.members"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "user": "U0A"
+      },
+      "method": "users.info"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "email": "a@b.c"
+      },
+      "method": "users.lookupByEmail"
+    },
+    {
+      "auth": "user",
+      "body": {
+        "count": "3",
+        "query": "deploy",
+        "sort": "score"
+      },
+      "method": "search.messages"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "icon_url": "https://i.io/x.png",
+        "text": "hi",
+        "username": "Bot"
+      },
+      "method": "chat.postMessage"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "ts": "1.000002"
+      },
+      "method": "chat.delete"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "filename": "notes.md",
+        "length": "7"
+      },
+      "method": "files.getUploadURLExternal"
+    },
+    {
+      "auth": "none",
+      "body": {
+        "bytes": 7
+      },
+      "method": "upload"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel_id": "C0OPEN",
+        "files": [
+          {
+            "id": "F0N",
+            "title": "Notes"
+          }
+        ]
+      },
+      "method": "files.completeUploadExternal"
+    },
+    {
+      "auth": "bot",
+      "body": {},
+      "method": "file:/files-pri/T1-F1/a.txt"
+    },
+    {
+      "auth": "bot",
+      "body": {},
+      "method": "file:/files-pri/T1-F1/b.txt"
+    },
+    {
+      "auth": "bot",
+      "body": {},
+      "method": "file:/files-pri/T1-F1/c.txt"
+    }
+  ]
+]

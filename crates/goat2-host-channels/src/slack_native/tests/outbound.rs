@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::mock::{Answer, BOT_TOKEN, Harness};
-use crate::slack_helper::SlackTransportError;
+use crate::slack_transport::SlackTransportError;
 
 fn post(text: &str, extra: Value) -> Value {
     let mut params = json!({ "connectionId": "slack-main", "leaseSeq": 1,

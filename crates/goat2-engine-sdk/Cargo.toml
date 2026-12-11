@@ -1,7 +1,7 @@
 [package]
 name = "goat2-engine-sdk"
 version = "0.0.0"
-description = "Drivers for SDK-only engines: Cursor, OpenCode and Muse through apps/engine-helper (Node), Pi and OmO over their --mode rpc JSONL."
+description = "Native Muse, Pi and OmO engine drivers."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

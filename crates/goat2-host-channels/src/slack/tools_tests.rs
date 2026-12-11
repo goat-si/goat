@@ -12,7 +12,7 @@ use super::tools::{
     SlackToolCall, SlackToolErrorKind, SlackToolIo, UNTRUSTED_BEGIN, UNTRUSTED_END, run,
 };
 use crate::slack_agent::Target;
-use crate::slack_helper::SlackTransportError;
+use crate::slack_transport::SlackTransportError;
 
 #[derive(Default)]
 struct FakeIo {

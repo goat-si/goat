@@ -1,17 +1,17 @@
-//! Slack on the host (S4a): the `slack_channel` settings command, the Socket Mode bridge run by the
-//! engine-helper ([super::slack_helper]), inbound Slack messages into per-conversation bot threads,
+//! Slack on the host (S4a): the `slack_channel` settings command, the in-process Socket Mode bridge
+//! ([super::slack_transport]), inbound Slack messages into per-conversation bot threads,
 //! and the bot's notifications back out through the durable outbox.
 //!
-//! Inbound: the helper hands each routed message over as a `slack_inbound` event; the host admits
+//! Inbound: the transport hands each routed message over as a `slack_inbound` event; the host admits
 //! it ([SlackChannelManager::admit_event]: lease fence, own-message guard, `linked` auth, dedup
 //! check), appends it to the conversation's bot thread under a client request id derived from
 //! the Slack message (so a redelivery is the same input), records the dedup keys, and only then
-//! answers `ok: true`; the helper ACKs Slack after that answer. A failure answers `ok: false` and
+//! answers `ok: true`; the transport ACKs Slack after that answer. A failure answers `ok: false` and
 //! Slack redelivers.
 //!
 //! Outbound: every `user.notified` line in a conversation thread becomes outbox rows (3,500-unit
-//! chunks, idempotent per line); a flush loop posts them through the helper. A post whose outcome
-//! is unknown (timeout, dropped connection, helper gone mid-request) is recorded `ambiguous` and
+//! chunks, idempotent per line); a flush loop posts them through the transport. A post whose outcome
+//! is unknown (timeout, dropped connection, transport lost mid-request) is recorded `ambiguous` and
 //! never sent again.
 
 use std::collections::HashMap;
@@ -44,8 +44,8 @@ use goat2_host_channels::slack_bridge::delivery_of;
 use goat2_host_channels::slack_bridge::{
     HelperVerifier, POST_TIMEOUT, REQUEST_TIMEOUT, TransportSlot, post,
 };
-pub use goat2_host_channels::slack_bridge::{TransportFactory, helper_factory_from_env};
-use goat2_host_channels::slack_helper::{SlackBridgeEvent, SlackTransportError};
+pub use goat2_host_channels::slack_bridge::{TransportFactory, slack_factory};
+use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransportError};
 
 /// This host's one Slack connection (the settings page edits one workspace).
 pub const DEFAULT_CONNECTION_ID: &str = "slack-default";
@@ -119,8 +119,7 @@ impl Drop for StoreRead {
 }
 
 impl SlackRuntime {
-    /// True when this host can run Slack end to end (natively by default; with
-    /// `GOAT2_SLACK_NATIVE=0` only when the engine helper is there).
+    /// True when this host has a Slack transport factory.
     pub fn serves(&self) -> bool {
         self.slot.serves()
     }
@@ -244,10 +243,10 @@ pub(crate) fn sender_is_linked(host: &Host, connection: &str, team: &str, user: 
 /// Hook (host start): open the Slack state, start the bridge of every enabled connection, and
 /// follow conversation threads for replies.
 pub(crate) fn start(host: &Host) {
-    install(host, helper_factory_from_env());
+    install(host, Some(slack_factory()));
 }
 
-/// [start] with an explicit transport factory (tests pass a fake helper).
+/// [start] with an explicit transport factory (tests pass a fake transport).
 pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<Arc<SlackRuntime>> {
     let rt = match open(host, factory) {
         Ok(rt) => rt,
@@ -299,10 +298,10 @@ pub(crate) fn fence_bridge_starts(host: &Host) {
     }
 }
 
-/// Hook (host shutdown): stop every bridge (leases released), end the helper, and return only
+/// Hook (host shutdown): stop every bridge (leases released), close the transport, and return only
 /// once no Slack task holds the host any more.
 pub(crate) async fn shutdown(host: &Host) {
-    // Taken: the host serves no Slack command after this, and the runtime (its state, its helper
+    // Taken: the host serves no Slack command after this, and the runtime (its state, its transport
     // slot) goes with its last task.
     let taken = host.inner.bot.lock_slack().expect("slack runtime").take();
     let Some(rt) = taken else {
@@ -428,7 +427,7 @@ fn open(host: &Host, factory: Option<TransportFactory>) -> Result<Arc<SlackRunti
 }
 
 /// Runs a manager call on a blocking thread: SQLite, the secret store and the token verifier
-/// (which waits on the helper) must never block an async worker.
+/// (which waits on the transport) must never block an async worker.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, SlackManagerError> + Send + 'static,
 ) -> Result<T, SlackManagerError> {
