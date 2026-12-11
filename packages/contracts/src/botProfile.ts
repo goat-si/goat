@@ -70,6 +70,10 @@ export const BotProfile = Schema.Struct({
   state: Schema.optionalKey(Schema.Literals(["active", "deleted"])),
   /** A member's accent. Absent means the theme's neutral; the main bot has none. */
   color: Schema.optionalKey(BotColor),
+  /** Optional durable host-served custom avatar image path (`/api/bots/avatars/av_<32hex>.<ext>`). */
+  avatarImageUrl: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(256)))),
+  /** Crop framing for custom avatar images. */
+  avatarCrop: Schema.optionalKey(Schema.NullOr(Schema.Literals(["circle", "rounded", "square"]))),
   /**
    * Kept apart from shared memory: the bot reads neither USER.md nor the shared MEMORY.md. Absent
    * means it shares; only servers with `goatBotMemoryIsolation` report it.

@@ -352,17 +352,6 @@ pub(crate) async fn update_bot_with_memory_isolation(
             "bot instructions must fit in 16384 UTF-8 bytes",
         ));
     }
-    // The main bot's face comes from its role and is not editable (owner, PRD Part 6); the same
-    // face sent back unchanged is fine.
-    if let (Some(face), Some(bot)) = (&change.face, host.bot(bot_id))
-        && bot.role == goat2_contracts::BotRole::Main
-        && registry::face_for(&bot.role, face.clone()) != bot.face
-    {
-        return Err(command_error(
-            Reason::NotAllowed,
-            "the main bot's face is GOAT's own and cannot be changed",
-        ));
-    }
     if change.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(command_error(Reason::InvalidRequest, "a bot needs a name"));
     }
@@ -1129,6 +1118,8 @@ mod tests {
                     shape: "circle".into(),
                     color: "#225588".into(),
                     goat: false,
+                    image_url: None,
+                    image_crop: None,
                 },
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: goat2_contracts::ProviderInstanceId::new("codex"),

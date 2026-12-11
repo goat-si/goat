@@ -169,8 +169,8 @@ describe("Active Work pill in the live status footer", () => {
     expect(pill(host)?.textContent).toBe("1 task running · Build APK");
   });
 
-  it("stays out of the way while the composer banner lists the work, the person is asked, or the bot is fenced", () => {
-    for (const extra of [{ composerShowsBackgroundWork: true }, { awaitingUser: true }, { fenced: true }]) {
+  it("stays out of the way while the right sidebar is open, the composer banner lists the work, the person is asked, or the bot is fenced", () => {
+    for (const extra of [{ rightPanelOpen: true }, { composerShowsBackgroundWork: true }, { awaitingUser: true }, { fenced: true }]) {
       const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: one, onOpenTask: vi.fn(), ...extra }));
       expect(pill(host)).toBeNull();
     }

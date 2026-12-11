@@ -8,6 +8,7 @@ import ns_automations from "./de/automations.json";
 import ns_backgroundWork from "./de/backgroundWork.json";
 import ns_botActiveWork from "./de/botActiveWork.json";
 import ns_botChat from "./de/botChat.json";
+import ns_botFace from "./de/botFace.json";
 import ns_botHome from "./de/botHome.json";
 import ns_botPool from "./de/botPool.json";
 import ns_botSidebar from "./de/botSidebar.json";
@@ -137,6 +138,7 @@ const catalog = {
   ...ns_backgroundWork,
   ...ns_botActiveWork,
   ...ns_botChat,
+  ...ns_botFace,
   ...ns_botHome,
   ...ns_botPool,
   ...ns_botSidebar,

@@ -3,7 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: ({ emoji }: { emoji: string | null }) => <span>{emoji}</span> }));
+vi.mock("./GoatBotFace", () => ({
+  GoatBotFace: () => <i data-goat-head="" />,
+  GoatBotFaceAvatar: ({ emoji, imageUri }: { emoji?: string | null; imageUri?: string | null }) => (
+    <span data-avatar-img={imageUri ?? undefined}>{emoji}</span>
+  ),
+}));
 const uuid = vi.hoisted(() => ({ next: 0 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => `face-test-${++uuid.next}` }));
 vi.mock("./MobileBotFacePreset", async () => {
@@ -108,11 +113,12 @@ it("defaults final confirmation to off and saves when toggled on", async () => {
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ finalConfirm: true });
 });
 
-it("does not offer a face picker for the main bot or send an avatar when renaming", async () => {
+it("offers the face picker for the main bot without sending an unchanged avatar when renaming", async () => {
   const onSubmit = vi.fn(async (_changes: object) => null);
   await mount(onSubmit, true, "edit", undefined, { isMainBot: true });
-  expect(container.querySelector('button[aria-label="Shuffle"]')).toBeNull();
-  expect(container.querySelector('[data-shape]')).toBeNull();
+  expect(container.querySelector('button[aria-label="Classic GOAT"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="Cat"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="Shuffle"]')).not.toBeNull();
   await type("Name", "Coordinator");
   await act(async () => save().click());
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ name: "Coordinator" });

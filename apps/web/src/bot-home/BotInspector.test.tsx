@@ -40,7 +40,8 @@ describe("inspector hero header and 3-way segmented tabs", () => {
     const tablist = q(panel, "[role=tablist]")!;
     const tabs = qa(tablist, "[role=tab]");
     expect(tabs.map((t) => t.dataset.inspectorTab)).toEqual(["activity", "library", "settings"]);
-    expect(tabs[0]!.textContent).toBe("Activity");
+    expect(tabs[0]!.textContent).toContain("Activity");
+    expect(q(tabs[0]!, "[data-inspector-activity-badge]")?.textContent).toBe("1");
     expect(tabs[1]!.textContent).toBe("Library");
     // Settings tab is icon-only (no text) with an aria-label; its hover hint is the app tooltip, not a native title.
     expect(tabs[2]!.textContent).toBe("");

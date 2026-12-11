@@ -53,6 +53,48 @@ pub(super) async fn list(
     if let Err(r) = check_auth(&state, &headers) {
         return *r;
     }
+    if state.allow_peer_proxy {
+        match crate::peer_http_proxy::extract_remote_machine(&*state.host, query.as_deref()) {
+            Ok(Some((machine_id, remaining))) => {
+                let target = if remaining.is_empty() {
+                    "/api/media-gen/library".to_owned()
+                } else {
+                    format!("/api/media-gen/library?{remaining}")
+                };
+                return match crate::peer_http_proxy::proxy_peer_http(
+                    &*state.host,
+                    &machine_id,
+                    crate::peer_http_proxy::PeerHttpRequest {
+                        method: "GET",
+                        path_and_query: &target,
+                        content_type: None,
+                        body: &[],
+                        max_response_bytes: MAX_PEER_JSON_RESPONSE_BYTES,
+                        timeout: PEER_MEDIA_QUERY_TIMEOUT,
+                    },
+                )
+                .await
+                {
+                    Ok(resp) => finish_peer_media_json(
+                        &state,
+                        &headers,
+                        resp,
+                        "Update GOAT 2 on that machine to load its media library remotely.",
+                    ),
+                    Err(err) => finish(
+                        &state,
+                        &headers,
+                        json_response(
+                            err.status(),
+                            json!({"error": {"code": err.code(), "message": err.message()}}),
+                        ),
+                    ),
+                };
+            }
+            Ok(None) => {}
+            Err(msg) => return failure(&state, &headers, bad(msg)),
+        }
+    }
     let mut kind = None;
     let mut saved = None;
     let mut cursor = None;
@@ -353,8 +395,78 @@ enum FileSource {
 pub(super) async fn file(
     State(state): State<MediaGenHttpState>,
     Path(token): Path<String>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    if state.allow_peer_proxy {
+        match crate::peer_http_proxy::extract_remote_machine(&*state.host, query.as_deref()) {
+            Ok(Some((machine_id, _))) => {
+                if token.is_empty()
+                    || token.len() > 256
+                    || !token
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                    || token.contains("..")
+                {
+                    return not_found(&state, &headers);
+                }
+                let target = format!("/api/media-gen/file/{token}");
+                let max_bytes = MEDIA_GENERATED_IMAGE_MAX_BYTES;
+                return match crate::peer_http_proxy::proxy_peer_http(
+                    &*state.host,
+                    &machine_id,
+                    crate::peer_http_proxy::PeerHttpRequest {
+                        method: "GET",
+                        path_and_query: &target,
+                        content_type: None,
+                        body: &[],
+                        max_response_bytes: max_bytes,
+                        timeout: PEER_MEDIA_QUERY_TIMEOUT,
+                    },
+                )
+                .await
+                {
+                    Ok(resp) if resp.status == StatusCode::OK => {
+                        let Some(mime) = goat2_host_media_gen::inputs::sniff_image_mime(&resp.body)
+                        else {
+                            return not_found(&state, &headers);
+                        };
+                        let mut response = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, mime)
+                            .header(header::CONTENT_LENGTH, resp.body.len())
+                            .header(header::CACHE_CONTROL, "private, max-age=3600")
+                            .body(Body::from(resp.body))
+                            .unwrap_or_else(|_| Response::new(Body::empty()));
+                        attach_file_security_headers(&mut response);
+                        if let Some(g) = &state.http_guard {
+                            attach_origin_cors(g, &headers, &mut response);
+                        }
+                        response
+                    }
+                    Ok(resp) if resp.status == StatusCode::NOT_FOUND => not_found(&state, &headers),
+                    Ok(_) => finish(
+                        &state,
+                        &headers,
+                        json_response(
+                            StatusCode::BAD_GATEWAY,
+                            json!({"error": {"code": "remote_error", "message": "Failed to load remote media file."}}),
+                        ),
+                    ),
+                    Err(err) => finish(
+                        &state,
+                        &headers,
+                        json_response(
+                            err.status(),
+                            json!({"error": {"code": err.code(), "message": err.message()}}),
+                        ),
+                    ),
+                };
+            }
+            Ok(None) => {}
+            Err(msg) => return failure(&state, &headers, bad(msg)),
+        }
+    }
     let Some((id, variant)) = FileTokens::new(&state.data_dir).resolve(&token) else {
         return not_found(&state, &headers);
     };

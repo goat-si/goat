@@ -8,6 +8,7 @@ import { advanceGoatBotFace, goatBotFaceKey, type GoatBotFaceInput } from "~/run
 import {
   createFaceMotionArbiter,
   faceMotionEligible,
+  faceMotionStatePriority,
   goatBotFaceMotion,
   type FaceMotion,
 } from "@goat2/client/bot-face-motion";
@@ -49,15 +50,22 @@ const readPageVisible = () => document.visibilityState === "visible";
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 function subscribeReducedMotion(onChange: () => void) {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
   const query = window.matchMedia(REDUCED_MOTION_QUERY);
   query.addEventListener("change", onChange);
   return () => query.removeEventListener("change", onChange);
 }
-const readReducedMotion = () => window.matchMedia(REDUCED_MOTION_QUERY).matches;
+const readReducedMotion = () =>
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(REDUCED_MOTION_QUERY).matches
+    : false;
 
 export function useGoatBotFaceMotion(
   state: GoatBotFaceState | undefined,
   place: { readonly rank: number; readonly since: number | null } | undefined,
+  options?: { readonly seed?: string | null | undefined; readonly alwaysAnimate?: boolean | undefined },
 ): {
   readonly watch: (element: HTMLElement | null) => (() => void) | undefined;
   readonly motion: FaceMotion | null;
@@ -83,20 +91,23 @@ export function useGoatBotFaceMotion(
   const osReducedMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
   const settingReducedMotion = useReducedMotion();
   const reducedMotion = osReducedMotion || settingReducedMotion;
+  const alwaysAnimate = options?.alwaysAnimate === true;
   const eligible =
     state !== undefined &&
     place !== undefined &&
     faceMotionEligible({ state, visible: onScreen, active: pageVisible, reducedMotion });
-  const rank = place?.rank ?? 0;
+  const priority = state !== undefined ? faceMotionStatePriority(state) : 0;
+  const rank = priority * 10 + (place?.rank ?? 0);
   const since = place?.since ?? null;
   useEffect(() => {
-    if (!eligible) return;
+    if (!eligible || alwaysAnimate) return;
     faceMotionArbiter.claim(label, rank, since);
     return () => faceMotionArbiter.release(label);
-  }, [eligible, label, rank, since]);
+  }, [eligible, alwaysAnimate, label, rank, since]);
   const owner = useSyncExternalStore(faceMotionArbiter.subscribe, faceMotionArbiter.owner);
+  const active = eligible && (alwaysAnimate || owner === label) && state !== undefined;
   return {
     watch,
-    motion: eligible && owner === label && state !== undefined ? goatBotFaceMotion(state) : null,
+    motion: active ? goatBotFaceMotion(state, options?.seed) : null,
   };
 }

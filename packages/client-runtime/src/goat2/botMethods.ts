@@ -188,6 +188,8 @@ export function mapBotError(error: unknown): ChannelGatewayError {
 function toGoat2Face(input: {
   readonly avatar?: string | null | undefined;
   readonly color?: string | null | undefined;
+  readonly avatarImageUrl?: string | null | undefined;
+  readonly avatarCrop?: "circle" | "rounded" | "square" | null | undefined;
   readonly existing?: BotFace | undefined;
 }): BotFace {
   const shape =
@@ -198,10 +200,24 @@ function toGoat2Face(input: {
     typeof input.color === "string" && HEX_COLOR_RE.test(input.color)
       ? input.color
       : input.existing?.color ?? DEFAULT_FACE_COLOR;
+  const imageUrl =
+    input.avatarImageUrl === null
+      ? undefined
+      : typeof input.avatarImageUrl === "string" && input.avatarImageUrl.trim().length > 0
+        ? input.avatarImageUrl.trim()
+        : input.existing?.imageUrl;
+  const imageCrop =
+    input.avatarImageUrl === null
+      ? undefined
+      : input.avatarCrop === null
+        ? undefined
+        : input.avatarCrop ?? input.existing?.imageCrop;
   return {
     shape,
     color,
     goat: input.existing?.goat ?? false,
+    ...(imageUrl !== undefined ? { imageUrl } : {}),
+    ...(imageCrop !== undefined ? { imageCrop } : {}),
   };
 }
 
@@ -218,7 +234,15 @@ function toGoat2ModelSelection(selection: NonNullable<V1BotProfile["defaultModel
 export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1BotProfile {
   const now = new Date().toISOString();
   const avatar = bot.face.shape.trim().length > 0 && !bot.face.goat ? bot.face.shape.slice(0, 16) : null;
-  const color = bot.role === "member" && HEX_COLOR_RE.test(bot.face.color) ? bot.face.color : undefined;
+  const color = HEX_COLOR_RE.test(bot.face.color) ? bot.face.color : undefined;
+  const avatarImageUrl =
+    typeof bot.face.imageUrl === "string" && bot.face.imageUrl.trim().length > 0
+      ? bot.face.imageUrl.trim()
+      : undefined;
+  const avatarCrop =
+    bot.face.imageCrop === "circle" || bot.face.imageCrop === "rounded" || bot.face.imageCrop === "square"
+      ? bot.face.imageCrop
+      : undefined;
   const archived = typeof bot.archivedAt === "string" && bot.archivedAt.trim().length > 0;
   return Schema.decodeUnknownSync(BotProfile)({
     botId: bot.botId,
@@ -242,7 +266,9 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
     createdAt: EPOCH_ISO,
     updatedAt: now,
     state: archived ? "deleted" : "active",
-    ...(color !== undefined ? { color } : {}),
+    ...(color !== undefined && bot.role === "member" ? { color } : {}),
+    ...(avatarImageUrl !== undefined ? { avatarImageUrl } : {}),
+    ...(avatarCrop !== undefined ? { avatarCrop } : {}),
     // The host leaves the key out while the bot shares memory or follows through by default.
     ...(bot.excludeSharedMemory === true ? { excludeSharedMemory: true } : {}),
     ...(bot.finalConfirm === true ? { finalConfirm: true } : {}),
@@ -392,7 +418,12 @@ export function createGoat2Bot(
         type: "create_bot",
         name: input.name,
         purpose: input.purpose,
-        face: toGoat2Face({ avatar: input.avatar, color: input.color }),
+        face: toGoat2Face({
+          avatar: input.avatar,
+          color: input.color,
+          avatarImageUrl: input.avatarImageUrl,
+          avatarCrop: input.avatarCrop,
+        }),
         modelSelection: selection,
         ...(input.finalConfirm !== undefined ? { finalConfirm: input.finalConfirm } : {}),
       },
@@ -417,8 +448,17 @@ export function updateGoat2Bot(
     const hello = yield* wire.hello;
     const existing = botStoreFor(wire).bots.get(input.botId);
     const face =
-      input.avatar !== undefined || input.color !== undefined
-        ? toGoat2Face({ avatar: input.avatar, color: input.color, existing: existing?.face })
+      input.avatar !== undefined ||
+      input.color !== undefined ||
+      input.avatarImageUrl !== undefined ||
+      input.avatarCrop !== undefined
+        ? toGoat2Face({
+            avatar: input.avatar,
+            color: input.color,
+            avatarImageUrl: input.avatarImageUrl,
+            avatarCrop: input.avatarCrop,
+            existing: existing?.face,
+          })
         : undefined;
     if (input.defaultModelSelection === null) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "invalid_input" }));

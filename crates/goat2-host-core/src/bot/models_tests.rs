@@ -674,6 +674,8 @@ fn member(host: &Host, selection: ModelSelection) -> goat2_contracts::BotProfile
             shape: "round".into(),
             color: "#10A37F".into(),
             goat: false,
+            image_url: None,
+            image_crop: None,
         },
         selection,
         goat2_contracts::BotRole::Member,

@@ -7,6 +7,8 @@ fn default_face() -> BotFace {
         shape: "goat".to_owned(),
         color: "#0169CC".to_owned(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     }
 }
 
