@@ -633,7 +633,7 @@ export class DesktopUpdates {
     if (this.disposed) return this.result(false);
     const allowed =
       this.state.status === "unlinked_bundle_restart_required" ||
-      this.state.restart?.stalled === true ||
+      (this.state.restart?.stalled === true && (this.state.status !== "restarting_swapping" || this.options.swapEscapeHatch === true)) ||
       this.state.status === "timeout_stalled";
     if (!allowed) return this.result(false);
     this.clearRestartStallTimer();
@@ -926,7 +926,8 @@ export class DesktopUpdates {
       this.set({
         ...this.state,
         status: "restarting_swapping",
-        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping" } : null,
+        // A stall of the stop is no license to interrupt a swap an installer helper owns.
+        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping", ...(this.options.swapEscapeHatch === true ? {} : { stalled: false }) } : null,
       });
 
       const outcome = await this.options.updater.quitAndInstall(
