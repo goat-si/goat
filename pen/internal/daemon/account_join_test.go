@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"os"
@@ -44,6 +45,48 @@ func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() boo
 			t.Fatalf("timed out waiting for %s", desc)
 		}
 		<-tick.C
+	}
+}
+
+func TestFinalizeJoinedAccountKeepsOnboardingTokenUntilRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "joiner")
+	if _, err := mesh.Found(st, id, "joiner", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, ZeroRelayAnonymous: true})
+	f := loginFake(t)
+	pre := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"relayAllowed":false}`)) + ".sig"
+	post := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"relayAllowed":true}`)) + ".sig"
+	tok := &login.Token{Account: login.Account{AccountID: testSub}, Assertion: &login.Assertion{}, Entitlement: pre}
+	if err := a.d.finalizeJoinedAccount(ctx, 0, login.New(f.URL), tok, login.ProviderGoogle, f.URL, a.d.mesh()); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.d.entitlementToken(); got != pre {
+		t.Fatal("finalize dropped onboarding token")
+	}
+	if a.d.allowRelayUplinks() {
+		t.Fatal("onboarding token allowed uplinks")
+	}
+	a.d.upMu.Lock()
+	count := len(a.d.slots)
+	a.d.upMu.Unlock()
+	if count != 0 {
+		t.Fatalf("onboarding token left %d uplinks", count)
+	}
+	a.d.SetEntitlementToken(post)
+	if !a.d.allowRelayUplinks() {
+		t.Fatal("allowed token did not permit uplinks")
+	}
+	a.d.upMu.Lock()
+	count = len(a.d.slots)
+	a.d.upMu.Unlock()
+	if count == 0 {
+		t.Fatal("allowed token did not open uplink slots")
 	}
 }
 
@@ -587,7 +630,7 @@ func TestDaemonAccountLoginLogoutCancelsBackgroundWorkerAndKeepsZeroRelay(t *tes
 	}
 }
 
-func TestDaemonAccountLoginPreRegisterWaitlistJWTNotSentOnJoinDial(t *testing.T) {
+func TestDaemonAccountLoginPreRegisterOnboardingJWTJoinsSameAccount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -603,21 +646,25 @@ func TestDaemonAccountLoginPreRegisterWaitlistJWTNotSentOnJoinDial(t *testing.T)
 		Keys:   map[string]ed25519.PublicKey{"k1": entPub},
 		Issuer: "https://auth.trygoat.ai",
 	}
-	// Standard relay: allows unauthenticated control dials, but refuses relayAllowed:false JWTs with 403/4401!
-	rs.Relay.AllowAnonymousUplink = true
-
-	waitlistJWT, err := relayserver.SignEntitlement(entPriv, "k1", relayserver.Entitlement{
-		AccountID:    "acct_preent_01",
-		JTI:          "jti_preent_waitlist",
-		Scopes:       []string{"uplink", "relay"},
-		Tier:         "waitlist",
-		RelayAllowed: false,
-		IssuedAt:     time.Now().Unix(),
-		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		Issuer:       "https://auth.trygoat.ai",
-	})
-	if err != nil {
-		t.Fatal(err)
+	// The sign-in's pre-register token (relayAllowed:false) carries the onboarding capability goat-cloud grants a
+	// node not registered yet of an entitled account with a free slot: node-bound, 10 minutes, scope "onboarding". It
+	// admits only client sockets to the same account's hosts, which is what the join needs.
+	onboardingJWT := func(nodeID string) string {
+		tok, err := relayserver.SignEntitlement(entPriv, "k1", relayserver.Entitlement{
+			AccountID:    "acct_preent_01",
+			JTI:          "jti_preent_onboarding_" + nodeID,
+			NodeID:       nodeID,
+			Scopes:       []string{"account", "onboarding"},
+			Tier:         "free",
+			RelayAllowed: false,
+			IssuedAt:     time.Now().Unix(),
+			ExpiresAt:    time.Now().Add(10 * time.Minute).Unix(),
+			Issuer:       "https://auth.trygoat.ai",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
 	}
 	signActive := func(nodeID, jti string) string {
 		tok, err := relayserver.SignEntitlement(entPriv, "k1", relayserver.Entitlement{
@@ -639,7 +686,6 @@ func TestDaemonAccountLoginPreRegisterWaitlistJWTNotSentOnJoinDial(t *testing.T)
 
 	f := loginFake(t)
 	f.Interval = 1
-	f.SetEntitlement(waitlistJWT)
 	acct := login.Account{
 		AccountID: "acct_preent_01",
 		Sub:       "google-sub-preent-01",
@@ -649,6 +695,7 @@ func TestDaemonAccountLoginPreRegisterWaitlistJWTNotSentOnJoinDial(t *testing.T)
 	f.AutoApprove = &acct
 
 	a := founder(t, ctx, rs, "machine-a", nil)
+	f.SetEntitlement(onboardingJWT(a.d.NodeID()))
 	f.SetRegisterEntitlement(signActive(a.d.NodeID(), "jti_preent_a"))
 	if _, err := a.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL); err != nil {
 		t.Fatalf("machine A login failed: %v", err)
@@ -660,10 +707,11 @@ func TestDaemonAccountLoginPreRegisterWaitlistJWTNotSentOnJoinDial(t *testing.T)
 	})
 
 	b := founder(t, ctx, rs, "machine-b", nil)
+	f.SetEntitlement(onboardingJWT(b.d.NodeID()))
 	f.SetRegisterEntitlement(signActive(b.d.NodeID(), "jti_preent_b"))
 	resB, err := b.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL)
 	if err != nil {
-		t.Fatalf("machine B login failed with pre-register waitlist JWT: %v", err)
+		t.Fatalf("machine B login failed with pre-register onboarding JWT: %v", err)
 	}
 	if resB.MeshJoin == nil || resB.MeshJoin.State != "joined" || b.ls(t).MeshID != meshA {
 		t.Fatalf("machine B did not join cleanly: meshJoin=%+v mesh=%s want=%s", resB.MeshJoin, b.ls(t).MeshID, meshA)

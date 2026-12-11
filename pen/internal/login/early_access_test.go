@@ -172,7 +172,7 @@ func TestEarlyAccessRedeemAndStatusRoundTripAndNegatives(t *testing.T) {
 
 	// Status with newly minted Bearer reflects unlocked active/free account.
 	st2, err := cl.EarlyAccessStatus(ctx, got.Entitlement)
-	if err != nil || !st2.RelayAllowed || st2.Tier != "free" || st2.ActiveHosts != 1 {
+	if err != nil || !st2.RelayAllowed || st2.Tier != "free" || st2.ActiveHosts == nil || *st2.ActiveHosts != 1 {
 		t.Fatalf("post-redeem status = %+v (err=%v), want active/free/activeHosts=1", st2, err)
 	}
 

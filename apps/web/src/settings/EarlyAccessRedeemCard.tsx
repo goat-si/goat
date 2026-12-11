@@ -305,10 +305,16 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
                     phonesUsed,
                     maxPhones,
                   })
-                : webT("settings.account.earlyAccessSlotsSummary", {
-                    hosts: maxHosts,
-                    phones: maxPhones,
-                  })}
+                : hostsUsed != null
+                  ? webT("settings.account.earlyAccessSlotsHostsUsageCappedPhones", {
+                      hostsUsed,
+                      maxHosts,
+                      maxPhones,
+                    })
+                  : webT("settings.account.earlyAccessSlotsSummary", {
+                      hosts: maxHosts,
+                      phones: maxPhones,
+                    })}
             </div>
           ) : null}
           <div

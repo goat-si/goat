@@ -31,6 +31,7 @@ const (
 )
 
 type traffic struct {
+	serverObserve func() *EntitlementObserveSnapshot
 	// now, burst, rate, queue and after are the defaults unless a test sets them.
 	now   func() time.Time
 	burst float64
@@ -253,7 +254,7 @@ func (t *traffic) summarize(live []liveBytes) {
 			t.addLocked(l.node, l.listed, l.to, l.from, 0, at)
 		}
 	}
-	if !t.changed {
+	if !t.changed && t.serverObserve == nil {
 		return
 	}
 	t.changed = false
@@ -271,9 +272,13 @@ func (t *traffic) summarize(live []liveBytes) {
 			Since: stamp(n.since), At: stamp(at)})
 	}
 	r := t.relay
+	var observe *EntitlementObserveSnapshot
+	if t.serverObserve != nil {
+		observe = t.serverObserve()
+	}
 	t.emitLocked(relayLine{Event: "relay", ToNode: r.toNode, FromNode: r.fromNode, Sessions: r.sessions,
 		Unanswered: r.unanswered, LinesDropped: r.linesDropped, ControlOver: r.controlOver, Nodes: len(t.nodes),
-		Since: stamp(t.since), At: stamp(at)})
+		Since: stamp(t.since), At: stamp(at), EntitlementObserve: observe})
 }
 
 type sessionLine struct {
@@ -298,16 +303,17 @@ type nodeLine struct {
 }
 
 type relayLine struct {
-	Event        string `json:"event"`
-	ToNode       uint64 `json:"toNode"`
-	FromNode     uint64 `json:"fromNode"`
-	Sessions     uint64 `json:"sessions"`
-	Unanswered   uint64 `json:"unanswered"`
-	LinesDropped uint64 `json:"linesDropped"`
-	ControlOver  uint64 `json:"controlOver,omitempty"`
-	Nodes        int    `json:"nodes"`
-	Since        string `json:"since"`
-	At           string `json:"at"`
+	Event              string                      `json:"event"`
+	ToNode             uint64                      `json:"toNode"`
+	FromNode           uint64                      `json:"fromNode"`
+	Sessions           uint64                      `json:"sessions"`
+	Unanswered         uint64                      `json:"unanswered"`
+	LinesDropped       uint64                      `json:"linesDropped"`
+	ControlOver        uint64                      `json:"controlOver,omitempty"`
+	Nodes              int                         `json:"nodes"`
+	Since              string                      `json:"since"`
+	At                 string                      `json:"at"`
+	EntitlementObserve *EntitlementObserveSnapshot `json:"entitlementObserve,omitempty"`
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -361,6 +367,9 @@ func (s *Server) trafficStart() {
 		t := &s.traffic
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		if s.Entitlements != nil {
+			t.serverObserve = func() *EntitlementObserveSnapshot { snapshot := s.EntitlementObserve(); return &snapshot }
+		}
 		if t.closed {
 			return
 		}

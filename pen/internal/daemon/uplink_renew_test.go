@@ -397,16 +397,13 @@ func TestARenewalUplinkTheRelayTakesAfterItWasGivenUpDoesNotStrandTheRelay(t *te
 	})
 }
 
-// An entitlement whose claims turn relaying off (relayAllowed: false, a waitlisted or pre-register account) is never
-// sent on an uplink, as on client sockets (issue #4252): a relay that checks entitlements refuses every socket
-// carrying it, while a relay that takes anonymous uplinks takes the node without one.
-func TestAnUplinkSendsNoEntitlementThatTurnsRelayingOff(t *testing.T) {
+// A waitlist token is sent intact, so an entitlement-aware relay rejects it rather than accepting an anonymous uplink.
+func TestAnUplinkWithWaitlistEntitlementIsRejected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	pub, priv := genEntKey(t)
 	rs := relaytest.NewUnstarted()
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}, Issuer: "https://auth.example"}
-	rs.Relay.AllowAnonymousUplink = true
 	rs.Start()
 	defer rs.Close()
 	st := shortDir(t)
@@ -422,10 +419,23 @@ func TestAnUplinkSendsNoEntitlementThatTurnsRelayingOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := startDaemonNoWait(t, ctx, Options{Store: st})
+	rejected := make(chan struct{}, 1)
+	n := startDaemonNoWait(t, ctx, Options{Store: st, Logf: func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), "uplink rejected with HTTP 403") {
+			select {
+			case rejected <- struct{}{}:
+			default:
+			}
+		}
+	}})
 	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct_waitlist", EntitlementRaw: []byte(waitlisted)})
 	n.d.redialUplinks()
-	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
-		t.Fatalf("the uplink carrying a relayAllowed:false entitlement never came up: %v", err)
+	select {
+	case <-rejected:
+	case <-ctx.Done():
+		t.Fatal("relay did not reject waitlist token")
+	}
+	if rs.Online(n.d.NodeID()) {
+		t.Fatal("relay accepted a waitlist uplink")
 	}
 }
