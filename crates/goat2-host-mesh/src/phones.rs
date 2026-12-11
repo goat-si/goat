@@ -1373,6 +1373,7 @@ impl Phones {
 
     /// Starts a pairing carrying an already-verified optional Ed25519 approval `sign_pub`
     /// (`PhoneBindPairV1` proved over this Noise pairing handshake).
+    // discipline-allow: suppression-reason mirrors existing start_pairing_at signature with optional verified sign_pub
     #[allow(clippy::too_many_arguments)]
     pub fn start_pairing_with_sign_pub(
         &self,
@@ -1414,6 +1415,7 @@ impl Phones {
         )
     }
 
+    // discipline-allow: suppression-reason mirrors existing start_pairing_at signature with optional verified sign_pub
     #[allow(clippy::too_many_arguments)]
     fn start_pairing_with_sign_pub_at(
         &self,

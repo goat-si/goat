@@ -11,8 +11,9 @@
 //! - First admission of a session emits a real-time `TemporaryWebSessionAlert` broadcast for
 //!   Desktop UI and connected Owner phones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -35,6 +36,16 @@ struct RevocationsFile {
     /// `sessionId -> expiresAtMs` (retained until `now > expiresAtMs + PRUNE_SKEW_MS`).
     #[serde(default)]
     revoked_sessions: BTreeMap<String, i64>,
+    /// Durable queue of session IDs whose revocation has not yet been acknowledged by Pen.
+    #[serde(default)]
+    pending_pen_revokes: BTreeSet<String>,
+    /// True when a `revoke_all` fence has not yet been acknowledged by Pen.
+    #[serde(default)]
+    pending_pen_revoke_all: bool,
+    /// Snapshot metadata for locally-active sessions awaiting Pen revocation acknowledgement so
+    /// the owner still sees `pending_revoke` rows across host restarts during a Pen outage.
+    #[serde(default)]
+    pending_pen_rows: BTreeMap<String, TemporaryWebSessionRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +100,11 @@ impl ActiveSession {
     }
 }
 
+/// Formats Unix epoch milliseconds as canonical RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_rfc3339_ms(ms: i64) -> String {
+    rfc3339_ms(ms)
+}
+
 fn rfc3339_ms(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .unwrap_or_else(Utc::now)
@@ -133,18 +149,47 @@ pub struct RevokeTempWebOutcome {
     pub saved: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPenRevocations {
+    pub rev_counter: u64,
+    pub revoke_all: bool,
+    pub session_ids: Vec<String>,
+    pub rows: Vec<TemporaryWebSessionRow>,
+}
+
 #[derive(Default)]
 struct State {
     active: BTreeMap<String, ActiveSession>,
     revoked: BTreeMap<String, i64>,
+    pending_pen_revokes: BTreeSet<String>,
+    pending_pen_revoke_all: bool,
+    pending_pen_rows: BTreeMap<String, TemporaryWebSessionRow>,
+    /// Fail-closed flag set when an existing revocations file on disk is corrupt or unreadable.
+    broken: bool,
     rev_counter: u64,
 }
+
+static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 impl State {
     fn prune(&mut self, now: i64) {
         self.active.retain(|_, s| !s.is_expired(now));
+        let pending = &self.pending_pen_revokes;
         self.revoked
-            .retain(|_, exp| now <= exp.saturating_add(PRUNE_SKEW_MS));
+            .retain(|id, exp| pending.contains(id) || now <= exp.saturating_add(PRUNE_SKEW_MS));
+        if !self.pending_pen_revoke_all {
+            self.pending_pen_rows
+                .retain(|id, _| self.pending_pen_revokes.contains(id));
+        }
+    }
+
+    fn to_persist_file(&self) -> RevocationsFile {
+        RevocationsFile {
+            revoked_sessions: self.revoked.clone(),
+            pending_pen_revokes: self.pending_pen_revokes.clone(),
+            pending_pen_revoke_all: self.pending_pen_revoke_all,
+            pending_pen_rows: self.pending_pen_rows.clone(),
+        }
     }
 }
 
@@ -194,14 +239,38 @@ impl TemporaryWebSessions {
     }
 
     /// Loads durable revocations from `<data_dir>/mesh/temp-web-revocations.json`.
+    /// Fails closed (`broken = true`) if an existing file cannot be read or parsed so corrupt
+    /// revocation state never permits re-admission of revoked sessions.
     pub fn load(data_dir: &Path) -> Arc<Self> {
         let path = data_dir.join("mesh").join(REVOCATIONS_FILE);
         let mut initial = State::default();
-        if let Ok(bytes) = std::fs::read(&path)
-            && let Ok(parsed) = serde_json::from_slice::<RevocationsFile>(&bytes)
-        {
-            initial.revoked = parsed.revoked_sessions;
-            initial.prune(now_ms());
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<RevocationsFile>(&bytes) {
+                Ok(parsed) => {
+                    initial.revoked = parsed.revoked_sessions;
+                    initial.pending_pen_revokes = parsed.pending_pen_revokes;
+                    initial.pending_pen_revoke_all = parsed.pending_pen_revoke_all;
+                    initial.pending_pen_rows = parsed.pending_pen_rows;
+                    initial.prune(now_ms());
+                }
+                Err(err) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        %err,
+                        "temp-web-revocations.json is corrupt; failing closed for all temporary web admissions"
+                    );
+                    initial.broken = true;
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::error!(
+                    path = %path.display(),
+                    %err,
+                    "temp-web-revocations.json could not be read; failing closed for all temporary web admissions"
+                );
+                initial.broken = true;
+            }
         }
         let (rev_tx, _) = watch::channel(0);
         let (alert_tx, _) = broadcast::channel(ALERT_CHANNEL_CAP);
@@ -213,7 +282,9 @@ impl TemporaryWebSessions {
         })
     }
 
-    fn persist_revocations(&self, map: &BTreeMap<String, i64>) -> bool {
+    /// Persists the authoritative revocation snapshot while caller holds `self.state`.
+    /// Uses a unique `create_new(true)` temp file + `0600` mode + `sync_all` + atomic rename.
+    fn persist_locked(&self, st: &State) -> bool {
         let StoreMode::File(path) = &self.store else {
             return true;
         };
@@ -223,18 +294,19 @@ impl TemporaryWebSessions {
         if std::fs::create_dir_all(parent).is_err() {
             return false;
         }
-        let payload = match serde_json::to_vec_pretty(&RevocationsFile {
-            revoked_sessions: map.clone(),
-        }) {
+        let payload = match serde_json::to_vec_pretty(&st.to_persist_file()) {
             Ok(b) => b,
             Err(_) => return false,
         };
-        let tmp = path.with_extension("json.tmp");
+        let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(
+            "temp-web-revocations.{}.{seq}.tmp",
+            std::process::id()
+        ));
         let write_res = (|| -> std::io::Result<()> {
             use std::io::Write as _;
             let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .write(true)
                 .open(&tmp)?;
             #[cfg(unix)]
@@ -284,6 +356,9 @@ impl TemporaryWebSessions {
         let bounded_expires = adm.expires_at_ms.min(hard_cap);
 
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.broken {
+            return Err(TempWebAdmitError::Revoked);
+        }
         st.prune(now);
         if st.revoked.contains_key(&adm.session_id) {
             return Err(TempWebAdmitError::Revoked);
@@ -343,7 +418,7 @@ impl TemporaryWebSessions {
 
     pub fn is_active_at(&self, session_id: &str, noise_pub: &str, now: i64) -> bool {
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.revoked.contains_key(session_id) {
+        if st.broken || st.revoked.contains_key(session_id) {
             return false;
         }
         match st.active.get(session_id) {
@@ -352,10 +427,15 @@ impl TemporaryWebSessions {
         }
     }
 
-    /// Returns whether `session_id` has a durable revocation tombstone (even before active connect).
+    /// Returns whether `session_id` has a durable revocation tombstone (or storage failed closed).
     pub fn is_revoked(&self, session_id: &str) -> bool {
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.revoked.contains_key(session_id)
+        st.broken || st.revoked.contains_key(session_id)
+    }
+
+    /// Returns whether the revocations store failed closed due to corruption/read failure.
+    pub fn is_storage_broken(&self) -> bool {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).broken
     }
 
     /// Updates `last_active_at_ms` for idle tracking; NEVER extends `expires_at_ms`.
@@ -390,16 +470,26 @@ impl TemporaryWebSessions {
         st.prune(now);
         let removed = st.active.remove(session_id);
         let was_active = removed.is_some();
-        let exp = removed
-            .map(|s| s.expires_at_ms)
-            .unwrap_or_else(|| now.saturating_add(TEMP_WEB_MAX_TTL_MS as i64));
+        let exp = if let Some(s) = removed {
+            let mut row = s.to_row();
+            row.connected = false;
+            st.pending_pen_rows.insert(session_id.to_owned(), row);
+            s.expires_at_ms
+        } else {
+            now.saturating_add(TEMP_WEB_MAX_TTL_MS as i64)
+        };
         st.revoked.insert(session_id.to_owned(), exp);
-        let snapshot_revoked = st.revoked.clone();
+        st.pending_pen_revokes.insert(session_id.to_owned());
         st.rev_counter = st.rev_counter.wrapping_add(1);
         let rev = st.rev_counter;
+        // Persist while holding `st` so concurrent revokes serialize strictly in memory and on disk.
+        let saved = if st.broken {
+            false
+        } else {
+            self.persist_locked(&st)
+        };
         drop(st);
 
-        let saved = self.persist_revocations(&snapshot_revoked);
         self.rev_tx.send_replace(rev);
         RevokeTempWebOutcome {
             session_id: session_id.to_owned(),
@@ -421,16 +511,74 @@ impl TemporaryWebSessions {
         let drained: Vec<(String, ActiveSession)> =
             std::mem::take(&mut st.active).into_iter().collect();
         for (id, s) in drained {
+            let mut row = s.to_row();
+            row.connected = false;
+            st.pending_pen_rows.insert(id.clone(), row);
             st.revoked.insert(id, s.expires_at_ms);
         }
-        let snapshot_revoked = st.revoked.clone();
+        st.pending_pen_revoke_all = true;
         st.rev_counter = st.rev_counter.wrapping_add(1);
         let rev = st.rev_counter;
+        let saved = if st.broken {
+            false
+        } else {
+            self.persist_locked(&st)
+        };
         drop(st);
 
-        let saved = self.persist_revocations(&snapshot_revoked);
         self.rev_tx.send_replace(rev);
         (count, saved)
+    }
+
+    /// Returns durable pending-Pen-revocation state awaiting acknowledgement from Pen.
+    pub fn pending_pen_revocations(&self) -> PendingPenRevocations {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        PendingPenRevocations {
+            rev_counter: st.rev_counter,
+            revoke_all: st.pending_pen_revoke_all,
+            session_ids: st.pending_pen_revokes.iter().cloned().collect(),
+            rows: st.pending_pen_rows.values().cloned().collect(),
+        }
+    }
+
+    /// Clears a single session from the durable pending-Pen-revocation queue once Pen acknowledges.
+    pub fn mark_pen_revoked(&self, session_id: &str) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let changed_id = st.pending_pen_revokes.remove(session_id);
+        let changed_row = st.pending_pen_rows.remove(session_id).is_some();
+        if (!changed_id && !changed_row) || st.broken {
+            return !st.broken;
+        }
+        self.persist_locked(&st)
+    }
+
+    /// Clears pending Pen revocations once Pen acknowledges `temp_web.revoke { all: true }`.
+    /// Uses `acked_rev` to avoid clearing a newer concurrent revocation that arrived while the
+    /// Pen RPC was in flight.
+    pub fn mark_pen_revoked_all(&self, acked_rev: u64, acked_ids: &[String]) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = false;
+        if st.rev_counter == acked_rev {
+            changed = st.pending_pen_revoke_all
+                || !st.pending_pen_revokes.is_empty()
+                || !st.pending_pen_rows.is_empty();
+            st.pending_pen_revoke_all = false;
+            st.pending_pen_revokes.clear();
+            st.pending_pen_rows.clear();
+        } else {
+            for id in acked_ids {
+                if st.pending_pen_revokes.remove(id) {
+                    changed = true;
+                }
+                if st.pending_pen_rows.remove(id).is_some() {
+                    changed = true;
+                }
+            }
+        }
+        if !changed || st.broken {
+            return !st.broken;
+        }
+        self.persist_locked(&st)
     }
 
     /// Lists all active non-expired temporary web sessions sorted by creation time descending.
@@ -541,5 +689,80 @@ mod tests {
 
         // Idle timeout (30m) expires session even before 2h absolute TTL.
         assert!(!reg.is_active_at("sess_idle_test_01", &"A".repeat(43), t0 + 1_800_000));
+    }
+
+    #[test]
+    fn corrupt_or_unreadable_revocations_file_fails_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mesh_dir = dir.path().join("mesh");
+        std::fs::create_dir_all(&mesh_dir).expect("mkdir");
+        std::fs::write(mesh_dir.join(REVOCATIONS_FILE), b"{not-valid-json").expect("write");
+
+        let reg = TemporaryWebSessions::load(dir.path());
+        assert!(reg.is_storage_broken());
+        assert!(reg.is_revoked("sess_any_01234567"));
+        let t0 = now_ms();
+        assert_eq!(
+            reg.connect_at(sample_adm("sess_any_01234567", t0), t0)
+                .err(),
+            Some(TempWebAdmitError::Revoked)
+        );
+        assert!(!reg.is_active_at("sess_any_01234567", &"A".repeat(43), t0));
+        // Revoke refuses to overwrite the corrupt file and reports saved == false.
+        let outcome = reg.revoke_at("sess_any_01234567", t0);
+        assert!(!outcome.saved);
+
+        // Unreadable path (a directory where the revocations file is expected) also fails closed.
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir2.path().join("mesh").join(REVOCATIONS_FILE)).expect("mkdir");
+        let reg2 = TemporaryWebSessions::load(dir2.path());
+        assert!(reg2.is_storage_broken());
+        assert_eq!(
+            reg2.connect_at(sample_adm("sess_any_01234568", t0), t0)
+                .err(),
+            Some(TempWebAdmitError::Revoked)
+        );
+    }
+
+    #[test]
+    fn concurrent_revokes_serialize_atomically_and_preserve_all_tombstones() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let reg = TemporaryWebSessions::load(dir.path());
+        let t0 = now_ms();
+        let ids: Vec<String> = (0..8).map(|i| format!("sess_concurrent_{i:02}")).collect();
+        let mut guards = Vec::new();
+        for id in &ids {
+            guards.push(
+                reg.connect_at(sample_adm(id, t0), t0)
+                    .expect("admit session"),
+            );
+        }
+
+        std::thread::scope(|scope| {
+            for id in &ids {
+                let reg_ref = Arc::clone(&reg);
+                let id = id.clone();
+                scope.spawn(move || {
+                    let out = reg_ref.revoke_at(&id, t0 + 1000);
+                    assert!(out.saved, "atomic persist must succeed for {id}");
+                });
+            }
+        });
+        drop(guards);
+
+        let reloaded = TemporaryWebSessions::load(dir.path());
+        assert!(!reloaded.is_storage_broken());
+        let pending = reloaded.pending_pen_revocations();
+        for id in &ids {
+            assert!(
+                reloaded.is_revoked(id),
+                "{id} must stay revoked after reload"
+            );
+            assert!(
+                pending.session_ids.contains(id),
+                "{id} must remain in durable pending_pen_revokes until Pen ack"
+            );
+        }
+        assert_eq!(pending.rows.len(), ids.len());
     }
 }

@@ -161,9 +161,22 @@ export async function refreshWebSessions(opts?: { readonly silent?: boolean }): 
       emit({ ...state, phase: "error", error: msg, nowMs: Date.now() });
       return;
     }
-    const sessions = parseSessionRows(await res.json());
+    const rawBody = await res.json();
+    const sessions = parseSessionRows(rawBody);
+    const bodyRec = asRecord(rawBody);
+    const serverPending = Array.isArray(bodyRec?.pendingRevocations)
+      ? bodyRec.pendingRevocations.filter((v): v is string => typeof v === "string" && v.length > 0)
+      : [];
+    const serverPendingAll = bodyRec?.pendingRevokeAll === true;
     const remainingIds = new Set(sessions.map((s) => s.sessionId));
-    const nextPending = state.pendingRevokeIds.filter((id) => remainingIds.has(id));
+    const mergedPending = new Set<string>(
+      state.pendingRevokeIds.filter((id) => remainingIds.has(id)),
+    );
+    for (const id of serverPending) mergedPending.add(id);
+    if (serverPendingAll) {
+      for (const s of sessions) mergedPending.add(s.sessionId);
+    }
+    const nextPending = Array.from(mergedPending);
     emit({
       ...state,
       phase: "ready",

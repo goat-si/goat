@@ -22,7 +22,7 @@ use goat2_host_mesh::phones::{Phones, SignKeyBindError};
 use goat2_host_mesh::qr_crypto::{
     decode_b64url_32, decode_b64url_64, phone_bind_session_v1, verify_ed25519,
 };
-use goat2_host_mesh::temp_web_sessions::TemporaryWebSessions;
+use goat2_host_mesh::temp_web_sessions::{TemporaryWebSessions, format_rfc3339_ms};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -129,22 +129,84 @@ struct RevokeDeviceBody {
     compromised: bool,
 }
 
+fn parse_pen_timestamp_rfc3339(entry: &Value, ms_key: &str, str_key: &str) -> Option<String> {
+    if let Some(ms) = entry.get(ms_key).and_then(Value::as_i64)
+        && ms > 0
+    {
+        return Some(format_rfc3339_ms(ms));
+    }
+    if let Some(ms_u64) = entry.get(ms_key).and_then(Value::as_u64)
+        && let Ok(ms) = i64::try_from(ms_u64)
+        && ms > 0
+    {
+        return Some(format_rfc3339_ms(ms));
+    }
+    clean_str(entry.get(str_key), 64)
+}
+
+async fn replay_pending_pen_revocations(state: &AccountHttpState, temp_web: &TemporaryWebSessions) {
+    let pending = temp_web.pending_pen_revocations();
+    if pending.revoke_all {
+        if state
+            .client
+            .call(
+                json!({ "op": "temp_web.revoke", "all": true }),
+                PEN_MUTATION_TIMEOUT,
+            )
+            .await
+            .is_ok()
+        {
+            let _ = temp_web.mark_pen_revoked_all(pending.rev_counter, &pending.session_ids);
+        }
+        return;
+    }
+    for session_id in &pending.session_ids {
+        if state
+            .client
+            .call(
+                json!({ "op": "temp_web.revoke", "sessionId": session_id }),
+                PEN_MUTATION_TIMEOUT,
+            )
+            .await
+            .is_ok()
+        {
+            let _ = temp_web.mark_pen_revoked(session_id);
+        } else {
+            // Stop retrying the rest of the queue on the first Pen outage so we do not stall
+            // HTTP callers with repeated timeouts.
+            break;
+        }
+    }
+}
+
 async fn handle_list_web_sessions(state: &AccountHttpState) -> Response {
     let temp_web = resolve_temp_web(state);
+    // Replay any durable revocations that previously missed Pen during a partition/outage.
+    replay_pending_pen_revocations(state, &temp_web).await;
+
     let mut rows: Vec<TemporaryWebSessionRow> = temp_web.list();
-    // Optionally merge any Pen-tracked active temporary web sessions (e.g. granted but before WS
-    // upgrade) while keeping the host's live connected state authoritative.
+    let mut pending = temp_web.pending_pen_revocations();
+    // Surface locally-revoked sessions whose Pen acknowledgement is still pending so owners can
+    // see pending_revoke rows across refreshes and restarts until Pen acknowledges.
+    for row in &pending.rows {
+        if !rows.iter().any(|r| r.session_id == row.session_id) {
+            rows.push(row.clone());
+        }
+    }
+
+    // Merge Pen-tracked active temporary web sessions (e.g. granted before WS upgrade or after
+    // host restart) while keeping the host's live connected state authoritative.
     if let Ok(raw) = state
         .client
         .call(json!({ "op": "temp_web.list" }), PEN_STATUS_TIMEOUT)
         .await
         && let Some(list) = raw.get("sessions").and_then(Value::as_array)
     {
-        for entry in list.iter().take(16) {
+        for entry in list.iter().take(64) {
             let Some(session_id) = clean_str(entry.get("sessionId"), 64) else {
                 continue;
             };
-            if temp_web.is_revoked(&session_id) || rows.iter().any(|r| r.session_id == session_id) {
+            if rows.iter().any(|r| r.session_id == session_id) {
                 continue;
             }
             let Some(origin) = clean_str(entry.get("origin"), 128) else {
@@ -153,14 +215,39 @@ async fn handle_list_web_sessions(state: &AccountHttpState) -> Response {
             let Some(approver_phone_id) = clean_str(entry.get("approverPhoneId"), 32) else {
                 continue;
             };
-            let Some(created_at) = clean_str(entry.get("createdAt"), 64) else {
+            let Some(created_at) = parse_pen_timestamp_rfc3339(entry, "issuedAtMs", "createdAt")
+            else {
                 continue;
             };
-            let Some(expires_at) = clean_str(entry.get("expiresAt"), 64) else {
+            let Some(expires_at) = parse_pen_timestamp_rfc3339(entry, "expiresAtMs", "expiresAt")
+            else {
                 continue;
             };
             let last_active_at =
-                clean_str(entry.get("lastActiveAt"), 64).unwrap_or_else(|| created_at.clone());
+                parse_pen_timestamp_rfc3339(entry, "lastActiveAtMs", "lastActiveAt")
+                    .unwrap_or_else(|| created_at.clone());
+
+            // If Pen still lists a session that this host already revoked locally, replay the
+            // revoke immediately; if Pen still fails to acknowledge, keep the row visible as
+            // pending instead of hiding a still-live Pen session from the owner.
+            if temp_web.is_revoked(&session_id) {
+                if state
+                    .client
+                    .call(
+                        json!({ "op": "temp_web.revoke", "sessionId": &session_id }),
+                        PEN_MUTATION_TIMEOUT,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    let _ = temp_web.mark_pen_revoked(&session_id);
+                    continue;
+                }
+                if !pending.session_ids.contains(&session_id) {
+                    pending.session_ids.push(session_id.clone());
+                }
+            }
+
             rows.push(TemporaryWebSessionRow {
                 session_id,
                 origin,
@@ -174,7 +261,15 @@ async fn handle_list_web_sessions(state: &AccountHttpState) -> Response {
             });
         }
     }
-    json_response(StatusCode::OK, json!({ "sessions": rows }))
+    json_response(
+        StatusCode::OK,
+        json!({
+            "sessions": rows,
+            "pendingRevocations": pending.session_ids,
+            "pendingRevokeAll": pending.revoke_all,
+            "storageBroken": temp_web.is_storage_broken(),
+        }),
+    )
 }
 
 async fn handle_revoke_web_sessions(
@@ -198,6 +293,7 @@ async fn handle_revoke_web_sessions(
     let temp_web = resolve_temp_web(state);
     if parsed.all {
         let (revoked_count, saved) = temp_web.revoke_all();
+        let pending_before = temp_web.pending_pen_revocations();
         let pen_ok = state
             .client
             .call(
@@ -206,7 +302,11 @@ async fn handle_revoke_web_sessions(
             )
             .await
             .is_ok();
-        let status = if saved && pen_ok {
+        if pen_ok {
+            let _ = temp_web
+                .mark_pen_revoked_all(pending_before.rev_counter, &pending_before.session_ids);
+        }
+        let status = if saved && pen_ok && !temp_web.is_storage_broken() {
             "revoked"
         } else {
             "pending_revoke"
@@ -244,7 +344,12 @@ async fn handle_revoke_web_sessions(
         )
         .await
         .is_ok();
-    let status = if outcome.saved && pen_ok {
+    if pen_ok {
+        let _ = temp_web.mark_pen_revoked(session_id);
+        // Drain any other previously queued revocations while Pen is confirmed reachable.
+        replay_pending_pen_revocations(state, &temp_web).await;
+    }
+    let status = if outcome.saved && pen_ok && !temp_web.is_storage_broken() {
         "revoked"
     } else {
         "pending_revoke"

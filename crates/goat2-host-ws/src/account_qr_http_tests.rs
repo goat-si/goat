@@ -327,3 +327,201 @@ async fn qr_mesh_join_approve_requires_pinned_sign_pub_and_inspect_never_leaks_v
     );
     srv.abort();
 }
+
+#[tokio::test]
+async fn web_sessions_decodes_pen_numeric_timestamps_and_replays_pending_revokes_after_outage() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = shared_temp_web_sessions_for_data_dir(dir.path());
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let exp_ms = now_ms + 7_200_000;
+
+    // 1. Pen-only session using exact Go `daemon.TempWebSession` integer timestamp fields
+    // (`issuedAtMs`, `expiresAtMs`, `lastActiveAtMs` — no string `createdAt`/`expiresAt`).
+    let pen_up = MockPen::new(move |req| match req["op"].as_str().unwrap_or("") {
+        "temp_web.list" => Ok(json!({
+            "sessions": [{
+                "sessionId": "tws_pen_only_000001",
+                "grantId": "grt_0123456789abcdef01",
+                "accountId": "acct_1",
+                "meshId": "mesh_1",
+                "origin": "https://app.trygoat.ai",
+                "webNoisePub": PHONE_NOISE_PUB,
+                "approverPhoneId": PHONE_ID,
+                "browserLabel": "Chrome · Linux",
+                "ipRegion": "Tokyo, JP",
+                "issuedAtMs": now_ms - 5_000,
+                "expiresAtMs": exp_ms,
+                "idleTimeoutMs": 1_800_000,
+                "lastActiveAtMs": now_ms - 1_000
+            }]
+        })),
+        "temp_web.revoke" => Ok(json!({ "ok": true, "revoked": 1, "closed": 1 })),
+        other => Err(PenAccountError::Refused(format!("unexpected {other}"))),
+    });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = router_with_client_and_host(
+        pen_up.clone(),
+        Some(dir.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+        "ui-tok".into(),
+        HttpGuard::for_server(port),
+    );
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let http = reqwest::Client::new();
+
+    let list_body: Value = http
+        .get(format!("http://127.0.0.1:{port}/api/account/web-sessions"))
+        .bearer_auth("ui-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let arr = list_body["sessions"].as_array().unwrap();
+    assert_eq!(arr.len(), 1, "Pen-only Go session must not be dropped");
+    assert_eq!(arr[0]["sessionId"], "tws_pen_only_000001");
+    assert!(arr[0]["createdAt"].as_str().unwrap().ends_with('Z'));
+    assert!(arr[0]["expiresAt"].as_str().unwrap().ends_with('Z'));
+    assert!(arr[0]["lastActiveAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(arr[0]["connected"], false);
+    srv.abort();
+
+    // 2. Active host session revoked during Pen outage -> stays visible in `sessions` and
+    // `pendingRevocations`, persists to disk, and replays automatically once Pen recovers.
+    let _guard = sessions
+        .connect(TempWebAdmission {
+            session_id: "tws_outage_replay_01".into(),
+            noise_pub: PHONE_NOISE_PUB.into(),
+            origin: "https://app.trygoat.ai".into(),
+            browser_label: Some("Firefox · macOS".into()),
+            ip_region: Some("Seoul, KR".into()),
+            approver_phone_id: PHONE_ID.into(),
+            expires_at_ms: exp_ms,
+            idle_timeout_ms: 1_800_000,
+        })
+        .unwrap();
+
+    let pen_down = MockPen::new(|_| Err(PenAccountError::Unavailable("pen down".into())));
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port2 = listener2.local_addr().unwrap().port();
+    let app2 = router_with_client_and_host(
+        pen_down,
+        Some(dir.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+        "ui-tok".into(),
+        HttpGuard::for_server(port2),
+    );
+    let srv2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app2).await;
+    });
+
+    let rev_body: Value = http
+        .post(format!(
+            "http://127.0.0.1:{port2}/api/account/web-sessions/revoke"
+        ))
+        .bearer_auth("ui-tok")
+        .json(&json!({ "sessionId": "tws_outage_replay_01" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rev_body["status"], "pending_revoke");
+    assert_eq!(rev_body["penAcknowledged"], false);
+
+    // While Pen is still down, listing exposes the pending row and pendingRevocations.
+    let during_outage: Value = http
+        .get(format!("http://127.0.0.1:{port2}/api/account/web-sessions"))
+        .bearer_auth("ui-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        during_outage["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sessionId"] == "tws_outage_replay_01"),
+        "pending_revoke session must remain visible while Pen has not acknowledged"
+    );
+    assert!(
+        during_outage["pendingRevocations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "tws_outage_replay_01")
+    );
+    srv2.abort();
+
+    // Verify durable queue survived on disk across simulated restart.
+    let reloaded = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::load(dir.path());
+    assert!(
+        reloaded
+            .pending_pen_revocations()
+            .session_ids
+            .contains(&"tws_outage_replay_01".to_owned())
+    );
+
+    // 3. Pen recovers -> next list replays `temp_web.revoke` to Pen and clears pending queue.
+    let pen_recovered = MockPen::new(|req| match req["op"].as_str().unwrap_or("") {
+        "temp_web.revoke" => Ok(json!({ "ok": true, "revoked": 1, "closed": 0 })),
+        "temp_web.list" => Ok(json!({ "sessions": [] })),
+        other => Err(PenAccountError::Refused(format!("unexpected {other}"))),
+    });
+    let listener3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port3 = listener3.local_addr().unwrap().port();
+    let app3 = router_with_client_and_host(
+        pen_recovered.clone(),
+        Some(dir.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
+        "ui-tok".into(),
+        HttpGuard::for_server(port3),
+    );
+    let srv3 = tokio::spawn(async move {
+        let _ = axum::serve(listener3, app3).await;
+    });
+
+    let after_recovery: Value = http
+        .get(format!("http://127.0.0.1:{port3}/api/account/web-sessions"))
+        .bearer_auth("ui-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_recovery["sessions"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        after_recovery["pendingRevocations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let calls = pen_recovered.calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["op"] == "temp_web.revoke" && c["sessionId"] == "tws_outage_replay_01"),
+        "host must replay queued revoke to Pen once reachable"
+    );
+    srv3.abort();
+}
