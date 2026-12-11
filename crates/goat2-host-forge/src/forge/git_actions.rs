@@ -63,6 +63,8 @@ mod push_tests;
 #[cfg(all(test, unix))]
 mod restat_index_tests;
 #[cfg(all(test, unix))]
+mod status_cache_tests;
+#[cfg(all(test, unix))]
 mod status_singleflight_tests;
 #[cfg(test)]
 mod text_action_tests;

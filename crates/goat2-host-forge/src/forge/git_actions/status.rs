@@ -7,12 +7,111 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, SemaphorePerm
 
 const RESULT_TTL: Duration = Duration::from_millis(150);
 const MAX_IDLE_SLOTS: usize = 16;
+/// How long a folder's repository root and index path from `git rev-parse` are reused (each reuse
+/// also checks the folder still belongs to that repository).
+const PATHS_TTL: Duration = Duration::from_secs(60);
+const MAX_CACHED_PATHS: usize = 64;
 static READS: Semaphore = Semaphore::const_new(2);
 static WORKTREES: LazyLock<Mutex<HashMap<PathBuf, Arc<WorktreeSlot>>>> =
     LazyLock::new(Mutex::default);
+static REPO_PATHS: LazyLock<Mutex<HashMap<PathBuf, RepoPaths>>> = LazyLock::new(Mutex::default);
+
+/// What `git rev-parse --git-path index --show-toplevel` said for a folder inside a repository.
+#[derive(Clone)]
+struct RepoPaths {
+    /// The index path as Git printed it (relative to the folder, or absolute).
+    index_rel: String,
+    root_path: String,
+    /// The root with every link resolved: the folder's real path has to lead up to it.
+    physical_root: PathBuf,
+    /// The root's `.git` as it was at the lookup (a linked worktree's or submodule's `.git` file
+    /// names its git dir, so a changed file means another repository).
+    dot_git: DotGit,
+    /// The folder holding the index (the repository's or the worktree's git dir), absolute.
+    git_dir: Option<PathBuf>,
+    looked_up: Instant,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum DotGit {
+    Dir,
+    File(String),
+    Link(PathBuf),
+}
+
+fn dot_git(root: &Path) -> Option<DotGit> {
+    let path = root.join(".git");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if meta.is_symlink() {
+        std::fs::read_link(&path).ok().map(DotGit::Link)
+    } else if meta.is_dir() {
+        Some(DotGit::Dir)
+    } else {
+        std::fs::read_to_string(&path).ok().map(DotGit::File)
+    }
+}
+
+impl RepoPaths {
+    /// Still the folder's repository: fresh enough, the root keeps the same `.git`, the git dir is
+    /// there, and the folder's real path (a link may have been pointed elsewhere) leads up to the
+    /// root with no other `.git` on the way (a nested `git init`).
+    fn still_valid(&self, cwd: &Path) -> bool {
+        if self.looked_up.elapsed() >= PATHS_TTL
+            || dot_git(&self.physical_root).as_ref() != Some(&self.dot_git)
+            || self.git_dir.as_deref().is_some_and(|dir| !dir.is_dir())
+        {
+            return false;
+        }
+        let Ok(physical) = std::fs::canonicalize(cwd) else {
+            return false;
+        };
+        for dir in physical.ancestors() {
+            if dir == self.physical_root {
+                return true;
+            }
+            if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+fn cached_repo_paths(cwd: &Path) -> Option<RepoPaths> {
+    #[cfg(test)]
+    if UNCACHED_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|uncached| cwd.starts_with(uncached))
+    {
+        return None;
+    }
+    let mut cache = REPO_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    let paths = cache.get(cwd)?.clone();
+    if paths.still_valid(cwd) {
+        return Some(paths);
+    }
+    cache.remove(cwd);
+    None
+}
+
+fn remember_repo_paths(cwd: &Path, paths: RepoPaths) {
+    let mut cache = REPO_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_CACHED_PATHS && !cache.contains_key(cwd) {
+        cache.retain(|_, cached| cached.looked_up.elapsed() < PATHS_TTL);
+        if cache.len() >= MAX_CACHED_PATHS {
+            cache.clear();
+        }
+    }
+    cache.insert(cwd.to_owned(), paths);
+}
 /// Roots whose reads refresh an index copy however fast they are (tests of PERF-P1-07).
 #[cfg(test)]
 pub(super) static EAGER_RESTAT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Folders whose reads look the root and index up every time (tests that count those lookups).
+#[cfg(test)]
+pub(super) static UNCACHED_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// How slow a porcelain read through the real index has to be before its copy is refreshed.
 fn restat_threshold(_root: &Path) -> Duration {
@@ -199,36 +298,72 @@ pub(crate) async fn read_status_for_request(
         ));
     }
 
-    // Index lock check + repository root in one spawn (v1 GitVcsDriverCore.ts:1490-1497,2049-2084).
-    let rev_out = git
-        .run(
-            "git_actions.status.index_path",
-            cwd,
-            &["rev-parse", "--git-path", "index", "--show-toplevel"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(map_git_error)?;
-    if !rev_out.success() {
-        if is_non_repository_stderr(&rev_out.stderr) {
-            return Ok(non_repo_status());
+    // Index lock check + repository root in one spawn (v1 GitVcsDriverCore.ts:1490-1497,2049-2084),
+    // reused across warm reads while the folder still belongs to that repository.
+    let (index_rel, root_path) = match cached_repo_paths(cwd) {
+        Some(paths) => (paths.index_rel, Some(paths.root_path)),
+        None => {
+            let rev_out = git
+                .run(
+                    "git_actions.status.index_path",
+                    cwd,
+                    &["rev-parse", "--git-path", "index", "--show-toplevel"],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env: non_interactive_env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_git_error)?;
+            if !rev_out.success() {
+                if is_non_repository_stderr(&rev_out.stderr) {
+                    return Ok(non_repo_status());
+                }
+                return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
+            }
+            let mut rev_lines = rev_out.stdout.lines();
+            let index_rel = rev_lines
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
+            let root_path = rev_lines
+                .next()
+                .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+                .filter(|s| !s.is_empty());
+            // Only a repository with a work tree and an index path is remembered: a plain folder
+            // may become a repository at any time.
+            if let Some(root) = root_path.as_ref()
+                && !index_rel.is_empty()
+            {
+                let index = Path::new(&index_rel);
+                let index = if index.is_absolute() {
+                    index.to_path_buf()
+                } else {
+                    cwd.join(index)
+                };
+                if let Ok(physical_root) = std::fs::canonicalize(root)
+                    && let Some(dot_git) = dot_git(&physical_root)
+                {
+                    remember_repo_paths(
+                        cwd,
+                        RepoPaths {
+                            index_rel: index_rel.clone(),
+                            root_path: root.clone(),
+                            physical_root,
+                            dot_git,
+                            git_dir: index.parent().map(Path::to_path_buf),
+                            looked_up: Instant::now(),
+                        },
+                    );
+                }
+            }
+            (index_rel, root_path)
         }
-        return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
-    }
-    let mut rev_lines = rev_out.stdout.lines();
-    let index_rel = rev_lines
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(['\r', '\n']);
-    let root_path = rev_lines
-        .next()
-        .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
-        .filter(|s| !s.is_empty());
+    };
+    let index_rel = index_rel.as_str();
     if !index_rel.is_empty() {
         let index_path = if Path::new(index_rel).is_absolute() {
             PathBuf::from(index_rel)
