@@ -1051,3 +1051,56 @@ async fn a_member_that_cannot_wait_for_its_threads_leaves_an_unforced_apply_wait
     }
     assert_eq!((result.succeeded, result.failed, result.skipped), (0, 0, 2));
 }
+/// A member that also carries an OpenCodex Child row is updated in the late phase. Its server, skipped
+/// because this Hub restarts onto its new server, is recorded for after that restart like any other
+/// Child server (#4768), so the restarted Hub updates it.
+#[tokio::test]
+async fn a_member_server_with_an_opencodex_child_is_recorded_for_after_the_hub_restart() {
+    let server = ServerProbeSnapshot {
+        kind: FleetServerKind::HostServer,
+        platform: "darwin-arm64".into(),
+        current_version: Some("goat2-v0.1.0-nightly.20261207.5".into()),
+        available_version: Some("goat2-v0.1.0-nightly.20261208.1".into()),
+        selectable: true,
+        reason: None,
+    };
+    let mut home = ocx_home();
+    home.current_version.clone_from(&home.available_version);
+    let backend = Arc::new(MockFleetBackend::new(vec![
+        local(vec![server], vec![home]),
+        ssh_hangs(),
+    ]));
+    let reader = PenMember::new(
+        Some("windows"),
+        true,
+        headless(vec![runtime_row("opencodex", Some(OpenCodexRole::Child))]),
+    );
+    let updater = updater(backend, reader.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("fleet-rollout.json");
+    updater.set_rollout_journal(journal.clone());
+    updater.check(true, None).await;
+    let result = updater
+        .apply(
+            vec!["local:server".into(), "dev-box:server".into()],
+            vec!["dev-box:opencodex".into()],
+        )
+        .await;
+    let member = find(&result.servers, "dev-box:server");
+    assert_eq!(member.status, FleetApplyItemStatus::Skipped, "{member:?}");
+    assert!(
+        member.error.as_deref().unwrap().contains("restarts onto its new server"),
+        "{member:?}"
+    );
+    let recorded: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&journal).expect("the skipped member server was not recorded for after the Hub restart"),
+    )
+    .unwrap();
+    let ids: Vec<&str> = recorded["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["dev-box:server"]);
+}
