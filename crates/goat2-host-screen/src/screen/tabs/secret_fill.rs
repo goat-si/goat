@@ -131,7 +131,14 @@ pub(super) fn classify_browser_action_outcome(
     let Some(raw_evidence) = verification.get("evidence").and_then(Value::as_array) else {
         return (None, Vec::new());
     };
-    if verdict != Some("confirmed") || raw_evidence.is_empty() {
+    // confirmed: the desktop saw the change. suspected_noop: the input went out, yet the state it set (a checked
+    // click's checkbox) was read back unchanged. Either needs observed evidence; anything else stays unverifiable.
+    let category = match verdict {
+        Some("confirmed") => "confirmed",
+        Some("suspected_noop") if method == TabMethod::Click => "suspected_noop",
+        _ => return (None, Vec::new()),
+    };
+    if raw_evidence.is_empty() {
         return (None, Vec::new());
     }
     let mut evidence = Vec::with_capacity(raw_evidence.len());
@@ -144,7 +151,7 @@ pub(super) fn classify_browser_action_outcome(
         }
         evidence.push(s.to_owned());
     }
-    (Some("confirmed"), evidence)
+    (Some(category), evidence)
 }
 
 // discipline-allow: suppression-reason moved unchanged from screen/tabs.rs (PART_HOT W3 slice 6); the arguments are the call inputs.

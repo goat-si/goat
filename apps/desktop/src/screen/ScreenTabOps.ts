@@ -12,6 +12,7 @@ import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
+import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
 import {
   MAX_DRAG_POINTS,
   parsePointArray,
@@ -419,42 +420,20 @@ export async function serveExtendedTabOp(input: {
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
-        const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
-        if (withDialog) return withDialog;
-        const verifyOpts = { ...verifyTargetOpts(verifyTarget, deadline, now), ...afterWitness(before), phase: "after" as const, settleMs: POST_ACTION_SETTLE_MS };
-        const afterFirst = await captureActionSnapshot(port, tabRef, verifyOpts);
-        const hasAffirmativeWrongChecked =
-          typeof afterFirst?.target?.checked === "boolean" && afterFirst.target.checked !== checked;
-        const hasPositiveSameSurface =
-          before?.surfaceGeneration !== undefined &&
-          afterFirst?.surfaceGeneration !== undefined &&
-          afterFirst.surfaceGeneration === before.surfaceGeneration;
-        if (hasAffirmativeWrongChecked && hasPositiveSameSurface && now() < deadline) {
-          const status = typeof port.tabStatus === "function" ? await port.tabStatus(tabRef) : null;
-          const positiveAgentControl =
-            status !== null &&
-            !isRefusal(status) &&
-            status.controller === "agent" &&
-            status.surfaceGeneration === before.surfaceGeneration;
-          const dialogOpened = await hasPendingDialogBefore(port, tabRef);
-          if (positiveAgentControl && !dialogOpened && now() < deadline) {
-            const retryOutcome = await withLease(port, tabRef, async (lease) => {
-              const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), steps, preResolvedNode);
+        // Bounded: the state reads and the one retry share CHECKED_CLICK_VERIFY_MS, and a click that left the state
+        // unchanged answers suspected_noop with the state read back (ScreenTabCheckedClick.ts).
+        return settleCheckedClick({
+          port, tabRef, checked, outcome, hadDialogBefore, before, target: verifyTarget, deadline, now,
+          retry: (retryDeadline) => {
+            const retrySteps: StepState = { effectStarted: false, deadline: retryDeadline, now };
+            const done = withLease(port, tabRef, async (lease) => {
+              const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode);
               if ("kind" in pt) return pt;
-              return clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, steps);
+              return clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, retrySteps);
             });
-            return finalizeDialogGuardedInputOutcome({
-              port,
-              tabRef,
-              op: "click",
-              outcome: retryOutcome,
-              hadDialogBefore,
-              before,
-              verifyOpts: verifyTargetOpts(verifyTarget, deadline, now),
-            });
-          }
-        }
-        return before ? attachVerification(outcome, classifyBrowserActionOutcome("click", before, afterFirst)) : outcome;
+            return { done, sent: () => retrySteps.effectStarted };
+          },
+        });
       }
       return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "click", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
     }
