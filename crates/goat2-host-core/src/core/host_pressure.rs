@@ -17,6 +17,8 @@ pub(super) struct PressureState {
     disk_retired: Mutex<HashMap<goat2_fleet::probe::DiskVolumeKey, u64>>,
     disk_overflow: Mutex<Option<DiskOverflow>>,
     disk_refresh: tokio::sync::Notify,
+    /// Disk monitor passes finished so far (tests wait for the pass a refresh request starts).
+    disk_passes: std::sync::atomic::AtomicU64,
     pressure_refresh: Arc<tokio::sync::Notify>,
     disk_sequence_floor: std::sync::atomic::AtomicU64,
     resource_sampled: std::sync::atomic::AtomicBool,
@@ -41,6 +43,7 @@ impl PressureState {
             disk_retired: Mutex::new(HashMap::new()),
             disk_overflow: Mutex::new(None),
             disk_refresh: tokio::sync::Notify::new(),
+            disk_passes: std::sync::atomic::AtomicU64::new(0),
             pressure_refresh: Arc::new(tokio::sync::Notify::new()),
             disk_sequence_floor: std::sync::atomic::AtomicU64::new(0),
             resource_sampled: std::sync::atomic::AtomicBool::new(false),
@@ -179,6 +182,15 @@ impl Host {
             .pressure
             .disk_sequence_floor
             .store(floor, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Disk monitor passes finished so far.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn disk_monitor_passes_for_test(&self) -> u64 {
+        self.inner
+            .pressure
+            .disk_passes
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(super) fn apply_disk_read(
@@ -421,6 +433,7 @@ impl Host {
         now: std::time::SystemTime,
         sequence: Option<u64>,
     ) -> bool {
+        let mut created = false;
         let mut overflow = self
             .inner
             .pressure
@@ -434,6 +447,7 @@ impl Host {
             if *total == 0 {
                 return false;
             }
+            created = true;
             *overflow = Some(DiskOverflow {
                 key: key.clone(),
                 path: path.to_owned(),
@@ -447,7 +461,6 @@ impl Host {
                     .hard_admission_enabled
                     .then(|| self.inner.sched.hold_new_runs()),
             });
-            self.inner.pressure.disk_refresh.notify_one();
         }
         let entry = overflow.as_mut().expect("overflow exists");
         if entry.path != path
@@ -528,7 +541,11 @@ impl Host {
         reading.disk_available_bytes = snapshot.disk_available_bytes;
         reading.disk_total_bytes = snapshot.disk_total_bytes;
         drop(cache);
-        self.publish_pressure(snapshot);
+        // A new overflow volume needs a disk pass. Ask once: the hard hold this publication
+        // turns on may already have asked, and a second request is a second full pass.
+        if !self.publish_pressure(snapshot) && created {
+            self.inner.pressure.disk_refresh.notify_one();
+        }
         // Release queued starts only after publishing the recovered snapshot.
         drop(cleared);
         true
@@ -539,6 +556,9 @@ impl Host {
         let task = tokio::spawn(async move {
             let mut active = host.inner.sched.watch_active();
             loop {
+                // This pass serves every refresh asked before it: drop a stored wake-up, so such
+                // requests read each volume once. One asked during the pass runs the next pass.
+                futures_util::FutureExt::now_or_never(host.inner.pressure.disk_refresh.notified());
                 let mut paths: Vec<_> = host
                     .inner
                     .pressure
@@ -581,6 +601,10 @@ impl Host {
                 while let Some((path, value)) = reads.next().await {
                     let _ = host.apply_disk_read(&path, value, interval);
                 }
+                host.inner
+                    .pressure
+                    .disk_passes
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
                 let mut deadline = disk_schedule::next_deadline(
                     clock_origin,
                     tokio::time::Instant::now(),
@@ -734,7 +758,8 @@ impl Host {
         }
     }
 
-    pub(super) fn publish_pressure(&self, mut snapshot: crate::pressure::Snapshot) {
+    /// Publishes a reading; true when it woke the disk monitor (a hard hold began).
+    pub(super) fn publish_pressure(&self, mut snapshot: crate::pressure::Snapshot) -> bool {
         if let Some(overflow) = self
             .inner
             .pressure
@@ -782,11 +807,13 @@ impl Host {
         let hard_hold = snapshot.hard_hold;
         self.inner.pressure.pressure_now.send_replace(snapshot);
         self.inner.sched.set_pressure(level, hard_hold);
-        if hard_hold && !before.hard_hold {
+        let hold_began = hard_hold && !before.hard_hold;
+        if hold_began {
             self.inner.pressure.disk_refresh.notify_one();
             self.inner.pressure.pressure_refresh.notify_one();
         }
         self.inner.sched.touch();
+        hold_began
     }
 
     pub fn has_resource_reading(&self) -> bool {

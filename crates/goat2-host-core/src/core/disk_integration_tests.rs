@@ -314,6 +314,72 @@ async fn hard_latch_wakes_idle_disk_monitor_and_keeps_fast_cadence() {
     assert!(tokio::time::Instant::now().duration_since(sampled_at) <= Duration::from_secs(30));
 }
 
+/// An overflow onset needs one disk pass, both for the new overflow volume and for the hard hold
+/// it publishes; a second, identical pass re-read every volume, the held run's cwd included (CI
+/// flake `overflow_requeues_a_warm_run_and_rechecks_its_cwd`, ci:full 48738045388).
+#[tokio::test(start_paused = true)]
+async fn overflow_onset_wakes_the_idle_disk_monitor_for_one_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_owned();
+    let store: Arc<dyn crate::store::ThreadStore> =
+        Arc::new(crate::store::LaneAStore::open(&home).unwrap().0);
+    let mut opts = HostOptions::new_with_pressure_rollout(
+        home.clone(),
+        1,
+        "ui-token".into(),
+        home.display().to_string(),
+        false,
+    );
+    opts.pressure_settings.hard_admission_enabled = true;
+    let total = 200_u64 << 30;
+    let critical = home.join("critical");
+    let watched = home.join("fill-0");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (reader_home, reader_critical) = (home.clone(), critical.clone());
+    opts.disk_reader = Some(Arc::new(move |path: &std::path::Path| {
+        let _ = tx.send(path.to_owned());
+        Some(if path == reader_home {
+            (100 << 30, total)
+        } else if path == reader_critical {
+            (1 << 30, total)
+        } else {
+            (20 << 30, total)
+        })
+    }));
+    let host = host_with_options(opts, store, &home);
+    host.spawn_disk_monitor(tokio::time::Instant::now());
+    assert_eq!(rx.recv().await.unwrap(), home, "the monitor's first pass");
+    // The paused clock moves only once every task is idle: the monitor is parked.
+    // discipline-allow: test-fixed-sleep paused clock, it returns only when every task is idle
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let interval = Duration::from_secs(60);
+    let read = |path: &std::path::Path, free: u64| {
+        host.apply_disk_read_at(
+            path,
+            Some((DiskVolumeKey::Path(path.to_owned()), free, total)),
+            interval,
+            std::time::SystemTime::now(),
+            None,
+        )
+    };
+    for n in 0..15 {
+        assert!(read(&home.join(format!("fill-{n}")), 20 << 30));
+    }
+    assert_eq!(host.inner.pressure.disk_volumes.lock().unwrap().len(), 16);
+    assert!(!host.disk_overflow_active());
+    assert!(read(&critical, 1 << 30));
+    assert!(host.disk_overflow_active());
+    assert!(host.pressure().hard_hold);
+    // Well inside the 30 s cadence of a hard hold: only the onset pass may run.
+    // discipline-allow: test-fixed-sleep paused clock, it returns only when every task is idle
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let mut passes = 0;
+    while let Ok(path) = rx.try_recv() {
+        passes += usize::from(path == watched);
+    }
+    assert_eq!(passes, 1, "one overflow onset reads each volume once");
+}
+
 fn host(path: &std::path::Path) -> Host {
     let store: Arc<dyn crate::store::ThreadStore> =
         Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
