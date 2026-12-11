@@ -78,6 +78,7 @@ pub fn require_local_thread_for_command(
         | Command::VcsRefreshUpstream { thread_id, .. }
         | Command::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
         Command::WorkspaceWriteFile { thread_id, .. }
+        | Command::WorkspaceCreateDirectory { thread_id, .. }
         | Command::TerminalOpen { thread_id, .. }
         | Command::TerminalOpenTui { thread_id, .. }
         | Command::TerminalList { thread_id, .. }

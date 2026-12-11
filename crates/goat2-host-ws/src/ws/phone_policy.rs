@@ -352,7 +352,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::WorkspaceSearchEntries { .. }
         | ClientFrame::WorkspaceSearchContents { .. }
         | ClientFrame::SubscribeWorkspace { .. } => PhoneFramePolicy::Scope("filesystem:read"),
-        ClientFrame::WorkspaceWriteFile { .. } => PhoneFramePolicy::Scope("filesystem:write"),
+        ClientFrame::WorkspaceWriteFile { .. } | ClientFrame::WorkspaceCreateDirectory { .. } => {
+            PhoneFramePolicy::Scope("filesystem:write")
+        }
 
         // terminal:read / terminal:operate
         ClientFrame::TerminalList { .. } | ClientFrame::SubscribeTerminal { .. } => {
@@ -442,6 +444,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 PhoneFramePolicy::Scopes(PROJECT_SCRIPT_EDIT_SCOPES)
             } else {
                 PhoneFramePolicy::Scope("orchestration:operate")
+            }
+        }
+        // New folder in a browsed folder: a write on the phone's own host, desktop-only elsewhere.
+        ClientFrame::CreateDirectory { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("filesystem:write")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
             }
         }
         ClientFrame::OpenProjectFolder { machine, .. } => {

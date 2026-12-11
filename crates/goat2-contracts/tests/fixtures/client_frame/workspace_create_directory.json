@@ -1,0 +1,8 @@
+{
+  "type": "workspace_create_directory",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "cwd": "/Users/demo/Developer/web",
+  "threadId": "thr_1",
+  "relativePath": "src/components"
+}

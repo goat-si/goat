@@ -17,7 +17,7 @@ export type V1CommandPaletteProps = PaletteHostPort;
 
 export function V1CommandPalette(props: V1CommandPaletteProps) {
   const latestRef = useLatestRef(props);
-  const { cloneProject, cancelProjectClone } = props;
+  const { cloneProject, cancelProjectClone, createDirectory } = props;
 
   // Keep a stable object identity while reactive fields are unchanged,
   // and update synchronously via useLayoutEffect so consumers subscribed to usePalettePort() see the port on render 1.
@@ -27,6 +27,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
     ...(cancelProjectClone ? { cancelProjectClone: (id) => (latestRef.current.cancelProjectClone ?? cancelProjectClone)(id) } : {}),
     // Forward exactly the arguments given (a call for this machine has no machine).
     browse: (...args) => latestRef.current.browse(...args),
+    ...(createDirectory ? { createDirectory: (...args) => (latestRef.current.createDirectory ?? createDirectory)(...args) } : {}),
     openProjectFolder: (...args) => latestRef.current.openProjectFolder(...args),
     cards: () => latestRef.current.cards(),
     openThread: (threadId) => latestRef.current.openThread(threadId),
@@ -45,7 +46,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
 
   useLayoutEffect(() => {
     installPalettePort(nextSnapshot);
-  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone), Boolean(props.isNewChatOpen), Boolean(props.stepBot)]);
+  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone), Boolean(props.createDirectory), Boolean(props.isNewChatOpen), Boolean(props.stepBot)]);
 
   useEffect(() => {
     // Capture-phase guard runs before lifted CommandPalette's bubble-phase window keydown listener,

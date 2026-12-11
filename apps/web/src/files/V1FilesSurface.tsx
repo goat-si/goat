@@ -39,7 +39,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { isAbsoluteWorkspacePath } from "./fileReadError";
-import { registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
+import { createWorkspaceFolder, registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
 import { ChatMarkdownVisualScopeContext } from "../components/chat/chatMarkdownVisualScope";
 
 registerOpenFileInThreadHandler(({ threadId, relativePath }) => {
@@ -495,6 +495,14 @@ export function V1FilesSurface({
           onOpenFile={openFile}
           workspaceMutationId={treeMutationId}
           headerTrailing={treeOpen ? treeToggle : undefined}
+          onCreateFolder={(relativePath) =>
+            createWorkspaceFolder({
+              threadId: threadRef.threadId,
+              cwd,
+              relativePath,
+              ...(remoteMachine ? { machine: remoteMachine } : {}),
+            })
+          }
         />
       </aside>
     </div>

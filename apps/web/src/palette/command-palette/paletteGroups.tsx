@@ -39,6 +39,11 @@ import {
   sourceControlHostIcon,
 } from "../../components/CommandPaletteAddProject";
 import { Checkbox } from "../../components/ui/checkbox";
+import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { newFolderErrorMessage } from "../../files/newFolderErrors";
+import { webT } from "../../i18n/index";
+import { addProjectMachineFor } from "../addProjectTarget";
+import { currentPalettePort } from "../palettePort";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
@@ -173,6 +178,7 @@ type PaletteDisplayedGroupsInput = Pick<
     PaletteProjectSubmitBag,
   | "addProjectCloneFlow"
   | "botTaskSearch"
+  | "browseEnvironmentId"
   | "browseEnvironmentPlatform"
   | "browseNavigation"
   | "browsePath"
@@ -212,6 +218,7 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
   const {
     addProjectCloneFlow,
     botTaskSearch,
+    browseEnvironmentId,
     browseEnvironmentPlatform,
     browseNavigation,
     browsePath,
@@ -293,6 +300,50 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
     browseUp,
     browseTo,
   });
+  // GOAT 2 New folder: a typed name no folder here has can be made here (on the browsed machine), then browsed into.
+  const createDirectory = currentPalettePort()?.createDirectory;
+  const newFolderName = browsePath.filterQuery.trim();
+  const newFolderParent = browseResult?.parentPath ?? null;
+  const newFolderGroup: CommandPaletteView["groups"][number] | null =
+    createDirectory === undefined ||
+    addProjectCloneFlow !== null ||
+    relativePathNeedsActiveProject ||
+    newFolderParent === null ||
+    newFolderName.length === 0 ||
+    exactBrowseEntry
+      ? null
+      : {
+          value: "new-folder",
+          label: "",
+          items: [
+            {
+              kind: "action",
+              value: "browse:new-folder",
+              searchTerms: [query, newFolderName],
+              title: webT("newThread.addProject.newFolder", { name: newFolderName }),
+              description: webT("newThread.addProject.newFolderIn", { parent: newFolderParent }),
+              icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+              keepOpen: true,
+              run: async () => {
+                const machine = addProjectMachineFor(browseEnvironmentId);
+                const made = await (machine === null
+                  ? createDirectory(newFolderParent, newFolderName)
+                  : createDirectory(newFolderParent, newFolderName, machine));
+                if ("error" in made) {
+                  toastManager.add(
+                    stackedThreadToast({
+                      type: "error",
+                      title: webT("newThread.addProject.newFolderFailed"),
+                      description: newFolderErrorMessage(made.error),
+                    }),
+                  );
+                  return;
+                }
+                await browseTo(made.name);
+              },
+            },
+          ],
+        };
   const cloneDestinationBrowseGroups = browseGroups.map((group) =>
     group.value === "directories" ? { ...group, label: "Select where to clone" } : group,
   );
@@ -436,7 +487,9 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
   } else if (addProjectCloneFlow?.step === "confirm") {
     displayedGroups = relativePathNeedsActiveProject ? [] : cloneDestinationBrowseGroups;
   } else if (isBrowsing) {
-    displayedGroups = relativePathNeedsActiveProject ? [] : browseGroups;
+    displayedGroups = relativePathNeedsActiveProject
+      ? []
+      : [...browseGroups, ...(newFolderGroup ? [newFolderGroup] : [])];
   }
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =

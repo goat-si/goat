@@ -1,6 +1,6 @@
 // GOAT 2 seam (G20): Host port connecting lifted GOAT 1 CommandPalette (@916b5ccc1b2) to live GOAT 2 host state.
 // Follows the same install/subscribe pattern as providerPort.ts and inbox/source.ts.
-import type { DirectoryBrowse, MachineRef, Project, ThreadCard, ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
+import type { DirectoryBrowse, DirectoryBrowseEntry, MachineRef, Project, ThreadCard, ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import type { HostThreadSearcher } from "./search.ts";
 
@@ -21,6 +21,12 @@ export interface PaletteHostPort {
     cwd?: string,
     machine?: MachineRef,
   ) => Promise<DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
+  /** New folder `name` in the browsed `parentPath` (`machine`: on another machine); absent on a host that cannot. */
+  readonly createDirectory?: (
+    parentPath: string,
+    name: string,
+    machine?: MachineRef,
+  ) => Promise<DirectoryBrowseEntry | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
   /** `machine`: open or create the folder as a project of another machine (lane RP). */
   readonly openProjectFolder: (
     workspaceRoot: string,

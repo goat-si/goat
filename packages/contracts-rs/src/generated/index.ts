@@ -1303,6 +1303,7 @@ export type * from "./WorkflowDispatchInput.ts";
 export type * from "./WorkflowDispatchInputKind.ts";
 export type * from "./WorkflowJob.ts";
 export type * from "./WorkflowRun.ts";
+export type * from "./WorkspaceDirectoryCreated.ts";
 export type * from "./WorkspaceEntry.ts";
 export type * from "./WorkspaceEntryKind.ts";
 export type * from "./WorkspaceFile.ts";
