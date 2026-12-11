@@ -33,6 +33,7 @@ stored Cursor credentials reject expiry at or before now.
 
 ## Decisions
 - One PR per area so each can land alone (coordinator merges on green CI).
+- Each MCP sign-in takes a per-server epoch when it starts (sign-out bumps it too); its code exchange stores tokens only while that epoch is current, so the newest started sign-in or a later sign-out always wins (review round 1 moved the bump from completion to start).
 - Superseded MCP code exchanges return `invalid_state` (no contract change) and their tokens are dropped.
 - Not changed: the Claude probe reports a cloud API provider as signed in even when the status command says
   `loggedIn: false`; an existing test asserts this on purpose. Left for an owner decision.
@@ -47,7 +48,7 @@ stored Cursor credentials reject expiry at or before now.
 
 ## Verification Proofs
 - RED before each fix: `cargo test -p goat2-host-mcp --lib oauth::tests` (4 new tests failed: sign-out undone,
-  older exchange won, `Refresh` error on a 30 s token, repeated refresh), `cargo test -p goat2-engine-cursor
+  older exchange won (both completion orders), `Refresh` error on a 30 s token, repeated refresh), `cargo test -p goat2-engine-cursor
   --lib auth::tests` (stop timed out), `cargo test -p goat2-host-ws --lib manual_paste_handoff`
   (`hasHostPhones` missing), `vitest run` on both web test files (no further poll after a failure).
 - GREEN after: `cargo test -p goat2-host-mcp -p goat2-engine-cursor -p goat2-host-ws` (251, 43, 340 passed);

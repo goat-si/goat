@@ -1162,3 +1162,26 @@ async fn short_lived_tokens_are_not_refreshed_on_every_call() {
     }
     assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn an_older_exchange_that_finishes_first_loses_to_a_newer_started_sign_in() {
+    let e = env().await;
+    let (release, older) = held_exchange(&e).await;
+    // A newer sign-in starts and its browser step finishes before the older exchange answers.
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let newer_cb = browser(&started.authorization_url).await;
+    release.send(()).unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), older)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap_err(), McpOAuthErrorCode::InvalidState);
+    assert!(
+        e.broker.access_token("fake").await.is_err(),
+        "the older tokens were not stored"
+    );
+    assert_eq!(e.broker.complete_login(newer_cb).await.unwrap(), "fake");
+    assert_eq!(state_of(&e), McpOAuthState::Connected);
+    let newer = e.broker.access_token("fake").await.unwrap();
+    assert_eq!(newer, *e.fake.valid_access.lock().unwrap());
+}

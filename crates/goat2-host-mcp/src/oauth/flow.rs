@@ -51,6 +51,9 @@ pub(crate) struct PendingLogin {
     redirect_uri: String,
     scopes: Vec<String>,
     expires_at_ms: i64,
+    /// The server's sign-in epoch this login started under; it may only store its tokens while
+    /// the epoch is unchanged (no sign-out and no newer sign-in started since).
+    epoch: u64,
 }
 
 /// RFC 7636 S256 challenge for `verifier`.
@@ -125,8 +128,7 @@ impl McpOAuthBroker {
             .any(|p| p.server == server && p.expires_at_ms > now)
     }
 
-    /// The pending login for `state` and the server's sign-in epoch read at the same moment.
-    fn take_pending(&self, state: &str) -> Option<(PendingLogin, u64)> {
+    fn take_pending(&self, state: &str) -> Option<PendingLogin> {
         let now = now_ms();
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|p| p.expires_at_ms > now);
@@ -137,9 +139,7 @@ impl McpOAuthBroker {
                 found = Some(idx);
             }
         }
-        let p = pending.remove(found?);
-        let epoch = self.sign_in_epoch(&p.server);
-        Some((p, epoch))
+        found.map(|idx| pending.remove(idx))
     }
 
     fn sign_in_epoch(&self, server: &str) -> u64 {
@@ -151,13 +151,15 @@ impl McpOAuthBroker {
             .unwrap_or(0)
     }
 
-    fn bump_sign_in_epoch(&self, server: &str) {
+    /// Starts a new sign-in epoch for `server` (a login started or a sign-out) and returns it.
+    fn bump_sign_in_epoch(&self, server: &str) -> u64 {
         let mut epochs = self
             .sign_in_epochs
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let epoch = epochs.entry(server.to_owned()).or_default();
         *epoch = epoch.wrapping_add(1);
+        *epoch
     }
 
     async fn register_client(
@@ -283,6 +285,9 @@ impl McpOAuthBroker {
         while pending.len() >= MAX_PENDING {
             pending.remove(0);
         }
+        // Taken under the pending lock, like the sign-out's bump, so the newest started sign-in
+        // (or a later sign-out) always wins over an older exchange still in flight.
+        let epoch = self.bump_sign_in_epoch(&req.server);
         pending.push(PendingLogin {
             state,
             server: req.server.clone(),
@@ -296,6 +301,7 @@ impl McpOAuthBroker {
             redirect_uri: redirect_uri.to_owned(),
             scopes,
             expires_at_ms,
+            epoch,
         });
         drop(pending);
         self.note_change();
@@ -329,7 +335,7 @@ impl McpOAuthBroker {
     /// Finishes a sign-in from the loopback callback. Returns the server name.
     pub async fn complete_login(&self, cb: McpOAuthCallback) -> Result<String, McpOAuthErrorCode> {
         let state = cb.state.as_deref().ok_or(McpOAuthErrorCode::InvalidState)?;
-        let (p, epoch) = self
+        let p = self
             .take_pending(state)
             .ok_or(McpOAuthErrorCode::InvalidState)?;
         // The pending login has ended, whatever follows: the UI hears it once this returns (and
@@ -399,16 +405,15 @@ impl McpOAuthBroker {
         {
             let lock = self.refresh_lock(&p.server);
             let _flight = lock.lock().await;
-            // A sign-out or a newer sign-in finished while this code was being exchanged: the
-            // person's latest choice wins, so these tokens are dropped.
-            if self.sign_in_epoch(&p.server) != epoch {
+            // A sign-out happened or a newer sign-in started while this code was being exchanged:
+            // the person's latest choice wins, so these tokens are dropped.
+            if self.sign_in_epoch(&p.server) != p.epoch {
                 tracing::info!(server = %p.server, "MCP OAuth sign-in superseded during the code exchange");
                 return Err(McpOAuthErrorCode::InvalidState);
             }
             self.store
                 .save(&record)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
-            self.bump_sign_in_epoch(&p.server);
         }
         tracing::info!(server = %p.server, "MCP OAuth sign-in completed");
         Ok(p.server)
