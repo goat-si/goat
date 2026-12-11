@@ -29,4 +29,6 @@ generated id refused the write. Random ULIDs gave no hit in the same run but can
 - NOT RUN: `cargo clippy` without `--no-deps` (`goat2-host-kit` fails a lint on this baseline).
 
 ## Open Gaps
-- None for this finding.
+- P2 (review, pre-existing): `source_id` is written into the same scanned comment and defaults to the caller's
+  thread id (and Dream passes thread and turn ids), which are hex and can hold the same card-like run. Next step:
+  keep the source identity out of the scanned text (or encode it) without exempting real secrets.
