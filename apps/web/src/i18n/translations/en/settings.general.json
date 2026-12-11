@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "Configure automatic worktree retention rules, snapshots, and disk cleanup.",
   "settings.general.related.storageTitle": "Worktree cleanup & storage",
   "settings.general.related.title": "Related settings",
-  "settings.general.related.updatesDescription": "View app version, build details, and open-source notices. Automatic updates are coming soon.",
+  "settings.general.related.updatesDescription": "View app version, build details, automatic updates, and open-source notices.",
   "settings.general.related.updatesTitle": "Updates & version",
   "settings.general.residencyDescription": "Hides GOAT to the menu bar on window close so the local host and active runs stay alive.",
   "settings.general.residencySectionTitle": "Menu bar & background",

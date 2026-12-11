@@ -732,3 +732,189 @@ fn cross_account_resume_refusal_surfaces_actionable_guidance() {
         "expected actionable cross-account guidance, got: {reason}"
     );
 }
+
+/// Drains the events a finished turn sent: whether an AuthRequired came, and the failure reason.
+fn auth_and_failure(events: &mut mpsc::UnboundedReceiver<EngineEvent>) -> (Option<String>, String) {
+    let mut auth = None;
+    let mut failed = None;
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            EngineEvent::AuthRequired { message, .. } => auth = Some(message),
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Failed { reason },
+                ..
+            } => failed = Some(reason),
+            _ => {}
+        }
+    }
+    (auth, failed.expect("TurnFinished::Failed"))
+}
+
+fn finish_with_result(inner: &Inner, result: &str) {
+    let mut state = inner.state.lock().unwrap();
+    state.turn = Some(Turn::new("turn-acct".into(), None, None, None));
+    inner.finish(
+        &mut state,
+        &json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "result": result,
+        }),
+    );
+}
+
+/// The Claude CLI refuses a session's login when the machine is signed in to another account
+/// (2.1.319: "OAuth 401: ... may be a different account"). The turn asks for sign-in, so the host
+/// opens a sign-in request and re-probes the provider, and fails with account-switch guidance.
+#[test]
+fn different_account_login_refusal_asks_for_sign_in_with_account_guidance() {
+    for result in [
+        "OAuth 401: the login this session is using was refused. The login saved on this machine was not used because it may be a different account. Sign in again in the app that started this session, or run /login.",
+        "Error: the host's token is for a different account than this machine's (claude /logout)",
+        "Cannot resume session created by a different account. Pass --allow-account-switch to continue.",
+    ] {
+        let (inner, mut events) =
+            tool_redaction_tests::test_inner_with_events("goat-tok-acct", &[]);
+        finish_with_result(&inner, result);
+        let (auth, reason) = auth_and_failure(&mut events);
+        let auth = auth.unwrap_or_else(|| panic!("no AuthRequired for: {result}"));
+        assert_eq!(
+            auth, reason,
+            "sign-in request and failure carry one message"
+        );
+        let lower = reason.to_ascii_lowercase();
+        assert!(
+            lower.contains("another claude account")
+                && lower.contains("sign in")
+                && lower.contains("new thread"),
+            "expected actionable account-switch guidance for {result:?}, got: {reason}"
+        );
+    }
+}
+
+/// An ordinary failure that names an account in passing is not an account switch, even one about
+/// another service's token, login or session.
+#[test]
+fn an_unrelated_error_is_not_an_account_switch() {
+    for result in [
+        "Tool failed: the account settings file is missing",
+        "gh: the token belongs to a different account; log in again for this session",
+        "Deploy failed: the session token is for a different account in the cloud console",
+    ] {
+        let (inner, mut events) =
+            tool_redaction_tests::test_inner_with_events("goat-tok-acct", &[]);
+        finish_with_result(&inner, result);
+        let (auth, reason) = auth_and_failure(&mut events);
+        assert!(auth.is_none(), "{result}");
+        assert!(
+            !reason
+                .to_ascii_lowercase()
+                .contains("another claude account")
+        );
+    }
+}
+
+fn tool_use_message(message_id: &str, tool_id: &str, command: &str) -> Value {
+    json!({
+        "type": "assistant",
+        "message": {
+            "id": message_id,
+            "model": "claude-test",
+            "content": [{
+                "type": "tool_use",
+                "id": tool_id,
+                "name": "Bash",
+                "input": {"command": command, "description": "check"}
+            }]
+        }
+    })
+}
+
+fn repeat_notices(
+    events: &mut mpsc::UnboundedReceiver<EngineEvent>,
+) -> Vec<(String, Option<goat2_contracts::NoticeSeverity>)> {
+    let mut notices = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        assert!(
+            !matches!(ev, EngineEvent::TurnFinished { .. }),
+            "a repeated call must never end the turn"
+        );
+        if let EngineEvent::ItemCompleted { item, .. } = ev
+            && let TurnItemBody::SystemNotice { message, severity } = item.body
+        {
+            notices.push((message, severity));
+        }
+    }
+    notices
+}
+
+/// The same tool call with the same input, made again and again in one turn (a stuck loop), gets
+/// one warning notice at the 8th call in a row; the turn keeps running (a polling loop may be
+/// legitimate). A different call starts a new streak; a repeated frame of one call id counts once.
+#[test]
+fn eight_identical_tool_calls_in_a_row_raise_one_warning_and_keep_the_turn() {
+    let (inner, mut events) = tool_redaction_tests::test_inner_with_events("goat-tok-loop", &[]);
+    let mut state = inner.state.lock().unwrap();
+    state.turn = Some(Turn::new("turn-loop".into(), None, None, None));
+    for n in 1..=7 {
+        let message = tool_use_message(&format!("msg-{n}"), &format!("toolu-{n}"), "git status");
+        inner.on_assistant(&mut state, &message);
+        // The same frame again (a re-sent message) is not another call.
+        inner.on_assistant(&mut state, &message);
+    }
+    assert!(
+        repeat_notices(&mut events).is_empty(),
+        "no notice before the 8th call"
+    );
+    inner.on_assistant(
+        &mut state,
+        &tool_use_message("msg-8", "toolu-8", "git status"),
+    );
+    let notices = repeat_notices(&mut events);
+    assert_eq!(
+        notices.len(),
+        1,
+        "one notice at the 8th identical call: {notices:?}"
+    );
+    let (message, severity) = &notices[0];
+    assert_eq!(*severity, Some(goat2_contracts::NoticeSeverity::Warning));
+    assert!(
+        message.contains("`Bash`") && message.contains('8'),
+        "{message}"
+    );
+    for n in 9..=12 {
+        inner.on_assistant(
+            &mut state,
+            &tool_use_message(&format!("msg-{n}"), &format!("toolu-{n}"), "git status"),
+        );
+    }
+    assert!(
+        repeat_notices(&mut events).is_empty(),
+        "one notice per streak"
+    );
+    inner.on_assistant(
+        &mut state,
+        &tool_use_message("msg-13", "toolu-13", "git log -1"),
+    );
+    for n in 14..=20 {
+        inner.on_assistant(
+            &mut state,
+            &tool_use_message(&format!("msg-{n}"), &format!("toolu-{n}"), "git status"),
+        );
+    }
+    assert!(
+        repeat_notices(&mut events).is_empty(),
+        "a different call reset the streak"
+    );
+    inner.on_assistant(
+        &mut state,
+        &tool_use_message("msg-21", "toolu-21", "git status"),
+    );
+    assert_eq!(
+        repeat_notices(&mut events).len(),
+        1,
+        "a new streak warns again at 8"
+    );
+    assert!(state.turn.is_some(), "the turn keeps running");
+}

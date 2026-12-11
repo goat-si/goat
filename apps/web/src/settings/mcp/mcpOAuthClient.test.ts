@@ -7,7 +7,7 @@ function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function harness(routes: Record<string, (init?: RequestInit) => Response>) {
+function harness(routes: Record<string, (init?: RequestInit) => Response>, machine?: string) {
   const calls: Call[] = [];
   const opened: string[] = [];
   const store = createMcpOAuthStore({
@@ -22,6 +22,7 @@ function harness(routes: Record<string, (init?: RequestInit) => Response>) {
     },
     openUrl: (url) => opened.push(url),
     pollMs: 5,
+    ...(machine ? { machine } : {}),
   });
   return { store, calls, opened };
 }
@@ -172,3 +173,41 @@ describe("MCP OAuth client store", () => {
     expect(h.store.getSnapshot().phase).toBe("unavailable");
   });
 });
+
+describe("MCP OAuth client store for another machine", () => {
+  it("reads, signs in and signs out through this host's remote routes for that machine only", async () => {
+    let state = "signed_out";
+    const h = harness({
+      "/api/mcp/oauth/remote/status": () => jsonResponse(200, { connections: [{ server: "linear", state, scopes: [] }] }),
+      "/api/mcp/oauth/remote/login": () => {
+        state = "pending";
+        return jsonResponse(200, {
+          server: "linear",
+          authorizationUrl: "https://auth.example/authorize?state=s",
+          expiresAtMs: Date.now() + 60_000,
+        });
+      },
+      "/api/mcp/oauth/remote/revoke": () => jsonResponse(200, { connections: [{ server: "linear", state: "signed_out", scopes: [] }] }),
+    }, "node-2");
+    await h.store.refresh();
+    expect(h.store.getSnapshot().connections.linear?.state).toBe("signed_out");
+    expect(await h.store.signIn("linear")).toBe(true);
+    expect(h.opened).toEqual(["https://auth.example/authorize?state=s"]);
+    expect(await h.store.signOut("linear")).toBe(true);
+    expect(h.calls.length).toBeGreaterThanOrEqual(3);
+    for (const call of h.calls) {
+      const url = new URL(call.url);
+      expect(url.pathname.startsWith("/api/mcp/oauth/remote/")).toBe(true);
+      expect(url.searchParams.getAll("machine")).toEqual(["node-2"]);
+    }
+  });
+
+  it("shows nothing when this host has no remote routes (an older host never acts on itself)", async () => {
+    const h = harness({
+      "/api/mcp/oauth/status": () => jsonResponse(200, { connections: [{ server: "linear", state: "connected", scopes: [] }] }),
+    }, "node-2");
+    await h.store.refresh();
+    expect(h.store.getSnapshot().phase).toBe("unavailable");
+  });
+});
+

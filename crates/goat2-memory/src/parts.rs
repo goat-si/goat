@@ -19,6 +19,10 @@ pub const FAMILY_PAGE_DIRS: &[&str] = &[
     "agent",
     "people",
     "sites",
+    "entities",
+    "work",
+    "playbooks",
+    "tasks",
 ];
 
 /// Highest part number accepted in a path (keeps family scans bounded).
@@ -179,6 +183,36 @@ pub fn list_family_members(
     };
     let mut out = Vec::new();
     collect_members_in(root, stem_dir, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Bot-private taxonomy pages `bots/<botId>/<entities|work|playbooks|tasks>/<slug>.md`, sorted. Entries
+/// that are not regular markdown pages with a valid slug (or are symlinks) are skipped.
+pub fn list_bot_taxonomy_pages(root: &Path, bot_id: &str) -> Result<Vec<String>, MemoryError> {
+    let mut out = Vec::new();
+    for dir in crate::paths::TAXONOMY_DIRS {
+        let rel = Path::new("bots").join(bot_id).join(dir);
+        let Ok(abs) = resolve_no_symlinks(root, &rel) else {
+            continue;
+        };
+        if !abs.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&abs)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let logical = format!("bots/{bot_id}/{dir}/{name}");
+            if !name.starts_with('.') && crate::paths::classify_path(&logical).is_ok() {
+                out.push(logical);
+            }
+        }
+    }
     out.sort();
     Ok(out)
 }

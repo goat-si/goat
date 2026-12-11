@@ -353,6 +353,15 @@
       "client:memory_rebuild_index": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
+      "client:memory_external_source_add": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): registering local folders is a desktop Settings > Memory action"
+      },
+      "client:memory_external_source_refresh": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): registering local folders is a desktop Settings > Memory action"
+      },
+      "client:memory_external_source_remove": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): registering local folders is a desktop Settings > Memory action"
+      },
       "client:memory_reject_pending_l1": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
@@ -473,6 +482,11 @@
         "web": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket",
         "hosted": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket",
         "mobile": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket"
+      },
+      "host:phone_alert": {
+        "desktop": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)",
+        "web": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)",
+        "hosted": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)"
       },
       "host:screen_browser_policy": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",

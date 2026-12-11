@@ -20,6 +20,9 @@ import { toastManager } from "./components/ui/toast.tsx";
 import {
   buildRedactedDiagnosticSnapshot,
   classifyProviderHealth,
+  DIAGNOSTIC_BUNDLE_REQUEST,
+  diagnosticBundleFileName,
+  fetchDiagnosticBundle,
   resolveConnectionStatus,
   sanitizeDriverId,
   sanitizeTransportState,
@@ -32,6 +35,14 @@ import { V1I18n } from "./i18n.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+// The live host the bundle button asks (null: demo / offline).
+const bundleHostState = vi.hoisted(() => ({ base: null as string | null, token: null as string | null }));
+vi.mock("./host/hostHttpBase.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./host/hostHttpBase.ts")>()),
+  hostHttpBase: () => bundleHostState.base,
+  hostAuthToken: () => bundleHostState.token,
+}));
 
 let cleanup: (() => void) | null = null;
 
@@ -501,5 +512,105 @@ describe("Settings › Developer in Korean", () => {
     expect(text).toContain("확인 필요 2개");
     expect(text).toContain("프로바이더 상태");
     expect(text).not.toContain("Connection & runtime");
+  });
+});
+
+describe("Settings › Developer diagnostic bundle (.zip)", () => {
+  function zipResponse(disposition: string | null, contentType = "application/zip", status = 200): Response {
+    const headers = new Headers({ "content-type": contentType });
+    if (disposition) headers.set("content-disposition", disposition);
+    return new Response(new Blob([new Uint8Array([0x50, 0x4b, 0x05, 0x06])]), { status, headers });
+  }
+
+  it("posts the fixed host-diagnostics request with the bearer token and keeps the host's file name", async () => {
+    const fetchImpl = vi.fn(async () => zipResponse('attachment; filename="goat-diagnostics-GOAT-AB12.zip"'));
+    const result = await fetchDiagnosticBundle("http://127.0.0.1:4000/", "tok", fetchImpl as unknown as typeof fetch);
+    expect(result.ok && result.fileName).toBe("goat-diagnostics-GOAT-AB12.zip");
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:4000/diagnostics/problem-report.zip");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect(JSON.parse(init.body as string)).toEqual(DIAGNOSTIC_BUNDLE_REQUEST);
+    expect(DIAGNOSTIC_BUNDLE_REQUEST).toMatchObject({ includeThreadOutline: false, includeRedactedTranscript: false });
+  });
+
+  it("reports why there is no bundle: refused, not a zip, or no host", async () => {
+    const refused = await fetchDiagnosticBundle("http://h", "t", (async () => zipResponse(null, "application/json", 401)) as unknown as typeof fetch);
+    expect(refused).toEqual({ ok: false, reason: "refused", status: 401 });
+    const notZip = await fetchDiagnosticBundle("http://h", "t", (async () => zipResponse(null, "text/html")) as unknown as typeof fetch);
+    expect(notZip).toEqual({ ok: false, reason: "not_zip" });
+    const down = await fetchDiagnosticBundle("http://h", "t", (async () => {
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch);
+    expect(down).toEqual({ ok: false, reason: "unreachable" });
+    const cutOff = zipResponse(null);
+    vi.spyOn(cutOff, "blob").mockRejectedValue(new TypeError("network error"));
+    const broken = await fetchDiagnosticBundle("http://h", "t", (async () => cutOff) as unknown as typeof fetch);
+    expect(broken).toEqual({ ok: false, reason: "unreachable" });
+  });
+
+  it("never saves under a name the host did not send as a plain .zip", () => {
+    const now = new Date("2026-12-12T03:04:05Z");
+    expect(diagnosticBundleFileName('attachment; filename="../../evil.zip"', now)).toBe("goat-diagnostics-20261212-030405.zip");
+    expect(diagnosticBundleFileName('attachment; filename="report.exe"', now)).toBe("goat-diagnostics-20261212-030405.zip");
+    expect(diagnosticBundleFileName(null, now)).toBe("goat-diagnostics-20261212-030405.zip");
+    expect(diagnosticBundleFileName('attachment; filename="goat-diagnostics-x_1.zip"', now)).toBe("goat-diagnostics-x_1.zip");
+  });
+
+  it("is disabled without a live host and downloads the host's bundle on click", async () => {
+    bundleHostState.base = null;
+    bundleHostState.token = null;
+    let container = renderDeveloperScreen(makeSampleData());
+    let button = container.querySelector<HTMLButtonElement>('[data-testid="developer-download-bundle"]');
+    expect(button?.disabled).toBe(true);
+    expect(button?.title).toBe("Connect to a host to download a diagnostic bundle.");
+    cleanup?.();
+    cleanup = null;
+
+    bundleHostState.base = "http://127.0.0.1:4000";
+    bundleHostState.token = "tok";
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(zipResponse('attachment; filename="goat-diagnostics-GOAT-AB12.zip"'));
+    const created: string[] = [];
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:bundle" });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => {} });
+    const clicks = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      created.push(`${this.download} ${this.href}`);
+    });
+    container = renderDeveloperScreen(makeSampleData());
+    button = container.querySelector<HTMLButtonElement>('[data-testid="developer-download-bundle"]');
+    expect(button?.disabled).toBe(false);
+    expect(button?.textContent).toContain("Download diagnostic bundle");
+    await act(async () => {
+      button!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(clicks).toHaveBeenCalledTimes(1);
+    expect(created).toEqual(["goat-diagnostics-GOAT-AB12.zip blob:bundle"]);
+  });
+
+  it("shows an error toast when the host refuses the bundle", async () => {
+    bundleHostState.base = "http://127.0.0.1:4000";
+    bundleHostState.token = "tok";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(zipResponse(null, "application/json", 503));
+    const toastSpy = vi.spyOn(toastManager, "add");
+    const container = renderDeveloperScreen(makeSampleData());
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="developer-download-bundle"]');
+    await act(async () => {
+      button!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        title: "Could not download the diagnostic bundle",
+        description: "The host refused the request (HTTP 503).",
+      }),
+    );
   });
 });

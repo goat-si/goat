@@ -659,7 +659,8 @@ describe("ElectronUpdaterAdapter", () => {
           },
         });
       }
-      // Second attempt resumes from byte 20 with 206 Partial Content.
+      if (downloadAttempt === 2) throw new Error("offline");
+      // The next attempt resumes from byte 20 with 206 Partial Content.
       assert.equal(headers.get("range"), "bytes=20-");
       assert.equal(headers.get("if-range"), '"etag-130"');
       const remainder = payload.subarray(20);
@@ -686,11 +687,12 @@ describe("ElectronUpdaterAdapter", () => {
     const partialEntries = await readdir(cacheDir);
     assert.ok(partialEntries.some((f) => f.endsWith(".part")));
 
+    await assert.rejects(() => adapter.downloadUpdate(), /offline/i);
     const files = await adapter.downloadUpdate();
     assert.equal(files.length, 1);
     assert.deepEqual(await readFile(files[0] ?? ""), payload);
-    assert.deepEqual(seenRangeHeaders, [null, "bytes=20-"]);
-    assert.deepEqual(seenIfRangeHeaders, [null, '"etag-130"']);
+    assert.deepEqual(seenRangeHeaders, [null, "bytes=20-", "bytes=20-"]);
+    assert.deepEqual(seenIfRangeHeaders, [null, '"etag-130"', '"etag-130"']);
     // Partial metadata cleaned up after verified completion.
     const finalEntries = await readdir(cacheDir);
     assert.deepEqual(finalEntries, ["goat2-1.3.0.zip"]);

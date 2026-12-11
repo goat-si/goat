@@ -1,4 +1,5 @@
 // Adapted from apps/desktop/src/updates/updateChannels.ts:1-21 @ 916b5ccc1b2.
+import { compareSemverVersions } from "./semver.ts";
 export type DesktopUpdateChannel = "latest" | "nightly" | "dev";
 const NIGHTLY_VERSION_PATTERN = /^[^-+]+-nightly\.\d{8}\.\d+$/;
 const PRERELEASE_VERSION_PATTERN = /^[^-+]+-(?:nightly|preview)\.\d{8}\.\d+$/;
@@ -21,4 +22,11 @@ export function resolveDefaultDesktopUpdateChannel(version: string, bundleId?: s
 /** Builds whose update channel can never change: Dev ("dev") and GOAT 2 (Nightly) ("nightly"). */
 export function isDesktopUpdateChannelLocked(bundleId?: string): boolean {
   return bundleId === "si.goat.goat2.dev" || bundleId === NIGHTLY_DESKTOP_BUNDLE_ID;
+}
+
+/** An offer may replace the running build only when newer, except a Nightly build moving to the Stable channel. */
+export function isDesktopVersionTransitionAllowed(currentVersion: string, channel: DesktopUpdateChannel, targetVersion: string): boolean {
+  const cmp = compareSemverVersions(targetVersion, currentVersion);
+  if (cmp !== 0) return cmp > 0 || (channel === "latest" && isNightlyDesktopVersion(currentVersion) && resolveDefaultDesktopUpdateChannel(targetVersion) === "latest");
+  return false;
 }

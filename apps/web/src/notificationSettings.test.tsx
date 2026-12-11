@@ -719,3 +719,60 @@ describe("ThreadNotifications audio unlock and dock badge across all 4 modes (S1
     );
   });
 });
+
+describe("Settings › Notifications › Send test notification", () => {
+  function captureNotifications(permission: NotificationPermission) {
+    const Base = installNotificationMock(permission);
+    const shown: Array<{ title: string; options: NotificationOptions | undefined; target: EventTarget }> = [];
+    class Capturing extends Base {
+      constructor(title: string, options?: NotificationOptions) {
+        super();
+        shown.push({ title, options, target: this });
+      }
+    }
+    Object.defineProperty(window, "Notification", { value: Capturing, configurable: true, writable: true });
+    Object.defineProperty(globalThis, "Notification", { value: Capturing, configurable: true, writable: true });
+    return { shown, requestPermission: Base.requestPermission };
+  }
+
+  function testButton(container: HTMLElement): HTMLButtonElement | null {
+    return container.querySelector<HTMLButtonElement>("#test-notification button");
+  }
+
+  it("shows one notification through the system, and a click brings GOAT forward", async () => {
+    const { shown } = captureNotifications("granted");
+    const revealWindow = vi.fn(async () => undefined);
+    (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = { platform: "linux", revealWindow };
+    const focus = vi.spyOn(window, "focus").mockImplementation(() => undefined);
+    const { container } = renderSettings();
+    const button = testButton(container);
+    expect(button?.textContent).toBe("Send test notification");
+    await act(async () => button?.click());
+    await flushMicrotasks();
+    expect(shown).toHaveLength(1);
+    expect(shown[0]?.title).toBe("GOAT test notification");
+    expect(shown[0]?.options?.body).toBe("Alerts from GOAT will look like this.");
+    expect(container.textContent).toContain("Test notification sent. If nothing appeared");
+    await act(async () => shown[0]?.target.dispatchEvent(new Event("click")));
+    expect(focus).toHaveBeenCalled();
+    expect(revealWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for permission first when the browser never asked, and shows nothing when the person declines", async () => {
+    const { shown, requestPermission } = captureNotifications("default");
+    requestPermission.mockImplementation(async () => "denied");
+    const { container } = renderSettings();
+    await act(async () => testButton(container)?.click());
+    await flushMicrotasks();
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(shown).toHaveLength(0);
+    expect(container.querySelector("#test-notification")?.textContent).toContain("Allow notifications in your browser or system settings.");
+  });
+
+  it("is not offered where the browser cannot show notifications", async () => {
+    captureNotifications("granted");
+    Object.defineProperty(window, "isSecureContext", { value: false, configurable: true, writable: true });
+    const { container } = renderSettings();
+    expect(container.querySelector("#test-notification")).toBeNull();
+  });
+});

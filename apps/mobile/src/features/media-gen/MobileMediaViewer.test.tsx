@@ -5,10 +5,26 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { MediaLibraryItem } from "@goat2/client";
 import { EnvironmentId } from "@goat2/contracts";
 
+const viewerHarness = vi.hoisted(() => ({
+  insets: { top: 0, bottom: 0, left: 0, right: 0 },
+  width: 360,
+  modalProps: [] as Array<Record<string, unknown>>,
+  scrollProps: [] as Array<Record<string, unknown>>,
+  gestures: [] as Array<{ kind: string; handlers: Record<string, (event?: unknown) => void> }>,
+}));
+
 vi.mock("react-native", () => ({
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Modal: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, style }: { children?: ReactNode; style?: unknown }) => (
+    <div data-style={style ? JSON.stringify(style) : undefined}>{children}</div>
+  ),
+  Modal: ({ children, ...props }: { children?: ReactNode }) => {
+    viewerHarness.modalProps.push(props);
+    return <div>{children}</div>;
+  },
+  ScrollView: ({ children, ...props }: { children?: ReactNode }) => {
+    viewerHarness.scrollProps.push(props);
+    return <div>{children}</div>;
+  },
   Pressable: ({
     children,
     accessibilityLabel,
@@ -23,28 +39,53 @@ vi.mock("react-native", () => ({
     </button>
   ),
   Alert: { alert: vi.fn() },
-  useWindowDimensions: () => ({ width: 360 }),
+  useWindowDimensions: () => ({ width: viewerHarness.width }),
 }));
-vi.mock("expo-image", () => ({ Image: () => <div /> }));
+vi.mock("expo-image", () => ({ Image: () => <img alt="" /> }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+  useSafeAreaInsets: () => viewerHarness.insets,
 }));
 vi.mock("react-native-gesture-handler", () => {
-  const gesture = () => {
-    const chain = { onUpdate: () => chain, onEnd: () => chain, numberOfTaps: () => chain };
+  const gesture = (kind: string) => () => {
+    const entry = { kind, handlers: {} as Record<string, (event?: unknown) => void> };
+    viewerHarness.gestures.push(entry);
+    const chain: Record<string, unknown> = new Proxy(
+      {},
+      {
+        get: (_target, name: string) => (handler: unknown) => {
+          if (name.startsWith("on") && typeof handler === "function") {
+            entry.handlers[name] = handler as (event?: unknown) => void;
+          }
+          return chain;
+        },
+      },
+    );
     return chain;
   };
   return {
-    Gesture: { Pinch: gesture, Tap: gesture, Simultaneous: gesture },
+    Gesture: {
+      Pinch: gesture("pinch"),
+      Pan: gesture("pan"),
+      Tap: gesture("tap"),
+      Simultaneous: gesture("simultaneous"),
+    },
     GestureDetector: ({ children }: { children?: ReactNode }) => <>{children}</>,
   };
 });
-vi.mock("react-native-reanimated", () => ({
-  default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
-  useSharedValue: (value: number) => ({ value }),
-  useAnimatedStyle: () => ({}),
-}));
+vi.mock("react-native-reanimated", async () => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  return {
+    default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+    // Shared values live as long as the component, as in Reanimated.
+    useSharedValue: (value: number) => React.useRef({ value }).current,
+    useAnimatedStyle: () => ({}),
+    runOnJS:
+      (fn: (...args: unknown[]) => void) =>
+      (...args: unknown[]) =>
+        fn(...args),
+  };
+});
 vi.mock("../../components/MediaVideoPlayer", () => ({ MediaVideoPlayer: () => <div>video</div> }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
@@ -56,7 +97,7 @@ vi.mock("../../lib/environmentMediaUri", () => ({
 }));
 vi.mock("../../connection/penHttpTunnel", () => ({ PEN_HTTP_HOST: "pen.invalid" }));
 vi.mock("./mobileMediaShare", () => ({ shareMobileMedia: vi.fn() }));
-import { MobileMediaViewer } from "./MobileMediaViewer";
+import { MobileMediaViewer, clampZoomOffset } from "./MobileMediaViewer";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const base = {
   id: "a",
@@ -67,14 +108,18 @@ const base = {
   fileName: "a.png",
   url: "/api/media-gen/file/test",
 } as MediaLibraryItem;
-function render(item: MediaLibraryItem, source?: MediaLibraryItem) {
+function render(
+  item: MediaLibraryItem,
+  source?: MediaLibraryItem,
+  items: ReadonlyArray<MediaLibraryItem> = [item],
+) {
   const host = document.createElement("div");
   const root = createRoot(host);
   act(() =>
     root.render(
       <MobileMediaViewer
         environmentId={EnvironmentId.make("e")}
-        items={[item]}
+        items={items}
         initialId={item.id}
         findItem={() => source}
         onClose={() => {}}
@@ -107,5 +152,76 @@ describe("media viewer", () => {
     expect(host.textContent).toContain("Before");
     expect(host.textContent).toContain("After");
     close();
+  });
+  it("goes edge to edge on Android and keeps every page inside the side insets", () => {
+    viewerHarness.insets = { top: 24, bottom: 48, left: 30, right: 16 };
+    viewerHarness.width = 400;
+    viewerHarness.modalProps.length = 0;
+    const { host, close } = render(base);
+    expect(viewerHarness.modalProps.at(-1)).toMatchObject({
+      statusBarTranslucent: true,
+      navigationBarTranslucent: true,
+    });
+    const styles = [...host.querySelectorAll("[data-style]")].map((node) =>
+      JSON.parse(node.getAttribute("data-style") ?? "{}"),
+    );
+    expect(styles).toContainEqual({
+      paddingTop: 24,
+      paddingBottom: 48,
+      paddingLeft: 30,
+      paddingRight: 16,
+    });
+    // Pages match the inset-padded pager, so paging and scrollTo land on whole items.
+    expect(styles).toContainEqual({ width: 354, flex: 1 });
+    expect(styles).not.toContainEqual({ width: 400, flex: 1 });
+    close();
+    viewerHarness.insets = { top: 0, bottom: 0, left: 0, right: 0 };
+    viewerHarness.width = 360;
+  });
+  it("mounts only the open item and its neighbours", () => {
+    const items = Array.from({ length: 9 }, (_, index) => ({ ...base, id: `m${index}` }));
+    const { host, close } = render(items[4]!, undefined, items);
+    expect(host.querySelectorAll("img")).toHaveLength(3);
+    close();
+  });
+  it("stops paging while an image is zoomed so a drag pans it", () => {
+    viewerHarness.gestures.length = 0;
+    viewerHarness.scrollProps.length = 0;
+    const { close } = render(base);
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(true);
+    expect(viewerHarness.gestures.some((gesture) => gesture.kind === "pan")).toBe(true);
+    const pinch = viewerHarness.gestures.findLast((gesture) => gesture.kind === "pinch")!;
+    act(() => {
+      pinch.handlers.onUpdate?.({ scale: 2 });
+      pinch.handlers.onFinalize?.();
+    });
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(false);
+    const tap = viewerHarness.gestures.findLast((gesture) => gesture.kind === "tap")!;
+    act(() => tap.handlers.onEnd?.());
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(true);
+    close();
+  });
+  it("frees paging when Before/After replaces a zoomed image", () => {
+    viewerHarness.gestures.length = 0;
+    viewerHarness.scrollProps.length = 0;
+    const { host, close } = render({ ...base, sourceItemId: "source" }, { ...base, id: "source" });
+    const pinch = viewerHarness.gestures.findLast((gesture) => gesture.kind === "pinch")!;
+    act(() => {
+      pinch.handlers.onUpdate?.({ scale: 2 });
+      pinch.handlers.onFinalize?.();
+    });
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(false);
+    const toggle = (label: string) =>
+      [...host.querySelectorAll("button")].find((button) => button.textContent === label)!;
+    act(() => toggle("Before").click());
+    act(() => toggle("After").click());
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(true);
+    close();
+  });
+  it("keeps a zoomed image covering its frame while panning", () => {
+    expect(clampZoomOffset(500, 2, 300)).toBe(150);
+    expect(clampZoomOffset(-500, 2, 300)).toBe(-150);
+    expect(clampZoomOffset(40, 2, 300)).toBe(40);
+    expect(clampZoomOffset(80, 1, 300)).toBe(0);
   });
 });

@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 
 import { registerSignInReconciler } from "../auth/signInReconcile.ts";
 import type { ForgeGithubAppAction, ForgeGithubAppHostStatus, ForgeGithubAppStatus, MachineRef } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
+import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { DANGER } from "./bot/ui.tsx";
@@ -65,6 +66,8 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
   const webT = useWebT();
   const locale = useWebLocale();
   const client = useClient();
+  const connectionEpoch = useHostConnectionEpoch(client);
+  const hostConnected = connectionEpoch >= 0;
   const [status, setStatus] = useState<ForgeGithubAppStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,12 +75,15 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
   const [copied, setCopied] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const scopeRef = useRef<{ readonly client: typeof client; readonly blocked: boolean; readonly nodeId: string | undefined } | null>(null);
+  const needsReloadRef = useRef(false);
   // Counts finished status reads, so a failed read still schedules the next poll while pending.
   const [statusReads, setStatusReads] = useState(0);
 
   const run = (action: ForgeGithubAppAction, host?: string) => {
     const seq = ++seqRef.current;
     if (action !== "status") setBusyHost(host ?? null);
+    else needsReloadRef.current = true;
     return client
       .forgeGithubApp(action, host, undefined, machine)
       .then((res) => {
@@ -86,30 +92,61 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
         setBusyHost(null);
         setStatusReads((n) => n + 1);
         if (res.ok && res.value?.forgeGithubApp) {
+          needsReloadRef.current = false;
           setStatus(res.value.forgeGithubApp);
           setError(null);
           return;
         }
+        needsReloadRef.current = true;
         setError(res.error?.message ?? webT("app.hostRefused"));
       })
       .catch(() => {
         if (!mountedRef.current || seq !== seqRef.current) return;
         setLoading(false);
         setBusyHost(null);
+        needsReloadRef.current = true;
         setStatusReads((n) => n + 1);
         setError(webT("app.hostRefused"));
       });
   };
 
-  // oxlint-disable-next-line goat/react-effect-budget -- read the host's GitHub App sign-in status on mount for the local machine
+  // oxlint-disable-next-line goat/react-effect-budget -- read the host's GitHub App sign-in status on mount, host swap, and reconnect
   useEffect(() => {
     mountedRef.current = true;
-    if (!blocked) void run("status");
-    else setLoading(false);
+    const prevScope = scopeRef.current;
+    const scopeChanged =
+      prevScope === null ||
+      prevScope.client !== client ||
+      prevScope.blocked !== blocked ||
+      prevScope.nodeId !== machine?.nodeId;
+    scopeRef.current = { client, blocked, nodeId: machine?.nodeId };
+
+    if (scopeChanged) {
+      seqRef.current += 1;
+      setStatus(null);
+      setError(null);
+      setBusyHost(null);
+      setCopied(null);
+      if (blocked) {
+        needsReloadRef.current = false;
+        setLoading(false);
+      } else if (hostConnected) {
+        setLoading(true);
+        void run("status");
+      } else {
+        needsReloadRef.current = true;
+        setLoading(false);
+        setError(webT("app.hostRefused"));
+      }
+    } else if (!blocked && hostConnected && needsReloadRef.current) {
+      setError(null);
+      void run("status");
+    }
+
     return () => {
       mountedRef.current = false;
     };
-  }, [client, blocked, machine?.nodeId]);
+  }, [client, blocked, machine?.nodeId, connectionEpoch]);
 
   const pending = status?.hosts.some((h) => h.state === "pending") ?? false;
   const reconcileStatus = useEffectEvent(() => run("status"));
@@ -175,8 +212,20 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
       ) : null}
 
       {!blocked && error ? (
-        <div role="alert" style={text(12, DANGER)}>
-          {error}
+        <div style={{ ...ROW_BETWEEN, gap: 10 }}>
+          <span role="alert" style={text(12, DANGER)}>{error}</span>
+          <button
+            type="button"
+            data-github-app-retry=""
+            onClick={() => {
+              setError(null);
+              if (status === null) setLoading(true);
+              void run("status");
+            }}
+            style={SECONDARY_BUTTON}
+          >
+            {webT("status.action.retry")}
+          </button>
         </div>
       ) : null}
 

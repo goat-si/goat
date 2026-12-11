@@ -26,6 +26,7 @@ import {
 import { mediaStudioStore, takePendingMediaView, useMediaStudioState } from "./studio.ts";
 import { useMediaStudioController } from "./useMediaStudioController.ts";
 import { uploadMediaInputViaApi } from "./api.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import "./media-studio.css";
 
 export interface MediaStudioModeProps {
@@ -70,11 +71,12 @@ export function MediaStudioMode(props: MediaStudioModeProps) {
     else store.refreshIfStale();
     const onFocus = () => store.refreshIfStale();
     window.addEventListener("focus", onFocus);
-    // File links last an hour; a gallery left open renews them before they lapse.
-    const timer = window.setInterval(onFocus, 60_000);
+    // File links last an hour; a gallery left open renews them before they lapse, while it is visible (PR-059: a hidden
+    // window renews them when it shows again).
+    const stopRenewing = visibleInterval(onFocus, 60_000);
     return () => {
       window.removeEventListener("focus", onFocus);
-      window.clearInterval(timer);
+      stopRenewing();
     };
   }, [store]);
 

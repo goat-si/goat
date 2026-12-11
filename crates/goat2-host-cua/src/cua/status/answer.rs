@@ -78,6 +78,20 @@ pub fn answer_with_meta_for_os(
                 "Helper did not answer. Quit and reopen {app}, then check again."
             )),
         ),
+        // Still running past the soft deadline: nothing was read yet, so no grant is shown and
+        // nobody is sent to re-grant or relaunch anything.
+        Probe::Pending { through_helper, .. } => (
+            if *through_helper {
+                ComputerUseReadiness::HelperUnreachable
+            } else {
+                ComputerUseReadiness::DriverUnavailable
+            },
+            Undetermined,
+            Undetermined,
+            Some(format!(
+                "{app} is still checking computer use permissions. Check again in a moment."
+            )),
+        ),
         Probe::Failed => (
             ComputerUseReadiness::DriverUnavailable,
             Undetermined,
@@ -193,6 +207,7 @@ pub fn answer_with_meta_for_os(
     };
     let probe_diagnostic = match probe {
         Probe::HelperUnreachable(reason) => Some(reason.clone()),
+        Probe::Pending { reason, .. } => Some(reason.clone()),
         Probe::Answered(status)
             if os == "macos"
                 && (*host == HostTcc::NotApplicable || status.host_attributed(host))
@@ -287,7 +302,10 @@ pub(super) fn driver_state(
             S::NotInstalled
         }
         Probe::NoDriver => S::Missing,
-        Probe::HelperUnreachable(_) | Probe::Failed | Probe::Answered(_) => S::Installed,
+        Probe::HelperUnreachable(_)
+        | Probe::Pending { .. }
+        | Probe::Failed
+        | Probe::Answered(_) => S::Installed,
     }
 }
 
@@ -316,7 +334,7 @@ pub(super) fn grantee(
                 name: super::super::driver::helper_display_name(&helper.bundle_id).to_owned(),
             },
         ),
-        Probe::NoDriver | Probe::HelperUnreachable(_) | Probe::Failed
+        Probe::NoDriver | Probe::HelperUnreachable(_) | Probe::Pending { .. } | Probe::Failed
             if host.is_goat_app()
                 && meta_helper.is_some_and(|h| {
                     super::super::driver::HELPER_BUNDLE_IDS.contains(&h.bundle_id.as_str())

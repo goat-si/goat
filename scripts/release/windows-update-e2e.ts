@@ -9,6 +9,7 @@
 // Scratch: %USERPROFILE%\.cache\goat2\scratch\windows-update\e2e (wiped at start). Removes the probe install at the end.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -242,6 +243,7 @@ async function main(): Promise<void> {
     const handoff = await startWindowsUpdateInstall(
       {
         setupPath: setups["2"] as string,
+        expectedSetupSha256: createHash("sha256").update(await readFile(setups["2"] as string)).digest("hex"),
         updatesDir,
         processId: appV1,
         hostProcessId: hostV1,
@@ -289,6 +291,7 @@ async function main(): Promise<void> {
         buildWindowsHelperArgs({
           scriptPath,
           setupPath,
+          expectedSetupSha256: createHash("sha256").update(await readFile(setupPath)).digest("hex"),
           waitPids,
           identity: IDENTITY,
           currentExe: installedExe,
@@ -367,6 +370,7 @@ async function main(): Promise<void> {
     const refused = await startWindowsUpdateInstall(
       {
         setupPath: setups["1"] as string,
+        expectedSetupSha256: createHash("sha256").update(await readFile(setups["1"] as string)).digest("hex"),
         updatesDir,
         processId: process.pid,
         execPath: installedExe,

@@ -1,24 +1,69 @@
 {
   "$defs": {
+    "MemoryExternalSourceRef": {
+      "description": "Provenance of a search hit from an external read-only markdown folder.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId",
+        "label"
+      ],
+      "type": "object"
+    },
     "MemoryFileKind": {
       "description": "Classification of a file inside the memory store.",
-      "enum": [
-        "l1",
-        "project",
-        "machine",
-        "company",
-        "concept",
-        "agent",
-        "people",
-        "site",
-        "bot",
-        "routine",
-        "thread",
-        "episodic",
-        "conflict",
-        "tombstone"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "l1",
+            "project",
+            "machine",
+            "company",
+            "concept",
+            "agent",
+            "people",
+            "site",
+            "bot",
+            "routine",
+            "thread",
+            "episodic",
+            "conflict",
+            "tombstone"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "entity",
+          "description": "`entities/<slug>.md` (Memory v3): a person, organization, school, course, service or place.",
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "`work/<slug>.md` (Memory v3): a non-coding project, class, contract or life project.",
+          "type": "string"
+        },
+        {
+          "const": "playbook",
+          "description": "`playbooks/<slug>.md` (Memory v3): a recurring procedure or service usage rule.",
+          "type": "string"
+        },
+        {
+          "const": "task",
+          "description": "`tasks/<slug>.md` (Memory v3): a ledger of commitments and action items.",
+          "type": "string"
+        },
+        {
+          "const": "external",
+          "description": "A file from an external read-only markdown folder (`external/<sourceId>/<relPath>`); never\na file of the memory store itself.",
+          "type": "string"
+        }
+      ]
     },
     "MemoryIncompleteReason": {
       "description": "Reason a memory search stopped before scanning every file completely.",
@@ -52,6 +97,17 @@
         },
         "excerpt": {
           "type": "string"
+        },
+        "externalSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryExternalSourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set on hits from an external read-only markdown folder (`kind: external`)."
         },
         "kind": {
           "$ref": "#/$defs/MemoryFileKind"

@@ -17,8 +17,8 @@
 [data-settings-nav] [data-return-banner-back]:focus-visible,
 [data-settings-nav] [data-settings-search-result]:focus-visible,
 [data-settings-nav] [data-settings-quick-chip]:focus-visible {
-  outline: 2px solid var(--signal-needs, #0169CC);
-  outline-offset: -1px;
+  outline: 2px solid var(--goat2-focus-ring) !important;
+  outline-offset: -1px !important;
 }
 
 [data-settings-nav] [data-settings-search-box] {

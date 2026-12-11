@@ -526,6 +526,10 @@ pub struct Providers {
     /// Per driver: admission of an install or a removal, one at a time ([lifecycle]), and the
     /// drivers whose CLI is being removed (an install waits for none and is refused meanwhile).
     lifecycle_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per instance: credential changes (sign-in start, its answer or pasted address, sign-out)
+    /// one at a time, so a second start finds the first's running flow and a sign-out that
+    /// outlives its caller still finishes before the next change ([Providers::auth_gate]).
+    auth_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     removing: Mutex<std::collections::HashSet<String>>,
 }
 
@@ -622,6 +626,7 @@ impl Providers {
             managed_path: data_dir.join(lifecycle::MANAGED_FILE),
             catalog_cache_writer: tokio::sync::Mutex::new(()),
             lifecycle_gates: Mutex::default(),
+            auth_gates: Mutex::default(),
             removing: Mutex::default(),
             homes: data_dir.join(HOMES),
             factories,

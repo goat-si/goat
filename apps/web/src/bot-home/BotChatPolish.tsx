@@ -129,7 +129,7 @@ export function BotReplyChip({ polish }: { readonly polish: BotChatPolish }) {
           boxSizing: "border-box",
           color: "var(--goat2-ink, #0D0D0D)",
           display: "flex",
-          fontFamily: '"SF Pro", system-ui, sans-serif',
+          fontFamily: 'var(--font-sans)',
           fontSize: 12,
           gap: 6,
           lineHeight: "16px",

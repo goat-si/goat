@@ -85,19 +85,8 @@ fn valid_version(version: &str) -> bool {
 }
 
 fn validate_base_url(raw: &str) -> Result<String, CliOutcome> {
-    let url = url::Url::parse(raw)
-        .map_err(|_| CliOutcome::error("invalid_base_url", "invalid release base URL"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(CliOutcome::error(
-            "invalid_base_url",
-            "release base URL must be http/https without credentials, query, or fragment",
-        ));
-    }
+    let url = goat2_host_service::update::validate_release_base_url(raw)
+        .map_err(|err| CliOutcome::error("invalid_base_url", err))?;
     Ok(url.to_string())
 }
 
@@ -238,7 +227,15 @@ async fn check_remote_release(
                     }
                     _ => {}
                 }
-                let update_available = latest.as_deref().map(|v| v != current_version);
+                let update_available = latest.as_deref().map(|v| {
+                    v != current_version
+                        && release_source::check_update_target(
+                            v,
+                            current_version,
+                            Default::default(),
+                        )
+                        .is_ok()
+                });
                 let requested_available = requested_version.map(|req| {
                     latest.as_deref() == Some(req)
                         || manifest
@@ -518,6 +515,28 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn update_rejects_remote_http_base() {
+        assert!(validate_base_url("http://example.invalid/releases").is_err());
+        assert!(validate_base_url("http://127.0.0.1:8080/releases").is_ok());
+        assert!(validate_base_url("https://example.invalid/releases").is_ok());
+    }
+
+    #[tokio::test]
+    async fn update_check_does_not_offer_older_or_same_release() {
+        for (latest, available) in [
+            ("goat2-v1.1.0", false),
+            ("goat2-v1.2.0", false),
+            ("goat2-v1.3.0", true),
+        ] {
+            let (addr, server) = spawn_http_stub(vec![("/latest", "200 OK", latest)]).await;
+            let result =
+                check_remote_release(&format!("http://{addr}/"), "goat2-v1.2.0", None).await;
+            server.await.unwrap();
+            assert_eq!(result["updateAvailable"], available, "{latest}");
+        }
+    }
 
     fn make_test_archive(dir: &Path, version: &str) -> (PathBuf, String) {
         let source = dir.join("archive-src");

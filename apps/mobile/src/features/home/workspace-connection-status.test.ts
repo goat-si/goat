@@ -5,6 +5,7 @@ import type { WorkspaceState } from "../../state/workspaceModel";
 import {
   hubFailoverStatusPresentation,
   QUIET_RESUME_MS,
+  standbyHubRecovery,
   SYNC_STATUS_DELAY_MS,
   workspaceConnectionStatusPresentation,
 } from "./workspace-connection-status";
@@ -18,14 +19,36 @@ describe("hub failover status line", () => {
   ];
   const failedOver = { failedOver: true, activeHubId: STUDIO, preferredHubId: PRO };
 
-  it("names the standby and the offline hub once the standby is connected", () => {
+  it("names the standby Hub and the offline hub once the standby is connected", () => {
     expect(hubFailoverStatusPresentation(failedOver, machines("connected"))).toEqual({
-      label: "Connected via Mac Studio (MacBook Pro offline)",
+      label: "Standby Hub Mac Studio · MacBook Pro offline",
       showsProgress: false,
       kind: "failover",
       delayMs: QUIET_RESUME_MS,
-      failover: { via: "Mac Studio", offline: "MacBook Pro" },
+      failover: { via: "Mac Studio", offline: "MacBook Pro", recovery: "offline" },
     });
+  });
+
+  it("reports the preferred hub's recovery: checking while it is dialed or probed, back once connected", () => {
+    const withPro = (proState: string) => [
+      { environmentId: PRO, environmentLabel: "MacBook Pro", connectionState: proState },
+      { environmentId: STUDIO, environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    const probing = { ...failedOver, failbackProbeId: PRO };
+    expect(hubFailoverStatusPresentation(failedOver, withPro("reconnecting"))?.failover).toEqual({
+      via: "Mac Studio",
+      offline: "MacBook Pro",
+      recovery: "checking",
+    });
+    expect(hubFailoverStatusPresentation(probing, withPro("error"))?.label).toBe(
+      "Standby Hub Mac Studio · checking MacBook Pro",
+    );
+    expect(hubFailoverStatusPresentation(probing, withPro("connected"))?.label).toBe(
+      "Standby Hub Mac Studio · MacBook Pro is back",
+    );
+    expect(standbyHubRecovery("connected", false)).toBe("back");
+    expect(standbyHubRecovery("available", true)).toBe("checking");
+    expect(standbyHubRecovery("error", false)).toBe("offline");
   });
 
   it("stays quiet on the preferred hub and while the standby is still dialing", () => {
@@ -41,7 +64,7 @@ describe("hub failover status line", () => {
   it("leaves out a preferred hub this phone no longer lists", () => {
     expect(
       hubFailoverStatusPresentation(failedOver, machines("connected").slice(1))?.label,
-    ).toBe("Connected via Mac Studio");
+    ).toBe("Standby Hub Mac Studio");
   });
 });
 

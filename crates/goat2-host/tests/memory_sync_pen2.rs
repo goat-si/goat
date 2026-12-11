@@ -170,6 +170,7 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
     host_a
         .memory()
         .remember(goat2_memory::RememberRequest {
+            taxonomy: None,
             scope: goat2_contracts::MemoryScope::Project,
             text: "LOCAL_ONLY_PROJECT_SECRET_NEVER_SYNC".into(),
             memory_id: None,

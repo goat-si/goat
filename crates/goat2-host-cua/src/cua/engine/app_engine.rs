@@ -3,6 +3,11 @@
 use super::*;
 use std::sync::PoisonError;
 
+/// Readiness while the permission check has not answered (only with
+/// [ProbeWait::Peek](crate::cua::status::ProbeWait::Peek)).
+const PERMISSION_PENDING_CODE: &str = "computer_use_permission_pending";
+const PERMISSION_PENDING_NEXT_STEP: &str = "Computer use permissions are still being checked. A screen.app() call waits for the check; observe again if it refuses.";
+
 #[async_trait]
 impl AppEngine for CuaAppEngine {
     async fn is_plan_mode(&self, thread: &ThreadId) -> bool {
@@ -10,218 +15,9 @@ impl AppEngine for CuaAppEngine {
     }
 
     async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
-        if !self.is_enabled() {
-            return AppReadiness::NotReady {
-                code: "computer_use_disabled",
-                next_step: super::COMPUTER_USE_DISABLED_TEXT,
-            };
-        }
-        if self.is_emergency_stopped() {
-            return AppReadiness::NotReady {
-                code: "computer_use_emergency_stopped",
-                next_step: "Stopped computer use. Resume computer use explicitly before making a new request.",
-            };
-        }
-        if self.is_session_locked() {
-            return AppReadiness::NotReady {
-                code: "screen_locked",
-                next_step: "The screen is locked. Ask the person to unlock the screen, then observe and call again.",
-            };
-        }
-        if !crate::cua::status::serves() {
-            let cached_ready = self
-                .ready
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            if let Some((at, ready)) = cached_ready.as_ref()
-                && at.elapsed() < READY_FOR
-            {
-                return ready.clone();
-            }
-            let (probe, _diagnostic) = self.resolve_probe().await;
-            let configured = probe.or_else(|| self.boot_launch());
-            let exe = configured.as_ref().map(|c| c.executable.clone());
-            let preflight = if exe.as_deref().is_some_and(is_valid_driver_executable) {
-                let exe_for_probe = exe.clone();
-                match tokio::task::spawn_blocking(move || {
-                    crate::cua::permissions::probe_platform_preflight(
-                        exe_for_probe.as_deref(),
-                        None,
-                    )
-                })
-                .await
-                {
-                    Ok(diag) => diag,
-                    Err(_) => {
-                        let mut failed =
-                            crate::cua::permissions::PlatformPreflightDiagnostics::default();
-                        failed
-                            .blocking_issues
-                            .push("Platform preflight probe task failed.".to_owned());
-                        failed
-                    }
-                }
-            } else {
-                crate::cua::permissions::PlatformPreflightDiagnostics::default()
-            };
-            let ready = evaluate_non_macos_readiness(
-                exe.as_deref(),
-                &preflight,
-                self.driver_missing_cause(),
-            );
-            if ready == AppReadiness::Ready {
-                let escape_avail = self
-                    .escape_tap_available
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    || Self::host_escape_tap_available();
-                self.update_escape_tap_available(escape_avail);
-                self.grants_missing
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                if self.is_stop_fenced() {
-                    self.confirm_driver_recovery().await;
-                }
-            }
-            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((std::time::Instant::now(), ready.clone()));
-            return ready;
-        }
-        let cached_ready = self
-            .ready
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some((at, ready)) = cached_ready.as_ref()
-            && at.elapsed() < READY_FOR
-        {
-            return ready.clone();
-        }
-        // Always re-probe TCC grants once `READY_FOR` expires (never bypass indefinitely while a
-        // driver is running) so mid-session TCC revocation is caught promptly.
-        // A build without a computer-use driver says so first: no session can fix that, so a
-        // headless session must not be blamed for it. Resolving the launch may provision the
-        // driver (an opt-in download, a --version check) but starts no session probe; that waits
-        // for the gate below.
-        let (probe, diagnostic) = self.resolve_probe().await;
-        if probe.is_none() && self.boot_launch().is_none() {
-            // #4147: say why for this platform and install kind, with a next step that works.
-            let cause = self.driver_missing_cause();
-            if let Some(reason) = diagnostic
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                tracing::warn!(
-                    target: "goat2_host::cua::engine",
-                    cause = cause.as_str(),
-                    diagnostic_reason = reason,
-                    "computer use driver resolution failed"
-                );
-            }
-            return AppReadiness::NotReady {
-                code: crate::cua::driver_setup::DRIVER_MISSING_CODE,
-                next_step: cause.next_step(),
-            };
-        }
-        // Linux: a session that cannot run computer use (no display as in SSH or a headless
-        // service, no session bus, no usable XDG_RUNTIME_DIR) is refused here, before a probe
-        // driver starts and waits on a display or a portal prompt nobody can answer.
-        #[cfg(target_os = "linux")]
-        {
-            // A gate that could not run refuses too: fail closed.
-            let gate =
-                tokio::task::spawn_blocking(crate::cua::permissions::probe_linux_session_gate)
-                    .await
-                    .unwrap_or(Some("computer_use_unavailable"));
-            if let Some(ready) = linux_session_not_ready(gate) {
-                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((std::time::Instant::now(), ready.clone()));
-                return ready;
-            }
-        }
-        let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
-        let probed_a_launch = probe.is_some();
-        let probed = crate::cua::status::read_with_meta_and_input_monitoring(
-            probe,
-            self.is_enabled(),
-            diagnostic,
-        )
-        .await;
-        if has_helper {
-            // The helper's permission only: whether its Esc tap runs is for the running helper's
-            // overlay channel to say (NEW-P1-ESC). A newly granted permission arms the restart
-            // that makes the next helper start its tap.
-            if let Some(granted) = probed.input_monitoring {
-                self.note_helper_input_monitoring(granted);
-            }
-        } else if probed_a_launch || !self.helper_escape_tap.helper_mode() {
-            // No helper on this host: Input Monitoring permission alone is never a live panic-chord tap.
-            self.helper_escape_tap.set_helper_mode(false);
-            self.update_escape_tap_available(Self::host_escape_tap_available());
-        }
-        // Else a helper engine without a probe launch: probing nothing says nothing of its helper.
-        let preflight_block = probed.preflight_block;
-        let answer = probed.permissions;
-        use goat2_contracts::ComputerUseReadiness as R;
-        if answer.state == R::Ready {
-            self.grants_missing
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            if self.is_stop_fenced() {
-                self.confirm_driver_recovery().await;
-            }
-        }
-        let ready = match answer.state {
-            R::Ready => AppReadiness::Ready,
-            // Through the helper a call asks the person and waits for the grants (returning needs_human).
-            R::PermissionMissing if has_helper => {
-                self.grants_missing
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                AppReadiness::Ready
-            }
-            R::PermissionMissing => AppReadiness::NotReady {
-                code: "computer_use_permission_missing",
-                next_step: "Open System Settings > Privacy & Security, turn on Accessibility and Screen Recording for GOAT 2, quit and reopen it, then make a new request.",
-            },
-            R::HelperUnreachable => {
-                self.grants_missing
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                AppReadiness::NotReady {
-                    code: "computer_use_helper_unreachable",
-                    next_step: "Helper did not answer. Quit and reopen GOAT 2, then check again.",
-                }
-            }
-            // A macOS host outside the GOAT 2 app (a server install, a launchd service) can never
-            // prove its grants: say so instead of sending the person to a terminal-free relaunch.
-            R::IdentityUnverified
-                if self.driver_missing_cause()
-                    == crate::cua::driver_setup::DriverMissingCause::MacOutsideApp =>
-            {
-                AppReadiness::NotReady {
-                    code: "computer_use_identity_unverified",
-                    next_step: crate::cua::driver_setup::DriverMissingCause::MacOutsideApp
-                        .next_step(),
-                }
-            }
-            R::IdentityUnverified => AppReadiness::NotReady {
-                code: "computer_use_identity_unverified",
-                next_step: "Use computer use from the GOAT 2 app itself (not from a terminal), then make a new request.",
-            },
-            // A blocking platform preflight (Linux GNOME 50+ Wayland, Wayland backend off, ...)
-            // answers with its own code and next step.
-            R::DriverUnavailable if preflight_block.is_some() => {
-                linux_session_not_ready(preflight_block).unwrap_or(AppReadiness::NotReady {
-                    code: "computer_use_unavailable",
-                    next_step: "Quit and reopen GOAT 2, then make a new request.",
-                })
-            }
-            _ => AppReadiness::NotReady {
-                code: "computer_use_unavailable",
-                next_step: "Quit and reopen GOAT 2, then make a new request.",
-            },
-        };
-        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((std::time::Instant::now(), ready.clone()));
-        ready
+        // An app call waits for the whole permission check.
+        self.readiness_waiting(crate::cua::status::ProbeWait::Full)
+            .await
     }
 
     async fn call(
@@ -452,55 +248,21 @@ impl AppEngine for CuaAppEngine {
     }
 
     async fn availability_diagnostic(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {
-        if !self.is_enabled() {
-            return AppAvailabilityDiagnostic {
-                available: false,
-                reason: AppAvailabilityReason::DisabledInSettings,
-                code: "computer_use_disabled".to_owned(),
-                message: super::COMPUTER_USE_DISABLED_MESSAGE.to_owned(),
-                next_step: Some(super::COMPUTER_USE_DISABLED_NEXT_STEP.to_owned()),
-            };
-        }
-        if let Some(stopped) = self.emergency_stop_state() {
-            return AppAvailabilityDiagnostic {
-                available: false,
-                reason: AppAvailabilityReason::EmergencyStopped,
-                code: "computer_use_emergency_stopped".to_owned(),
-                message: stopped.reason,
-                next_step: Some(
-                    "Resume computer use explicitly before making a new request.".to_owned(),
-                ),
-            };
-        }
-        if self.is_session_locked() {
-            return AppAvailabilityDiagnostic::from_readiness(&AppReadiness::NotReady {
-                code: "screen_locked",
-                next_step: "The screen is locked. Ask the person to unlock the screen, then observe and call again.",
-            });
-        }
-        if self.pause().is_paused() {
-            return AppAvailabilityDiagnostic {
-                available: false,
-                reason: AppAvailabilityReason::PausedByHumanInput,
-                code: "screen_paused".to_owned(),
-                message: "Paused, you used the screen · Resume".to_owned(),
-                next_step: Some(
-                    "Resume computer use after finishing your screen interaction.".to_owned(),
-                ),
-            };
-        }
-        if self.is_stop_fenced() {
-            return AppAvailabilityDiagnostic {
-                available: false,
-                reason: AppAvailabilityReason::DriverStopUnconfirmed,
-                code: "driver_stop_unconfirmed".to_owned(),
-                message: "The previous computer use driver stop was not confirmed; follow-up actions are fenced until recovery.".to_owned(),
-                next_step: Some(
-                    "Observe the desktop or check readiness to confirm recovery before acting again.".to_owned(),
-                ),
-            };
+        if let Some(gated) = self.availability_gate() {
+            return gated;
         }
         AppAvailabilityDiagnostic::from_readiness(&self.readiness(thread).await)
+    }
+
+    async fn availability_snapshot(&self, _thread: &ThreadId) -> AppAvailabilityDiagnostic {
+        if let Some(gated) = self.availability_gate() {
+            return gated;
+        }
+        AppAvailabilityDiagnostic::from_readiness(
+            &self
+                .readiness_waiting(crate::cua::status::ProbeWait::Peek)
+                .await,
+        )
     }
 
     async fn begin_cell_clipboard_copy(&self, thread: &ThreadId, cell_id: &str) -> Option<i64> {
@@ -538,5 +300,296 @@ impl AppEngine for CuaAppEngine {
         } else {
             false
         }
+    }
+}
+
+impl CuaAppEngine {
+    /// [AppEngine::readiness], waiting on the permission check as `wait` says. With
+    /// [ProbeWait::Peek](crate::cua::status::ProbeWait::Peek) a check that has not answered reads
+    /// as [PERMISSION_PENDING_CODE] and changes no engine state. Only a
+    /// [ProbeWait::Full](crate::cua::status::ProbeWait::Full) answer is cached for app calls.
+    pub(super) async fn readiness_waiting(
+        &self,
+        wait: crate::cua::status::ProbeWait,
+    ) -> AppReadiness {
+        if !self.is_enabled() {
+            return AppReadiness::NotReady {
+                code: "computer_use_disabled",
+                next_step: super::COMPUTER_USE_DISABLED_TEXT,
+            };
+        }
+        if self.is_emergency_stopped() {
+            return AppReadiness::NotReady {
+                code: "computer_use_emergency_stopped",
+                next_step: "Stopped computer use. Resume computer use explicitly before making a new request.",
+            };
+        }
+        if self.is_session_locked() {
+            return AppReadiness::NotReady {
+                code: "screen_locked",
+                next_step: "The screen is locked. Ask the person to unlock the screen, then observe and call again.",
+            };
+        }
+        if !crate::cua::status::serves() {
+            let cached_ready = self
+                .ready
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some((at, ready)) = cached_ready.as_ref()
+                && at.elapsed() < READY_FOR
+            {
+                return ready.clone();
+            }
+            let (probe, _diagnostic) = self.resolve_probe().await;
+            let configured = probe.or_else(|| self.boot_launch());
+            let exe = configured.as_ref().map(|c| c.executable.clone());
+            let preflight = if exe.as_deref().is_some_and(is_valid_driver_executable) {
+                let exe_for_probe = exe.clone();
+                match tokio::task::spawn_blocking(move || {
+                    crate::cua::permissions::probe_platform_preflight(
+                        exe_for_probe.as_deref(),
+                        None,
+                    )
+                })
+                .await
+                {
+                    Ok(diag) => diag,
+                    Err(_) => {
+                        let mut failed =
+                            crate::cua::permissions::PlatformPreflightDiagnostics::default();
+                        failed
+                            .blocking_issues
+                            .push("Platform preflight probe task failed.".to_owned());
+                        failed
+                    }
+                }
+            } else {
+                crate::cua::permissions::PlatformPreflightDiagnostics::default()
+            };
+            let ready = evaluate_non_macos_readiness(
+                exe.as_deref(),
+                &preflight,
+                self.driver_missing_cause(),
+            );
+            if ready == AppReadiness::Ready {
+                let escape_avail = self
+                    .escape_tap_available
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    || Self::host_escape_tap_available();
+                self.update_escape_tap_available(escape_avail);
+                self.grants_missing
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                if self.is_stop_fenced() {
+                    self.confirm_driver_recovery().await;
+                }
+            }
+            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((std::time::Instant::now(), ready.clone()));
+            return ready;
+        }
+        let cached_ready = self
+            .ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((at, ready)) = cached_ready.as_ref()
+            && at.elapsed() < READY_FOR
+        {
+            return ready.clone();
+        }
+        // Always re-probe TCC grants once `READY_FOR` expires (never bypass indefinitely while a
+        // driver is running) so mid-session TCC revocation is caught promptly.
+        // A build without a computer-use driver says so first: no session can fix that, so a
+        // headless session must not be blamed for it. Resolving the launch may provision the
+        // driver (an opt-in download, a --version check) but starts no session probe; that waits
+        // for the gate below.
+        let (probe, diagnostic) = self.resolve_probe().await;
+        if probe.is_none() && self.boot_launch().is_none() {
+            // #4147: say why for this platform and install kind, with a next step that works.
+            let cause = self.driver_missing_cause();
+            if let Some(reason) = diagnostic
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                tracing::warn!(
+                    target: "goat2_host::cua::engine",
+                    cause = cause.as_str(),
+                    diagnostic_reason = reason,
+                    "computer use driver resolution failed"
+                );
+            }
+            return AppReadiness::NotReady {
+                code: crate::cua::driver_setup::DRIVER_MISSING_CODE,
+                next_step: cause.next_step(),
+            };
+        }
+        // Linux: a session that cannot run computer use (no display as in SSH or a headless
+        // service, no session bus, no usable XDG_RUNTIME_DIR) is refused here, before a probe
+        // driver starts and waits on a display or a portal prompt nobody can answer.
+        #[cfg(target_os = "linux")]
+        {
+            // A gate that could not run refuses too: fail closed.
+            let gate =
+                tokio::task::spawn_blocking(crate::cua::permissions::probe_linux_session_gate)
+                    .await
+                    .unwrap_or(Some("computer_use_unavailable"));
+            if let Some(ready) = linux_session_not_ready(gate) {
+                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((std::time::Instant::now(), ready.clone()));
+                return ready;
+            }
+        }
+        let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
+        let probed_a_launch = probe.is_some();
+        let probed =
+            crate::cua::status::read_waiting(probe, self.is_enabled(), diagnostic, wait).await;
+        if probed.check_pending {
+            // Nothing was read: no grant, no Input Monitoring answer and no cache entry. The
+            // check goes on in its slot: the next status answer takes its result, an app call
+            // joins it or checks again.
+            return AppReadiness::NotReady {
+                code: PERMISSION_PENDING_CODE,
+                next_step: PERMISSION_PENDING_NEXT_STEP,
+            };
+        }
+        if has_helper {
+            // The helper's permission only: whether its Esc tap runs is for the running helper's
+            // overlay channel to say (NEW-P1-ESC). A newly granted permission arms the restart
+            // that makes the next helper start its tap.
+            if let Some(granted) = probed.input_monitoring {
+                self.note_helper_input_monitoring(granted);
+            }
+        } else if probed_a_launch || !self.helper_escape_tap.helper_mode() {
+            // No helper on this host: Input Monitoring permission alone is never a live panic-chord tap.
+            self.helper_escape_tap.set_helper_mode(false);
+            self.update_escape_tap_available(Self::host_escape_tap_available());
+        }
+        // Else a helper engine without a probe launch: probing nothing says nothing of its helper.
+        let preflight_block = probed.preflight_block;
+        let answer = probed.permissions;
+        use goat2_contracts::ComputerUseReadiness as R;
+        if answer.state == R::Ready {
+            self.grants_missing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            if self.is_stop_fenced() {
+                self.confirm_driver_recovery().await;
+            }
+        }
+        let ready = match answer.state {
+            R::Ready => AppReadiness::Ready,
+            // Through the helper a call asks the person and waits for the grants (returning needs_human).
+            R::PermissionMissing if has_helper => {
+                self.grants_missing
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                AppReadiness::Ready
+            }
+            R::PermissionMissing => AppReadiness::NotReady {
+                code: "computer_use_permission_missing",
+                next_step: "Open System Settings > Privacy & Security, turn on Accessibility and Screen Recording for GOAT 2, quit and reopen it, then make a new request.",
+            },
+            R::HelperUnreachable => {
+                self.grants_missing
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                AppReadiness::NotReady {
+                    code: "computer_use_helper_unreachable",
+                    next_step: "Helper did not answer. Quit and reopen GOAT 2, then check again.",
+                }
+            }
+            // A macOS host outside the GOAT 2 app (a server install, a launchd service) can never
+            // prove its grants: say so instead of sending the person to a terminal-free relaunch.
+            R::IdentityUnverified
+                if self.driver_missing_cause()
+                    == crate::cua::driver_setup::DriverMissingCause::MacOutsideApp =>
+            {
+                AppReadiness::NotReady {
+                    code: "computer_use_identity_unverified",
+                    next_step: crate::cua::driver_setup::DriverMissingCause::MacOutsideApp
+                        .next_step(),
+                }
+            }
+            R::IdentityUnverified => AppReadiness::NotReady {
+                code: "computer_use_identity_unverified",
+                next_step: "Use computer use from the GOAT 2 app itself (not from a terminal), then make a new request.",
+            },
+            // A blocking platform preflight (Linux GNOME 50+ Wayland, Wayland backend off, ...)
+            // answers with its own code and next step.
+            R::DriverUnavailable if preflight_block.is_some() => {
+                linux_session_not_ready(preflight_block).unwrap_or(AppReadiness::NotReady {
+                    code: "computer_use_unavailable",
+                    next_step: "Quit and reopen GOAT 2, then make a new request.",
+                })
+            }
+            _ => AppReadiness::NotReady {
+                code: "computer_use_unavailable",
+                next_step: "Quit and reopen GOAT 2, then make a new request.",
+            },
+        };
+        // Only an answer read for this call is reused by app calls: a peek may have taken a
+        // result recorded after its caller left, older than the reuse window (PR-074 review).
+        if wait == crate::cua::status::ProbeWait::Full {
+            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((std::time::Instant::now(), ready.clone()));
+        }
+        ready
+    }
+}
+
+impl CuaAppEngine {
+    /// The answers that need no permission check: computer use off, an emergency stop, a locked
+    /// screen, a person using the screen, an unconfirmed driver stop.
+    fn availability_gate(&self) -> Option<AppAvailabilityDiagnostic> {
+        if !self.is_enabled() {
+            return Some(AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::DisabledInSettings,
+                code: "computer_use_disabled".to_owned(),
+                message: super::COMPUTER_USE_DISABLED_MESSAGE.to_owned(),
+                next_step: Some(super::COMPUTER_USE_DISABLED_NEXT_STEP.to_owned()),
+            });
+        }
+        if let Some(stopped) = self.emergency_stop_state() {
+            return Some(AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::EmergencyStopped,
+                code: "computer_use_emergency_stopped".to_owned(),
+                message: stopped.reason,
+                next_step: Some(
+                    "Resume computer use explicitly before making a new request.".to_owned(),
+                ),
+            });
+        }
+        if self.is_session_locked() {
+            return Some(AppAvailabilityDiagnostic::from_readiness(
+                &AppReadiness::NotReady {
+                    code: "screen_locked",
+                    next_step: "The screen is locked. Ask the person to unlock the screen, then observe and call again.",
+                },
+            ));
+        }
+        if self.pause().is_paused() {
+            return Some(AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::PausedByHumanInput,
+                code: "screen_paused".to_owned(),
+                message: "Paused, you used the screen · Resume".to_owned(),
+                next_step: Some(
+                    "Resume computer use after finishing your screen interaction.".to_owned(),
+                ),
+            });
+        }
+        if self.is_stop_fenced() {
+            return Some(AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::DriverStopUnconfirmed,
+                code: "driver_stop_unconfirmed".to_owned(),
+                message: "The previous computer use driver stop was not confirmed; follow-up actions are fenced until recovery.".to_owned(),
+                next_step: Some(
+                    "Observe the desktop or check readiness to confirm recovery before acting again.".to_owned(),
+                ),
+            });
+        }
+        None
     }
 }

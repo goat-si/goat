@@ -905,7 +905,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       <div
         data-composer-editor-container="true"
         className="relative w-full"
-        style={{ fontFamily: '"SF Pro", system-ui, sans-serif' }}
+        style={{ fontFamily: "var(--font-sans)" }}
       >
         {(largePastes.length > 0 || value.length >= COMPOSER_DRAFT_NEAR_LIMIT_CHARS) && onRemoveLargePaste ? (
           <LargePasteStrip

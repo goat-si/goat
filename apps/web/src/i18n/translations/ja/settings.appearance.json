@@ -115,6 +115,7 @@
   "settings.appearance.reset.description": "エージェントのテーマ、パレット、レイアウトを削除し、GOAT の既定の外観に戻します。現在の外観は「最近のテーマ」に残ります。",
   "settings.appearance.reset.title": "既定に戻す",
   "settings.appearance.storageWarning": "このセッションではテーマを適用しましたが、このデバイスではブラウザーのストレージを利用できません。",
+  "settings.appearance.themeCss.dismiss": "テーマ CSS の通知を閉じる",
   "settings.appearance.themeCss.invalid": "このテーマの CSS はサポートされていないため、色だけを適用しています。",
   "settings.appearance.themeCss.resource": "テーマの CSS では画像を読み込めないため、このテーマの色だけを適用しています。",
   "settings.appearance.themeSection": "テーマ"

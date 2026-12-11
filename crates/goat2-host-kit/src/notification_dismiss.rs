@@ -84,6 +84,11 @@ impl DismissHub {
         sequence
     }
 
+    /// How many surfaces are reading dismissals now.
+    pub fn receiver_count(&self) -> usize {
+        self.tx.receiver_count()
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<NotificationDismissal> {
         self.tx.subscribe()
     }

@@ -3,6 +3,8 @@ import type { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@goat2/shared/terminalOutput";
 import { useLayoutEffect, useRef } from "react";
 
+import { useWebT } from "../../i18n/index";
+import { capToolOutput } from "./toolOutputDisplayCap";
 import { useTheme } from "../../hooks/useTheme";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -43,6 +45,7 @@ export function CommandOutputPanel(props: {
   const followRef = useRef(true);
   const text = data?.output.text ?? "";
   const { resolvedTheme } = useTheme();
+  const t = useWebT();
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -55,9 +58,11 @@ export function CommandOutputPanel(props: {
     return data.running ? null : <div className="text-muted-foreground italic">No output.</div>;
   }
   // Parse after all hooks to preserve the text/theme compiler cache.
-  const spans = terminalOutputSpans(text, TERMINAL_PALETTES[resolvedTheme]);
+  const display = capToolOutput(text);
+  const spans = terminalOutputSpans(display.text, TERMINAL_PALETTES[resolvedTheme]);
   return (
     <CopyRegion text={text} label="Copy output">
+      {display.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}
       <div
         ref={scrollRef}
         onScroll={(event) => {

@@ -46,6 +46,7 @@ import {
   SettingsSlidersSvg,
   SettingsVaultSvg,
 } from "./settingsNavIcons.tsx";
+import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 
@@ -234,22 +235,22 @@ export function SettingsNav({
   // "/" or Cmd/Ctrl+K focuses settings search; "Escape" returns to the previous workspace when not editing or inside a modal.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isImeComposingEvent(e)) return;
+      if (e.defaultPrevented || isImeComposingEvent(e)) return;
       const target = e.target;
+      if (target instanceof Element && target.closest("[data-keybinding-capture]") !== null) return;
       const inEditable =
         target instanceof Element &&
         Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
-      const hasOpenModal = Boolean(
-        document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-sidebar-overlay="true"]'),
-      );
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenModal) {
+      const hasOpenOverlay =
+        escapeOwnedAbove(target) || Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenOverlay) {
         e.preventDefault();
         e.stopPropagation();
         input.current?.focus();
         input.current?.select();
         return;
       }
-      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && !hasOpenModal) {
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && !hasOpenOverlay) {
         e.preventDefault();
         input.current?.focus();
         return;
@@ -260,9 +261,8 @@ export function SettingsNav({
         !e.ctrlKey &&
         !e.altKey &&
         !e.shiftKey &&
-        !e.defaultPrevented &&
         !inEditable &&
-        !hasOpenModal &&
+        !hasOpenOverlay &&
         returnRef.current
       ) {
         e.preventDefault();

@@ -84,6 +84,7 @@ import {
 import {
   hostPlatformFromOs,
   resolveModifiedTerminalInput,
+  TERMINAL_NAVIGATION_KEYS,
   type PendingModifier,
 } from "./terminalInput";
 import { createTerminalPasteSession } from "./terminalPaste";
@@ -442,6 +443,8 @@ function ThreadTerminal(props: {
       { kind: "send", key: "pipe", label: "|", data: "|" },
       { kind: "send", key: "slash", label: "/", data: "/" },
       { kind: "send", key: "dash", label: "-", data: "-" },
+      // Appended so the keys people already reach for keep their places in the bar.
+      ...TERMINAL_NAVIGATION_KEYS.map((key) => ({ kind: "send" as const, ...key })),
     ];
   }, [gt, hostPlatform]);
   const keyboardState = useKeyboardState((state) => ({
