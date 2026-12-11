@@ -96,6 +96,14 @@ export function forgetPenPushEnvironment(environmentId: string): Promise<void> {
   return penPushRegistrar().forgetEnvironment(environmentId);
 }
 
+/**
+ * Whether the machine's own pushes reach this phone. Its pushes already follow its holds and presence rules, so
+ * local alerts (goatBotLocalAlerts.ts) stand down for it and one event never alerts twice.
+ */
+export function machinePushesToThisPhone(environmentId: string): Promise<boolean> {
+  return penPushRegistrar().pushesTo(environmentId);
+}
+
 /** Mounted once with the notification hook: syncs at startup, on every return to the foreground and on token refresh. */
 export function startPenPushRegistration(): () => void {
   const current = penPushRegistrar();

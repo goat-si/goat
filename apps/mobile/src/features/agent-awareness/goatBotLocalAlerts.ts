@@ -25,9 +25,12 @@ import {
   liveAlertChannelId,
   liveAlertCopy,
   liveAlertNotification,
+  localAlertTiming,
+  type LiveThreadAlert,
   type LiveThreadShellLike,
 } from "./liveThreadAlerts";
 import { promptForNotificationsOnce, type PromptOutcome } from "./notificationPermissionPrompt";
+import { machinePushesToThisPhone } from "./penPushRuntime";
 
 const localAlertsOn = (registry: AtomRegistry.AtomRegistry) => {
   const preferences = registry.get(mobilePreferencesAtom);
@@ -68,7 +71,8 @@ function startFirstNotificationPrompt(registry: AtomRegistry.AtomRegistry): () =
 
 /**
  * Local alerts from a GOAT 2 computer, read from its live thread list (liveThreadAlerts.ts). Computers that serve the
- * older bot attention feed keep that feed alone, so the phone never alerts twice for one bot event.
+ * older bot attention feed keep that feed alone, and computers whose pushes reach this phone keep their pushes alone
+ * (those follow the computer's holds and presence), so the phone never alerts twice for one event.
  */
 function watchLiveThreadAlerts(
   registry: AtomRegistry.AtomRegistry,
@@ -82,20 +86,43 @@ function watchLiveThreadAlerts(
     return get(environmentShell.stateValueAtom(environmentId)).status === "live";
   });
   let stopped = false;
+  const holds = new Set<ReturnType<typeof setTimeout>>();
+  const post = async (alert: LiveThreadAlert, copy: ReturnType<typeof liveAlertCopy>) => {
+    const notification = liveAlertNotification(alert, copy);
+    await Notifications.scheduleNotificationAsync({
+      identifier: notification.identifier,
+      content: { title: notification.title, body: notification.body, data: notification.data },
+      trigger: Platform.OS === "android" ? { channelId: liveAlertChannelId(alert.kind) } : null,
+    });
+  };
+  // An ask held for the desktop grace posts only if the same request still waits and alerts are still on.
+  const stillWaiting = (alert: LiveThreadAlert) =>
+    localAlertsOn(registry) &&
+    shellsNow().some(
+      (shell) => shell.id === alert.threadId && shell.source.pendingRuntimeRequest?.id === alert.requestId,
+    );
   const present = async (shells: ReadonlyArray<LiveThreadShellLike>) => {
     const alerts = tracker.observe(environmentId, shells);
     if (alerts.length === 0 || !localAlertsOn(registry)) return;
+    if (await machinePushesToThisPhone(environmentId)) return;
     if (!(await Notifications.getPermissionsAsync()).granted || stopped) return;
     const settings = await readHostNotificationSettings(registry, environmentId);
     const copy = liveAlertCopy(locale());
+    const appActive = AppState.currentState === "active";
     for (const alert of alerts) {
       if (stopped || !allowsLiveThreadAlert(alert, settings, new Date())) continue;
-      const notification = liveAlertNotification(alert, copy);
-      await Notifications.scheduleNotificationAsync({
-        identifier: notification.identifier,
-        content: { title: notification.title, body: notification.body, data: notification.data },
-        trigger: Platform.OS === "android" ? { channelId: liveAlertChannelId(alert.kind) } : null,
-      });
+      const timing = localAlertTiming(alert, settings, appActive);
+      if (timing.kind === "skip") continue;
+      if (timing.kind === "hold") {
+        const timer = setTimeout(() => {
+          holds.delete(timer);
+          if (stopped || !stillWaiting(alert)) return;
+          void post(alert, copy).catch((cause) => console.warn("GOAT could not post an alert", cause));
+        }, timing.ms);
+        holds.add(timer);
+        continue;
+      }
+      await post(alert, copy);
     }
   };
   const shellsNow = () =>
@@ -124,6 +151,8 @@ function watchLiveThreadAlerts(
   );
   return () => {
     stopped = true;
+    for (const timer of holds) clearTimeout(timer);
+    holds.clear();
     stopReady();
     stopShells();
   };

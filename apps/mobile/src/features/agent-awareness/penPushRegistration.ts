@@ -268,6 +268,13 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
   };
 
   return {
+    /** Whether the machine's push gateway holds this phone's registration, so the machine's own pushes reach it. */
+    async pushesTo(environmentId: string): Promise<boolean> {
+      const current = await load();
+      const entry = current.environments[environmentId];
+      const target = entry === undefined ? null : (entry.push ?? deps.configTarget());
+      return target !== null && current.registrations[accountKey(target)] !== undefined;
+    },
     /** A machine's push advertisement from its phone_hello (null when it has none). */
     setEnvironmentTarget(
       environmentId: string,

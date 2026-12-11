@@ -18,6 +18,8 @@ export interface LiveThreadShellLike {
   readonly id: string;
   readonly title: string;
   readonly sideChatOf?: string | null | undefined;
+  readonly archivedAt?: string | null | undefined;
+  readonly snoozedUntil?: string | null | undefined;
   readonly lineage: { readonly parentThreadId: string | null };
   readonly source: {
     readonly status: string;
@@ -41,6 +43,8 @@ export interface LiveThreadAlert {
   readonly threadId: string;
   readonly title: string;
   readonly botId?: string;
+  /** The waiting request of a needs-you alert. */
+  readonly requestId?: string;
   /** Unique per event: the waiting request, or the finished turn's completion time. */
   readonly eventId: string;
   readonly botSession: boolean;
@@ -93,12 +97,25 @@ export function createLiveThreadAlertTracker() {
           ...(shell.source.botId ? { botId: shell.source.botId } : {}),
         };
         if (requestId !== null && requestId !== (before?.requestId ?? null)) {
-          alerts.push({ ...base, kind: "needs_you", eventId: "ask:" + shell.id + ":" + requestId, durationMs: null });
+          alerts.push({
+            ...base,
+            kind: "needs_you",
+            requestId,
+            eventId: "ask:" + shell.id + ":" + requestId,
+            durationMs: null,
+          });
         }
-        // Subagent and side-chat turns report through their parent thread.
+        // Subagent and side-chat turns report through their parent thread. Like the computer's pushes
+        // (goat2-host-ports push/ring.rs), archived and snoozed threads stay quiet, and a stopped turn (a fenced card
+        // projects as "interrupted") is not reported as finished.
         const topLevel = shell.lineage.parentThreadId === null && !shell.sideChatOf;
+        const quiet =
+          (shell.archivedAt ?? null) !== null ||
+          (epochMs(shell.snoozedUntil) ?? 0) > (completedAtMs ?? 0) ||
+          shell.source.status === "interrupted";
         if (
           topLevel &&
+          !quiet &&
           before !== undefined &&
           completedAtMs !== null &&
           completedAtMs !== before.completedAtMs
@@ -135,6 +152,25 @@ export function allowsLiveThreadAlert(alert: LiveThreadAlert, settings: LiveAler
     return false;
   }
   return !isMutedByQuietHours(settings.notifications, alert.kind, now);
+}
+
+/**
+ * When an allowed alert posts, given what the phone can see of the computer's holds. The phone cannot see whether the
+ * person is at the desktop, so with the app in front it posts now (the person is on the phone), and in the background
+ * it follows the computer's rules for the desktop case: an ask waits out the desktop grace (heldEscalationSecs) and
+ * posts only if still open, and other alerts stay off the phone when it notifies the phone only when away.
+ */
+export function localAlertTiming(
+  alert: LiveThreadAlert,
+  settings: LiveAlertSettings,
+  appActive: boolean,
+): { readonly kind: "now" } | { readonly kind: "hold"; readonly ms: number } | { readonly kind: "skip" } {
+  if (appActive) return { kind: "now" };
+  if (alert.kind === "needs_you") {
+    const secs = settings.notifications.heldEscalationSecs;
+    return secs > 0 ? { kind: "hold", ms: secs * 1000 } : { kind: "now" };
+  }
+  return settings.notifications.phoneOnlyWhenAway ? { kind: "skip" } : { kind: "now" };
 }
 
 /** The Android channel an alert posts to (pushChannels.ts; the push doorbells use the same ones). */
