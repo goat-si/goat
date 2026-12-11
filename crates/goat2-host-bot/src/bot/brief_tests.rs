@@ -74,7 +74,7 @@ fn session_and_worker_rules_distinguish_tasks_from_thread_launch_and_keep_mcp_to
     assert!(standing.contains("thread.launch (goat_thread_launch)"));
     assert!(standing.contains("separate top-level sidebar thread"));
     assert!(standing.contains("never for routine background work"));
-    // Preserves existing direct tool names + canonical paths + PERSONAL_DATA_RULE.
+    // Preserves existing direct tool names + canonical paths + OWNER_PERSONAL_DATA_RULE + FOLLOW_THROUGH_RULE.
     assert!(standing.contains("goat_send_to_user"));
     assert!(standing.contains("user.send"));
     assert!(standing.contains("goat_ask"));
@@ -83,11 +83,13 @@ fn session_and_worker_rules_distinguish_tasks_from_thread_launch_and_keep_mcp_to
     assert!(standing.contains("bot.notes_change"));
     assert!(standing.contains("goat_bot_notes_read"));
     assert!(standing.contains("bot.notes_read"));
-    assert!(standing.contains(PERSONAL_DATA_RULE));
+    assert!(standing.contains(OWNER_PERSONAL_DATA_RULE));
+    assert!(standing.contains(FOLLOW_THROUGH_RULE));
+    assert!(!standing.contains(FINAL_CONFIRM_RULE));
 
     // Worker brief constants keep direct tool names and goat_call canonical paths.
-    assert!(ASK_FIRST.contains("goat_ask"));
-    assert!(ASK_FIRST.contains("request.ask"));
+    assert!(FINAL_CONFIRM_RULE.contains("goat_ask"));
+    assert!(FINAL_CONFIRM_RULE.contains("request.ask"));
     assert!(REPORT_RESULT.contains("goat_thread_report_result"));
     assert!(REPORT_RESULT.contains("thread.report_result"));
 }

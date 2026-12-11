@@ -5,6 +5,7 @@ import {
   createMediaStudioStore,
   EMPTY_MEDIA_STUDIO_DRAFT,
   mediaStudioDraftFromItem,
+  resolveMediaStudioModel,
   type MediaLibraryItem,
   type MediaStudioDraft,
   type MediaStudioItemIntent,
@@ -19,7 +20,10 @@ import {
   generateVideoViaApi,
   updateMediaLibraryItemViaApi,
 } from "./api.ts";
-import { ensureMediaCapabilitiesLoaded } from "./capabilitiesStore.ts";
+import {
+  ensureMediaCapabilitiesLoaded,
+  onBeforeMediaCapabilitiesUpdate,
+} from "./capabilitiesStore.ts";
 
 let studio: MediaStudioStore | null = null;
 
@@ -79,6 +83,18 @@ export function setMediaStudioDraft(next: MediaStudioDraft | ((current: MediaStu
   draft = value;
   emitDraft();
 }
+
+// Before ANY capabilities refresh or mutation replaces a ready snapshot, pin an implicit default
+// `(provider, modelId)` into the draft so saving a BYOK key or refreshing capabilities can never
+// silently switch Generate from a free CLI/local route to a newly appearing paid BYOK provider.
+onBeforeMediaCapabilitiesUpdate((prev) => {
+  if (draft.modelId !== null) return;
+  const active = resolveMediaStudioModel(prev, draft);
+  if (!active) return;
+  setMediaStudioDraft((current) =>
+    current.modelId === null ? { ...current, provider: active.provider, modelId: active.modelId } : current,
+  );
+});
 
 export function useMediaStudioDraft(): MediaStudioDraft {
   return useSyncExternalStore(subscribeDraft, getMediaStudioDraft, getMediaStudioDraft);

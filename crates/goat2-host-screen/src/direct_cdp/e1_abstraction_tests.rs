@@ -201,6 +201,8 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
                 pierced_closed_nodes: Default::default(),
+                pending_file_chooser: None,
+                screenshot_scale: None,
             },
         );
     }
@@ -601,6 +603,8 @@ async fn make_external_test_browser(
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
                 pierced_closed_nodes: Default::default(),
+                pending_file_chooser: None,
+                screenshot_scale: None,
             },
         );
         st.sessions.insert(

@@ -2,9 +2,9 @@
   {
     "path": "media.generate_image",
     "name": "goat_media_generate_image",
-    "summary": "Generate an image with an official BYOK media model",
-    "description": "Generate an image via an official BYOK vendor API (Google Nano Banana 3, OpenAI GPT Image 2.6, or xAI Grok Imagine), store it as a thread media blob, and optionally copy it to outputPath. Returns compact metadata and attachmentId.",
-    "guide": "Use only when the user explicitly asks for an image; never use for charts, diagrams, or tables (use html.render or mermaid). Do not duplicate the generated image in Markdown when GOAT already renders the card inline. Pass a unique clientRequestId so retries never double-bill. Supported providers: auto, google, openai, xai.",
+    "summary": "Generate an image with a configured BYOK or BYOS CLI media model",
+    "description": "Generate an image via an enabled configured media route (BYOK API or signed-in Codex/Antigravity/Grok CLI), store it as a thread media blob, and optionally copy it to outputPath. Returns compact metadata and attachmentId.",
+    "guide": "Use only when the user explicitly asks for an image; never use for charts, diagrams, or tables (use html.render or mermaid). Do not duplicate the generated image in Markdown when GOAT already renders the card inline. Pass a unique clientRequestId so retries never double-bill. Use only providers and models listed in availableModels.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Calls an official BYOK media API using the owner's configured vault key and stores the output in this thread's blobs (plus an optional validated outputPath).",
@@ -29,8 +29,8 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["auto", "openai", "google", "xai", "local_cli"],
-          "description": "Provider route. Defaults to auto (first configured official BYOK key)."
+          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli", "local_cli"],
+          "description": "Provider route. Defaults to auto (first enabled configured route matching options)."
         },
         "model": {
           "type": "string",
@@ -122,7 +122,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["auto", "openai", "google", "xai", "local_cli"],
+          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli", "local_cli"],
           "description": "Provider route. Defaults to auto."
         },
         "model": {

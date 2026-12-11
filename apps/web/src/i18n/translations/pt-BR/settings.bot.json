@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "Gerenciar máquinas",
   "settings.bot.computers.title": "Computadores e canais",
   "settings.bot.discard": "Descartar",
+  "settings.bot.finalConfirm.description": "Desativado por padrão: executa de ponta a ponta. Ativado: pausa uma vez para perguntar antes de enviar, publicar, comprar, excluir ou submeter.",
+  "settings.bot.finalConfirm.title": "Confirmação final antes de ações externas",
   "settings.bot.identity.color": "Cor",
   "settings.bot.identity.colorAria": "Cor {color}",
   "settings.bot.identity.description": "Como este bot aparece e para que serve.",

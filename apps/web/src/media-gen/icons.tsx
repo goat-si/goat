@@ -1,3 +1,5 @@
+import { useId } from "react";
+
 interface IconProps {
   readonly className?: string | undefined;
 }
@@ -232,6 +234,34 @@ export function GalleryIcon({ className = "size-3.5" }: IconProps) {
       <path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2" />
       <circle cx="13" cy="7" r="1" fill="currentColor" />
       <rect x="8" y="2" width="14" height="14" rx="2" />
+    </svg>
+  );
+}
+
+/** Official Google Gemini 4-point star brand mark (unique `useId` gradient per render). */
+export function GeminiBrandIcon({ size = 14, className }: { readonly size?: number; readonly className?: string | undefined }) {
+  const gradId = `gemini-star-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1BA1E3" />
+          <stop offset="35%" stopColor="#5489D6" />
+          <stop offset="70%" stopColor="#9B72CB" />
+          <stop offset="100%" stopColor="#D96570" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M12 1C12 7.075 16.925 12 23 12C16.925 12 12 16.925 12 23C12 16.925 7.075 12 1 12C7.075 12 12 7.075 12 1Z"
+        fill={`url(#${gradId})`}
+      />
     </svg>
   );
 }

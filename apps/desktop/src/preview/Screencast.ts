@@ -493,6 +493,8 @@ export const createScreencast = (deps: {
     readonly image: CapturedImage;
     readonly cssWidth?: number;
     readonly cssHeight?: number;
+    readonly pageScaleFactor?: number;
+    readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number };
     /** CaptureRedaction.sensitive() of the attempt whose pixels these are. */
     readonly sensitive: boolean;
   }> => {
@@ -506,6 +508,8 @@ export const createScreencast = (deps: {
     let image: CapturedImage;
     let cssWidth: number | undefined;
     let cssHeight: number | undefined;
+    let pageScaleFactor: number | undefined;
+    let visualViewport: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number } | undefined;
     let sensitive = true;
     try {
       const control = deps.control.get(wc.id);
@@ -546,10 +550,12 @@ export const createScreencast = (deps: {
       };
       const attemptRedactedCapture = async (
         keepHiddenFrameIds?: ReadonlyArray<string>,
-      ): Promise<{ readonly image: CapturedImage; readonly cssWidth?: number; readonly cssHeight?: number; readonly sensitive: boolean }> => {
+      ): Promise<{ readonly image: CapturedImage; readonly cssWidth?: number; readonly cssHeight?: number; readonly pageScaleFactor?: number; readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number }; readonly sensitive: boolean }> => {
         let attemptImage: CapturedImage;
         let attemptCssWidth: number | undefined;
         let attemptCssHeight: number | undefined;
+        let attemptPageScaleFactor: number | undefined;
+        let attemptVisualViewport: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number } | undefined;
         const redaction = await prepareCaptureRedaction({
           debuggee: control.debugger as unknown as RedactionDebuggee,
           tabId,
@@ -631,10 +637,25 @@ export const createScreencast = (deps: {
             const metrics = (await control.debugger.sendCommand("Page.getLayoutMetrics", {}).catch(() => null)) as {
               readonly cssLayoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
               readonly layoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
+              readonly cssVisualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
+              readonly visualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
             } | null;
             const viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
             if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) attemptCssWidth = viewport.clientWidth;
             if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) attemptCssHeight = viewport.clientHeight;
+            const vv = metrics?.cssVisualViewport ?? metrics?.visualViewport;
+            if (vv && typeof vv.scale === "number" && Number.isFinite(vv.scale) && vv.scale > 0) {
+              attemptPageScaleFactor = vv.scale;
+              if (typeof vv.clientWidth === "number" && vv.clientWidth > 0 && typeof vv.clientHeight === "number" && vv.clientHeight > 0) {
+                attemptVisualViewport = {
+                  offsetX: typeof vv.offsetX === "number" && Number.isFinite(vv.offsetX) ? vv.offsetX : 0,
+                  offsetY: typeof vv.offsetY === "number" && Number.isFinite(vv.offsetY) ? vv.offsetY : 0,
+                  scale: vv.scale,
+                  width: vv.clientWidth,
+                  height: vv.clientHeight,
+                };
+              }
+            }
           }
           // Host-side PNG pixel redaction (B033): paint opaque #808080 over verified sensitive rects without DOM mutation.
           if (redaction.hasRects()) {
@@ -657,6 +678,8 @@ export const createScreencast = (deps: {
             image: attemptImage,
             ...(attemptCssWidth !== undefined ? { cssWidth: attemptCssWidth } : {}),
             ...(attemptCssHeight !== undefined ? { cssHeight: attemptCssHeight } : {}),
+            ...(attemptPageScaleFactor !== undefined ? { pageScaleFactor: attemptPageScaleFactor } : {}),
+            ...(attemptVisualViewport !== undefined ? { visualViewport: attemptVisualViewport } : {}),
             sensitive: redaction.sensitive(),
           };
         } finally {
@@ -668,6 +691,8 @@ export const createScreencast = (deps: {
         image = result.image;
         cssWidth = result.cssWidth;
         cssHeight = result.cssHeight;
+        pageScaleFactor = result.pageScaleFactor;
+        visualViewport = result.visualViewport;
         sensitive = result.sensitive;
       } catch (firstError) {
         const canRetrySubframe =
@@ -690,6 +715,8 @@ export const createScreencast = (deps: {
         image = retryResult.image;
         cssWidth = retryResult.cssWidth;
         cssHeight = retryResult.cssHeight;
+        pageScaleFactor = retryResult.pageScaleFactor;
+        visualViewport = retryResult.visualViewport;
         sensitive = retryResult.sensitive;
       }
     } finally {
@@ -700,6 +727,8 @@ export const createScreencast = (deps: {
       image,
       ...(cssWidth !== undefined ? { cssWidth } : {}),
       ...(cssHeight !== undefined ? { cssHeight } : {}),
+      ...(pageScaleFactor !== undefined ? { pageScaleFactor } : {}),
+      ...(visualViewport !== undefined ? { visualViewport } : {}),
       sensitive,
     };
   };
@@ -745,19 +774,14 @@ export const createScreencast = (deps: {
   const captureRedactedPng = (
     tabId: string,
     options?: RedactedCaptureOptions,
-  ): Promise<{
-    readonly png: Uint8Array;
-    readonly width: number;
-    readonly height: number;
-    readonly cssWidth?: number;
-    readonly cssHeight?: number;
-    readonly mimeType: "image/png" | "image/jpeg";
-  }> =>
+  ): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly dpr?: number; readonly pageScaleFactor?: number; readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number }; readonly mimeType: "image/png" | "image/jpeg" }> =>
     withCaptureLock(tabId, async () => {
-      const { image, cssWidth: metricsCssWidth, cssHeight: metricsCssHeight } = await captureRedactedUnlocked(tabId, {
+      const { image, cssWidth: metricsCssWidth, cssHeight: metricsCssHeight, pageScaleFactor, visualViewport } = await captureRedactedUnlocked(tabId, {
         readLayoutMetrics: true,
         ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
+      const rawBacking = image.getSize?.(1) ?? image.getSize?.();
+      const rawDpr = rawBacking && rawBacking.width > 0 && metricsCssWidth !== undefined && metricsCssWidth > 0 ? Math.round((rawBacking.width / metricsCssWidth) * 1000) / 1000 : undefined;
       let workingImage = image;
       let cssWidth = metricsCssWidth ?? 0;
       let cssHeight = metricsCssHeight ?? 0;
@@ -864,6 +888,9 @@ export const createScreencast = (deps: {
         height: size.height,
         ...(cssWidth > 0 ? { cssWidth } : {}),
         ...(cssHeight > 0 ? { cssHeight } : {}),
+        ...(rawDpr !== undefined ? { dpr: rawDpr } : {}),
+        ...(pageScaleFactor !== undefined ? { pageScaleFactor } : {}),
+        ...(visualViewport !== undefined ? { visualViewport } : {}),
         mimeType: jpeg ? "image/jpeg" : "image/png",
       };
     });

@@ -79,6 +79,7 @@
   "chat.openChat": "Open chat",
   "chat.openCreatedThread": "Open created thread",
   "chat.openFile": "Open file",
+  "chat.openInSidebar": "Open in sidebar",
   "chat.openNamed": "Open {name}",
   "chat.openSourceConversation": "Open source conversation",
   "chat.openSubagent": "Open subagent: {title}",

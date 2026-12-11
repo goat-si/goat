@@ -427,6 +427,7 @@ mod part2_tests {
             capabilities: None,
             trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
+            final_confirm: false,
             chat_tabs: Vec::new(),
         }
     }

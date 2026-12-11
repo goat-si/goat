@@ -2,18 +2,19 @@
 // library filters and the create options, the well is the gallery edge to edge with the prompt bar floating over it,
 // and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { MEDIA_LIBRARY_FILTERS, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
+import { MEDIA_LIBRARY_FILTERS, mediaModelKey, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
 import { SidebarResizeHandle, useThreadSidebarWidth } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { resolveMediaFileUrl } from "./api.ts";
 import { ensureMediaCapabilitiesLoaded } from "./capabilitiesStore.ts";
-import { GalleryIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "./icons.tsx";
+import { GalleryIcon, KeyIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "./icons.tsx";
 import { MediaGallery, MediaGalleryEmpty } from "./MediaGallery.tsx";
 import { MediaLightbox } from "./MediaLightbox.tsx";
 import { MediaMaskPainter } from "./MediaMaskPainter.tsx";
 import { MediaPromptBar } from "./MediaPromptBar.tsx";
+import { MediaProvidersPanel } from "./MediaProvidersPanel.tsx";
 import {
   ChoiceChips,
   COUNT_OPTIONS,
@@ -58,6 +59,7 @@ export function MediaStudioMode(props: MediaStudioModeProps) {
   const [viewId, setViewId] = useState<string | null>(() => takePendingMediaView());
   const [picking, setPicking] = useState(false);
   const [masking, setMasking] = useState(false);
+  const [providersOpen, setProvidersOpen] = useState(false);
   const [uploadFailed, setUploadFailed] = useState(false);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
@@ -118,6 +120,15 @@ export function MediaStudioMode(props: MediaStudioModeProps) {
       : maskSource.previewUrl
     : null;
   const noHost = studio.caps.error === "no_host";
+  const activeModelKey = model ? mediaModelKey(model) : null;
+  const readyProviderCount = studio.providers.filter((p) => p.ready).length;
+  const openProviders = () => {
+    if (studio.providers.length > 0) {
+      setProvidersOpen(true);
+    } else {
+      props.onConnectKey();
+    }
+  };
 
   const sidebarContent = (
     <P.Sidebar>
@@ -143,17 +154,23 @@ export function MediaStudioMode(props: MediaStudioModeProps) {
           <span className="ms-side-label">{t("mediaGen.studio.create")}</span>
           <ModePicker mode={draft.mode} onChange={studio.setMode} />
         </div>
-        {studio.models.length > 0 ? (
-          <div className="ms-side-section">
-            <span className="ms-side-label">{t("mediaGen.studio.model")}</span>
-            <ModelOptions models={studio.models} activeId={model?.modelId ?? null} onPick={(m) => studio.patch({ modelId: m.modelId })} />
-            {studio.needsKey ? (
-              <button type="button" className="ms-pill" style={{ alignSelf: "flex-start", marginLeft: 2 }} onClick={props.onConnectKey} data-media-connect-key-side="">
-                {t("mediaGen.studio.connectKey")}
+        <div className="ms-side-section">
+          <span className="ms-side-label">{t("mediaGen.studio.model")}</span>
+          {studio.models.length > 0 ? (
+            <ModelOptions
+              models={studio.models}
+              activeKey={activeModelKey}
+              onPick={(m) => studio.selectModel(m)}
+            />
+          ) : studio.caps.status === "ready" ? (
+            <div className="ms-side-empty" data-media-no-models="">
+              <span className="ms-hint">{t("mediaGen.providers.noneActive")}</span>
+              <button type="button" className="ms-pill" style={{ alignSelf: "flex-start" }} onClick={openProviders} data-media-connect-key-side="">
+                {t("mediaGen.providers.manage")}
               </button>
-            ) : null}
-          </div>
-        ) : null}
+            </div>
+          ) : null}
+        </div>
         {studio.ratios.length > 0 ? (
           <div className="ms-side-section">
             <span className="ms-side-label">{t("mediaGen.studio.ratio")}</span>
@@ -234,27 +251,53 @@ export function MediaStudioMode(props: MediaStudioModeProps) {
 
   const main = (
     <div className="ms-well" data-media-studio="" data-media-filter-active={state.filter}>
-      <div className="ms-canvas">
-        {picking ? (
-          <div className="ms-canvas-bar">
-            <span className="ms-notice" data-media-picking="">{t("mediaGen.studio.pickReference")}</span>
-            <button type="button" className="ms-pill" onClick={() => setPicking(false)}>
-              <CloseSmallIcon className="size-3" />
-              {t("mediaGen.mask.cancel")}
-            </button>
+      <div className="ms-body">
+        <div className="ms-stage">
+          <div className="ms-canvas">
+            <div className="ms-canvas-bar">
+              <div>
+                {picking ? (
+                  <span className="ms-notice" data-media-picking="">{t("mediaGen.studio.pickReference")}</span>
+                ) : null}
+              </div>
+              <div className="ms-canvas-actions">
+                {picking ? (
+                  <button type="button" className="ms-pill" onClick={() => setPicking(false)}>
+                    <CloseSmallIcon className="size-3" />
+                    {t("mediaGen.mask.cancel")}
+                  </button>
+                ) : null}
+                {!noHost && studio.providers.length > 0 ? (
+                  <button
+                    type="button"
+                    className="ms-pill"
+                    aria-expanded={providersOpen}
+                    onClick={() => setProvidersOpen((cur) => !cur)}
+                    data-media-providers-toggle=""
+                  >
+                    <KeyIcon className="size-3" />
+                    {t("mediaGen.providers.title")}
+                    <span className="ms-row-meta">{readyProviderCount}</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            {canvas}
           </div>
+          {noHost ? null : (
+            <MediaPromptBar
+              studio={studio}
+              onConnectKey={openProviders}
+              onPickFromLibrary={() => setPicking(true)}
+              onAddFile={() => fileInput.current?.click()}
+              onMask={maskSrc ? () => setMasking(true) : undefined}
+            />
+          )}
+        </div>
+        {!noHost && providersOpen && studio.providers.length > 0 ? (
+          <MediaProvidersPanel studio={studio} onClose={() => setProvidersOpen(false)} />
         ) : null}
-        {canvas}
       </div>
-      {noHost ? null : (
-        <MediaPromptBar
-          studio={studio}
-          onConnectKey={props.onConnectKey}
-          onPickFromLibrary={() => setPicking(true)}
-          onAddFile={() => fileInput.current?.click()}
-          onMask={maskSrc ? () => setMasking(true) : undefined}
-        />
-      )}
       <input
         ref={fileInput}
         type="file"

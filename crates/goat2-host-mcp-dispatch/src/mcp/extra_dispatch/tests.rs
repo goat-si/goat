@@ -2005,6 +2005,7 @@ async fn bot_thread_caller(
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .expect("create bot");

@@ -38,10 +38,12 @@ const MAX_NEAREST_CHARS: usize = 200;
 const NONE_NEXT_HINT: &str = "No path shares a word with this query, which does not mean GOAT lacks the capability. Try other words, a path from nearest, or goat_describe without arguments for every resource.";
 
 /// Host switches that turn whole groups of paths on or off for every caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Switches {
     /// The Slack tool tiers this host's Slack connection turns on (none when it is not connected).
     pub slack: goat2_contracts::SlackToolGate,
+    /// Configured & enabled `media.*` models visible to MCP callers.
+    pub media: super::media_gen::MediaToolGate,
     /// `bot.propose` / `bot.proposals`.
     pub proposals: bool,
     /// `artifact.{create,update,read,list,delete,promote}` (GOAT Artifacts P1-B; the store switch).
@@ -50,20 +52,24 @@ pub(crate) struct Switches {
 
 impl Switches {
     #[cfg(test)]
-    pub(crate) const ALL: Self = Self {
-        slack: goat2_contracts::SlackToolGate {
-            connected: true,
-            members: true,
-            history: true,
-            search: true,
-        },
-        proposals: true,
-        artifacts: true,
-    };
+    pub(crate) fn all_for_tests() -> Self {
+        Self {
+            slack: goat2_contracts::SlackToolGate {
+                connected: true,
+                members: true,
+                history: true,
+                search: true,
+            },
+            media: super::media_gen::MediaToolGate::all_for_tests(),
+            proposals: true,
+            artifacts: true,
+        }
+    }
 
-    pub(crate) fn of(host: &dyn crate::api::McpHost) -> Self {
+    pub(crate) async fn resolve(host: &dyn crate::api::McpHost) -> Self {
         Self {
             slack: host.slack_tool_gate(),
+            media: super::media_gen::MediaToolGate::resolve_for_host(host).await,
             proposals: host.bot_proposals_enabled(),
             artifacts: host.artifacts_enabled(),
         }
@@ -199,7 +205,7 @@ pub(super) fn describe_with_proposals(
     caller: &api::Caller,
     screen_capable: bool,
     code_mode_exposed: bool,
-    switches: Switches,
+    switches: &Switches,
 ) -> SurfaceResult {
     let describe_entry = entry("surface.describe").expect("registry has surface.describe");
     let Some(obj) = args.as_object() else {
@@ -299,9 +305,9 @@ pub(super) fn describe_with_proposals(
                     "each item in paths must be a non-empty string".into(),
                 );
             };
-            if let Some(e) = entry(s).filter(|e| {
-                visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack)
-            }) {
+            if let Some(e) = entry(s)
+                .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed, switches))
+            {
                 if let Some(t) = topic {
                     if e["path"] != "screen.run" {
                         return invalid(
@@ -377,8 +383,10 @@ pub(super) fn describe_with_proposals(
             {
                 continue;
             }
-            if (!code_mode_exposed && e["path"] == "code.run")
-                || switches.slack.hides(e["path"].as_str().unwrap_or(""))
+            let path_str = e["path"].as_str().unwrap_or("");
+            if (!code_mode_exposed && path_str == "code.run")
+                || switches.slack.hides(path_str)
+                || switches.media.hides(path_str)
             {
                 continue;
             }
@@ -560,7 +568,7 @@ pub(super) fn describe_with_proposals(
 
     if let Some(path) = resolved_path.as_deref() {
         if let Some(e) = entry(path)
-            .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack))
+            .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed, switches))
         {
             if let Some(t) = topic {
                 if e["path"] != "screen.run" {
@@ -594,7 +602,7 @@ pub(super) fn describe_with_proposals(
         let selected: Vec<_> = entries
             .iter()
             .filter(|e| {
-                if !visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack) {
+                if !visible_in_describe(e, screen_capable, code_mode_exposed, switches) {
                     return false;
                 }
                 e["path"]
@@ -624,7 +632,7 @@ pub(super) fn describe_with_proposals(
 
     let mut resources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in entries {
-        if !visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack) {
+        if !visible_in_describe(e, screen_capable, code_mode_exposed, switches) {
             continue;
         }
         if let Some((r, v)) = e["path"].as_str().and_then(|s| s.split_once('.')) {
@@ -655,7 +663,7 @@ pub(super) fn describe(
         caller,
         screen_capable,
         code_mode_exposed,
-        Switches::ALL,
+        &Switches::all_for_tests(),
     )
 }
 

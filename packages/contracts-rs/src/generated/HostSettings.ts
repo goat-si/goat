@@ -165,6 +165,11 @@ computerUseEnabled?: boolean,
  */
 cuaStrictInputGuards?: boolean,
 /**
+ * Whether normal threads pause once via `request.ask` before externally visible sends, posts,
+ * purchases, deletions, or final submits not yet confirmed (default false = follow through).
+ */
+finalConfirm?: boolean,
+/**
  * Whether agents may use browser tabs on this host (default true; persisted in settings.json;
  * v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
  * person's setting: when false, every agent tab call is refused `browser_disabled` before

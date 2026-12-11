@@ -159,6 +159,7 @@ pub(crate) struct BotChange {
     /// `update_bot.runtimeMode`: the bot thread's runtime mode, applied to its own thread and
     /// saved as `BotProfile.runtime_mode`; None = unchanged.
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    pub final_confirm: Option<bool>,
 }
 
 fn apply_memory_capabilities(
@@ -330,6 +331,7 @@ pub async fn set_bot_exclude_shared_memory(
             tools: None,
             approved_fallbacks: None,
             runtime_mode: None,
+            final_confirm: None,
         },
         Some(exclude_shared_memory),
     )
@@ -486,6 +488,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         if let Some(list) = change.approved_fallbacks {
             b.approved_fallbacks = list;
+        }
+        if let Some(on) = change.final_confirm {
+            b.final_confirm = on;
         }
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -1114,6 +1119,7 @@ mod tests {
             host,
             goat2_contracts::ClientFrame::CreateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 req_id: format!("req-{key}"),
                 client_request_id: format!("cid-{key}"),
@@ -1325,6 +1331,7 @@ mod tests {
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
                     runtime_mode: None,
+                    final_confirm: None,
                     machine: None,
                     tools: None,
                     req_id: "r-upd-arch".into(),
@@ -1585,6 +1592,7 @@ mod tests {
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
                     runtime_mode: None,
+                    final_confirm: None,
                     machine: None,
                     tools: None,
                     req_id: "r-upd-restored".into(),
@@ -1992,6 +2000,7 @@ mod tests {
         let reply = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "ub-iso".into(),
@@ -2025,6 +2034,7 @@ mod tests {
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "ub-caps".into(),

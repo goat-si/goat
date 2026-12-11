@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Body of `PATCH /api/media-gen/providers/{provider}` toggling a provider ON or OFF.",
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "enabled"
+  ],
+  "title": "MediaProviderPreferenceArgs",
+  "type": "object"
+}

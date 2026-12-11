@@ -2081,10 +2081,6 @@ const __target = (binding, note, owner, extraProps = {}) => {
           };
           const source = hasFrom ? resolveEnd(opts.from, 'drag from point') : { cssPoint: path[0] };
           const target = hasTo ? resolveEnd(opts.to, 'drag to point') : { cssPoint: path[path.length - 1] };
-          const sourceIsPoint = Boolean(source.point || source.cssPoint);
-          const targetIsPoint = Boolean(target.point || target.cssPoint);
-          if (sourceIsPoint !== targetIsPoint && !path)
-            throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y] / {x, y}.', true);
           const payload = {
             ...(source.point ? { point: source.point } : source.cssPoint ? { sourcePoint: source.cssPoint } : source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
             ...(target.point ? { toPoint: target.point } : target.cssPoint ? { toPoint: target.cssPoint } : target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
@@ -2108,20 +2104,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
         };
         const source = resolveEnd(from, 'drag from point');
         const target = resolveEnd(to, 'drag to point');
-        const sourceIsPoint = Boolean(source.point || source.cssPoint);
-        const targetIsPoint = Boolean(target.point || target.cssPoint);
-        // A map or canvas drags between two points; an element and a point do not mix.
-        if (sourceIsPoint !== targetIsPoint)
-          throw new ScreenError('unsupported', 'Drag between two elements or two points [x, y] / {x, y}.', true);
-        if (sourceIsPoint && targetIsPoint)
-          return act('drag', 'drag', {
-            ...(source.point ? { point: source.point } : { sourcePoint: source.cssPoint }),
-            ...(target.point ? { toPoint: target.point } : { toPoint: target.cssPoint }),
-            ...(steps !== undefined ? { steps } : {}),
-          }, options.verify === true, options.throwOnRefusal === true);
         return act('drag', 'drag', {
-          ...(source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
-          ...(target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
+          ...(source.point ? { point: source.point } : source.cssPoint ? { sourcePoint: source.cssPoint } : source.ref ? { sourceRef: source.ref } : { sourceSelector: source.selector }),
+          ...(target.point ? { toPoint: target.point } : target.cssPoint ? { toPoint: target.cssPoint } : target.ref ? { destinationRef: target.ref } : { destinationSelector: target.selector }),
           ...(steps !== undefined ? { steps } : {}),
         }, options.verify === true, options.throwOnRefusal === true);
       }

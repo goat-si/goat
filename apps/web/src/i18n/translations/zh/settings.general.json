@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "在差异面板和内联文件差异中，默认隐藏仅空白变化的行。",
   "settings.general.diff.whitespaceResetLabel": "忽略差异中的空白",
   "settings.general.diff.whitespaceTitle": "忽略差异中的空白",
+  "settings.general.finalConfirm.description": "默认关闭：端到端直接完成。开启后，在发送、发布、购买、删除或最终提交前暂停询问一次。",
+  "settings.general.finalConfirm.title": "外部操作前最终确认",
   "settings.general.hostLoading": "正在加载主机设置…",
   "settings.general.hostUnavailable": "此连接无法使用主机设置。",
   "settings.general.jump.composer": "消息输入框",

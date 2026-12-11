@@ -393,7 +393,7 @@ Web: `screen.tab()`/`screen.openTab()` in `goat_screen_run` (prefer API/CLI); ot
 /// Prefer [computer_use_skill_core] / [computer_use_skill_core_for_current_os] for OS-tagged L0.
 pub const COMPUTER_USE_SKILL_CORE: &str = "<computer_use>\n\
 `screen.app()` (bg; web=`screen.tab()`). State app+purpose; bind `{bundleId,windowId}`; `observe()` before numeric refs (`observe({ query: {text|name|role|id} })`).\n\
-- Tier 1 Hard-Block (STOP, ask human): accessibility_denied, screen_recording_denied, automation_denied, user_in_control, app_excluded/private/secret, confirm/plan guard, Windows UAC/UIPI/Session 0, Wayland portal, lock screen.\n\
+- OS/guard stops (ask person): permission denied, user_in_control, excluded/private/secret surface, confirm/plan guard, Windows UAC/UIPI/Session 0, Wayland portal, lock screen.\n\
 - Tier 2/unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; follow RefusedResult `nextStep`/`playbook`, re-observe, adapt (click+type, setValue, menu/key, `app.bringToFront()`).\n\
 - `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`.\n\
 </computer_use>";
@@ -412,7 +412,7 @@ pub fn computer_use_skill_core(profile: HostOsProfile) -> String {
     format!(
         "<computer_use>\n\
 [{tag}] `screen.app()` (bg; {os_ctx}; web=`screen.tab()`). State app+purpose; bind `{{bundleId,windowId}}`; `observe()` before numeric refs (`observe({{ query: {{text|name|role|id}} }})`).\n\
-- Tier 1 Hard-Block (STOP, ask human): accessibility_denied, screen_recording_denied, automation_denied, user_in_control, app_excluded/private/secret, confirm/plan guard, {tier1_os}lock screen.\n\
+- OS/guard stops (ask person): permission denied, user_in_control, excluded/private/secret surface, confirm/plan guard, {tier1_os}lock screen.\n\
 - Tier 2/unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; follow RefusedResult `nextStep`/`playbook`, re-observe, adapt (click+type, setValue, menu/key, `app.bringToFront()`).\n\
 - `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`.\n\
 </computer_use>"
