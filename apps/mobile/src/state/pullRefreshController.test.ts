@@ -43,6 +43,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+// discipline-allow: test-fixed-sleep zero-delay macrotask turn; timers under test use the fake clock
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function setup(run: (signal: AbortSignal) => Promise<PullRefreshOutcome>) {

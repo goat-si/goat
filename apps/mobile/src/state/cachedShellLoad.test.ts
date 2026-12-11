@@ -18,6 +18,7 @@ function deferred() {
 }
 
 const flush = async () => {
+  // discipline-allow: test-fixed-sleep zero-delay macrotask turns; no child process or deadline
   for (let i = 0; i < 10; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
 };
 

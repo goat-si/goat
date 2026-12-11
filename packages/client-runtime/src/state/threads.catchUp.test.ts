@@ -151,8 +151,14 @@ const mountThread = Effect.fn("threads.catchUp.test.mountThread")(function* (
   };
 });
 
-// Lets the fibers and promise callbacks that a step woke run to a quiet point.
-const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+// Lets the fibers and promise callbacks that a step woke run to a quiet point: a fixed number of
+// zero-delay macrotask turns, so the result does not depend on how loaded the machine is.
+const settle = Effect.promise(async () => {
+  for (let turn = 0; turn < 20; turn += 1) {
+    // discipline-allow: test-fixed-sleep zero-delay macrotask turn; no child process or deadline
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+});
 
 const track = (pending: Promise<ThreadCatchUpOutcome>) => {
   const seen: { outcome: ThreadCatchUpOutcome | undefined } = { outcome: undefined };
