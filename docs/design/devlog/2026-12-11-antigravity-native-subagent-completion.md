@@ -60,7 +60,7 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
 ## Active Branches/SHAs
 | Branch | Scope | Tip |
 |---|---|---|
-| `goat/cfceaab2` | engine idle watch, tests, docs | see PR |
+| `goat/cfceaab2` | engine idle watch, tests, docs | code head `52f60ed635b` on `99600b3029e`; see PR |
 
 ## Verification Proofs
 - RED first: `cargo test -p goat2-engine-acp --test antigravity an_idle_native_subagent_completes` with the `src/` changes
@@ -71,3 +71,25 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
 - RED first (final review): `an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens` with the
   report cut before redaction: FAILED ("a token prefix survived the cut"); with the reopen disabled: FAILED (no running
   update); with both fixes: ok.
+- Load proof (AGENTS.md fake-child rule): the integration test 50 times in a row on this lane Mac with `RUST_TEST_THREADS=4` and a
+  busy loop on every core (10), each loop reaped by a trap: `pass=50 fail=0` in 252 s (at `b6ddddf7493`; the rebase onto
+  `99600b3029e` only brought unrelated upstream commits into this crate's fork code).
+- On the rebased code head `52f60ed635b` (base `origin/goat2` `99600b3029e`):
+  - `cargo fmt --all --check`: exit 0.
+  - `cargo clippy -p goat2-engine-acp --all-targets --locked -- -D warnings`: exit 0.
+  - `cargo test -p goat2-engine-acp --locked`: exit 0, 32 test binaries, 966 passed, 0 failed.
+  - `pnpm --filter @goat2/web exec vitest run --project browser src/v1/seam/goat2/agents/AgentTranscript.browser.test.tsx`: 5/5.
+  - `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:parity` (0 findings), `pnpm check:i18n` (0 missing, 0 problems):
+    exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Independent review (Codex `gpt-6.1-terra`, reasoning high, read-only): round 1 REQUEST_CHANGES (P1 stale off-lock read),
+  round 2 REQUEST_CHANGES (P1 wake before new input), final review at `ec04825d446` REQUEST_CHANGES (P1 reopen, P1 redaction
+  order), confirmation at `b6ddddf7493`: APPROVE, 0 P0/P1; P2 (metadata read under the state lock) kept, see decision 9.
+- NOT RUN: a live agy 1.5 subagent run against this build (no Antigravity subagent session on this Mac; the wire and record
+  shapes come from the agy 1.5.28 binary strings and the existing 1.5.20 fixtures); `cargo test --workspace` and the
+  cross-platform full CI (batch-only per CI policy); Dev app / packaged app check (engine-only runtime change, no UI code
+  changed); `apps/mobile` checks (no mobile files changed).
+
+## Open Gaps
+- A woken child whose record length cannot be read waits for its parent turn's end (safe direction).
+- The idle rule depends on agy writing `brain/<child>/.system_generated/logs/transcript.jsonl` in GOAT's managed profile; if a
+  future agy stops writing it there, subagents fall back to completing at the parent turn's end.
