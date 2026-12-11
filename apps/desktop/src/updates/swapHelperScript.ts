@@ -6,7 +6,7 @@ import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 export const SWAP_HELPER_MAX_WAIT_S = 900;
 
 /**
- * POSIX sh helper. Constant argv-only script: every path reaches it as a positional parameter ($1..$22),
+ * POSIX sh helper. Constant argv-only script: every path reaches it as a positional parameter ($1..$23),
  * so names such as "GOAT 2 (Nightly).app" or paths with shell metacharacters are never parsed as code.
  *   $1  pid
  *   $2  target
@@ -30,11 +30,13 @@ export const SWAP_HELPER_MAX_WAIT_S = 900;
  *   $20 optional Linux AppImage $APPDIR mount point to wait for FUSE unmount (L3)
  *   $21 optional expected dev:ino of $NEWTMP (pre-swap TOCTOU identity check)
  *   $22 optional old target dev:ino (for positively identifying old-bundle stray SingletonLock PIDs)
+ *   $23 old install relaunch path (defaults to $9)
  */
 export const SWAP_HELPER_SCRIPT = [
   "set -u",
   'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}; CANCEL=${13:-}',
   'HOST_PID=${14:-}; SWAP_LOCK=${15:-}; SWAP_GEN=${16:-}; EXPECTED_MANIFEST=${17:-}; SWAP_BIN=${18:-}; USER_DATA=${19:-}; OLD_APPDIR=${20:-}; EXPECTED_DEVINO=${21:-}; OLD_TARGET_DEVINO=${22:-}',
+  'NEW_RELAUNCH=$RELAUNCH; RELAUNCH=${23:-$RELAUNCH}',
   "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
   // Compare-and-remove swap.lock strictly under the kernel-atomic swap.lock.mu mkdir mutex (C-Gate P1 #2).
   "release_lock() {",
@@ -342,7 +344,7 @@ export const SWAP_HELPER_SCRIPT = [
   'while kill -0 "$PID" 2>/dev/null || { [ -n "$HOST_PID" ] && [ "$HOST_PID" -gt 1 ] 2>/dev/null && kill -0 "$HOST_PID" 2>/dev/null; }; do',
   '  if cancelled; then log "update cancelled: the app kept running; installed app left unchanged"; discard; exit 0; fi',
   "  i=$((i + 1))",
-  '  if [ "$i" -gt "$limit" ]; then log "pid $PID did not exit within $WAIT s; installed app left unchanged"; discard; exit 1; fi',
+  '  if [ "$i" -gt "$limit" ]; then log "pid $PID or host did not exit within $WAIT s; installed app left unchanged"; discard; if ! kill -0 "$PID" 2>/dev/null; then relaunch; fi; exit 1; fi',
   "  sleep 0.1",
   "done",
   'if cancelled; then log "update cancelled; installed app left unchanged"; discard; exit 0; fi',
@@ -387,6 +389,7 @@ export const SWAP_HELPER_SCRIPT = [
   "release_lock",
   "cleanup",
   'log "update installed; relaunching"',
+  'RELAUNCH=$NEW_RELAUNCH',
   "relaunch",
   "exit 0",
   "",

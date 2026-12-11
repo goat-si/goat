@@ -207,6 +207,7 @@ export async function handoffPreparedUpdate(
       request.platform === "linux" && typeof request.env["APPDIR"] === "string" ? request.env["APPDIR"] : "",
       `${handle.stagedDevIno.dev}:${handle.stagedDevIno.ino}`,
       `${handle.targetDevIno.dev}:${handle.targetDevIno.ino}`,
+      handle.oldRelaunchPath,
     ];
 
     const useSystemd = await shouldUseSystemdRun(request.platform, request.env, deps);
