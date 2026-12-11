@@ -238,7 +238,8 @@ function startupGraph(entries: ReadonlyArray<string>): {
   const chain = (fileOrPackage: string) => {
     const steps = external.has(fileOrPackage) ? [fileOrPackage] : [];
     for (
-      let file = external.get(fileOrPackage) ?? NodePath.join(WORKSPACE_ROOT, fileOrPackage);
+      let file: string | undefined =
+        external.get(fileOrPackage) ?? NodePath.join(WORKSPACE_ROOT, fileOrPackage);
       file !== undefined;
       file = importer.get(file)
     )

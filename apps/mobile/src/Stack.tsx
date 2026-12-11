@@ -33,7 +33,7 @@ import {
   HardwareKeyboardCommandOverlay,
   HardwareKeyboardCommandProvider,
 } from "./features/keyboard/HardwareKeyboardCommandProvider";
-import { ExistingThreadSettingsRouteProvider } from "./features/threads/ThreadSettingsSheet";
+import { ExistingThreadSettingsRouteProvider } from "./features/threads/existing-thread-settings-route";
 import { draftRouteFlowProps } from "./draft-route-flow";
 import * as Deferred from "./deferred-route-screens";
 import { NewTaskFlowProvider } from "./features/threads/new-task-flow-provider";
@@ -50,7 +50,7 @@ import { ShowcaseCaptureCoordinator } from "./features/showcase/ShowcaseCaptureC
 import {
   SettingsLegalDocumentCloseHeaderButton,
   SettingsLegalDocumentExternalHeaderButton,
-} from "./features/settings/components/SettingsLegalDocumentRouteScreen";
+} from "./features/settings/components/SettingsLegalDocumentHeaderButtons";
 import { useAppShortcuts } from "./features/shortcuts/useAppShortcuts";
 import { useIncomingShare } from "./features/sharing/IncomingShareProvider";
 import {
