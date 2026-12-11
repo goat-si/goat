@@ -12,9 +12,14 @@ name = "goat2_memory"
 path = "src/lib.rs"
 
 [features]
-default = ["semantic-onnx"]
+# Empty: ort links ONNX Runtime; only goat2-host (the shipped binary) turns semantic-onnx on.
+default = []
 semantic-onnx = ["dep:ort", "dep:tokenizers"]
 semantic-onnx-dynamic = ["semantic-onnx", "ort/load-dynamic"]
+
+[[example]]
+name = "bekko_bench"
+required-features = ["semantic-onnx"]
 
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }

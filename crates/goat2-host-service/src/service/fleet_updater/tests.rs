@@ -1543,7 +1543,8 @@ async fn live_backend_resolves_real_server_and_runtime_versions_from_http_and_fa
     let backend =
         LiveFleetBackend::new("Local Box", "0.9.0", Some(base.clone()), Arc::new(Vec::new))
             .with_ssh_config_path(None)
-            .with_npm_registry_base_url(base);
+            .with_npm_registry_base_url(base)
+            .without_updater_fence();
 
     // Server probe resolves real latest version 0.9.5 vs current 0.9.0 -> selectable = true.
     let local_target = mk_target("local", "local", "Local Box", true, &["local"]);

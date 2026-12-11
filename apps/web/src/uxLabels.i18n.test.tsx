@@ -55,3 +55,18 @@ it("shows Korean background work actions and accessible name", () => {
  expect(view.textContent).toContain(ko['ux.background.stop']);
  expect(view.querySelector('button[aria-label]')?.getAttribute('aria-label')).toBe(ko['ux.background.showSubagent'].replace('{label}','worker'));
 });
+
+// Wave 6 PR-050: send, stop, plan and compact controls speak the app's language.
+it("shows Korean send, stop, plan and compact labels", () => {
+ const base = {compact:false, canOperateThread:true, pendingAction:null, isRunning:false, canInterrupt:false, showPlanFollowUpPrompt:false, promptHasText:false, isSendBusy:false, sendDisabledReason:null, isConnecting:false, isEnvironmentUnavailable:false, isPreparingWorktree:false, hasSendableContent:true, onPreviousPendingQuestion:()=>{}, onInterrupt:()=>{}, onImplementPlanInNewThread:()=>{}};
+ const view = mount(createElement(ComposerPrimaryActions, {...base, compactBeforeSendTokens: 120000}));
+ expect(view.querySelector('button[type=submit]')?.getAttribute('aria-label')).toBe("압축하고 보내기");
+ expect(view.querySelector('[data-chat-composer-compact-send] button[aria-pressed]')?.getAttribute('aria-label')).toMatch(/^보내기 전에 기록 .+토큰을 압축$/);
+ act(()=>root.render(<V1I18n>{createElement(ComposerPrimaryActions,{...base})}</V1I18n>));
+ expect(view.querySelector('button[type=submit]')?.getAttribute('aria-label')).toBe("메시지 보내기");
+ act(()=>root.render(<V1I18n>{createElement(ComposerPrimaryActions,{...base, isRunning:true, canInterrupt:true, hasSendableContent:false, runId:"run-1"})}</V1I18n>));
+ expect(view.querySelector('button[aria-label="생성 중지"]')).not.toBeNull();
+ act(()=>root.render(<V1I18n>{createElement(ComposerPrimaryActions,{...base, showPlanFollowUpPrompt:true, hasSendableContent:false})}</V1I18n>));
+ expect(view.querySelector('[data-chat-composer-implement-actions] button[type=submit]')?.textContent).toBe("구현");
+ expect(view.querySelector('button[aria-label="구현 작업"]')).not.toBeNull();
+});

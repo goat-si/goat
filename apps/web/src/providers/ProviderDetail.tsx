@@ -139,7 +139,6 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : addAccount} autoSignIn={signInAfterInstall} />
-      <GrokAuthSection e={e} />
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />
@@ -447,26 +446,31 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     body = <Row label={tr("providers.auth.account")}>{routed ? tr("providers.auth.routedNoSignIn", { endpoint: routed }) : e.driver === "omo" ? tr("providers.auth.usesPi") : tr("providers.auth.usesOwn")}</Row>;
   }
   return (
-    <Section title={tr("providers.auth.account")}>
-      {body}
-      <AntigravityLoginNote e={e} />
-      <ErrorLine error={act.error} />
-      {onAddAccount ? (
-        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
-          {SEPARATE_ACCOUNT_DRIVERS.has(e.driver) ? (
-            <>
-              <LinkButton onClick={onAddAccount}><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>
-              <span style={text(12, FAINT)}>{tr("providers.auth.addAccountNote")}</span>
-            </>
-          ) : (
-            <>
-              <LinkButton disabled><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>
-              <span style={text(12, FAINT)}>{tr("providers.auth.addAccountLater", { name: titleParts(e).name })}</span>
-            </>
-          )}
-        </div>
-      ) : null}
-    </Section>
+    <>
+      <Section title={tr("providers.auth.account")}>
+        {body}
+        <AntigravityLoginNote e={e} />
+        <ErrorLine error={act.error} />
+        {onAddAccount ? (
+          <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
+            {SEPARATE_ACCOUNT_DRIVERS.has(e.driver) ? (
+              <>
+                <LinkButton onClick={onAddAccount}><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>
+                <span style={text(12, FAINT)}>{tr("providers.auth.addAccountNote")}</span>
+              </>
+            ) : (
+              <>
+                <LinkButton disabled><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>
+                <span style={text(12, FAINT)}>{tr("providers.auth.addAccountLater", { name: titleParts(e).name })}</span>
+              </>
+            )}
+          </div>
+        ) : null}
+      </Section>
+      {/* Grok's per-slot sign-in runs through this section's flow: a running sign-in is cancelled first, the
+          sign-in page opens once, and the reconcile after a finished sign-in applies to it too. */}
+      <GrokAuthSection e={e} onSignIn={(methodId) => void start(methodId)} signInBusy={act.busy !== null} />
+    </>
   );
 }
 

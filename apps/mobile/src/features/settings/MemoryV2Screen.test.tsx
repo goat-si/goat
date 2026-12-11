@@ -415,6 +415,31 @@ function findButtonExact(rootEl: HTMLElement, text: string): HTMLButtonElement |
   );
 }
 
+describe("Memory v3 sections", () => {
+  it.each([
+    [{ state: "ready" as const, sources: [] }, "No external sources yet."],
+    [{ state: "error" as const, sources: [] }, "External sources could not be loaded."],
+  ])("shows external source list state", async (externalSources, message) => {
+    const screen = await mountScreen({ environmentId: "test" as never, snapshot: { ...SAMPLE_SNAPSHOT, externalSources } });
+    expect(screen.textContent).toContain(message);
+    expect(screen.textContent).toContain("Add or remove folders in Settings > Memory on a desktop.");
+  });
+
+  it("filters people by kind and shows external source details", async () => {
+    const base = SAMPLE_SNAPSHOT.files[0]!;
+    const screen = await mountScreen({ environmentId: "test" as never, snapshot: {
+      ...SAMPLE_SNAPSHOT,
+      files: [{ ...base, path: "entities/a.md", group: "people", entityKind: "person" }, { ...base, path: "entities/b.md", group: "people", entityKind: "org" }],
+      externalSources: { state: "ready", sources: [{ id: "s", label: "Notes", state: "ready", fileCount: 3, lastIndexedAt: "2026-12-12T00:00:00Z" }] },
+    } });
+    expect(screen.textContent).toContain("Notes");
+    expect(screen.textContent).toContain("3 files");
+    await act(async () => { findButtonExact(screen, "Person")?.click(); });
+    expect(screen.textContent).toContain("entities/a.md");
+    expect(screen.textContent).not.toContain("entities/b.md");
+  });
+});
+
 describe("MemoryV2Screen helpers", () => {
   it("groups files by folder, hides empty groups, and respects scope filtering", () => {
     const allGroups = groupMemoryV2Files(SAMPLE_SNAPSHOT.files, "all");

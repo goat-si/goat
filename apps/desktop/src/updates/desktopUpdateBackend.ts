@@ -661,7 +661,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       await validateVerifiedArtifactForInstall(downloadedFile, cacheDir, platform);
     },
     protectedCacheFiles: () => liveHandoffArtifacts(updatesDir, Date.now()),
-    installUpdate: async (downloadedFile, info, request) => {
+    installUpdate: async (downloadedFile, info, request, verifiedSha256) => {
       if (!releaseKeyResolution.ok) {
         quittingForUpdate = false;
         throw releasePublicKeyError(releaseKeyResolution);
@@ -672,7 +672,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         if (!installingOnQuit) options.quitApp();
         return undefined;
       }
-      const run = installVerified(downloadedFile, info, request);
+      const run = installVerified(downloadedFile, info, request, verifiedSha256);
       installRun = run;
       try {
         return await run;
@@ -686,6 +686,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     downloadedFile: string,
     info: { readonly version: string },
     request: { readonly automatic?: boolean },
+    verifiedSha256: string,
   ): Promise<"deferred" | undefined> {
     const automatic = request.automatic === true;
     const personAway = (): boolean =>
@@ -719,6 +720,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         macAppBundlePath,
         ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
         expectedVersion: info.version,
+        expectedDownloadSha256: verifiedSha256,
         ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
         env,
         ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
@@ -890,6 +892,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     askInstall: options.askInstall,
     ...(options.hasLiveWindow !== undefined ? { hasLiveWindow: options.hasLiveWindow } : {}),
     cancelHandOff,
+    swapEscapeHatch: platform !== "win32",
     forceQuitAndRelaunch: async () => {
       if (options.forceQuitAndRelaunch !== undefined) {
         await options.forceQuitAndRelaunch();

@@ -17,7 +17,7 @@
   display: inline-flex;
   flex-shrink: 0;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   gap: 5px;
@@ -80,7 +80,7 @@
   color: var(--goat2-muted, #5D5D5D);
   display: inline-flex;
   flex-shrink: 0;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 400;
@@ -148,7 +148,7 @@
 }
 .bot-empty-greeting {
   color: var(--goat2-ink, #0D0D0D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -159,7 +159,7 @@
 }
 .bot-empty-subtitle {
   color: var(--goat2-muted, #5D5D5D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 400;
   line-height: 19px;
@@ -195,7 +195,7 @@
   cursor: pointer;
   display: flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   gap: 10px;
   min-width: 0;
   padding: 10px 12px;
@@ -289,7 +289,7 @@
 }
 .bot-bubble-time {
   color: var(--goat2-faint, #8F8F8F);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 400;
@@ -556,7 +556,7 @@
 }
 .bot-read-receipt {
   color: var(--goat2-muted, #5D5D5D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 400;
   line-height: 14px;
@@ -613,7 +613,7 @@
   color: var(--goat2-muted, #5D5D5D);
   display: inline-flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 400;
   gap: 10px;
@@ -684,7 +684,7 @@
   cursor: pointer;
   display: inline-flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   gap: 7px;
   line-height: 16px;
@@ -754,7 +754,7 @@
   color: var(--goat2-ink);
   cursor: pointer;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   line-height: 18px;
   overflow: hidden;

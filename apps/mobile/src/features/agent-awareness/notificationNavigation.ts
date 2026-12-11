@@ -21,15 +21,29 @@ import { isHomeInboxTabActive } from "../workspace/connection-surface";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
+import { sharedNotificationFatiguePolicy } from "./notificationFatiguePolicy";
 import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./mobilePresence";
 import { startMobileNotificationDismissSync } from "./mobileNotificationDismissRuntime";
+import { startLocalAgentActivityLazily } from "./localAgentActivityRuntime";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 import { notePushChannelsReady, startPenPushRegistration } from "./penPushRuntime";
+import { pushRepeatsShownAlert } from "./phoneAlerts";
 import { ensureGoatPushChannels } from "./pushChannels";
+
+const HIDDEN: Notifications.NotificationBehavior = {
+  shouldShowBanner: false,
+  shouldShowList: false,
+  shouldPlaySound: false,
+  shouldSetBadge: false,
+};
 
 // A cold-start tap may come before the paired machines load; past this the doorbell opens its fallback screen.
 const DOORBELL_CATALOG_WAIT_MS = 5_000;
+
+// Loaded on first use so the Live Activity and Watch modules stay out of the startup graph.
+const loadLocalAgentActivity = () =>
+  import("./localAgentActivityApp").then((module) => module.startAppLocalAgentActivity);
 
 function screenTask(state: NavigationState): ReactNavigation.RootParamList["GoatBot"] | undefined {
   const route = state.routes[state.index];
@@ -50,6 +64,10 @@ export function useAgentNotificationNavigation(
   const deepLinkOnScreen = useRef<string | null>(null);
   const routeKindRef = useRef<"decisions" | "home" | "other">("other");
   const locale = useFormattingLocale();
+  const localeRef = useRef(locale);
+  useLayoutEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
   useLayoutEffect(() => {
     activeTask.current = screenTask(navigationState);
     const thread = threadDeepLinkOnScreen(pathname);
@@ -94,13 +112,17 @@ export function useAgentNotificationNavigation(
         const onInboxScreen =
           routeKindRef.current === "decisions" ||
           (routeKindRef.current === "home" && isHomeInboxTabActive());
+        const behavior = foregroundNotificationBehavior(
+          notification,
+          deepLinkOnScreen.current,
+          AppState.currentState === "active",
+          onInboxScreen,
+          sharedNotificationFatiguePolicy,
+        );
+        // One event, one banner: a push for an alert this phone already showed from the computer's socket stays
+        // hidden, and a push shown first keeps the socket alert from showing (phoneAlerts.ts claimAlertEvent).
         return Promise.resolve(
-          foregroundNotificationBehavior(
-            notification,
-            deepLinkOnScreen.current,
-            AppState.currentState === "active",
-            onInboxScreen,
-          ),
+          behavior.shouldShowBanner && pushRepeatsShownAlert(notification) ? HIDDEN : behavior,
         );
       },
     });
@@ -145,7 +167,13 @@ export function useAgentNotificationNavigation(
           (task?.botId ?? MAIN_BOT_ID) === target.botId &&
           task?.taskId === target.taskId
         );
-      }),
+      }, () => localeRef.current),
+    [registry],
+  );
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep one Live Activity and Watch feed for the app session.
+  useEffect(
+    () => startLocalAgentActivityLazily(registry, loadLocalAgentActivity),
     [registry],
   );
 

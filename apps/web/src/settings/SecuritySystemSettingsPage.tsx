@@ -54,7 +54,19 @@ function RemoteNote({ children, data }: { readonly children: ReactNode; readonly
 function RemoteSecrets({ machine, label }: { readonly machine: MachineRef; readonly label: string }) {
   const webT = useWebT();
   const base = useOptionalHostClient();
-  const [client] = useState(() => (base ? machineScopedClient(base, machine, SECRET_COMMAND_TYPES) : null));
+  const { nodeId, name } = machine;
+  const [binding, setBinding] = useState(() =>
+    base ? { base, nodeId, name, client: machineScopedClient(base, machine, SECRET_COMMAND_TYPES) } : null,
+  );
+  if (!base) {
+    if (binding !== null) setBinding(null);
+    return null;
+  }
+  let client = binding?.client ?? null;
+  if (!binding || binding.base !== base || binding.nodeId !== nodeId || binding.name !== name) {
+    client = machineScopedClient(base, { nodeId, name }, SECRET_COMMAND_TYPES);
+    setBinding({ base, nodeId, name, client });
+  }
   if (!client) return null;
   return (
     <ScopedClientProvider client={client}>

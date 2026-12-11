@@ -88,6 +88,7 @@ impl Inner {
                     };
                     self.flush_text(state, AssistantMessagePhase::Commentary);
                     let input = block.get("input").cloned().unwrap_or(json!({}));
+                    self.note_identical_call(state, &turn_id, tool_id, name, &input);
                     // v1 projects a root TodoWrite as the todo list (ClaudeAdapterV2.ts:7553).
                     if name == "TodoWrite" {
                         let steps = items::todo_steps(&input);
@@ -550,6 +551,45 @@ impl Inner {
         self.finish(state, message);
     }
 
+    /// Feeds one tool call to the turn's identical-call guard. The 8th call in a row with the same
+    /// tool and input gets one warning notice on the turn (once per streak); the turn keeps
+    /// running, since a repeated status check can be a legitimate wait.
+    fn note_identical_call(
+        &self,
+        state: &mut State,
+        turn_id: &str,
+        tool_id: &str,
+        name: &str,
+        input: &Value,
+    ) {
+        let Some(streak) = state
+            .turn
+            .as_mut()
+            .and_then(|turn| turn.call_guard.observe(tool_id, name, input))
+        else {
+            return;
+        };
+        tracing::warn!(
+            thread = %self.thread_id,
+            tool = name,
+            count = streak.count,
+            "Claude repeated an identical tool call"
+        );
+        let id = format!("{tool_id}:repeated-call");
+        let item = self.item(
+            state,
+            turn_id,
+            &id,
+            None,
+            TurnItemStatus::Completed,
+            TurnItemBody::SystemNotice {
+                message: streak.notice("Claude"),
+                severity: Some(goat2_contracts::NoticeSeverity::Warning),
+            },
+        );
+        self.complete(state, turn_id, item, None);
+    }
+
     /// Settle the active turn from a result frame.
     pub(super) fn finish(&self, state: &mut State, message: &Value) {
         let Some(turn) = state.turn.as_ref() else {
@@ -567,19 +607,28 @@ impl Inner {
             && message
                 .get("result")
                 .and_then(Value::as_str)
-                .is_some_and(results::is_account_switch_resume_refusal);
+                .is_some_and(results::is_account_switch_refusal);
         let usage_limit = turn.usage_limit;
         let usage_limit_reset_at = turn.usage_limit_reset_at.clone();
         let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
         let mut outcome = result_outcome(message, interrupted, usage_limit);
         if account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
-            outcome = TurnOutcome::Failed {
-                reason: results::account_switch_resume_message(),
-            };
+            // The login Claude has now belongs to another account than this session's. Asking for
+            // sign-in lets the host open a sign-in request and re-probe the provider, so signing
+            // back in to the session's account recovers the thread.
+            let text = results::account_switch_message();
+            self.emit(EngineEvent::AuthRequired {
+                key: None,
+                turn_id: Some(turn_id.clone()),
+                url: None,
+                message: text.clone(),
+            });
+            outcome = TurnOutcome::Failed { reason: text };
         }
         let status_429 = message.get("api_error_status").and_then(Value::as_u64) == Some(429);
         if !auth_failure
+            && !account_switch_refusal
             && !usage_limit_emitted
             && (status_429 || usage_limit)
             && let TurnOutcome::Failed { reason } = &outcome
@@ -591,7 +640,7 @@ impl Inner {
                 reset_at,
             });
         }
-        if auth_failure && !matches!(outcome, TurnOutcome::Interrupted) {
+        if auth_failure && !account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
             let text = signed_out_message(
                 &self.cwd,
                 // A home the instance gave is not named (it would land in the stored failure).

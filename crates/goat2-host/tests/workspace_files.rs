@@ -1130,3 +1130,136 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
     );
     host.shutdown().await;
 }
+
+fn new_folder_in(key: &str, cwd: &str, thread: &str, path: &str) -> ClientFrame {
+    serde_json::from_value(
+        serde_json::json!({"type":"workspace_create_directory","reqId":key,
+        "clientRequestId":key,"cwd":cwd,"threadId":thread,"relativePath":path}),
+    )
+    .unwrap()
+}
+
+fn new_folder_under(key: &str, parent: &str, name: &str) -> ClientFrame {
+    serde_json::from_value(serde_json::json!({"type":"create_directory","reqId":key,
+        "clientRequestId":key,"parentPath":parent,"name":name}))
+    .unwrap()
+}
+
+/// The two New folder commands through the real host: the Files tree's lands only in a workspace a thread
+/// uses, a repeat replays the first answer (also after a restart, from the durable receipt, so a folder
+/// moved away is never made again), a taken or bad name is refused, and Add project's stays out of the
+/// host's data folder.
+#[tokio::test]
+async fn new_folders_are_made_once_and_a_late_repeat_never_makes_them_again() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(work.path()).unwrap();
+    let cwd_str = cwd.to_str().unwrap().to_owned();
+    let host = host(data.path()).await;
+
+    let refused = host
+        .command(new_folder_in("k0", &cwd_str, "missing-thread", "notes"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "thread_not_found");
+    assert!(!cwd.join("notes").exists());
+
+    let started = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            req_id: "r-t".into(),
+            client_request_id: "t".into(),
+            kind: ThreadKind::User,
+            title: Some("t".into()),
+            bot_id: None,
+            parent: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(cwd_str.clone()),
+            text: None,
+            mode: None,
+            side_chat_of: None,
+            workspace_strategy: None,
+            machine: None,
+            project_id: None,
+        })
+        .await
+        .unwrap();
+    let thread = started.thread_id.unwrap().to_string();
+
+    let made = host
+        .command(new_folder_in("k1", &cwd_str, &thread, "notes/drafts"))
+        .await
+        .unwrap();
+    assert_eq!(
+        made.workspace_directory_created.unwrap().relative_path,
+        "notes/drafts"
+    );
+    assert!(cwd.join("notes/drafts").is_dir());
+    let again = host
+        .command(new_folder_in("k1", &cwd_str, &thread, "notes/drafts"))
+        .await
+        .expect("a repeat replays the first answer");
+    assert_eq!(
+        again.workspace_directory_created.unwrap().relative_path,
+        "notes/drafts"
+    );
+    let conflict = host
+        .command(new_folder_in("k1", &cwd_str, &thread, "other"))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict");
+    let taken = host
+        .command(new_folder_in("k2", &cwd_str, &thread, "notes/drafts"))
+        .await
+        .unwrap_err();
+    assert_eq!(taken.reason, "already_exists");
+    let escape = host
+        .command(new_folder_in("k3", &cwd_str, &thread, "../escape"))
+        .await
+        .unwrap_err();
+    assert_eq!(escape.reason, "invalid_name");
+    assert!(!work.path().join("../escape").exists());
+
+    let browsed = host
+        .command(new_folder_under("b1", &cwd_str, "fresh"))
+        .await
+        .unwrap()
+        .directory_created
+        .unwrap();
+    assert_eq!(browsed.full_path, cwd.join("fresh").to_str().unwrap());
+    assert!(cwd.join("fresh").is_dir());
+    let protected = host
+        .command(new_folder_under("b2", data.path().to_str().unwrap(), "x"))
+        .await
+        .unwrap_err();
+    assert_eq!(protected.reason, "protected_location");
+    assert!(!data.path().join("x").exists());
+
+    // A restart keeps both receipts: the folders moved away meanwhile are not made again.
+    host.shutdown().await;
+    drop(host);
+    std::fs::remove_dir(cwd.join("notes/drafts")).unwrap();
+    std::fs::remove_dir(cwd.join("fresh")).unwrap();
+    let host = self::host(data.path()).await;
+    let replayed = host
+        .command(new_folder_in("k1", &cwd_str, &thread, "notes/drafts"))
+        .await
+        .expect("replayed from the receipt");
+    assert_eq!(
+        replayed.workspace_directory_created.unwrap().relative_path,
+        "notes/drafts"
+    );
+    assert!(!cwd.join("notes/drafts").exists());
+    host.command(new_folder_under("b1", &cwd_str, "fresh"))
+        .await
+        .expect("replayed from the receipt");
+    assert!(!cwd.join("fresh").exists());
+    host.shutdown().await;
+}

@@ -85,6 +85,7 @@
   "chat.openSubagent": "Open subagent: {title}",
   "chat.openThread": "Open thread: {title}",
   "chat.openWith": "Open with",
+  "chat.outputDisplayTruncated": "Showing the end of the output ({size} bytes in total). The beginning is hidden; use the copy button to copy all of it.",
   "chat.outputLoadError": "Couldn't load output: {error}",
   "chat.outputNotKept": "This run's output wasn't kept.",
   "chat.parallelCall": "Parallel call",

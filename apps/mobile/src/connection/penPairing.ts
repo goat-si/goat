@@ -215,7 +215,10 @@ export function createPenPairing(options: PenPairingOptions) {
   const machines = createPenMachines(options.storage, options.register, filter);
   let keys = pairingStores.get(options.storage);
   if (!keys) {
-    keys = createPairingKeys(options.storage, options.phoneKeys, async () => (await machines.list()).map((machine) => machine.phoneKeyRef));
+    // A key an account approval set aside (previousPhoneKeyRef) is still in use: signing out restores it.
+    keys = createPairingKeys(options.storage, options.phoneKeys, async () =>
+      (await machines.list()).flatMap((machine) =>
+        machine.previousPhoneKeyRef ? [machine.phoneKeyRef, machine.previousPhoneKeyRef] : [machine.phoneKeyRef]));
     pairingStores.set(options.storage, keys);
   }
   const pairingKeys = keys;
@@ -375,7 +378,7 @@ export function createPenPairing(options: PenPairingOptions) {
       ? { environmentId: retained.environmentId, label: retained.label }
       : undefined);
     if (knownIdentity) {
-      await machines.completeMachineIdentity(nodeId, knownIdentity);
+      await machines.completeMachineIdentity(nodeId, knownIdentity, phoneKeyRef);
       if (probedKey) await noteSessionIssued({ store: pairingStore }, nodeId, probedKey);
       options.show(view);
       return view;
@@ -401,12 +404,13 @@ export function createPenPairing(options: PenPairingOptions) {
     if (options.readIdentity) {
       try {
         const hello = await options.readIdentity(target);
-        await machines.completeMachineIdentity(target.nodeId, { environmentId: hello.environmentId, label: hello.label });
+        // The answer counts only for the key it came through: a re-pairing may have replaced it meanwhile.
+        await machines.completeMachineIdentity(target.nodeId, { environmentId: hello.environmentId, label: hello.label }, target.phoneKeyRef);
         phoneId = hello.phoneId;
         outcome = "completed";
       } catch (error) {
         if (unlistedByNode(error)) {
-          try { await machines.markRefused(target.nodeId, options.clock.now()); outcome = "refused"; } catch { /* stays pending */ }
+          try { if (await machines.markRefused(target.nodeId, options.clock.now(), target.phoneKeyRef)) outcome = "refused"; } catch { /* stays pending */ }
         }
       }
     }
@@ -589,6 +593,18 @@ export function createPenPairing(options: PenPairingOptions) {
         if (!key || key.length !== 32) throw new Error("key unavailable");
         await noteSessionIssued({ store: pairingStore }, nodeId, key, deviceId);
       } catch { throw new Error("could not record Pen machine session"); }
+    },
+    /**
+     * Forgets the machines an account approved for this phone (stored with the account's phone key) when the account
+     * signs out, so no record keeps pointing at the deleted key. Machines paired with their own keys stay, and one
+     * the phone paired itself before the approval goes back to its own key.
+     */
+    async removeAccountApprovedMachines(phoneKeyRef: string): Promise<{ readonly removed: readonly string[]; readonly restored: readonly string[] }> {
+      try {
+        const { removed, restored } = await machines.removeByPhoneKeyRef(phoneKeyRef);
+        return { removed: removed.map((machine) => machine.nodeId), restored: restored.map((machine) => machine.nodeId) };
+      }
+      catch { throw new Error("could not remove the account's Pen machines"); }
     },
   };
 }

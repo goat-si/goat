@@ -285,7 +285,7 @@ fn resolve_grok_login_program(
     slot: GrokAuthSlot,
 ) -> (PathBuf, BTreeMap<String, String>) {
     let cwd = crate::probe::support::safe_process_cwd().unwrap_or_else(|| PathBuf::from("."));
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = inherited_login_env(std::env::vars());
     let mut program = PathBuf::from("grok");
     if let Ok(scoped) = crate::probe::instance_factory(factory, target) {
         if let Some(slot_program) = scoped
@@ -314,6 +314,20 @@ fn resolve_grok_login_program(
         }
     }
     (program, env)
+}
+
+/// The environment `grok login` starts from: this process's variables without the host's runtime
+/// ones (its token, data dir, port, helper entries, Electron's node switch), which a child must
+/// never inherit (`goat2_engine_api::process::scrub_host_runtime_env`).
+fn inherited_login_env(
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> BTreeMap<String, String> {
+    vars.into_iter()
+        .filter(|(name, _)| {
+            !goat2_engine_api::process::is_host_runtime_env_key(name)
+                && !name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+        })
+        .collect()
 }
 
 fn start_slot_oauth(
@@ -349,6 +363,15 @@ fn start_slot_oauth(
             run_official_grok_login(&program, &base_env, &flow).await?;
             flow.verifying();
             let status = auth.slot_status(slot, flow_instance_id.as_str());
+            // `grok login` exiting 0 is not a sign-in until its credentials are in the slot (the
+            // slot pins GROK_HOME, where it writes auth.json): nothing is recorded as signed in
+            // without them.
+            if !status.has_auth_file {
+                return Err(
+                    "Grok sign-in finished without saving credentials. Start sign-in again."
+                        .to_owned(),
+                );
+            }
             auth.slots()
                 .save_slot_record(
                     slot,
@@ -473,6 +496,8 @@ async fn run_official_grok_login_with_timeout(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // Also for variables a caller put into `env`: the host's runtime variables never reach the child.
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     #[cfg(unix)]
     cmd.process_group(0);
     // No Node inspector in the child: a followed npm shim starts node.exe itself
@@ -878,5 +903,21 @@ mod tests {
         }
         assert!(saw_url, "login URL after huge line must still be captured");
         assert_eq!(final_phase, ProviderAuthPhase::Succeeded);
+    }
+
+    /// The host's runtime variables (its token, data dir, port, Electron's node switch) never
+    /// reach `grok login`; the person's own environment does.
+    #[test]
+    fn grok_login_env_drops_the_host_runtime_variables() {
+        let env = inherited_login_env([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ("HOME".to_owned(), "/home/person".to_owned()),
+            ("GOAT2_HOST_TOKEN".to_owned(), "host-secret".to_owned()),
+            ("GOAT2_DATA_DIR".to_owned(), "/data".to_owned()),
+            ("GOAT2_HOST_PORT".to_owned(), "4100".to_owned()),
+            ("ELECTRON_RUN_AS_NODE".to_owned(), "1".to_owned()),
+        ]);
+        let names: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(names, ["HOME", "PATH"]);
     }
 }

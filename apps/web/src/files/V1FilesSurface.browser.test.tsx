@@ -61,6 +61,39 @@ const toggle = (box: HTMLElement) => box.querySelector<HTMLButtonElement>("[data
 /** The toggle's pressed state, once the surface has drawn and measured itself. */
 const pressed = (box: HTMLElement) => toggle(box)?.getAttribute("aria-pressed") ?? null;
 
+it("bounds mounted file rows and navigates to the last row in a large folder", async () => {
+  const box = document.createElement("div");
+  box.style.cssText = "display:flex;width:900px;height:500px";
+  document.body.append(box);
+  const root = createRoot(box);
+  const world = demoWorld();
+  world.hostFiles = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`/large/file-${String(i).padStart(4, "0")}.txt`, "content"]));
+  const client = new HostClient(new FakeHost(world, {}), { outbox: memoryStorage(), cache: null, demo: "test" });
+  cleanups.push(() => { root.unmount(); box.remove(); client.close(); });
+  root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
+        <V1FilesSurface cwd="/large" surfaceId="large-files" threadRef={threadRef} />
+      </V1Boundary>
+    </HostProvider>,
+  );
+  const shadow = () => box.querySelector("file-tree-container")?.shadowRoot;
+  await expect.poll(() => shadow()?.querySelectorAll('[role="treeitem"]').length ?? 0).toBeGreaterThan(0);
+  expect(shadow()!.querySelectorAll('[role="treeitem"]').length).toBeLessThan(100);
+  const treeElement = shadow()!.querySelector<HTMLElement>('[role="tree"]')!;
+  treeElement.focus();
+  treeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, composed: true }));
+  await expect.poll(() => Boolean(shadow()?.querySelector('[data-item-path="file-4999.txt"]'))).toBe(true);
+  // The last of the 5,000 files is loaded and drawn, and the tree still mounts only a window of rows.
+  expect(shadow()!.querySelectorAll('[role="treeitem"]').length).toBeLessThan(100);
+  treeElement.dispatchEvent(new KeyboardEvent("keydown", { key: " ", ctrlKey: true, bubbles: true, composed: true }));
+  await expect.poll(() => shadow()?.querySelector('[data-item-path="file-4999.txt"]')?.getAttribute("aria-selected")).toBe("true");
+  const rowRect = shadow()!.querySelector<HTMLElement>('[data-item-path="file-4999.txt"]')!.getBoundingClientRect();
+  const treeRect = treeElement.getBoundingClientRect();
+  expect(rowRect.bottom).toBeLessThanOrEqual(treeRect.bottom);
+  expect(rowRect.top).toBeGreaterThanOrEqual(treeRect.top);
+});
+
 it("draws v1's tree at the right edge, 216px wide, and lists the workspace", async () => {
   const { box } = mount(900);
   await expect.poll(() => treeOpen(box)).toBe(true);
@@ -223,6 +256,7 @@ class ScriptedHost implements Transport {
   refuseWatch = false;
   threadScope = false;
   writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
+  createFrames: Array<Extract<ClientFrame, { type: "workspace_create_directory" }>> = [];
   entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
   entriesByCwd = new Map<string, Array<{ path: string; kind: "file" | "directory" }>>();
   listFrames: Array<Extract<ClientFrame, { type: "workspace_list_entries" }>> = [];
@@ -295,6 +329,15 @@ class ScriptedHost implements Transport {
       this.writes.push({ path: frame.relativePath, contents: frame.contents });
       this.files.set(frame.relativePath, frame.contents);
       this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceFileWritten: { relativePath: frame.relativePath, version: "v" + (this.writes.length + 1) } } });
+    } else if (frame.type === "workspace_create_directory") {
+      // New folder: the host refuses a taken name and otherwise lists the folder from then on.
+      this.createFrames.push(frame);
+      if (this.entries.some((entry) => entry.path === frame.relativePath)) {
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "conflict", reason: "already_exists", message: "A file or folder with this name already exists.", retryable: false } });
+      } else {
+        this.entries = [...this.entries, { path: frame.relativePath, kind: "directory" }];
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceDirectoryCreated: { relativePath: frame.relativePath } } });
+      }
     } else if (frame.type === "workspace_asset_url") {
       this.assets.push(frame.relativePath);
       const relativeUrl = this.assetUrls.get(frame.relativePath) ?? "/api/assets/t0k3n/" + frame.relativePath;
@@ -837,4 +880,42 @@ it("does not loop workspace_list_entries when an absolute or failing ancestor pa
     .toBe(1);
   await settleFrames();
   expect(host.listFrames.filter((f) => f.directoryPath === "missing").length).toBe(1);
+});
+
+it("makes a new folder from the tree header: Esc leaves, a taken name stays to fix, Enter makes it and selects it (New folder)", async () => {
+  const { userEvent } = await import("vitest/browser");
+  const host = new ScriptedHost();
+  host.entries = [
+    { path: "a.txt", kind: "file" },
+    { path: "src", kind: "directory" },
+  ];
+  const box = mountScripted(host);
+  await expect.poll(() => rowAttribute(box, "a.txt", "data-item-path"), { timeout: 10_000 }).toBe("a.txt");
+  const button = () => box.querySelector<HTMLButtonElement>("[data-files-tree] [data-files-new-folder]");
+  const field = () => box.querySelector<HTMLInputElement>("[data-new-folder-field] input");
+  expect(button()?.getAttribute("aria-label")).toBe("New folder");
+
+  button()!.click();
+  await expect.poll(() => field() !== null && document.activeElement === field()).toBe(true);
+  expect(box.querySelector("[data-new-folder-field] label")?.textContent).toBe("New folder in w");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => field()).toBeNull();
+  expect(host.createFrames).toHaveLength(0);
+
+  button()!.click();
+  await expect.poll(() => field() !== null && document.activeElement === field()).toBe(true);
+  await userEvent.keyboard("src{Enter}");
+  await expect
+    .poll(() => box.querySelector('[data-new-folder-field] [role="alert"]')?.textContent)
+    .toBe("A file or folder with this name already exists.");
+  expect(field()).not.toBeNull();
+  await userEvent.fill(field()!, "drafts");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => field()).toBeNull();
+  expect(host.createFrames.map((frame) => frame.relativePath)).toEqual(["src", "drafts"]);
+  expect(host.createFrames.at(-1)).toMatchObject({ cwd: "/w", threadId: "p3f-test" });
+  await expect.poll(() => rowAttribute(box, "drafts/", "data-item-path"), { timeout: 10_000 }).toBe("drafts/");
+  await expect.poll(() => rowAttribute(box, "drafts/", "aria-selected"), { timeout: 10_000 }).toBe("true");
+  // Keyboard focus lands on the made folder's row, so arrows and Enter go on from there.
+  await expect.poll(() => deepActiveElement()?.getAttribute("data-item-path") ?? deepActiveElement()?.tagName).toBe("drafts/");
 });

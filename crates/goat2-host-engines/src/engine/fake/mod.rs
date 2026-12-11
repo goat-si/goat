@@ -253,6 +253,9 @@ struct Shared {
     /// While set, auth_logout waits for its [ProbeHold] and then fails ([FakeEngine::hold_logout]);
     /// unset, it is unsupported (the trait default).
     logout_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// While set, auth_start counts the call and then waits for its [ProbeHold]
+    /// ([FakeEngine::hold_auth_start]).
+    auth_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// How many auth_logout calls arrived.
     logouts: usize,
     /// How many probes ran.

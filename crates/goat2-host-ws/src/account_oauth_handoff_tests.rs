@@ -15,6 +15,9 @@ use crate::account_http::{
 };
 use crate::http_guard::HttpGuard;
 
+#[path = "account_oauth_fence_tests.rs"]
+mod fence;
+
 /// Answers /v1/device/complete-handoff with 503 for the first `failures` calls, then 200.
 async fn spawn_flaky_auth_server(
     failures: usize,
@@ -697,4 +700,75 @@ async fn handoff_rejects_captive_portal_html_and_empty_200_responses() {
         app_handle.abort();
         auth_handle.abort();
     }
+}
+
+// The paste-the-code path must tell Pen about paired phones exactly like the loopback callback and
+// login/complete do, so Pen's solo-mesh guard refuses the account join on this host too.
+#[tokio::test]
+async fn manual_paste_handoff_tells_pen_about_paired_phones() {
+    let (auth_base, _auth_calls, auth_handle) = spawn_mock_auth_server(None).await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let pen = Arc::new(RecordingPenClient {
+        calls: calls.clone(),
+        complete_notify: Arc::new(Notify::new()),
+        device_code: "dev-phones-1".to_owned(),
+        user_code: "PHON-1234".to_owned(),
+    });
+    let data_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(data_dir.path().join("mesh")).unwrap();
+    std::fs::write(
+        data_dir.path().join("mesh").join("phones.json"),
+        br#"{"phones":[{"id":"phone-1"}]}"#,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    let guard = HttpGuard::for_server(addr.port());
+    let app = crate::account_http::router_with_client_and_host(
+        pen,
+        Some(data_dir.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, auth_base),
+        "secret-ui-token".to_owned(),
+        guard.clone(),
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        guard,
+        crate::http_guard::middleware,
+    ));
+    let app_handle = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = test_http();
+    let start = http
+        .post(format!("{base}/api/account/login"))
+        .bearer_auth("secret-ui-token")
+        .json(&json!({ "provider": "google" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start.status(), reqwest::StatusCode::OK);
+    let ok = http
+        .post(format!("{base}/api/account/login/handoff"))
+        .bearer_auth("secret-ui-token")
+        .json(&json!({ "handoffCode": "GOAT-HANDOFF-77" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), reqwest::StatusCode::OK);
+    let complete = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.get("op").and_then(Value::as_str) == Some("account.login.complete"))
+        .cloned()
+        .expect("the handoff completes the login at Pen");
+    assert_eq!(complete["hasHostPhones"], json!(true));
+    app_handle.abort();
+    auth_handle.abort();
 }

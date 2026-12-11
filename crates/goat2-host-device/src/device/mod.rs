@@ -6,6 +6,7 @@ pub mod agent;
 pub mod android_adb;
 mod android_keep_awake;
 mod android_routes;
+pub mod emulator_disk_cleaner;
 pub mod host;
 pub mod local_host;
 pub mod operations;
@@ -318,6 +319,9 @@ pub struct DeviceService {
     ios_control_lock: AsyncMutex<()>,
     /// One Android settle at a time ([DeviceService::settle_android_grants]).
     android_settle_lock: AsyncMutex<()>,
+    /// Opt-in unused Simulator and emulator cleaner ([DeviceService::clean_unused_devices]);
+    /// unit tests get one whose tools all refuse, and tests inject fakes.
+    unused_device_cleaner: StdRwLock<Arc<emulator_disk_cleaner::UnusedDeviceCleaner>>,
 }
 
 /// Which phones are attached right now, from usbmuxd (iOS, USB and paired Wi-Fi) and the adb

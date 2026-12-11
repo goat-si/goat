@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { Notification } from "expo-notifications";
 
 import { foregroundNotificationBehavior, shouldSuppressForegroundAlert } from "./foregroundNotificationBehavior";
+import { createNotificationFatiguePolicy } from "./notificationFatiguePolicy";
 
 const VIEWING = "/threads/env-1/thread-1";
 const notificationWith = (data: Record<string, unknown>) =>
@@ -163,5 +164,46 @@ describe("foregroundNotificationBehavior", () => {
       shouldPlaySound: false,
       shouldSetBadge: false,
     });
+  });
+});
+
+describe("foreground alerts and the notification fatigue policy (P9-3)", () => {
+  const doorbell = (kind: string, eventId: string, threadId = "thread-2") =>
+    notificationWith({ v: 1, kind, eventId, environmentId: "env-1", threadId });
+  const SHOWN = { shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true };
+  const LIST_ONLY = { shouldShowBanner: false, shouldShowList: true, shouldPlaySound: false };
+  const HIDDEN = { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false };
+
+  it("drops a repeated event, keeps a fast follow-up on the same thread in the list only, and never holds back an ask", () => {
+    let nowMs = 1_000_000;
+    const fatigue = createNotificationFatiguePolicy({ now: () => nowMs });
+    expect(foregroundNotificationBehavior(doorbell("turn_completed", "e-1"), VIEWING, true, false, fatigue)).toMatchObject(SHOWN);
+    expect(foregroundNotificationBehavior(doorbell("turn_completed", "e-1"), VIEWING, true, false, fatigue)).toMatchObject(HIDDEN);
+    nowMs += 1_000;
+    expect(foregroundNotificationBehavior(doorbell("bot_reply", "e-2"), VIEWING, true, false, fatigue)).toMatchObject(LIST_ONLY);
+    expect(foregroundNotificationBehavior(doorbell("needs_you", "e-3"), VIEWING, true, false, fatigue)).toMatchObject(SHOWN);
+    // Another thread has its own budget.
+    expect(foregroundNotificationBehavior(doorbell("bot_reply", "e-4", "thread-3"), VIEWING, true, false, fatigue)).toMatchObject(SHOWN);
+  });
+
+  it("never counts an alert already silenced for the thread on screen or a silent dismiss", () => {
+    const fatigue = { evaluate: vi.fn() };
+    foregroundNotificationBehavior(doorbell("bot_reply", "e-on-screen", "thread-1"), VIEWING, true, false, fatigue);
+    foregroundNotificationBehavior(
+      notificationWith({ v: 1, kind: "dismiss", eventId: "d", threadId: "thread-2", environmentId: "env-1" }),
+      VIEWING,
+      true,
+      false,
+      fatigue,
+    );
+    expect(fatigue.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("leaves alerts that are not doorbells to their own rules", () => {
+    const fatigue = { evaluate: vi.fn() };
+    expect(
+      foregroundNotificationBehavior(notificationWith({ kind: "goat-bot-attention", environmentId: "env-1" }), VIEWING, true, false, fatigue),
+    ).toMatchObject(SHOWN);
+    expect(fatigue.evaluate).not.toHaveBeenCalled();
   });
 });

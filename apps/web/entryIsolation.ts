@@ -19,4 +19,21 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]GeneralSettingsScreen\.tsx$/,
   /[\\/]src[\\/]StorageSettingsScreen\.tsx$/,
   /[\\/]src[\\/](DiskUsageSection|WorktreeTableSection|WorktreeSettingsSection)\.tsx$/,
+  // Perf-R6 (devlog 2026-12-12-perf-r6-web-bundle-lazy-split): on-demand surfaces behind deferredSurface.
+  // Settings > Machines (v1Navigation takes its path from SettingsMode.tsx).
+  /[\\/]src[\\/]settings[\\/]MachinesSettingsPage\.tsx$/,
+  // The custom snooze dialog and its calendar (CustomSnoozeDialogHost.tsx keeps the request store).
+  /[\\/]src[\\/]components[\\/]CustomSnoozeDialog\.tsx$/,
+  /[\\/]src[\\/]components[\\/]ui[\\/]calendar\.tsx$/,
+  /[\\/]node_modules[\\/]react-day-picker[\\/]/,
+  // The open command palette's body (components/CommandPalette.tsx, preloaded when idle).
+  /[\\/]src[\\/]palette[\\/]command-palette[\\/]OpenCommandPaletteDialog\.tsx$/,
+  // First run welcome and the identity editor (onboarding/FirstRunIdentityGate.tsx).
+  /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
+  // The bot inspector (app/Workspace.tsx), the Fleet Update modal and the Add a machine dialog.
+  /[\\/]src[\\/]bot-home[\\/]BotInspector\.tsx$/,
+  /[\\/]src[\\/]updates[\\/]UpdateEverythingDialog\.tsx$/,
+  /[\\/]src[\\/]fleet[\\/]AddMachineDialog\.tsx$/,
+  // The app-root browser host (surfaces.ts lazy); preview cards find hosted tabs through browser/hostedBrowserTabs.ts.
+  /[\\/]src[\\/]browser[\\/]Goat2BrowserHost\.tsx$/,
 ];

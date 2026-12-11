@@ -259,6 +259,24 @@ pub(super) fn resolve_unit_dir(
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .map_or_else(|| default.clone(), |dir| dir.join("systemd/user"));
+    match ask_unit_path(runner)? {
+        Some(raw) => pick_unit_dir(&raw, &candidate, home).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Every folder the running systemd user manager loads unit files from (its `UnitPath`); `None`
+/// when no manager answers, an error when one answers but cannot say ([resolve_unit_dir]).
+pub(super) fn manager_unit_paths(
+    runner: &dyn ManagerRunner,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    ask_unit_path(runner)?
+        .map(|raw| parse_unit_path(&raw))
+        .transpose()
+}
+
+/// The raw `UnitPath` property of a running user manager (`None` when none answers).
+fn ask_unit_path(runner: &dyn ManagerRunner) -> Result<Option<String>, String> {
     let timeout = Duration::from_secs(10);
     if runner
         .run("systemctl", &["--user", "show-environment"], timeout)
@@ -284,7 +302,7 @@ pub(super) fn resolve_unit_dir(
         timeout,
     );
     match asked {
-        Ok(out) => pick_unit_dir(&out.stdout, &candidate, home).map(Some),
+        Ok(out) => Ok(Some(out.stdout)),
         Err(e) => Err(format!(
             "the systemd user manager answers but its unit folder cannot be read: {e:?}"
         )),
@@ -305,18 +323,7 @@ pub(super) fn manager_unavailable_report(dir: &Path) -> Value {
 }
 pub(super) const MANAGER_UNREACHABLE: &str = "cannot reach the systemd user manager to find the folder it loads units from; log in once or run sudo loginctl enable-linger <user>, then try again";
 pub(super) fn pick_unit_dir(raw: &str, candidate: &Path, home: &Path) -> Result<PathBuf, String> {
-    let property: Value =
-        serde_json::from_str(raw).map_err(|_| "cannot parse the systemd UnitPath property")?;
-    if property["type"] != "as" {
-        return Err("invalid systemd UnitPath property".into());
-    }
-    let paths: Vec<PathBuf> = property["data"]
-        .as_array()
-        .ok_or("invalid systemd UnitPath property")?
-        .iter()
-        .map(|v| v.as_str().map(PathBuf::from))
-        .collect::<Option<_>>()
-        .ok_or("invalid systemd UnitPath property")?;
+    let paths = parse_unit_path(raw)?;
     if paths.iter().any(|p| p == candidate) {
         return Ok(candidate.to_path_buf());
     }
@@ -329,6 +336,22 @@ pub(super) fn pick_unit_dir(raw: &str, candidate: &Path, home: &Path) -> Result<
                 candidate.display()
             )
         })
+}
+
+/// The folders of a `busctl --json=short get-property ... UnitPath` answer.
+fn parse_unit_path(raw: &str) -> Result<Vec<PathBuf>, String> {
+    let property: Value =
+        serde_json::from_str(raw).map_err(|_| "cannot parse the systemd UnitPath property")?;
+    if property["type"] != "as" {
+        return Err("invalid systemd UnitPath property".into());
+    }
+    property["data"]
+        .as_array()
+        .ok_or("invalid systemd UnitPath property")?
+        .iter()
+        .map(|v| v.as_str().map(PathBuf::from))
+        .collect::<Option<_>>()
+        .ok_or_else(|| "invalid systemd UnitPath property".to_owned())
 }
 pub(in crate::service) fn bad_binary(exe: &Path) -> bool {
     exe.starts_with("/tmp")

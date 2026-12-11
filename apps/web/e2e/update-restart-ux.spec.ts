@@ -143,6 +143,17 @@ for (const theme of ["dark", "light"] as const) {
     const about = page.locator('[data-settings-page="about"]');
     await expect(about.getByRole("button", { name: "Restart to update" })).toBeVisible();
     await maybeSnap(page, `u1-about-ready-${theme}.png`);
+    await page.evaluate(() => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({ status: "checking" });
+    });
+    await expect(about.locator('[data-install-policy="paused"]')).toBeEnabled();
+    await maybeSnap(page, `pr-021-about-checking-${theme}.png`);
+    await page.evaluate(() => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({ status: "ready" });
+    });
+    await expect(about.getByRole("button", { name: "Restart to update" })).toBeVisible();
 
     // Click Restart to update -> opens RestartActiveWorkDialog with safe initial focus on "Restart after runs finish".
     await about.getByRole("button", { name: "Restart to update" }).click();
@@ -156,6 +167,26 @@ for (const theme of ["dark", "light"] as const) {
     await expect(page.locator("[data-restart-escape-hatch]")).toBeVisible();
     await maybeSnap(page, `u1-restart-overlay-escape-${theme}.png`);
 
+    // A swap 20 s in that the app has not marked stalled (an installer helper may own the relaunch): no Force quit.
+    const swapping = (stalled: boolean) => page.evaluate((isStalled: boolean) => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({
+          status: "restarting_swapping",
+          restart: {
+            attemptId: "e2e-attempt-1", startedAtMs: Date.now() - 20_000, deadlineMs: Date.now() - 5_000,
+            activeWorkCount: 0, stoppingStep: "swapping", preStaged: true, ...(isStalled ? { stalled: true } : {}),
+          },
+        });
+    }, stalled);
+    await swapping(false);
+    await expect(page.locator("[data-restart-escape-hatch]")).toBeVisible();
+    await expect(page.locator("[data-restart-open-log]")).toBeVisible();
+    await expect(page.locator("[data-restart-force-quit]")).toHaveCount(0);
+    await maybeSnap(page, `update-swap-unstalled-${theme}.png`);
+    await swapping(true);
+    await expect(page.locator("[data-restart-force-quit]")).toBeVisible();
+    await maybeSnap(page, `update-swap-stalled-${theme}.png`);
+
     // Transition to unlinked_bundle_restart_required -> displays UpdateRecoveryBanner (role=alert).
     await page.evaluate(() => {
       (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
@@ -166,5 +197,18 @@ for (const theme of ["dark", "light"] as const) {
     });
     await expect(page.locator("[data-update-recovery-banner='unlinked']")).toBeVisible();
     await maybeSnap(page, `u1-recovery-banner-${theme}.png`);
+  });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`automatic update switches in ${theme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.addInitScript((value) => localStorage.setItem("goat:theme", value), theme);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?fake=1NEM-1");
+    await page.locator('[data-fleet-update-trigger="sidebar"]').click();
+    await page.locator('[data-fleet-tab="runtimes"]').click();
+    await expect(page.locator('[data-fleet-auto-runtimes]')).toBeVisible();
+    await maybeSnap(page, `pr-021-switches-${theme}.png`);
   });
 }

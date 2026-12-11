@@ -425,6 +425,7 @@
   "desktop.updates.stagingAction": "Wird vorbereitet…",
   "desktop.updates.stagingDescription": "Update{version} wird vorbereitet…",
   "desktop.updates.stopAndForceRestart": "Stoppen und sofort neu starten",
+  "desktop.updates.swapTakingLong": "Dauert länger als erwartet. Das Installationsprogramm öffnet GOAT nach Abschluss wieder; du kannst das Update-Protokoll prüfen.",
   "desktop.updates.unlinkedBundleDescription": "GOAT 2 wurde während des Betriebs verschoben oder ersetzt. Beende und öffne die App erneut, um die Version auf der Festplatte auszuführen.",
   "desktop.updates.unlinkedBundleTitle": "Neustart zum Abschließen des Updates erforderlich",
   "desktop.updates.upToDateDescription": "GOAT ist auf dem neuesten Stand (v{version}).",

@@ -625,6 +625,40 @@ async fn remote_replay_live_page_and_unsubscribe() {
 /// P0 remote dispatch visible, review r2 P1: a person opens, through their own host A, a
 /// coordinator that runs on B and launched a child on machine C. A keeps a card link to C while the
 /// view is open (B links C only on its own host), from the thread_created item's targetMachine.
+/// Perf-R6d: a page large enough to travel as a compressed binary frame between the hosts reaches
+/// the UI whole (the viewer opted in from the owner's hello and decoded it).
+#[tokio::test]
+async fn a_large_remote_page_arrives_whole_through_a_compressed_frame() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let store = mesh.b.host.store();
+    store
+        .append(
+            &id,
+            (0..150)
+                .map(|_| LogEvent::ThreadChanged(Box::default()))
+                .collect(),
+        )
+        .unwrap();
+    let last = store.read_after(&id, 0).unwrap().last().unwrap().seq;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"read_page","reqId":"big","threadId":id,"machine":remote(),"before":last + 1,"limit":150})).await;
+    let page = receive(&mut ws).await;
+    assert_eq!(page["type"], "page", "{page}");
+    assert_eq!(page["reqId"], "big");
+    let seqs: Vec<u64> = page["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, (last - 149..=last).collect::<Vec<_>>());
+    assert!(
+        page.to_string().len() > goat2_host::ws::peer::compression::MIN_COMPRESS_BYTES * 4,
+        "large enough to be compressed"
+    );
+}
+
 #[tokio::test]
 async fn viewing_a_remote_coordinator_keeps_its_child_machines_linked_on_the_viewer_s_host() {
     use goat2_host::pen_links::{

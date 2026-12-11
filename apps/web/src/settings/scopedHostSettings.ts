@@ -182,6 +182,7 @@ export async function saveScopedHostSettings(
 }
 
 export interface UseScopedHostSettingsFeedOptions {
+  readonly localOnly?: boolean;
   /** Runs when the active client or target machine scope changes (before subscribing). */
   readonly onReset?: (client: HostClient | null) => void;
   /** Runs whenever a live host settings frame arrives for the active scope. */
@@ -220,7 +221,8 @@ export function useScopedHostSettingsFeed(
   options?: UseScopedHostSettingsFeedOptions,
 ): ScopedHostSettingsFeedState {
   const client = useOptionalHostClient();
-  const scopeCtx = useSettingsMachineScope();
+  const selectedScopeCtx = useSettingsMachineScope();
+  const scopeCtx = options?.localOnly ? null : selectedScopeCtx;
   const [liveSettings, setLiveSettings] = useState<HostSettings | null>(null);
   const [status, setStatus] = useState<ScopedSettingsFeedStatus>(() => initialStatusForClient(client));
   const [unavailableReason, setUnavailableReason] = useState<string | null>(null);

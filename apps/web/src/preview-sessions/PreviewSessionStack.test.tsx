@@ -8,7 +8,7 @@ const hostedTab = vi.hoisted(() => ({
   current: null as { readonly threadId: string; readonly tabId: string; readonly runtimeTabId: string; readonly overlay: null } | null,
 }));
 vi.mock("../browser/localMachineName", () => ({ useLocalMachineName: () => localMachine.name }));
-vi.mock("../browser/Goat2BrowserHost.tsx", () => ({
+vi.mock("../browser/hostedBrowserTabs.ts", () => ({
   useGoat2HostedBrowserTab: () => hostedTab.current,
 }));
 

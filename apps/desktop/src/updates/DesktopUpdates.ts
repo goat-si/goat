@@ -8,11 +8,11 @@ import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
 import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
 import { checkFailureMessage, classifyTypedUpdateError, describeUpdateErrorCause, downloadFailureMessage, installFailureMessage } from "./updateFailures.ts";
 import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from "./releaseNotes.ts";
-import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
+import { isDesktopVersionTransitionAllowed, isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import {
   buildBlockedInstallationDownloadPatch, buildBundleSwapResetPatch, buildDownloadReadyPatch,
   buildDownloadStartPatch, buildRestartSnapshot, buildUnlinkedBundlePatch,
-  isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, parseDownloadProgress, parseUpdateInfo,
+  isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, parseDownloadProgress, parseUpdateInfo, refreshRunningWork,
   relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId, type InstallationNoticeId,
 } from "./desktopUpdatesHelpers.ts";
 import {
@@ -53,6 +53,8 @@ export interface DesktopUpdatesOptions {
   checkTimeoutMs?: number;
   idleInstallDelayMs?: number;
   restartStallTimeoutMs?: number;
+  /** A hung swap may be force-quit: false where an installer helper owns the relaunch (Windows NSIS handoff). */
+  swapEscapeHatch?: boolean;
   presence?: PresencePort;
   awayRecheckMs?: number;
   autoDownload?: boolean;
@@ -115,7 +117,12 @@ export class DesktopUpdates {
     this.listeners.add(listener); return () => this.listeners.delete(listener);
   }
   private set(state: DesktopUpdateState) {
+    // The app on disk was replaced: its restart warning stays until the relaunch; late check/restore results never hide it.
+    if (this.isBundleUnlinked() && state.status !== "unlinked_bundle_restart_required" && state.status !== "relaunching") {
+      state = { ...state, ...buildUnlinkedBundlePatch(this.options.updateLogPath) };
+    }
     if (this.retainedDiagnostic && state.message !== this.retainedDiagnostic.value) this.retainedDiagnostic = null;
+    if (state.installationNotice === undefined && this.state.installationNotice !== undefined) state = { ...state, installationNotice: this.state.installationNotice };
     this.seq += 1;
     const stamped: DesktopUpdateState = { ...state, epoch: this.epoch, seq: this.seq };
     this.state = stamped;
@@ -340,31 +347,10 @@ export class DesktopUpdates {
     this.timers.push(firstPoll);
   }
 
-  private isNightlyToLatestSwitch(targetVersion: string): boolean {
-    return (
-      this.state.channel === "latest" &&
-      isNightlyDesktopVersion(this.state.currentVersion) &&
-      resolveDefaultDesktopUpdateChannel(targetVersion) === "latest"
-    );
-  }
   private isVersionTransitionAllowed(targetVersion: string): boolean {
-    const cmp = compareSemverVersions(targetVersion, this.state.currentVersion);
-    if (cmp > 0) return true;
-    if (cmp === 0) return false;
-    return this.isNightlyToLatestSwitch(targetVersion);
+    return isDesktopVersionTransitionAllowed(this.state.currentVersion, this.state.channel, targetVersion);
   }
-  private async refreshRunningWorkCount(): Promise<number | null> {
-    if (typeof this.options.runningWork.refresh === "function") {
-      try {
-        const refreshed = await this.options.runningWork.refresh();
-        if (Number.isInteger(refreshed) && refreshed >= 0) return refreshed;
-        return null;
-      } catch {
-        return null;
-      }
-    }
-    return this.options.runningWork.count();
-  }
+  private refreshRunningWorkCount(): Promise<number | null> { return refreshRunningWork(this.options.runningWork); }
   private async hasBundleSwap(downloadedFile: string): Promise<boolean> {
     if (typeof this.options.detectBundleSwap === "function") {
       if (await this.options.detectBundleSwap(downloadedFile)) return true;
@@ -425,6 +411,8 @@ export class DesktopUpdates {
         this.options.updater.checkForUpdates(),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new UpdateCheckTimeout()), this.options.checkTimeoutMs ?? 120_000); }),
       ]);
+      // The app on disk was replaced while the feed answered: its restart warning outranks any check result.
+      if (this.disposed || this.isBundleUnlinked()) return;
       const offer = this.checkOffer as UpdateInfo | "none" | null;
       if (offer === "none") {
         if (this.state.pendingUpdate && !this.readyVersion()) await this.options.storage.writePendingUpdate(null);
@@ -448,7 +436,7 @@ export class DesktopUpdates {
   }
 
   async check(reason: "startup" | "poll" | "manual/ipc" = "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
-    try { await this.ready; } catch { return { checked: false, state: this.state }; }
+    try { await this.ready; } catch { if (!(await this.retryRestore())) return { checked: false, state: this.state }; }
     if (this.action === "check" && this.checkInFlight) return this.checkInFlight;
     if (!this.configured || this.disposed || this.state.channel === "dev" || this.action || this.state.status === "unlinked_bundle_restart_required") {
       return { checked: false, state: this.state };
@@ -465,34 +453,47 @@ export class DesktopUpdates {
     this.set(checkStart(this.state, this.timestamp()));
     try { await this.checkFeed(); }
     catch (error) {
-      this.set({ ...checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null });
+      if (!this.isBundleUnlinked()) this.set({ ...checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null });
     } finally { this.action = null; }
     return { checked: true, state: this.state };
+  }
+  private isBundleUnlinked(): boolean { return this.state.status === "unlinked_bundle_restart_required"; }
+  /** A startup restore that failed (a transient storage error) runs again once per failure; concurrent callers share it. */
+  private async retryRestore(): Promise<boolean> {
+    if (!this.configured || this.disposed) return false;
+    const failed = this.ready;
+    try { await failed; return true; } catch { /* rerun below */ }
+    if (this.ready === failed) { this.ready = this.restore(); void this.ready.catch(() => {}); }
+    try { await this.ready; return true; } catch { return false; }
   }
 
   async setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
     await this.ready;
     if (this.action) throw new UpdateDiagnostic("updateChannelBusy", { action: this.action });
     if (this.state.channel === channel) return this.state;
-    this.clearIdleInstallSchedule();
-    this.clearRestartStallTimer();
-    await this.options.updater.invalidatePreparedUpdate?.().catch(() => undefined);
-    await this.options.storage.writePendingUpdate(null);
-    this.downloadedFile = undefined;
-    const { notAppliedVersion, lastInstallFailure } = this.state;
-    this.set({
-      ...initialState(this.options.currentVersion, channel, this.epoch),
-      installPolicy: this.state.installPolicy,
-      ...this.options.runtimeInfo,
-      ...(notAppliedVersion !== undefined ? { notAppliedVersion } : {}),
-      ...(lastInstallFailure !== undefined ? { lastInstallFailure } : {}),
-    });
-    if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
-    if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
-    this.action = "channel"; this.options.updater.allowDowngrade = true;
-    try { this.options.log?.("updates: checking for updates (manual/ipc)"); this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
-    catch (error) { this.set(checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp())); }
-    finally { this.options.updater.allowDowngrade = false; this.action = null; }
+    // Reserved before the first await: a download, install or check started meanwhile would act on the old channel.
+    this.action = "channel";
+    try {
+      this.clearIdleInstallSchedule();
+      this.clearRestartStallTimer();
+      await this.options.updater.invalidatePreparedUpdate?.().catch(() => undefined);
+      await this.options.storage.writePendingUpdate(null);
+      this.downloadedFile = undefined;
+      const { notAppliedVersion, lastInstallFailure } = this.state;
+      this.set({
+        ...initialState(this.options.currentVersion, channel, this.epoch),
+        installPolicy: this.state.installPolicy,
+        ...this.options.runtimeInfo,
+        ...(notAppliedVersion !== undefined ? { notAppliedVersion } : {}),
+        ...(lastInstallFailure !== undefined ? { lastInstallFailure } : {}),
+      });
+      if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
+      if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
+      this.options.updater.allowDowngrade = true;
+      try { this.options.log?.("updates: checking for updates (manual/ipc)"); this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
+      catch (error) { if (!this.isBundleUnlinked()) this.set(checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp())); }
+      finally { this.options.updater.allowDowngrade = false; }
+    } finally { this.action = null; }
     if (this.wantsAutomaticDownload()) await this.automaticDownload();
     return this.state;
   }
@@ -631,7 +632,7 @@ export class DesktopUpdates {
     if (this.disposed) return this.result(false);
     const allowed =
       this.state.status === "unlinked_bundle_restart_required" ||
-      this.state.restart?.stalled === true ||
+      (this.state.restart?.stalled === true && (this.state.status !== "restarting_swapping" || this.options.swapEscapeHatch === true)) ||
       this.state.status === "timeout_stalled";
     if (!allowed) return this.result(false);
     this.clearRestartStallTimer();
@@ -774,7 +775,9 @@ export class DesktopUpdates {
       });
       this.clearRestartStallTimer();
       this.restartStallTimer = setTimeout(() => {
-        if (this.disposed || this.state.status !== "restarting_stopping_work" || this.state.restart?.attemptId !== attemptId) {
+        // A hung swap (quitAndInstall never settles) gets the escape hatch too, where no installer helper owns the relaunch.
+        const restarting = this.state.status === "restarting_stopping_work" || (this.state.status === "restarting_swapping" && this.options.swapEscapeHatch === true);
+        if (this.disposed || !restarting || this.state.restart?.attemptId !== attemptId) {
           return;
         }
         this.set({
@@ -922,7 +925,8 @@ export class DesktopUpdates {
       this.set({
         ...this.state,
         status: "restarting_swapping",
-        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping" } : null,
+        // A stall of the stop is no license to interrupt a swap an installer helper owns.
+        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping", ...(this.options.swapEscapeHatch === true ? {} : { stalled: false }) } : null,
       });
 
       const outcome = await this.options.updater.quitAndInstall(
@@ -943,9 +947,7 @@ export class DesktopUpdates {
       try {
         await this.options.storage.removeInstallRecord();
       } catch (cleanupError) {
-        const msg = this.failureMessage(cleanupError, () => describeUpdateErrorCause(cleanupError));
-        this.set({ ...this.state, status: this.readyStatusName(), restart: null, message: msg, errorContext: "install", canRetry: true });
-        return this.result(true);
+        this.options.log?.(`updates: removing install record failed: ${describeUpdateErrorCause(cleanupError)}`);
       }
       const msg = this.failureMessage(error, () => installFailureMessage(error, describeUpdateErrorCause(error)));
       const typed = classifyTypedUpdateError(error, "restart", msg, {

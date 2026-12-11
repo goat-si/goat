@@ -53,6 +53,52 @@ function hunkHeading(fileDiff: FileDiffMetadata, index: number): string {
   return hunk.hunkContext ? `${range} ${hunk.hunkContext}` : range;
 }
 
+function createHunkUndoHandler(args: {
+  readonly client: ReturnType<typeof useClient>;
+  readonly cwd: string;
+  readonly threadId: string;
+  readonly action: HunkPatchAction;
+  readonly patch: string;
+  readonly onApplied: () => void;
+  readonly failedTitle: string;
+  readonly staleMessage: string;
+  readonly fallbackMessage: string;
+  readonly onBusyChange?: (busy: boolean) => void;
+}): () => void {
+  let running = false;
+  let settled = false;
+  return () => {
+    if (running || settled) return;
+    running = true;
+    args.onBusyChange?.(true);
+    void args.client
+      .gitApplyPatch({
+        cwd: args.cwd,
+        threadId: args.threadId,
+        patch: args.patch,
+        action: undoHunkAction(args.action),
+      })
+      .catch(
+        (cause: unknown) =>
+          ({ ok: false, error: { message: cause instanceof Error ? cause.message : String(cause) } }) as CommandResult,
+      )
+      .then((result) => {
+        running = false;
+        args.onBusyChange?.(false);
+        if (result.ok) {
+          settled = true;
+          args.onApplied();
+        } else {
+          const description =
+            result.error?.reason === "patch_does_not_apply"
+              ? args.staleMessage
+              : (result.error?.message ?? args.fallbackMessage);
+          toastManager.add({ type: "error", title: args.failedTitle, description });
+        }
+      });
+  };
+}
+
 export function HunkActionsMenu({
   fileDiff,
   scope,
@@ -70,6 +116,7 @@ export function HunkActionsMenu({
   // read synchronously: the toast keeps the Undo handler of the render that showed it.
   const [busy, setBusy] = useState<number | "undo" | null>(null);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
   const [error, setError] = useState<string | null>(null);
   const actions = fileHunkActions(fileDiff, scope);
   if (actions.length === 0) return null;
@@ -87,18 +134,6 @@ export function HunkActionsMenu({
       ? t("changes.hunks.stale")
       : (result.error?.message ?? t("changes.hunks.failed"));
 
-  const undo = (action: HunkPatchAction, patch: string) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy("undo");
-    void send(undoHunkAction(action), patch).then((result) => {
-      inFlight.current = false;
-      setBusy(null);
-      if (result.ok) onApplied();
-      else toastManager.add({ type: "error", title: t("changes.hunks.failed"), description: failureText(result) });
-    });
-  };
-
   const run = async (index: number, action: HunkPatchAction) => {
     const patch = hunkPatchFromFileDiff(fileDiff, index);
     if (!patch || inFlight.current) return;
@@ -107,19 +142,37 @@ export function HunkActionsMenu({
     setError(null);
     const result = await send(action, patch);
     inFlight.current = false;
-    setBusy(null);
-    setConfirmingRevert(null);
+    if (mountedRef.current) {
+      setBusy(null);
+      setConfirmingRevert(null);
+    }
     if (!result.ok) {
-      setError(failureText(result));
+      if (mountedRef.current) setError(failureText(result));
       return;
     }
-    setOpen(false);
+    if (mountedRef.current) setOpen(false);
     onApplied();
+    const handleUndo = createHunkUndoHandler({
+      client,
+      cwd,
+      threadId,
+      action,
+      patch,
+      onApplied,
+      failedTitle: t("changes.hunks.failed"),
+      staleMessage: t("changes.hunks.stale"),
+      fallbackMessage: t("changes.hunks.failed"),
+      onBusyChange: (active) => {
+        if (!mountedRef.current) return;
+        inFlight.current = active;
+        setBusy(active ? "undo" : null);
+      },
+    });
     toastManager.add({
       type: "success",
       title: t(DONE_LABEL[action]),
       description: path,
-      actionProps: { children: t("changes.hunks.undo"), onClick: () => undo(action, patch) },
+      actionProps: { children: t("changes.hunks.undo"), onClick: handleUndo },
     });
   };
 
@@ -140,6 +193,9 @@ export function HunkActionsMenu({
       <PopoverTrigger
         render={
           <button
+            ref={(node) => {
+              mountedRef.current = node !== null;
+            }}
             type="button"
             data-hunk-actions-trigger=""
             aria-label={t("changes.hunks.menuLabel", { file: path })}

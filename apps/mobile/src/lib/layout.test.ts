@@ -87,7 +87,7 @@ describe("native workspace sizing", () => {
       };
       const layout = deriveLayout({ ...size, nativeMetrics, nativeWorkspace });
       expect(layout.primarySidebarOverlaysContent).toBe(overlay);
-      if (overlay) expect(layout.listPaneWidth).toBe(349);
+      if (overlay) expect(layout.listPaneWidth).toBe(300);
       for (const primarySidebarPreferredVisible of [true, false]) {
         expect(
           deriveWorkspacePaneLayout({
@@ -300,6 +300,100 @@ describe("alignListPaneToHinge", () => {
         minSidebarWidth: ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
       }),
     ).toMatchObject({ listPaneWidth: 268, listPaneGap: 0 });
+  });
+
+  it("keeps physical hinge alignment in root coordinates while enforcing left/right inset eligibility", () => {
+    const foldLayout = deriveLayout({
+      width: 690,
+      height: 829,
+      platform: "android",
+      leadingWidth: ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH,
+      horizontalSafeArea: 20,
+    });
+    // Left inset 20dp, physical hinge x=345, rail=52: listPaneWidth stays 345 - 52 = 293 so rail+list === 345.
+    const leftInsetAligned = alignListPaneToHinge({
+      layout: foldLayout,
+      hinge: { x: 345, width: 0 },
+      viewportWidth: 690,
+      leadingWidth: ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH,
+      leftInset: 20,
+      rightInset: 0,
+      minSidebarWidth: ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
+    });
+    expect(leftInsetAligned.listPaneWidth).toBe(293);
+    expect(ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH + (leftInsetAligned.listPaneWidth ?? 0)).toBe(345);
+
+    // Asymmetric right inset 30dp shrinks usable detail to 690 - 30 - 345 = 315 < 320 -> ineligible fallback.
+    expect(
+      alignListPaneToHinge({
+        layout: foldLayout,
+        hinge: { x: 345, width: 0 },
+        viewportWidth: 690,
+        leadingWidth: ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH,
+        leftInset: 10,
+        rightInset: 30,
+        minSidebarWidth: ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
+      }),
+    ).toBe(foldLayout);
+  });
+});
+
+describe("iPhone Duo & Android cutout coordinate parity", () => {
+  it("sizes landscape iPhone Duo from usableWidth under the vertical bar and preserves division precedence", () => {
+    const landscapeDuoMetrics = {
+      width: 951,
+      height: 669,
+      hasHinge: true,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "right" as const,
+      safeArea: { top: 0, bottom: 20, left: 0, right: 84 },
+      reservedRegions: [],
+    };
+    // usableWidth = 951 - 84 = 867 -> round(867 * 0.32) = 277 -> clamped to 280 (not raw 951 * 0.32 = 304).
+    expect(
+      deriveLayout({
+        width: 951,
+        height: 669,
+        nativeMetrics: landscapeDuoMetrics,
+        nativeWorkspace: true,
+      }),
+    ).toMatchObject({ usesSplitView: true, primarySidebarOverlaysContent: false, listPaneWidth: 280 });
+
+    // A qualifying division region continues to take precedence on Duo.
+    const withDivision = {
+      ...landscapeDuoMetrics,
+      reservedRegions: [{ kind: "division" as const, x: 312, y: 0, width: 12, height: 669 }],
+    };
+    expect(
+      deriveLayout({
+        width: 951,
+        height: 669,
+        nativeMetrics: withDivision,
+        nativeWorkspace: true,
+      }),
+    ).toMatchObject({ usesSplitView: true, listPaneWidth: 312, listPaneGap: 12 });
+  });
+
+  it("accounts for Android display cutout horizontalSafeArea at the 840dp tablet boundary", () => {
+    // 840dp raw minus 20dp cutout = 820dp usable -> stays compact foldable (204-212dp sidebar).
+    const cutoutFoldable = deriveLayout({
+      width: 840,
+      height: 700,
+      platform: "android",
+      leadingWidth: ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH,
+      horizontalSafeArea: 20,
+    });
+    expect(cutoutFoldable).toMatchObject({ usesSplitView: true, listPaneWidth: 212 });
+
+    // 860dp raw minus 20dp cutout = 840dp usable -> crosses into large tablet (>= 280dp sidebar).
+    const cutoutTablet = deriveLayout({
+      width: 860,
+      height: 700,
+      platform: "android",
+      leadingWidth: 72,
+      horizontalSafeArea: 20,
+    });
+    expect(cutoutTablet).toMatchObject({ usesSplitView: true, listPaneWidth: 286 });
   });
 });
 

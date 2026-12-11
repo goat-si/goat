@@ -94,6 +94,7 @@ import { workspaceTabNavigationState } from "../workspace/workspace-tab-navigati
 import { workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { useAndroidContentStyles } from "./android-content-styles";
+import { useAuxiliaryPaneFocus } from "./auxiliary-pane-focus";
 import {
   AndroidSplitKeyboardObserver,
   useWorkspacePaneAnimations,
@@ -175,14 +176,18 @@ function AdaptiveWorkspaceLayoutContent(
   );
   const [primarySidebarSearchQuery, setPrimarySidebarSearchQuery] = useState("");
   const [railOverlay, setRailOverlay] = useState(false);
-  const [focusedAuxiliaryPaneRole, setFocusedAuxiliaryPaneRole] =
-    useState<WorkspaceAuxiliaryPaneRole | null>(null);
   // The compiler can't memoize these derivations: they stay live across later hook calls. Fresh
   // objects here change the workspace context on every render, so every workspace screen
   // re-renders on any layout state change, and the inspector registration then loops: each
   // re-register re-renders its screen, which hands over a new inspector renderer.
+  const horizontalSafeArea = nativeMetrics
+    ? (nativeMetrics.safeArea.left ?? 0) + (nativeMetrics.safeArea.right ?? 0)
+    : Platform.OS === "android"
+      ? safeAreaInsets.left + safeAreaInsets.right
+      : 0;
+  const usableViewportWidth = Math.max(0, viewportWidth - horizontalSafeArea);
   const compactAndroidRail =
-    Platform.OS === "android" && viewportWidth < ANDROID_LARGE_TABLET_MIN_WIDTH;
+    Platform.OS === "android" && usableViewportWidth < ANDROID_LARGE_TABLET_MIN_WIDTH;
   const androidRailWidth = compactAndroidRail
     ? ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH
     : ANDROID_WORKSPACE_RAIL_WIDTH;
@@ -193,10 +198,14 @@ function AdaptiveWorkspaceLayoutContent(
         height,
         platform: Platform.OS,
         leadingWidth: Platform.OS === "android" ? androidRailWidth : 0,
+        horizontalSafeArea,
         nativeMetrics,
         nativeWorkspace,
       }),
-    [androidRailWidth, height, viewportWidth, nativeMetrics, nativeWorkspace],
+    [androidRailWidth, height, horizontalSafeArea, viewportWidth, nativeMetrics, nativeWorkspace],
+  );
+  const { focusedAuxiliaryPaneRole, focusAuxiliaryPane } = useAuxiliaryPaneFocus(
+    baseLayout.usesSplitView,
   );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
@@ -230,7 +239,7 @@ function AdaptiveWorkspaceLayoutContent(
   });
   const [composerEditing, setComposerEditing] = useState(false);
   const shouldObserveSplitKeyboard =
-    Platform.OS === "android" && baseLayout.usesSplitView && composerEditing;
+    Platform.OS === "android" && baseLayout.usesSplitView && compactAndroidRail && composerEditing;
   const [softKeyboardVisible, setSoftKeyboardVisible] = useState(false);
   if (!shouldObserveSplitKeyboard && softKeyboardVisible) {
     setSoftKeyboardVisible(false);
@@ -263,15 +272,15 @@ function AdaptiveWorkspaceLayoutContent(
         hinge,
         viewportWidth,
         leadingWidth: navigationRailWidth,
+        leftInset: Platform.OS === "android" ? safeAreaInsets.left : 0,
+        rightInset: Platform.OS === "android" ? safeAreaInsets.right : 0,
         minSidebarWidth: compactAndroidRail
           ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
           : SPLIT_SIDEBAR_MIN_WIDTH,
       }),
-    [baseLayout, compactAndroidRail, hinge, navigationRailWidth, viewportWidth],
+    [baseLayout, compactAndroidRail, hinge, navigationRailWidth, safeAreaInsets.left, safeAreaInsets.right, viewportWidth],
   );
   const width = viewportWidth - navigationRailWidth;
-  const horizontalSafeArea =
-    (nativeMetrics?.safeArea.left ?? 0) + (nativeMetrics?.safeArea.right ?? 0);
   const nativeInspectorWidth = nativeInspectorColumnWidth({
     viewportWidth,
     horizontalSafeArea,
@@ -361,14 +370,14 @@ function AdaptiveWorkspaceLayoutContent(
   const activateAuxiliaryPaneRole = (role: WorkspaceAuxiliaryPaneRole) => {
     const owner = Symbol(role);
     activeRoleOwner.current = owner;
-    setFocusedAuxiliaryPaneRole(role);
+    focusAuxiliaryPane(role, true);
 
     return () => {
       if (activeRoleOwner.current !== owner) {
         return;
       }
       activeRoleOwner.current = null;
-      setFocusedAuxiliaryPaneRole(null);
+      focusAuxiliaryPane(null, false);
     };
   };
   const setPrimarySidebarVisible = (visible: boolean) => {
@@ -410,11 +419,11 @@ function AdaptiveWorkspaceLayoutContent(
   useHardwareKeyboardCommand(sidebarCommands, handleToggleSidebarCommand);
   const showAuxiliaryPane = (role: WorkspaceAuxiliaryPaneRole) => {
     if (role === "inspector") {
-      setFocusedAuxiliaryPaneRole("inspector");
+      focusAuxiliaryPane("inspector", false);
       setFileInspectorPreferredVisible(true);
       return;
     }
-    setFocusedAuxiliaryPaneRole("supplementary");
+    focusAuxiliaryPane("supplementary", false);
     setSupplementaryPanePreferredVisible(true);
   };
   const handleOpenFilesCommand = () => {

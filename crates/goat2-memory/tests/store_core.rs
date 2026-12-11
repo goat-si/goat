@@ -365,6 +365,7 @@ fn remember_routing_replace_and_l1_context_block_caps() {
 
     let r1 = store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: "Prefers Rust over C++".to_owned(),
             memory_id: Some("pref-lang".to_owned()),
@@ -381,6 +382,7 @@ fn remember_routing_replace_and_l1_context_block_caps() {
     // Updating same memory_id replaces in place
     let r2 = store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: "Prefers Rust and TypeScript".to_owned(),
             memory_id: Some("pref-lang".to_owned()),
@@ -431,6 +433,7 @@ fn remember_same_text_twice_without_id_keeps_one_l1_block() {
     let dir = TempDir::new().unwrap();
     let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
     let req = |text: &str, src: &str| RememberRequest {
+        taxonomy: None,
         scope: MemoryScope::User,
         text: text.to_owned(),
         memory_id: None,
@@ -493,6 +496,7 @@ fn remember_repeat_keeps_pins_and_revives_history_facts_as_current() {
         ))
         .unwrap();
     let req = |text: &str| RememberRequest {
+        taxonomy: None,
         scope: MemoryScope::User,
         text: text.to_owned(),
         memory_id: None,

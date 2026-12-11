@@ -34,19 +34,17 @@ import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { fleetMachineState } from "../fleet/machineState.ts";
 import { useFleetLoad } from "../surfaces.ts";
-import { modelDockActionLabel, replyCaptionAriaPrefix, modelDockText, replyFallbackLabel, replyOverrideModelLabel, type ModelDockLocale } from "@goat2/contracts-rs";
+import { webModelDockActionLabel, webModelDockText, webReplyCaptionAriaPrefix, webReplyFallbackLabel, webReplyOverrideModelLabel } from "./botModelDockCopy.ts";
 import { FallbackChipGlyph, MachineChipGlyph, ModelChipGlyph, StatusAlertGlyph, StatusCheckingGlyph } from "./BotSvgChips.tsx";
 
 const OFFLINE_STATES = new Set(["offline", "goat_off", "switched_off"]);
 const NO_CAPTIONS: ReadonlyMap<string, ReactNode> = new Map();
 
-export const modelDockLocale = (locale: WebLocale): ModelDockLocale => (locale === "ko" ? "ko" : "en");
-
-function formatChecked(iso: string | null | undefined, locale: ModelDockLocale): string | null {
+function formatChecked(iso: string | null | undefined, locale: WebLocale): string | null {
   if (!iso) return null;
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return null;
-  return new Intl.DateTimeFormat(locale === "ko" ? "ko-KR" : "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
+  return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
 }
 
 const providerName = (entries: ReadonlyArray<ServerProviderEntry> | null, instanceId: string): string =>
@@ -89,8 +87,7 @@ export interface BotModelDockState {
 }
 
 export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
-  const { bot, lines, outbox, locale: webLocale, mode } = args;
-  const locale = modelDockLocale(webLocale);
+  const { bot, lines, outbox, locale, mode } = args;
   const client = useClient();
   const supported = useBotModelPolicySupported(client);
   const providers = useProviderEntries();
@@ -164,14 +161,14 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   const resolveHold = (outcome: "resend" | "dropped") => async (): Promise<string | null> => {
     if (refusal?.kind !== "run" || !refusal.requestId || !bot.threadId) return null;
     const r = await client.command({ type: "resolve_request", threadId: bot.threadId, requestId: refusal.requestId, outcome, ...(machine ? { machine } : {}) } as Parameters<HostClient["command"]>[0]);
-    return r.ok ? null : r.error?.message ?? (locale === "ko" ? "호스트가 받지 않았어요." : "The host did not take this.");
+    return r.ok ? null : r.error?.message ?? t("botHome.modelDock.error.hostRefused", undefined, locale);
   };
   const useForReply = async (): Promise<string | null> => {
     if (!chosen || !refusal || supported !== true) return null;
     const override = replyModelOverride(chosen, threadProvider);
     // Another provider than the thread's needs one_reply consent, which this host refuses today
     // (cross_provider_unsupported): say so instead of sending a request bound to fail.
-    if (!override) return locale === "ko" ? "이 모델은 다른 제공자라서 이번 답에 쓸 수 없어요." : "This model is on another provider, so it can't answer this reply.";
+    if (!override) return t("botHome.modelDock.error.crossProvider", undefined, locale);
     if (refusal.kind === "outbox") {
       const e = refusal.entry;
       client.discard(e.clientRequestId);
@@ -235,10 +232,10 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   };
   const copy = switchedOff
     ? {
-        title: t("botHome.modelDock.switchedOffTitle", { machine: machine?.name || fleetMachine?.status.machine.name || machine?.nodeId || "" }, webLocale),
-        detail: t("botHome.modelDock.switchedOffDetail", undefined, webLocale),
+        title: t("botHome.modelDock.switchedOffTitle", { machine: machine?.name || fleetMachine?.status.machine.name || machine?.nodeId || "" }, locale),
+        detail: t("botHome.modelDock.switchedOffDetail", undefined, locale),
       }
-    : modelDockText(plan.variant, facts2, locale);
+    : webModelDockText(plan.variant, facts2, locale);
   const checking = plan.variant === "checking" || plan.variant === "unknown";
   const dockIcon =
     plan.variant === "machine_offline" ? (
@@ -262,7 +259,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
       </div>
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
         {primary === "use_for_reply" && candidates.length > 1 ? (
-          <select className="goat2-select" aria-label={replyOverrideModelLabel(locale)} data-model-dock-pick="" value={String(Math.min(pick, candidates.length - 1))} disabled={busy}
+          <select className="goat2-select" aria-label={webReplyOverrideModelLabel(locale)} data-model-dock-pick="" value={String(Math.min(pick, candidates.length - 1))} disabled={busy}
             onChange={(e) => setPick(Number(e.target.value))}
             style={{ ...text(12, INK, 500), backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-input-border, #DFDFDF)", borderRadius: 7, height: 28, maxWidth: 180, padding: "0 28px 0 8px" }}>
             {candidates.map((c, i) => <option key={i} value={String(i)}>{modelName(providers, c)}</option>)}
@@ -270,8 +267,8 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
         ) : primary === "use_for_reply" && chosen ? (
           <span data-model-dock-pick-label="" style={text(12, MUTED)}>{modelName(providers, chosen)}</span>
         ) : null}
-        {secondary ? <span data-model-dock-secondary=""><Button onClick={() => act(secondary)} disabled={busy}>{modelDockActionLabel(secondary, locale)}</Button></span> : null}
-        {primary ? <span data-model-dock-primary=""><Button primary onClick={() => act(primary)} disabled={busy}>{modelDockActionLabel(primary, locale)}</Button></span> : null}
+        {secondary ? <span data-model-dock-secondary=""><Button onClick={() => act(secondary)} disabled={busy}>{webModelDockActionLabel(secondary, locale)}</Button></span> : null}
+        {primary ? <span data-model-dock-primary=""><Button primary onClick={() => act(primary)} disabled={busy}>{webModelDockActionLabel(primary, locale)}</Button></span> : null}
       </div>
     </div>
   );
@@ -295,14 +292,14 @@ function executionChipItems(
   execution: Parameters<typeof confirmedExecution>[0],
   providers: ReadonlyArray<ServerProviderEntry> | null,
   machine: (nodeId: string) => string,
-  locale: ModelDockLocale,
+  locale: WebLocale,
 ): ExecutionChipItem[] {
   const c = confirmedExecution(execution);
   const items: ExecutionChipItem[] = [];
   if (c.model !== null) items.push({ kind: "model", label: c.model });
   else if (c.provider !== null) items.push({ kind: "provider", label: providerName(providers, c.provider) });
   if (c.machine !== null) items.push({ kind: "machine", label: machine(c.machine) });
-  if (c.fallback !== null) items.push({ kind: "fallback", label: replyFallbackLabel(c.fallback, locale) });
+  if (c.fallback !== null) items.push({ kind: "fallback", label: webReplyFallbackLabel(c.fallback, locale) });
   return items;
 }
 
@@ -310,7 +307,7 @@ function replyCaptions(
   facts: ReturnType<typeof policyThreadFacts>,
   providers: ReadonlyArray<ServerProviderEntry> | null,
   machine: (nodeId: string) => string,
-  locale: ModelDockLocale,
+  locale: WebLocale,
 ): ReadonlyMap<string, ReactNode> {
   if (facts.executions.size === 0) return NO_CAPTIONS;
   const out = new Map<string, ReactNode>();
@@ -344,7 +341,7 @@ export function ReplyExecutionCaption({
 }: {
   readonly parts?: ReadonlyArray<string>;
   readonly items?: ReadonlyArray<ExecutionChipItem>;
-  readonly locale: ModelDockLocale;
+  readonly locale: WebLocale;
 }): ReactNode {
   const resolved: ReadonlyArray<ExecutionChipItem> =
     items && items.length > 0
@@ -355,7 +352,7 @@ export function ReplyExecutionCaption({
     <div
       data-reply-execution=""
       className="bot-execution-chips"
-      aria-label={replyCaptionAriaPrefix(locale) + ": " + line}
+      aria-label={webReplyCaptionAriaPrefix(locale) + ": " + line}
       style={{ color: FAINT }}
     >
       {resolved.map((item, index) => (

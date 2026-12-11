@@ -137,6 +137,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemorySyncNow { machine: Some(_), .. }
         | ClientFrame::MemoryCompact { machine: Some(_), .. }
         | ClientFrame::MemoryRebuildIndex { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSources { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSourceAdd { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSourceRefresh { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSourceRemove { machine: Some(_), .. }
         | ClientFrame::MemoryDreamNow { machine: Some(_), .. }
         | ClientFrame::MemoryCancelDream { machine: Some(_), .. }
         | ClientFrame::MemoryDreamPending { machine: Some(_), .. }
@@ -352,7 +356,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::WorkspaceSearchEntries { .. }
         | ClientFrame::WorkspaceSearchContents { .. }
         | ClientFrame::SubscribeWorkspace { .. } => PhoneFramePolicy::Scope("filesystem:read"),
-        ClientFrame::WorkspaceWriteFile { .. } => PhoneFramePolicy::Scope("filesystem:write"),
+        ClientFrame::WorkspaceWriteFile { .. } | ClientFrame::WorkspaceCreateDirectory { .. } => {
+            PhoneFramePolicy::Scope("filesystem:write")
+        }
 
         // terminal:read / terminal:operate
         ClientFrame::TerminalList { .. } | ClientFrame::SubscribeTerminal { .. } => {
@@ -395,6 +401,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
         | ClientFrame::MemoryListFiles { .. }
+        | ClientFrame::MemoryExternalSources { .. }
         | ClientFrame::MemoryReadFile { .. }
         | ClientFrame::MemorySearch { .. }
         | ClientFrame::MemoryListHistoryRuns { .. }
@@ -442,6 +449,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 PhoneFramePolicy::Scopes(PROJECT_SCRIPT_EDIT_SCOPES)
             } else {
                 PhoneFramePolicy::Scope("orchestration:operate")
+            }
+        }
+        // New folder in a browsed folder: a write on the phone's own host, desktop-only elsewhere.
+        ClientFrame::CreateDirectory { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("filesystem:write")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
             }
         }
         ClientFrame::OpenProjectFolder { machine, .. } => {
@@ -638,6 +653,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemorySyncNow { .. }
         | ClientFrame::MemoryCompact { .. }
         | ClientFrame::MemoryRebuildIndex { .. }
+        // Registering, refreshing and removing external read-only folders (Memory v3) is a
+        // person's action at a desktop; the phone may list them (read arm above).
+        | ClientFrame::MemoryExternalSourceAdd { .. }
+        | ClientFrame::MemoryExternalSourceRefresh { .. }
+        | ClientFrame::MemoryExternalSourceRemove { .. }
         | ClientFrame::MemoryDreamNow { .. }
         | ClientFrame::MemoryCancelDream { .. }
         | ClientFrame::MemoryDreamPending { .. }

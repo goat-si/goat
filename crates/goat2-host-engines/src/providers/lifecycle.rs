@@ -273,6 +273,8 @@ impl Providers {
         callback_url: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        // One credential change of the instance at a time ([Self::auth_gate]).
+        let _change = self.auth_gate(instance_id).lock_owned().await;
         let current = (self.state.lock().expect("providers").auth)
             .get(instance_id)
             .cloned();

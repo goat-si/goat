@@ -40,12 +40,16 @@ function translateConnectionStatusLabel(
 ): string {
   const { label, failover } = status;
   if (failover !== undefined) {
-    return failover.offline === null
-      ? gt("Connected via {via}", { via: failover.via })
-      : gt("Connected via {via} ({offline} offline)", {
-          via: failover.via,
-          offline: failover.offline,
-        });
+    if (failover.offline === null) return gt("Standby Hub {via}", { via: failover.via });
+    const { via, offline: hub } = failover;
+    switch (failover.recovery) {
+      case "offline":
+        return gt("Standby Hub {via} · {hub} offline", { via, hub });
+      case "checking":
+        return gt("Standby Hub {via} · checking {hub}", { via, hub });
+      case "back":
+        return gt("Standby Hub {via} · {hub} is back", { via, hub });
+    }
   }
   switch (label) {
     case "Offline":
@@ -122,6 +126,7 @@ export function WorkspaceConnectionStatusProvider(props: { readonly children: Re
   const showsProgress = presentation?.showsProgress ?? false;
   const failoverVia = presentation?.failover?.via;
   const failoverOffline = presentation?.failover?.offline ?? null;
+  const failoverRecovery = presentation?.failover?.recovery ?? "offline";
   const status = useMemo(
     () =>
       label === undefined || kind === null || phase === "waiting"
@@ -134,9 +139,15 @@ export function WorkspaceConnectionStatusProvider(props: { readonly children: Re
             fadeIn: phase === "fading",
             ...(failoverVia === undefined
               ? {}
-              : { failover: { via: failoverVia, offline: failoverOffline } }),
+              : {
+                  failover: {
+                    via: failoverVia,
+                    offline: failoverOffline,
+                    recovery: failoverRecovery,
+                  },
+                }),
           },
-    [label, showsProgress, kind, delayMs, phase, failoverVia, failoverOffline],
+    [label, showsProgress, kind, delayMs, phase, failoverVia, failoverOffline, failoverRecovery],
   );
   return <ConnectionStatusContext value={status}>{props.children}</ConnectionStatusContext>;
 }

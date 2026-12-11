@@ -325,7 +325,8 @@ export function PairingViewCard(props: PairingViewCardProps) {
       const statusCopy = formatIdentityStatus(identityState, gt);
       const notificationAction = onEnableNotifications ?? onOpenSettings;
       const showNotificationRecovery =
-        notificationStatus === "disabled" && notificationAction !== undefined;
+        (notificationStatus === "disabled" || notificationStatus === "undetermined") &&
+        notificationAction !== undefined;
       content = (
         <View collapsable={false} className="gap-3">
           <View collapsable={false} className="flex-row items-start gap-3">

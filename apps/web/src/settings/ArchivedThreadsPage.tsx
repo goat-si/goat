@@ -69,10 +69,27 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
   const [refreshTick, setRefreshTick] = useState(0);
   const loadSeqRef = useRef(0);
   const hasLoadedRef = useRef(false);
+  const prevClientRef = useRef(client);
 
-  // ratchet-allow react-effect-hooks -- fetch and subscribe to soft-delete recovery receipts on mount and reconnect
+  // ratchet-allow react-effect-hooks -- fetch and subscribe to soft-delete recovery receipts on mount, host swap, and reconnect
   useEffect(() => {
-    if (!hostConnected) return;
+    if (prevClientRef.current !== client) {
+      prevClientRef.current = client;
+      hasLoadedRef.current = false;
+      setDeleteReceipts([]);
+      setDeletedError(null);
+    }
+    if (!hostConnected) {
+      setLoadingDeleted(false);
+      if (!hasLoadedRef.current) {
+        setDeletedError(
+          translateWeb("settings.archived.errorLoadDeleted", {
+            reason: translateWeb("app.hostRefused"),
+          }),
+        );
+      }
+      return;
+    }
     let active = true;
     const loadReceipts = () => {
       const seq = ++loadSeqRef.current;

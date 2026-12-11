@@ -74,3 +74,11 @@ export {
   type TerminalContextChip,
   type TerminalPaste,
 } from "../terminalChatBridge.ts";
+export {
+  MAX_PENDING_PREDICTIONS,
+  PREDICT_OFF_RTT_MS,
+  PREDICT_ON_RTT_MS,
+  PREDICTION_MIN_DEADLINE_MS,
+  RTT_EWMA_ALPHA,
+  TerminalPredictiveEcho,
+} from "../terminalPredictiveEcho.ts";

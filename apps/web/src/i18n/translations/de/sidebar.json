@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "Auf Wiedervorlage · {count}",
   "sidebar.resize.aria": "Seitenleistengröße ändern",
   "sidebar.resize.title": "Ziehen, um die Seitenleiste anzupassen · Doppelklick zum Zurücksetzen",
+  "sidebar.rowTooltip.branchMismatch": "Aktuell ist ein anderer Branch ausgecheckt.",
+  "sidebar.rowTooltip.error": "Fehler aufgetreten",
+  "sidebar.rowTooltip.handedOffFrom": "Übergeben von {providers}",
+  "sidebar.rowTooltip.terminalOne": "{count} Terminalprozess läuft",
+  "sidebar.rowTooltip.terminalOther": "{count} Terminalprozesse laufen",
+  "sidebar.rowTooltip.usageLimit": "Nutzungslimit erreicht",
   "sidebar.search.noResults": "Keine Threads gefunden",
   "sidebar.search.searching": "Thread-Nachrichten werden durchsucht…",
   "sidebar.snooze.button": "Thread auf Wiedervorlage setzen",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "Hauptseitenleiste ein-/ausblenden ({shortcut})",
   "sidebar.topBar.toggleSidebar": "Seitenleiste ein-/ausblenden",
   "sidebar.topBar.waitingOne": "1 wartet auf dich",
-  "sidebar.topBar.waitingOther": "{count} warten auf dich"
+  "sidebar.topBar.waitingOther": "{count} warten auf dich",
+  "sidebar.workspace.copyErrorFallback": "Ein Fehler ist aufgetreten.",
+  "sidebar.workspace.copyFullPath": "Vollständigen Pfad kopieren",
+  "sidebar.workspace.copyPathFailed": "Pfad konnte nicht kopiert werden"
 }

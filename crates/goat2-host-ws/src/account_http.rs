@@ -359,6 +359,54 @@ struct AccountHttpState {
     pending_handoffs: oauth_handoff::PendingHandoffStore,
     http_client: reqwest::Client,
     mutation_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Keeps this data dir's shared caches registered while a router uses them.
+    _shared_caches: Arc<SharedAccountCaches>,
+}
+
+/// The account caches every router of one data dir shares (the desktop router and the phone
+/// router), so a sign-out, unbind or deletion through either clears the pending sign-ins and the
+/// account state the other would use.
+struct SharedAccountCaches {
+    redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload, std::time::Instant)>>>,
+    last_seen_account_id: Arc<Mutex<Option<String>>>,
+    login_prior_accounts: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
+    pending_handoffs: oauth_handoff::PendingHandoffStore,
+}
+
+impl SharedAccountCaches {
+    fn fresh() -> Arc<Self> {
+        Arc::new(Self {
+            redeemed_cache: Arc::new(Mutex::new(None)),
+            last_seen_account_id: Arc::new(Mutex::new(None)),
+            login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
+        })
+    }
+
+    /// The caches for `data_dir` (one per canonical folder while any router holds them); a
+    /// router without a data dir gets its own.
+    fn for_data_dir(data_dir: Option<&std::path::Path>) -> Arc<Self> {
+        type Registry =
+            Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<SharedAccountCaches>>>;
+        static REGISTRY: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+        let Some(dir) = data_dir else {
+            return Self::fresh();
+        };
+        let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let Ok(mut map) = REGISTRY
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+        else {
+            return Self::fresh();
+        };
+        map.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = map.get(&key).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        let created = Self::fresh();
+        map.insert(key, Arc::downgrade(&created));
+        created
+    }
 }
 
 impl AccountHttpState {
@@ -370,6 +418,7 @@ impl AccountHttpState {
         http_guard: HttpGuard,
     ) -> Self {
         let mutation_lock = manage::mutation_lock_for_data_dir(data_dir.as_deref());
+        let shared = SharedAccountCaches::for_data_dir(data_dir.as_deref());
         Self {
             client,
             data_dir,
@@ -377,12 +426,13 @@ impl AccountHttpState {
             env,
             ui_token: String::new(),
             http_guard,
-            redeemed_cache: Arc::new(Mutex::new(None)),
-            last_seen_account_id: Arc::new(Mutex::new(None)),
-            login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
+            redeemed_cache: shared.redeemed_cache.clone(),
+            last_seen_account_id: shared.last_seen_account_id.clone(),
+            login_prior_accounts: shared.login_prior_accounts.clone(),
+            pending_handoffs: shared.pending_handoffs.clone(),
             http_client: oauth_handoff::build_auth_http_client(),
             mutation_lock,
+            _shared_caches: shared,
         }
     }
 }
@@ -427,6 +477,7 @@ pub fn router_with_client_and_host(
     http_guard: HttpGuard,
 ) -> Router {
     let mutation_lock = manage::mutation_lock_for_data_dir(data_dir.as_deref());
+    let shared = SharedAccountCaches::for_data_dir(data_dir.as_deref());
     let state = AccountHttpState {
         client,
         data_dir,
@@ -434,12 +485,13 @@ pub fn router_with_client_and_host(
         env,
         ui_token,
         http_guard,
-        redeemed_cache: Arc::new(Mutex::new(None)),
-        last_seen_account_id: Arc::new(Mutex::new(None)),
-        login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
-        pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
+        redeemed_cache: shared.redeemed_cache.clone(),
+        last_seen_account_id: shared.last_seen_account_id.clone(),
+        login_prior_accounts: shared.login_prior_accounts.clone(),
+        pending_handoffs: shared.pending_handoffs.clone(),
         http_client: oauth_handoff::build_auth_http_client(),
         mutation_lock,
+        _shared_caches: shared,
     };
     Router::new()
         .route(

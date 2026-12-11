@@ -443,6 +443,21 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     return { root, appDir, execPath, updatesDir, downloadedFile, request };
   }
 
+  it("relaunches the old tarball executable when the new wrapper cannot be swapped in", async () => {
+    const f = await linuxFixture("new.tar.gz");
+    const marker = join(f.root, "old-relaunched");
+    await writeFile(f.execPath, `#!/bin/sh\nprintf '%s\\n' "$@" > '${marker}'\n`, { mode: 0o755 });
+    const app = spawn("true");
+    await new Promise((resolve) => app.once("exit", resolve));
+    const deps = makeFakeInPlaceDeps();
+    await applyVerifiedUpdateInPlace({ ...f.request, processId: app.pid!, relaunchInBackground: true }, deps);
+    const args = deps.spawns[0]!.args.slice(3);
+    assert.equal(await runHelper(args, { PATH: "/usr/bin:/bin", GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" }), 1);
+    await waitFor(() => exists(marker), "old executable relaunch", 2000);
+    assert.equal((await readFile(marker, "utf8")).trim(), BACKGROUND_RELAUNCH_FLAG);
+    assert.equal(await exists(join(f.appDir, "goat2-desktop-nightly.sh")), false);
+  });
+
   it("stages an AppImage as an executable copy and relaunches it directly", async () => {
     const f = await linuxFixture("GOAT-2-nightly-0.2.0-x86_64.AppImage");
     const appImage = join(f.root, HOSTILE_DIR, "GOAT 2.AppImage");
@@ -771,6 +786,23 @@ describe("swap helper script (real /bin/sh)", () => {
     assert.equal(code, 0);
     assert.equal(await readFile(join(f.target, "v"), "utf8"), "new");
     assert.equal(await readFile(join(f.backup, "v"), "utf8"), "old");
+  });
+
+  it("relaunches the old app in the background when only the host times out", async () => {
+    const f = await helperFixture();
+    const stub = await stubBin(f.root);
+    const app = spawn("true");
+    await new Promise((resolve) => app.once("exit", resolve));
+    const host = await dummyApp();
+    const code = await runHelper(
+      [String(app.pid), f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete", "background", "", String(host.pid)],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    assert.equal(code, 1);
+    assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
+    assert.equal(await exists(f.staging), false);
+    assert.equal(await exists(stub.openLog), true, "old app relaunched after host timeout");
+    assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", "-g", f.target, "--args", BACKGROUND_RELAUNCH_FLAG]);
   });
 
   it("leaves the installed app alone when the app never exits", async () => {

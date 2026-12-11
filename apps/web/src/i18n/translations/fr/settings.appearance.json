@@ -115,6 +115,7 @@
   "settings.appearance.reset.description": "Retire le thème de l'agent, la palette et la disposition et revient à l'apparence par défaut de GOAT. L'apparence actuelle reste dans Thèmes récents.",
   "settings.appearance.reset.title": "Rétablir par défaut",
   "settings.appearance.storageWarning": "Thème appliqué pour cette session, mais le stockage du navigateur n’est pas disponible sur cet appareil.",
+  "settings.appearance.themeCss.dismiss": "Fermer l’avis sur le CSS du thème",
   "settings.appearance.themeCss.invalid": "Le CSS de ce thème n’est pas pris en charge : seules ses couleurs sont appliquées.",
   "settings.appearance.themeCss.resource": "Le CSS d’un thème ne peut pas charger d’images : seules les couleurs de ce thème sont appliquées.",
   "settings.appearance.themeSection": "Thème"

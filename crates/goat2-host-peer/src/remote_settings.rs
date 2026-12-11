@@ -60,6 +60,10 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "memory_sync_now",
     "memory_compact",
     "memory_rebuild_index",
+    "memory_external_sources",
+    "memory_external_source_add",
+    "memory_external_source_refresh",
+    "memory_external_source_remove",
     "memory_dream_now",
     "memory_cancel_dream",
     "memory_dream_pending",
@@ -182,6 +186,10 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::MemorySyncNow { machine, .. }
         | ClientFrame::MemoryCompact { machine, .. }
         | ClientFrame::MemoryRebuildIndex { machine, .. }
+        | ClientFrame::MemoryExternalSources { machine, .. }
+        | ClientFrame::MemoryExternalSourceAdd { machine, .. }
+        | ClientFrame::MemoryExternalSourceRefresh { machine, .. }
+        | ClientFrame::MemoryExternalSourceRemove { machine, .. }
         | ClientFrame::MemoryDreamNow { machine, .. }
         | ClientFrame::MemoryCancelDream { machine, .. }
         | ClientFrame::MemoryDreamPending { machine, .. }
@@ -252,6 +260,10 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::MemorySyncNow { machine, .. }
         | ClientFrame::MemoryCompact { machine, .. }
         | ClientFrame::MemoryRebuildIndex { machine, .. }
+        | ClientFrame::MemoryExternalSources { machine, .. }
+        | ClientFrame::MemoryExternalSourceAdd { machine, .. }
+        | ClientFrame::MemoryExternalSourceRefresh { machine, .. }
+        | ClientFrame::MemoryExternalSourceRemove { machine, .. }
         | ClientFrame::MemoryDreamNow { machine, .. }
         | ClientFrame::MemoryCancelDream { machine, .. }
         | ClientFrame::MemoryDreamPending { machine, .. }
@@ -447,6 +459,10 @@ pub fn is_memory_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::MemorySyncNow { .. }
             | ClientFrame::MemoryCompact { .. }
             | ClientFrame::MemoryRebuildIndex { .. }
+            | ClientFrame::MemoryExternalSources { .. }
+            | ClientFrame::MemoryExternalSourceAdd { .. }
+            | ClientFrame::MemoryExternalSourceRefresh { .. }
+            | ClientFrame::MemoryExternalSourceRemove { .. }
             | ClientFrame::MemoryDreamNow { .. }
             | ClientFrame::MemoryCancelDream { .. }
             | ClientFrame::MemoryDreamPending { .. }
@@ -483,6 +499,9 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::MemorySyncNow { .. }
             | ClientFrame::MemoryCompact { .. }
             | ClientFrame::MemoryRebuildIndex { .. }
+            | ClientFrame::MemoryExternalSourceAdd { .. }
+            | ClientFrame::MemoryExternalSourceRefresh { .. }
+            | ClientFrame::MemoryExternalSourceRemove { .. }
             | ClientFrame::MemoryDreamNow { .. }
             | ClientFrame::MemoryCancelDream { .. }
             | ClientFrame::MemoryDreamResolve { .. }

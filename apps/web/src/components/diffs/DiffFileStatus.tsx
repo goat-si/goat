@@ -1,6 +1,7 @@
 import { InfoIcon, RotateCwIcon } from "~/components/solar";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useWebT } from "~/timeline/webI18n";
 
 export function DiffFileStatus({
   error,
@@ -11,6 +12,7 @@ export function DiffFileStatus({
   truncated?: boolean | undefined;
   retry: () => void;
 }) {
+  const t = useWebT();
   if (!error && !truncated) return null;
   return (
     <Tooltip>
@@ -19,7 +21,7 @@ export function DiffFileStatus({
           <Button
             size="icon-micro"
             variant="ghost-muted"
-            aria-label={error ? "Retry loading diff" : "Partial diff preview"}
+            aria-label={error ? t("changes.panel.retryDiff") : t("changes.panel.partialAria")}
             onClick={(event) => {
               event.stopPropagation();
               if (error) retry();
@@ -31,8 +33,8 @@ export function DiffFileStatus({
       </TooltipTrigger>
       <TooltipPopup>
         {error
-          ? "Retry loading diff"
-          : "This file is too large to show in full. Counts include all changes."}
+          ? t("changes.panel.retryDiff")
+          : t("changes.panel.partialTooltip")}
       </TooltipPopup>
     </Tooltip>
   );

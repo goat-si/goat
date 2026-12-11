@@ -13,8 +13,23 @@ import { Button } from "./ui/button";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { cn } from "../lib/utils";
 import { AutoUpdateDesktopSync } from "../updates/AutoUpdateParts.tsx";
-import { UpdateEverythingDialog } from "../updates/UpdateEverythingDialog.tsx";
+import type { UpdateEverythingDialogProps } from "../updates/UpdateEverythingDialog.tsx";
 import { countFleetUpdateMachines, type FleetUpdateTab } from "../updates/updateEverything.logic.ts";
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
+
+// Perf-R6 entry split: the Fleet Update modal is its own chunk. It does nothing while closed (its probe runs only while
+// open), so it mounts on the first open and stays mounted for its close animation; pointing at or focusing a trigger
+// fetches it ahead of the click. A chunk that did not load says so in a toast with a retry, while the modal is open.
+const UpdateEverythingDialog = deferredSurface<UpdateEverythingDialogProps>(
+  () => import("../updates/UpdateEverythingDialog.tsx").then((m) => m.UpdateEverythingDialog),
+  // Dismissing the failure closes the modal; the next open fetches the chunk again (handleOpenChange), which replaces
+  // the failure with the modal (deferredSurface shows a later successful load).
+  { failed: ({ open, retry, onOpenChange }) => (open ? <DeferredLoadFailedToast retry={retry} onCancel={() => onOpenChange(false)} /> : null) },
+);
+const prefetchDialog = () => {
+  UpdateEverythingDialog.preload().catch(() => undefined);
+};
 
 export interface ProviderUpdatesActionProps {
   /** Visual variant: compact button (default), sidebar pill, Machines settings button, or About settings row. */
@@ -65,6 +80,8 @@ function ProviderUpdatesTrigger({
   );
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
+  const [dialogMounted, setDialogMounted] = useState<boolean>(defaultOpen);
+  if (open && !dialogMounted) setDialogMounted(true);
   const snapshot = shared.latest ?? shared.settled;
   const appVersion = desktop.state?.currentVersion;
   const checkForAppUpdate = desktop.checkForUpdate;
@@ -99,6 +116,8 @@ function ProviderUpdatesTrigger({
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
+    // Fetch the modal now (again after a failed load): a later successful load replaces a failure.
+    if (nextOpen) prefetchDialog();
     if (nextOpen && !open && variant === "sidebar" && bridge && !["available", "downloading", "staging", "ready", "downloaded", "checking", "restarting_confirm_active", "restarting_stopping_work", "restarting_swapping", "relaunching"].includes(desktop.state?.status ?? "")) {
       void desktop.checkForUpdate();
     }
@@ -117,7 +136,7 @@ function ProviderUpdatesTrigger({
           ? t("fleetUpdates.trigger.updateCount", { count: totalCount })
           : t("fleetUpdates.trigger.openModal");
 
-  const dialog = (
+  const dialog = dialogMounted ? (
     <UpdateEverythingDialog
       open={open}
       onOpenChange={handleOpenChange}
@@ -125,7 +144,7 @@ function ProviderUpdatesTrigger({
       initialCheck={snapshot}
       onSnapshotChange={(_nextSnapshot, counts) => probe?.setDisplayedCount(counts.total)}
     />
-  );
+  ) : null;
 
   if (variant === "settingsRow") {
     return (
@@ -141,6 +160,8 @@ function ProviderUpdatesTrigger({
               variant="outline"
               className={cn("gap-1.5", className)}
               onClick={() => handleOpenChange(true)}
+              onPointerEnter={prefetchDialog}
+              onFocus={prefetchDialog}
               data-fleet-update-trigger="settingsRow"
             >
               <CircleArrowUpIcon className="size-3.5" aria-hidden />
@@ -162,6 +183,8 @@ function ProviderUpdatesTrigger({
             aria-label={label}
             className={cn("inline-flex items-center justify-center outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset size-10 shrink-0 rounded-lg cursor-pointer bg-sidebar-control-surface text-sidebar-foreground hover:bg-accent gap-1 text-xs font-medium tabular-nums", className)}
             onClick={() => handleOpenChange(true)}
+            onPointerEnter={prefetchDialog}
+            onFocus={prefetchDialog}
             data-fleet-update-trigger="sidebar"
           />}>
             <CircleArrowUpIcon className="size-4" aria-hidden />
@@ -176,6 +199,8 @@ function ProviderUpdatesTrigger({
           variant="outline"
           className={cn("gap-1.5", className)}
           onClick={() => handleOpenChange(true)}
+          onPointerEnter={prefetchDialog}
+          onFocus={prefetchDialog}
           data-fleet-update-trigger={variant}
         >
           <CircleArrowUpIcon className="size-3.5" aria-hidden />

@@ -11,6 +11,7 @@ import { formatEnvironmentQueryError } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../state/device";
 import { runThenCleanup } from "../lib/runThenCleanup.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 
 const primary = "bg-foreground text-background hover:bg-foreground/90 border-foreground";
 const validAddress = (value: string) => {
@@ -93,8 +94,14 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     if (!open || tab !== "apple" || state.hostStatus !== "ready") { setPhysicalDevices([]); return; }
     let active = true;
     let inFlight = false;
-    const refresh = async () => {
-      if (inFlight) return;
+    // A scan asked for while one runs is dropped (no overlap), except the catch-up when the window shows again: it runs
+    // right after the running one, whose list may predate the hidden time.
+    let rescan = false;
+    const refresh = async (queueIfBusy = false) => {
+      if (inFlight) {
+        if (queueIfBusy) rescan = true;
+        return;
+      }
       inFlight = true;
       await runThenCleanup(async () => {
         const result = await physicalList({ environmentId, input: {} });
@@ -102,10 +109,15 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
         if (result._tag === "Success") setPhysicalDevices(result.value);
         else setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
       }, () => { inFlight = false; });
+      if (rescan && active) {
+        rescan = false;
+        void refresh();
+      }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10_000);
-    return () => { active = false; window.clearInterval(timer); };
+    // PR-059: no device scans while the window is hidden; one runs when it shows again.
+    const stopRefreshing = visibleInterval(() => void refresh(), 10_000, { onShow: () => void refresh(true) });
+    return () => { active = false; stopRefreshing(); };
   }, [open, tab, state.hostStatus, environmentId]);
   // A closed dialog holds no pairing code, however it was closed (the code dies with the dialog's state on unmount).
   if (!open && pairingCode !== "") setPairingCode("");

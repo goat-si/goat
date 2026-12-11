@@ -69,6 +69,8 @@ goat2-host-terminal = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 ring.workspace = true
 rusqlite.workspace = true
+# Reads back the Problem Report `.zip` download in problem_report_http_tests.
+zip.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

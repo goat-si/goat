@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "Snoozed · {count}",
   "sidebar.resize.aria": "Resize sidebar",
   "sidebar.resize.title": "Drag to resize sidebar · Double-click to reset",
+  "sidebar.rowTooltip.branchMismatch": "You're currently checked out on another branch.",
+  "sidebar.rowTooltip.error": "Error occurred",
+  "sidebar.rowTooltip.handedOffFrom": "Handed off from {providers}",
+  "sidebar.rowTooltip.terminalOne": "{count} terminal process running",
+  "sidebar.rowTooltip.terminalOther": "{count} terminal processes running",
+  "sidebar.rowTooltip.usageLimit": "Usage limit reached",
   "sidebar.search.noResults": "No threads found",
   "sidebar.search.searching": "Searching thread messages…",
   "sidebar.snooze.button": "Snooze thread",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "Toggle main sidebar ({shortcut})",
   "sidebar.topBar.toggleSidebar": "Toggle Sidebar",
   "sidebar.topBar.waitingOne": "1 waiting on you",
-  "sidebar.topBar.waitingOther": "{count} waiting on you"
+  "sidebar.topBar.waitingOther": "{count} waiting on you",
+  "sidebar.workspace.copyErrorFallback": "An error occurred.",
+  "sidebar.workspace.copyFullPath": "Copy full path",
+  "sidebar.workspace.copyPathFailed": "Failed to copy path"
 }

@@ -1,0 +1,6 @@
+{
+  "type": "memory_external_source_remove",
+  "reqId": "req-mem-ext-4",
+  "clientRequestId": "creq-mem-ext-4",
+  "sourceId": "src-0123456789ab"
+}

@@ -4180,3 +4180,51 @@ async fn older_owner_never_receives_issue_writes() {
     assert_eq!(panel_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
     a.host.shutdown().await;
 }
+
+/// The Files tree's New folder on a thread of another machine: made in the owner's workspace (never here),
+/// a repeat of the same key replays the owner's first answer, a taken or bad name is refused there.
+#[tokio::test]
+async fn remote_new_folder_is_made_once_in_the_owner_workspace() {
+    let mesh = Mesh::new(false).await;
+    let remote_ws = tempfile::tempdir().unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_ws.path()).await;
+    let remote_cwd = remote_ws.path().to_str().unwrap();
+    let mut ws = mesh.connect().await;
+    let mut ask = async |req: &str, key: &str, path: &str| {
+        send_json(
+            &mut ws,
+            json!({
+                "type": "workspace_create_directory",
+                "reqId": req,
+                "clientRequestId": key,
+                "cwd": remote_cwd,
+                "relativePath": path,
+                "threadId": remote_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+        read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req
+        })
+        .await
+    };
+    let made = ask("r1", "k1", "src/new").await;
+    assert_eq!(made["ok"], true, "{made}");
+    assert_eq!(
+        made["value"]["workspaceDirectoryCreated"]["relativePath"],
+        "src/new"
+    );
+    assert!(remote_ws.path().join("src/new").is_dir());
+    let again = ask("r2", "k1", "src/new").await;
+    assert_eq!(
+        again["ok"], true,
+        "the owner replays its first answer: {again}"
+    );
+    let taken = ask("r3", "k3", "src/new").await;
+    assert_eq!(taken["ok"], false, "{taken}");
+    assert_eq!(taken["error"]["reason"], "already_exists", "{taken}");
+    let escape = ask("r4", "k4", "../out").await;
+    assert_eq!(escape["error"]["reason"], "invalid_name", "{escape}");
+    mesh.close().await;
+}

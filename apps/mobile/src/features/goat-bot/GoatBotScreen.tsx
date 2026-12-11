@@ -113,6 +113,8 @@ import { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
 import { ThreadFeedLoadEarlierControl } from "../threads/ThreadFeedLoadEarlierControl";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
+import { useDuoBottomBarInset } from "../../native/native-layout-metrics";
+import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
 import {
   GOAT_BOT_AT_END_FRACTION,
@@ -222,10 +224,17 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [navigation, member],
   );
   const insets = useSafeAreaInsets();
+  const duoBottomBarInset = useDuoBottomBarInset();
+  const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const composerPadding = goatBotComposerBottomPadding(
     props.floatingTabs
       ? { bottomSafeArea: props.floatingTabs.bottomSafeArea, floatingTabs: true }
-      : { bottomSafeArea: insets.bottom, floatingTabs: false },
+      : {
+          bottomSafeArea: insets.bottom,
+          floatingTabs: false,
+          duoBottomBarInset,
+          hasSidebarTabBar,
+        },
   );
   // The padding follows the keyboard frame by frame on the UI thread, in step with the
   // KeyboardAvoidingView lift, so the composer never jumps when the keyboard opens or closes.

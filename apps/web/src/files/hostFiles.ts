@@ -27,6 +27,7 @@ import {
   WORKSPACE_MUTATION_DEBOUNCE_MS,
 } from "../forge/forgePort.ts";
 import { timelineHostAtom } from "../timeline/hostItems.ts";
+import { newFolderErrorMessage } from "./newFolderErrors.ts";
 import type { ProjectTextFormat } from "@goat2/contracts";
 
 export {
@@ -185,6 +186,29 @@ export async function writeWorkspaceFile(input: {
     (input.threadId ? findThreadCard(client.getSnapshot().state.cards, input.threadId)?.machine?.nodeId : undefined);
   notifyWorkspaceMutation(input.cwd, machineNodeId);
   return written as unknown as ProjectWriteFileResult;
+}
+
+/** The Files tree's New folder: a folder (`a/b` nests) in the thread's workspace, on the machine that runs the thread. */
+export async function createWorkspaceFolder(input: {
+  readonly threadId: string;
+  readonly machine?: { readonly nodeId: string; readonly name: string } | undefined;
+  readonly cwd: string;
+  readonly relativePath: string;
+}): Promise<{ readonly relativePath: string } | { readonly error: string }> {
+  const client = connected();
+  const answer = await client.command({
+    type: "workspace_create_directory",
+    cwd: input.cwd,
+    threadId: input.threadId,
+    relativePath: input.relativePath,
+    ...(input.machine ? { machine: input.machine } : {}),
+  });
+  const made = answer.ok ? answer.value?.workspaceDirectoryCreated : undefined;
+  if (!made) return { error: newFolderErrorMessage(answer.error) };
+  const machineNodeId =
+    input.machine?.nodeId ?? findThreadCard(client.getSnapshot().state.cards, input.threadId)?.machine?.nodeId;
+  notifyWorkspaceMutation(input.cwd, machineNodeId);
+  return { relativePath: made.relativePath };
 }
 
 export async function listWorkspaceEntries(input: {

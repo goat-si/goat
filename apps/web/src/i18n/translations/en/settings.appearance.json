@@ -115,6 +115,7 @@
   "settings.appearance.reset.description": "Removes the agent theme, palette and layout and goes back to GOAT's default look. The current look stays in Recent themes.",
   "settings.appearance.reset.title": "Reset to default",
   "settings.appearance.storageWarning": "Theme applied for this session, but browser storage is unavailable on this device.",
+  "settings.appearance.themeCss.dismiss": "Dismiss theme CSS notice",
   "settings.appearance.themeCss.invalid": "This theme's CSS is not supported, so only its colors are applied.",
   "settings.appearance.themeCss.resource": "Theme CSS cannot load images, so only this theme's colors are applied.",
   "settings.appearance.themeSection": "Theme"

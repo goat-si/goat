@@ -727,6 +727,25 @@ macro_rules! host_frame_status {
             TemporaryWebSessionAlert {
                 alert: crate::TemporaryWebSessionAlert,
             },
+            /// An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as
+            /// its push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and
+            /// presence), sent the moment it is admitted, so a `notification_dismissed` for it always comes
+            /// after. Host-wide and unsolicited, sent only to paired phone connections that sent
+            /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
+            /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
+            /// phone registered there can leave it to the push.
+            PhoneAlert {
+                event_id: String,
+                kind: crate::PhoneAlertKind,
+                thread_id: crate::ThreadId,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                bot_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                request_id: Option<crate::RequestId>,
+                via_push: bool,
+            },
         }
     };
 }

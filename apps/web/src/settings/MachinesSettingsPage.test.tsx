@@ -10,6 +10,7 @@ import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { MachinesSettingsMain, type MachinesSettingsMainProps } from "./MachinesSettingsPage.tsx";
 import { SourceControlSettingsMain } from "./SourceControlSettingsPage.tsx";
+import { prefetchAddMachineDialog } from "../fleet/useAddMachine";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -264,7 +265,8 @@ describe("Settings › Machines", () => {
     expect(container.textContent).not.toContain("Memory free");
   });
 
-  it("turns Add a machine on when the host can add machines over SSH and opens the dialog", () => {
+  it("turns Add a machine on when the host can add machines over SSH and opens the dialog", async () => {
+    await prefetchAddMachineDialog(); // the dialog is a deferred chunk (Perf-R6)
     const { container, emitHostStatusPhones } = mountMachines({ machines: [makeMachine("local-0", "Studio Box")] });
     // No disabled "Planned" shell while the host has not said it adds machines over SSH: the button is simply absent.
     expect(container.querySelector("[data-machines-add]")).toBeNull();

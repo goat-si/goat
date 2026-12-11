@@ -15,6 +15,7 @@ fn forget_purges_all_layers_and_prevents_resurrection() {
     // 1. Store via remember (writes MEMORY.md + today's episodic shard + .history + .index + sync_ops)
     let rem = store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: sensitive.to_owned(),
             memory_id: Some("addr-1".to_owned()),
@@ -29,6 +30,7 @@ fn forget_purges_all_layers_and_prevents_resurrection() {
     // Also add a second unrelated fact to MEMORY.md so MEMORY.md survives partially scrubbed
     store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: "User prefers dark mode".to_owned(),
             memory_id: Some("pref-dark".to_owned()),
@@ -142,6 +144,7 @@ fn forget_purges_all_layers_and_prevents_resurrection() {
     // Anti-resurrection: re-remembering or writing the forgotten sentence is refused!
     let res_err = store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: sensitive.to_owned(),
             memory_id: Some(rem.memory_id),
@@ -268,6 +271,7 @@ fn forget_leaves_no_forgotten_bytes_anywhere_on_disk() {
     let sensitive = "Zebrafinch passport number QX7741 鵺鵼鶃鷀 hidden";
     store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: sensitive.to_owned(),
             memory_id: Some("pp-1".to_owned()),
@@ -457,6 +461,7 @@ fn forget_removes_an_index_that_cannot_be_opened() {
         let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
         store
             .remember(RememberRequest {
+                taxonomy: None,
                 scope: MemoryScope::User,
                 text: sensitive.to_owned(),
                 memory_id: None,
@@ -509,6 +514,7 @@ fn forget_blocked_by_a_wal_reader_is_reported_and_purged_by_maintenance() {
     let sensitive = "Heron vault code ZK5512 kept";
     store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: sensitive.to_owned(),
             memory_id: None,

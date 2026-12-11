@@ -113,6 +113,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   memory_status: true,
   mesh_hello: true,
   notification_dismissed: true,
+  phone_alert: true,
   page: true,
   phone_pairing: true,
   phone_pairing_ended: true,
