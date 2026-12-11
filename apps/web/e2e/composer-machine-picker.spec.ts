@@ -9,7 +9,7 @@ async function openNewThread(page: Page) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/?fake=machine-picker");
   await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
-  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
   await expect(page.locator("[data-new-thread-toolbar]").getByLabel("Run on")).toHaveText("This machine");
 }
 
