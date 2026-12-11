@@ -525,3 +525,59 @@ async fn web_sessions_decodes_pen_numeric_timestamps_and_replays_pending_revokes
     );
     srv3.abort();
 }
+
+#[tokio::test]
+async fn background_replay_loop_delivers_pending_revokes_without_http_requests() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let reg = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::load(dir.path());
+    let (_, saved) = reg.revoke_all();
+    assert!(saved);
+    drop(reg);
+
+    // Simulate host restart with durable pending `revoke_all` still on disk.
+    let reloaded = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::load(dir.path());
+    assert!(reloaded.pending_pen_revocations().revoke_all);
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_cl = Arc::clone(&attempts);
+    let pen_flaky = MockPen::new(move |req| {
+        assert_eq!(req["op"], "temp_web.revoke");
+        assert_eq!(req["all"], true);
+        let n = attempts_cl.fetch_add(1, Ordering::SeqCst) + 1;
+        if n < 3 {
+            Err(PenAccountError::Unavailable(format!(
+                "transient outage #{n}"
+            )))
+        } else {
+            Ok(json!({ "ok": true, "revoked": 0, "closed": 0 }))
+        }
+    });
+
+    // Spawn autonomous background loop and verify delivery WITHOUT any HTTP call.
+    let handle = super::spawn_temp_web_revocation_replay_loop(
+        pen_flaky.clone(),
+        reloaded.clone(),
+        Duration::from_millis(15),
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if !reloaded.pending_pen_revocations().revoke_all {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "background replay loop did not clear pending revoke_all after Pen recovery"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll waiting for in-process mock replay loop (no child process)
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    assert!(attempts.load(Ordering::SeqCst) >= 3);
+    // Persisted queue must also be cleared on disk after recovery.
+    let after = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::load(dir.path());
+    assert!(!after.pending_pen_revocations().revoke_all);
+    handle.abort();
+}

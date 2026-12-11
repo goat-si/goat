@@ -387,10 +387,17 @@ export async function approveTempWebQr(
   };
 }
 
-export async function listActiveWebSessions(
+export interface ActiveWebSessionsListResult {
+  readonly sessions: TemporaryWebSessionRow[];
+  readonly pendingRevocations: string[];
+  readonly pendingRevokeAll: boolean;
+  readonly storageBroken: boolean;
+}
+
+export async function listActiveWebSessionsState(
   target: Goat2PenConnectionTarget,
   fetchFn: PenFetchFn = penAwareFetch,
-): Promise<TemporaryWebSessionRow[]> {
+): Promise<ActiveWebSessionsListResult> {
   const res = await fetchFn(accountUrl("/api/account/web-sessions"), { method: "GET" }, globalThis.fetch, {
     target,
   });
@@ -427,7 +434,23 @@ export async function listActiveWebSessions(
       connected: row.connected === true,
     });
   }
-  return out;
+  const pendingRevocations = Array.isArray(rec?.pendingRevocations)
+    ? rec.pendingRevocations.filter((v): v is string => typeof v === "string" && v.length > 0)
+    : [];
+  return {
+    sessions: out,
+    pendingRevocations,
+    pendingRevokeAll: rec?.pendingRevokeAll === true,
+    storageBroken: rec?.storageBroken === true,
+  };
+}
+
+export async function listActiveWebSessions(
+  target: Goat2PenConnectionTarget,
+  fetchFn: PenFetchFn = penAwareFetch,
+): Promise<TemporaryWebSessionRow[]> {
+  const res = await listActiveWebSessionsState(target, fetchFn);
+  return res.sessions;
 }
 
 export interface RevokeActiveWebSessionResult {

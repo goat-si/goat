@@ -12,6 +12,7 @@
 //! - `inspect` NEVER returns `verifyCode` and NEVER returns raw assertions, JWTs, or private keys.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::State;
@@ -27,9 +28,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    AccountHttpState, MAX_BODY_BYTES, PEN_MUTATION_TIMEOUT, PEN_STATUS_TIMEOUT, PenAccountError,
-    attach_origin_cors, auth_ok, clean_str, json_response, pen_error_response, read_bounded_body,
-    shared_temp_web_sessions_for_data_dir,
+    AccountHttpState, MAX_BODY_BYTES, PEN_MUTATION_TIMEOUT, PEN_STATUS_TIMEOUT, PenAccountClient,
+    PenAccountError, attach_origin_cors, auth_ok, clean_str, json_response, pen_error_response,
+    read_bounded_body, shared_temp_web_sessions_for_data_dir,
 };
 use crate::ws::phone::VerifiedOwnerPhone;
 
@@ -144,11 +145,17 @@ fn parse_pen_timestamp_rfc3339(entry: &Value, ms_key: &str, str_key: &str) -> Op
     clean_str(entry.get(str_key), 64)
 }
 
-async fn replay_pending_pen_revocations(state: &AccountHttpState, temp_web: &TemporaryWebSessions) {
+const MAX_REPLAY_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Replays any durable pending temporary-web-session revocations to Pen until acknowledged.
+/// Returns `true` when no pending Pen revocations remain.
+pub async fn replay_pending_pen_revocations_with_client(
+    client: &dyn PenAccountClient,
+    temp_web: &TemporaryWebSessions,
+) -> bool {
     let pending = temp_web.pending_pen_revocations();
     if pending.revoke_all {
-        if state
-            .client
+        if client
             .call(
                 json!({ "op": "temp_web.revoke", "all": true }),
                 PEN_MUTATION_TIMEOUT,
@@ -158,25 +165,67 @@ async fn replay_pending_pen_revocations(state: &AccountHttpState, temp_web: &Tem
         {
             let _ = temp_web.mark_pen_revoked_all(pending.rev_counter, &pending.session_ids);
         }
-        return;
-    }
-    for session_id in &pending.session_ids {
-        if state
-            .client
-            .call(
-                json!({ "op": "temp_web.revoke", "sessionId": session_id }),
-                PEN_MUTATION_TIMEOUT,
-            )
-            .await
-            .is_ok()
-        {
-            let _ = temp_web.mark_pen_revoked(session_id);
-        } else {
-            // Stop retrying the rest of the queue on the first Pen outage so we do not stall
-            // HTTP callers with repeated timeouts.
-            break;
+    } else {
+        for session_id in &pending.session_ids {
+            if client
+                .call(
+                    json!({ "op": "temp_web.revoke", "sessionId": session_id }),
+                    PEN_MUTATION_TIMEOUT,
+                )
+                .await
+                .is_ok()
+            {
+                let _ = temp_web.mark_pen_revoked(session_id);
+            } else {
+                // Stop retrying the rest of the queue on the first Pen outage so we do not stall
+                // callers with repeated timeouts.
+                break;
+            }
         }
     }
+    let after = temp_web.pending_pen_revocations();
+    !after.revoke_all && after.session_ids.is_empty()
+}
+
+async fn replay_pending_pen_revocations(state: &AccountHttpState, temp_web: &TemporaryWebSessions) {
+    let _ = replay_pending_pen_revocations_with_client(state.client.as_ref(), temp_web).await;
+}
+
+/// Autonomous bounded retry loop that replays durable pending temporary-web revocations on host/Pen
+/// startup and recovery, and immediately whenever `temp_web.watch_revocations()` advances, without
+/// requiring any subsequent HTTP request.
+pub fn spawn_temp_web_revocation_replay_loop(
+    client: Arc<dyn PenAccountClient>,
+    temp_web: Arc<TemporaryWebSessions>,
+    base_retry_delay: Duration,
+) -> tokio::task::JoinHandle<()> {
+    let base_delay = base_retry_delay.max(Duration::from_millis(10));
+    tokio::spawn(async move {
+        let mut rev_rx = temp_web.watch_revocations();
+        let mut delay = base_delay;
+        loop {
+            let drained =
+                replay_pending_pen_revocations_with_client(client.as_ref(), &temp_web).await;
+            if drained {
+                delay = base_delay;
+                if rev_rx.changed().await.is_err() {
+                    break;
+                }
+            } else {
+                let wait = delay;
+                delay = delay.saturating_mul(2).min(MAX_REPLAY_BACKOFF);
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    changed = rev_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        delay = base_delay;
+                    }
+                }
+            }
+        }
+    })
 }
 
 async fn handle_list_web_sessions(state: &AccountHttpState) -> Response {

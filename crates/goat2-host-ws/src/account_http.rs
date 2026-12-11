@@ -45,6 +45,9 @@ pub use manage::{
 };
 pub use oauth_handoff::AccountHandoffCompletePayload;
 pub use pending_http::AccountMeshJoinPayload;
+pub use qr_http::{
+    replay_pending_pen_revocations_with_client, spawn_temp_web_revocation_replay_loop,
+};
 
 pub const DEFAULT_LOGIN_URL: &str = "https://auth.trygoat.ai";
 const MAX_BODY_BYTES: usize = 64 * 1024;

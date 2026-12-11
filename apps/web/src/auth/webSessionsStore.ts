@@ -168,6 +168,7 @@ export async function refreshWebSessions(opts?: { readonly silent?: boolean }): 
       ? bodyRec.pendingRevocations.filter((v): v is string => typeof v === "string" && v.length > 0)
       : [];
     const serverPendingAll = bodyRec?.pendingRevokeAll === true;
+    const storageBroken = bodyRec?.storageBroken === true;
     const remainingIds = new Set(sessions.map((s) => s.sessionId));
     const mergedPending = new Set<string>(
       state.pendingRevokeIds.filter((id) => remainingIds.has(id)),
@@ -182,7 +183,9 @@ export async function refreshWebSessions(opts?: { readonly silent?: boolean }): 
       phase: "ready",
       sessions,
       pendingRevokeIds: nextPending.length === 0 ? EMPTY_IDS : nextPending,
-      error: null,
+      error: storageBroken
+        ? "Temporary web revocation storage is unavailable; new temporary web logins are blocked."
+        : null,
       nowMs: Date.now(),
     });
     syncTickTimer();

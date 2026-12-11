@@ -305,15 +305,14 @@ impl TemporaryWebSessions {
         ));
         let write_res = (|| -> std::io::Result<()> {
             use std::io::Write as _;
-            let mut f = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp)?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create_new(true).write(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
             }
+            let mut f = opts.open(&tmp)?;
             f.write_all(&payload)?;
             f.sync_all()?;
             std::fs::rename(&tmp, path)?;
@@ -356,7 +355,9 @@ impl TemporaryWebSessions {
         let bounded_expires = adm.expires_at_ms.min(hard_cap);
 
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.broken {
+        // Fail closed while revocation storage is broken OR a revoke_all fence is awaiting Pen
+        // acknowledgement (fences Pen-only sessions that are absent from this host's active map).
+        if st.broken || st.pending_pen_revoke_all {
             return Err(TempWebAdmitError::Revoked);
         }
         st.prune(now);
@@ -418,7 +419,7 @@ impl TemporaryWebSessions {
 
     pub fn is_active_at(&self, session_id: &str, noise_pub: &str, now: i64) -> bool {
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.broken || st.revoked.contains_key(session_id) {
+        if st.broken || st.pending_pen_revoke_all || st.revoked.contains_key(session_id) {
             return false;
         }
         match st.active.get(session_id) {
@@ -427,10 +428,11 @@ impl TemporaryWebSessions {
         }
     }
 
-    /// Returns whether `session_id` has a durable revocation tombstone (or storage failed closed).
+    /// Returns whether `session_id` has a durable revocation tombstone, a pending `revoke_all`
+    /// fence, or broken storage (all fail closed).
     pub fn is_revoked(&self, session_id: &str) -> bool {
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.broken || st.revoked.contains_key(session_id)
+        st.broken || st.pending_pen_revoke_all || st.revoked.contains_key(session_id)
     }
 
     /// Returns whether the revocations store failed closed due to corruption/read failure.
@@ -764,5 +766,37 @@ mod tests {
             );
         }
         assert_eq!(pending.rows.len(), ids.len());
+    }
+
+    #[test]
+    fn pending_revoke_all_fences_pen_only_sessions_across_restart_until_pen_ack() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let t0 = now_ms();
+        // Host restarts with empty local `active` map while Pen still has a previously-admitted
+        // browser session. Owner issues `revoke_all` while Pen is unreachable.
+        let reg = TemporaryWebSessions::load(dir.path());
+        let (count, saved) = reg.revoke_all_at(t0);
+        assert_eq!(count, 0);
+        assert!(saved);
+
+        // Reload from disk to simulate another host restart before Pen acknowledges.
+        let reloaded = TemporaryWebSessions::load(dir.path());
+        assert!(reloaded.pending_pen_revocations().revoke_all);
+        assert!(reloaded.is_revoked("sess_pen_only_before_restart"));
+        assert_eq!(
+            reloaded
+                .connect_at(sample_adm("sess_pen_only_before_restart", t0), t0 + 1000)
+                .err(),
+            Some(TempWebAdmitError::Revoked),
+            "pending revoke_all must fence Pen-only sessions on connect"
+        );
+
+        // Once Pen acknowledges `temp_web.revoke { all: true }`, new sessions are admitted again.
+        let pending = reloaded.pending_pen_revocations();
+        assert!(reloaded.mark_pen_revoked_all(pending.rev_counter, &pending.session_ids));
+        assert!(!reloaded.pending_pen_revocations().revoke_all);
+        let _g = reloaded
+            .connect_at(sample_adm("sess_post_revoke_new_01", t0), t0 + 2000)
+            .expect("new session admitted after Pen ack");
     }
 }

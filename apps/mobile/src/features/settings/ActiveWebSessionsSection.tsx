@@ -14,6 +14,7 @@ import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { environmentSession } from "../../state/session";
 import {
   listActiveWebSessions,
+  listActiveWebSessionsState,
   revokeActiveWebSession,
   type TemporaryWebSessionAlert,
   type TemporaryWebSessionRow,
@@ -22,6 +23,7 @@ import { SettingsSection } from "./components/SettingsSection";
 
 export interface ActiveWebSessionsDeps {
   readonly listActiveWebSessions: typeof listActiveWebSessions;
+  readonly listActiveWebSessionsState?: typeof listActiveWebSessionsState;
   readonly revokeActiveWebSession: typeof revokeActiveWebSession;
   readonly subscribeAlerts?: (
     cb: (alert: TemporaryWebSessionAlert) => void,
@@ -48,6 +50,14 @@ function formatRemainingTime(expiresAtIso: string, nowMs: number, gt: SafeGTFn):
   return mins === 0
     ? gt("{hours}h left", { hours })
     : gt("{hours}h {minutes}m left", { hours, minutes: mins });
+}
+
+function hasPendingRevocation(
+  pendingRevokeAll: boolean,
+  pendingRevocations: ReadonlyArray<string>,
+): boolean {
+  if (pendingRevokeAll) return true;
+  return pendingRevocations.length > 0;
 }
 
 export function ActiveWebSessionsSection(props: {
@@ -79,9 +89,29 @@ export function ActiveWebSessionsSection(props: {
   const loadSessions = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const stateLoader =
+      deps.listActiveWebSessionsState ??
+      (deps.listActiveWebSessions === DEFAULT_DEPS.listActiveWebSessions
+        ? listActiveWebSessionsState
+        : null);
     try {
-      const next = await deps.listActiveWebSessions(props.target);
-      setSessions(next);
+      if (stateLoader) {
+        const result = await stateLoader(props.target);
+        setSessions(result.sessions);
+        if (hasPendingRevocation(result.pendingRevokeAll, result.pendingRevocations)) {
+          setPendingRevokeNotice(
+            gt("Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest."),
+          );
+        } else {
+          setPendingRevokeNotice(null);
+        }
+        if (result.storageBroken) {
+          setError(gt("Could not load active web sessions."));
+        }
+      } else {
+        const next = await deps.listActiveWebSessions(props.target);
+        setSessions(next);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : gt("Could not load active web sessions."));
     }

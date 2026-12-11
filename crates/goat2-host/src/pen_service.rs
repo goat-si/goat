@@ -474,6 +474,18 @@ async fn session(
         .as_deref()
         .map(goat2_host_ws::account_http::shared_temp_web_sessions_for_data_dir)
         .unwrap_or_else(goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::in_memory);
+    let _temp_web_revoke_replayer = push_data_dir.as_ref().map(|dir| {
+        let client: Arc<dyn goat2_host_ws::account_http::PenAccountClient> = Arc::new(
+            goat2_host_ws::account_http::SocketPenAccountClient::new(dir.clone()),
+        );
+        AbortOnDrop(
+            goat2_host_ws::account_http::spawn_temp_web_revocation_replay_loop(
+                client,
+                temp_web_sessions.clone(),
+                Duration::from_secs(2),
+            ),
+        )
+    });
     let phone_services = PhoneServices {
         assets: host.assets(),
         uploads: host.uploads(),
