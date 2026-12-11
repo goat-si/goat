@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-forge"
 version = "0.0.0"
-description = "GOAT 2 host: forge (pull request reads, forge credentials, the forge-helper child and Git actions), moved out of goat2-host (PART_HOT Wave 1c)."
+description = "GOAT 2 host: forge (native forge providers, pull request reads, forge credentials and Git actions), moved out of goat2-host (PART_HOT Wave 1c)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

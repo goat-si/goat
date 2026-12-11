@@ -22,12 +22,19 @@ checklist closed by [2026-12-11-cursor-native-parity.md](./2026-12-11-cursor-nat
   OpenCode on every real host. `NativeEngines`, `host_selection`, `MUSE_NATIVE_ENV`, Cursor's and OpenCode's switch
   functions, Slack's `SLACK_NATIVE_ENV` and `goat2_engine_api::native_switch` are deleted. Fake-engine hosts still
   register only the fake Codex engine.
-- **Retired switches warn, they do not refuse.** `goat2_engine_api::retired_switch` names the four
-  `GOAT2_{SLACK,CURSOR,MUSE,OPENCODE}_NATIVE` variables; when one is set to a non-blank value the host logs one warning
-  at start (`built_in_factories`, `crates/goat2-host/src/server/start_support.rs`) naming the variables, never their
-  values, and runs natively. The forge helper audit recommended a loud migration error for `GOAT2_FORGE_NATIVE=0` after
-  Step 6B; no 6B PR exists yet, and refusing to start a whole host over a stale engine switch would take every engine
-  away to protect none, so engines ignore it with a warning. If 6B lands with an error, the two can be aligned then.
+- **Retired switches are refused, as forge Step 6B does.** `goat2_engine_api::retired_switch::check` reads
+  `GOAT2_{SLACK,CURSOR,MUSE,OPENCODE}_NATIVE` with 6B's rule (`goat2-host-forge` `forge::native::selection`, #5188): unset,
+  blank, `1`, `on`, `true`, `yes`, `all` keep the native driver; `0`, `off`, `false`, `no`, `helper`, `none` asked for the
+  removed helper and any other value is one GOAT does not read, and both are refused loudly with a migration message that
+  names the variable, never its value. The host logs every refusal at start (`built_in_factories`,
+  `crates/goat2-host/src/server/start_support.rs`); a refused Cursor, Muse or OpenCode is registered behind
+  `RetiredSwitch` (`crates/goat2-host-engines/src/engine/sdk.rs`), which keeps its capabilities and setup so the provider
+  list still shows it and answers every probe and session with `engine unavailable: GOAT2_..._NATIVE asks for the Node
+  engine helper, which was removed; unset it (...)`; a refused Slack switch makes the transport factory refuse every start
+  with the same message (`slack_factory_checked`, called from `crates/goat2-host-core/src/channels/slack_runtime.rs`). Only
+  the engine whose switch is refused is affected. `yes`/`no` join 6B's words because the EH-1 parser accepted them.
+  (An earlier commit on this branch ignored the switches with a warning; it was written before #5188 landed and replaced
+  once 6B fixed the pattern.)
 - **Env scrub keeps the old names for one release.** `HOST_RUNTIME_ENV_KEYS` (`crates/goat2-engine-api/src/process.rs`)
   still strips `GOAT2_ENGINE_HELPER_{ENTRY,NODE,RUN_AS_NODE}` and `GOAT2_HELPER_CHILD_NODE_OPTIONS` from agents, and the
   tests that name them stay: an older desktop app can still set them for a host it starts. Remove with the stand-ins below.
@@ -66,8 +73,23 @@ checklist closed by [2026-12-11-cursor-native-parity.md](./2026-12-11-cursor-nat
 - **Delegation.** Three gpt-6.1-terra (high) implementation slices in their own worktrees with disjoint files: W1 Rust
   engines (one pass stopped after the shared-module move because removing `HelperLaunch` broke the Slack crate it did not
   own; a second pass, W1b, finished on top of W2), W2 Slack, W3 packaging/updater/desktop/CI/docs. The lead merged them,
-  added the retired-switch warning, removed an unused `slack_helper` alias W2 left in `goat2-host-core`, and fixed the
+  added the retired-switch refusal (forge Step 6B's rule), removed an unused `slack_helper` alias W2 left in `goat2-host-core`, and fixed the
   remaining comments.
+
+## Merge with forge Step 6B (#5188)
+
+#5188 retired the forge helper in parallel, so after both no Node helper ships at all. The merge keeps both sets of
+retired-helper stand-ins (`LEGACY_ENGINE_HELPER_ENTRIES` and `LEGACY_FORGE_HELPER_ENTRIES` in every server archive, both
+writers in `package-platform-release.ts` and `package-mac-release.ts`), and empties the lists of live helpers:
+`GOAT2_SERVER_HELPERS = []` (release-types.ts), no helper loop in `server_archive.rs` `required_entries`, no helper pieces
+in either installer, and `BUNDLED_NODE_HELPERS = []` (`scripts/verify-electron-fuses.ts`; `verifyHelperRuntimes` takes the
+helper list as a parameter, so its tests check the RunAsNode rule on a stand-in `example-helper` and that retired helper
+folders are not audited). The desktop shell no longer starts any helper: `helperNodeRuntime.ts` and
+`standaloneHelperRuntime.test.ts` are deleted with their last users. Tests that used a helper as their example piece now
+use a bundled folder that still ships: the updater's whole-tree test (`node/LICENSE`, `node/bin/extra.js`), the installer
+test (`herdr-core/LICENSE`, `node/LICENSE`), and the packaging tests' link-free and escape checks (the bundled Node
+runtime's `node_modules`, which goes through the same `copyLinkFreeHelperTree`). The bundled Node runtime itself still
+ships; whether it has a remaining user is left to the Node Exit lane.
 
 ## Native coverage of the deleted helper tests
 

@@ -52,18 +52,13 @@ pub(crate) async fn rpc_providers(cx: &Ctx, params: &Value) -> Result<Value, For
     if let Some(value) = diagnostics {
         github["tokenDiagnostics"] = value;
     }
-    let mut result = vec![github];
-    for (kind, label) in [
-        ("cursor-origin", "Cursor Origin"),
-        ("gitlab", "GitLab"),
-        ("gitcafe", "GitCafe"),
-        ("forgejo", "Forgejo"),
-        ("bitbucket", "Bitbucket"),
-        ("azure-devops", "Azure DevOps"),
-    ] {
-        result.push(json!({"kind":kind,"label":label,"status":"missing","version":null,"installHint":"Provider unavailable.","detail":"Provider unavailable.","auth":{"status":"unknown","account":null,"host":null,"detail":null}}));
-    }
-    Ok(json!(result))
+    super::super::v1_wire::statuses::list_with(
+        cx.shared.prober.as_ref(),
+        crate::forge::native::NativeProvider::Github,
+        github,
+        params["cwd"].as_str(),
+    )
+    .await
 }
 
 fn diagnose(token: &str, header: Option<&str>) -> Value {
@@ -112,7 +107,10 @@ mod tests {
 
     #[tokio::test]
     async fn enterprise_status_replays() {
-        let fixture = ContractFixture::load("github/w5/providers-enterprise.json");
+        let mut fixture = ContractFixture::load("github/w5/providers-enterprise.json");
+        if let Some(serde_json::Value::Array(entries)) = &mut fixture.rpc.result {
+            entries.retain(|entry| entry["kind"] == "github");
+        }
         let result = run_contract(&fixture, testkit::TOKEN, |target| async move {
             let backend = testkit::backend(&target.origin, Some(testkit::GH_VERSION));
             let cx = backend.test_context(
@@ -120,10 +118,50 @@ mod tests {
                 &target.token,
                 "ghe.example.com",
             )?;
-            GitHubBackend::call(cx, "forge.providers", target.params).await
+            let mut result = GitHubBackend::call(cx, "forge.providers", target.params).await?;
+            assert!(!result.to_string().contains(testkit::TOKEN));
+            if let serde_json::Value::Array(entries) = &mut result {
+                entries.retain(|entry| entry["kind"] == "github");
+            }
+            Ok(result)
         })
         .await;
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn providers_include_available_gitcafe() {
+        use crate::forge::native::providers::v1_wire::statuses::test_support::{
+            Scripted, assert_list,
+        };
+        use std::sync::Arc;
+        for installed in [false, true] {
+            let mut fixture = ContractFixture::load("github/w5/providers-enterprise.json");
+            if let Some(serde_json::Value::Array(entries)) = &mut fixture.rpc.result {
+                entries.retain(|entry| entry["kind"] == "github");
+            }
+            let result = run_contract(&fixture, testkit::TOKEN, |target| async move {
+                let backend = testkit::backend(&target.origin, Some(testkit::GH_VERSION))
+                    .with_prober(Arc::new(Scripted(installed)));
+                let cx = backend.test_context(
+                    &testkit::identity("ghe.example.com", "octocat"),
+                    &target.token,
+                    "ghe.example.com",
+                )?;
+                let mut result = GitHubBackend::call(cx, "forge.providers", target.params).await?;
+                assert!(!result.to_string().contains(testkit::TOKEN));
+                assert_list(&result, "github", installed);
+                assert_eq!(result[3]["status"], "available");
+                assert!(result[0].get("tokenDiagnostics").is_some());
+                result
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|entry| entry["kind"] == "github");
+                Ok(result)
+            })
+            .await;
+            assert!(result.is_ok(), "{result:?}");
+        }
     }
 
     #[test]

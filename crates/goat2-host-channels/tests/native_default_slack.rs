@@ -1,4 +1,6 @@
-//! Slack stays native with the retired switch unset or set to 0, even when a helper is configured.
+//! The Slack transport never starts the removed engine helper, even when a helper is configured and
+//! the retired switch is set. (`slack_factory` does not read the switch; the host refuses a
+//! `GOAT2_SLACK_NATIVE=0` one layer up through `slack_factory_checked`.)
 //!
 //! "node" here is a shell script that records every start. One test in this binary, on a
 //! current-thread runtime that runs only inside `block_on`, so no other thread is running while it
@@ -44,7 +46,7 @@ unsafe fn set(name: &str, value: Option<&std::ffi::OsStr>) {
 }
 
 #[test]
-fn slack_stays_native_with_the_retired_switch_unset_or_off() {
+fn the_slack_transport_never_starts_node_whatever_the_helper_configuration() {
     let dir = tempfile::tempdir().unwrap();
     let (node, record) = recording_node(dir.path());
     let entry = dir.path().join("engine-helper/dist/main.js");

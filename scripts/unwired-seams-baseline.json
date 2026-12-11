@@ -17,7 +17,7 @@
       "items": []
     },
     "ts-orphan-exports-and-stubs": {
-      "count": 272,
+      "count": 264,
       "description": "Exported TS declarations no other production file uses (and unused in their own file), and 'not implemented' throws",
       "items": [
         "orphan:apps/desktop/src/app/desktopChannel.ts#DESKTOP_BUILD_CHANNELS",
@@ -48,14 +48,6 @@
         "orphan:apps/desktop/src/updates/FakeUpdateStorage.ts#FakeUpdateStorage",
         "orphan:apps/desktop/src/updates/updateChannels.ts#usesNightlyDesktopState",
         "orphan:apps/desktop/src/updates/updateFailures.ts#isAbandonedCheckFailure",
-        "orphan:apps/forge-helper/src/drivers/azure-devops-rest.ts#resetAzureDevOpsApiVersions",
-        "orphan:apps/forge-helper/src/drivers/cursor-origin.ts#makeCursorOriginAdapter",
-        "orphan:apps/forge-helper/src/drivers/gitcafe.ts#makeGitCafeAdapter",
-        "orphan:apps/forge-helper/src/drivers/github-merge-queue.ts#changeMergeQueue",
-        "orphan:apps/forge-helper/src/fake.ts#FakeForgeDriver",
-        "orphan:apps/forge-helper/src/host/process.ts#keyedSemaphoreCount",
-        "orphan:apps/forge-helper/src/protocol.ts#MAX_PAUSES",
-        "orphan:apps/forge-helper/src/protocol.ts#rememberGitLabCliToken",
         "orphan:apps/web/src/agents/AgentRunningChip.tsx#AgentRunningChip",
         "orphan:apps/web/src/agents/AgentTimelineSection.tsx#AgentTimelineSection",
         "orphan:apps/web/src/agents/select.ts#filterAgents",

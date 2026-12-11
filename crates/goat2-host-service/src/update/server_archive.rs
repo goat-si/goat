@@ -21,8 +21,8 @@ pub const CLI_BINARIES: [&str; 4] = [
     "goat2-acp-mcp-bridge",
     "goat2-screen-cell",
 ];
-/// `GOAT2_SERVER_HELPERS` (release-types.ts): Node helpers the host runs beside itself.
-const SERVER_HELPERS: [&str; 1] = ["forge-helper"];
+/// `GOAT2_SERVER_HELPERS` (release-types.ts) is empty: the forge helper (Step 6B) and the engine helper
+/// (EH-2) are retired, and new archives carry only their inert stand-ins for older updaters.
 /// `GOAT2_PEN_BINARY` (release-types.ts): the release-channel Pen 2 node every server archive
 /// ships beside goat2-host (`.exe` on Windows).
 pub const PEN_BINARY: &str = "goat2-pen";
@@ -85,11 +85,6 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
         .to_owned(),
     );
     entries.push("node/LICENSE".to_owned());
-    for helper in SERVER_HELPERS {
-        entries.push(format!("{helper}/package.json"));
-        entries.push(format!("{helper}/dist/main.js"));
-        entries.push(format!("{helper}/node_modules/"));
-    }
     match target {
         "windows" => {
             entries.extend(
@@ -366,9 +361,6 @@ mod tests {
             "release-public-key.pem",
             "node/bin/node",
             "node/LICENSE",
-            "forge-helper/package.json",
-            "forge-helper/dist/main.js",
-            "forge-helper/node_modules/",
             "hc",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",
@@ -395,9 +387,6 @@ mod tests {
             "release-public-key.pem",
             "node/node.exe",
             "node/LICENSE",
-            "forge-helper/package.json",
-            "forge-helper/dist/main.js",
-            "forge-helper/node_modules/",
             "hc.exe",
             "conpty/conpty.dll",
             "conpty/x64/OpenConsole.exe",
@@ -430,9 +419,6 @@ mod tests {
             "release-public-key.pem",
             "node/bin/node",
             "node/LICENSE",
-            "forge-helper/package.json",
-            "forge-helper/dist/main.js",
-            "forge-helper/node_modules/",
             "hc",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",

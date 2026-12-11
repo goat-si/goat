@@ -24,6 +24,7 @@
 //! - [factory], [goat2_engine_api::EngineFactory] for Cursor.
 //! - [args], the program and environment of a `cursor-agent` process.
 //! - [probe], parsers for `--version` and `status` text.
+//! - [unified], whether the Cursor program is the unified Grok Build binary behind `grok`.
 //! - [auth], sign-in through `cursor-agent login` / `logout`.
 //! - [stored_sign_in], GOAT's stored browser sign-in and each instance's credential scope.
 //! - [usage], Cursor account usage limits (dashboard API with GOAT-held credentials only).
@@ -38,6 +39,7 @@ pub mod mcp_identity;
 pub mod probe;
 pub mod stored_sign_in;
 pub mod subagents;
+pub mod unified;
 pub mod usage;
 
 /// A Cursor program for every instance, read by the host's factory (otherwise [args::DEFAULT_PROGRAM]

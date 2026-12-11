@@ -1,5 +1,7 @@
 # Provenance
 
+Historical references below to the retired `apps/forge-helper` and `packages/v1/source-control-*` trees resolve at GOAT 2 commit `82fda87602`.
+
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
 | `apps/forge-helper/src/drivers/github-token-diagnostics.ts` | Orca `src/main/github/accounts/auth-diagnose.ts:5-132` @ `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e` (MIT, Copyright 2026 Lovecast Inc.) | Independently implements the scope comparison idea for repo, read:org and workflow. GitHub header probing, token-kind classification, unavailable-scope handling and host validation are GOAT 2 additions; no substantial source text was copied. |

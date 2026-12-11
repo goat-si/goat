@@ -410,9 +410,6 @@
       "@goat/shared/Array": [
         "./../../packages/v1/shared/src/Array.ts"
       ],
-      "@goat/shared/HostProcess": [
-        "./../../packages/v1/shared/src/HostProcess.ts"
-      ],
       "@goat/shared/advertisedEndpoint": [
         "./../../packages/v1/shared/src/advertisedEndpoint.ts"
       ],
@@ -439,9 +436,6 @@
       ],
       "@goat/shared/codexMarkdownDirectives": [
         "./../../packages/v1/shared/src/codexMarkdownDirectives.ts"
-      ],
-      "@goat/shared/collectStreamText": [
-        "./../../packages/v1/shared/src/collectStreamText.ts"
       ],
       "@goat/shared/commandOutput": [
         "./../../packages/v1/shared/src/commandOutput.ts"
@@ -475,9 +469,6 @@
       ],
       "@goat/shared/git": [
         "./../../packages/v1/shared/src/git.ts"
-      ],
-      "@goat/shared/gitPatchPath": [
-        "./../../packages/v1/shared/src/gitPatchPath.ts"
       ],
       "@goat/shared/goatBotPreviewText": [
         "./../../packages/v1/shared/src/goatBotPreviewText.ts"
@@ -587,23 +578,11 @@
       "@goat/shared/quotaVerdict": [
         "./../../packages/v1/shared/src/quotaVerdict.ts"
       ],
-      "@goat/shared/randomUuid": [
-        "./../../packages/v1/shared/src/randomUuid.ts"
-      ],
-      "@goat/shared/schemaJson": [
-        "./../../packages/v1/shared/src/schemaJson.ts"
-      ],
       "@goat/shared/searchRanking": [
         "./../../packages/v1/shared/src/searchRanking.ts"
       ],
       "@goat/shared/serverSettings": [
         "./../../packages/v1/shared/src/serverSettings.ts"
-      ],
-      "@goat/shared/shell": [
-        "./../../packages/v1/shared/src/shell.ts"
-      ],
-      "@goat/shared/sourceControl": [
-        "./../../packages/v1/shared/src/sourceControl.ts"
       ],
       "@goat/shared/standingInstructions": [
         "./../../packages/v1/shared/src/standingInstructions.ts"
@@ -664,66 +643,6 @@
       ],
       "@goat/shared/vizChartRuntime": [
         "./../../packages/v1/shared/src/vizChartRuntime.ts"
-      ],
-      "@goat/source-control-azure-devops/shared/definition": [
-        "./../../packages/v1/source-control-azure-devops/src/shared/definition.ts"
-      ],
-      "@goat/source-control-bitbucket/shared/definition": [
-        "./../../packages/v1/source-control-bitbucket/src/shared/definition.ts"
-      ],
-      "@goat/source-control-core/server/PullRequestProvider": [
-        "./../../packages/v1/source-control-core/src/server/PullRequestProvider.ts"
-      ],
-      "@goat/source-control-core/server/SourceControlHost": [
-        "./../../packages/v1/source-control-core/src/server/SourceControlHost.ts"
-      ],
-      "@goat/source-control-core/server/SourceControlProvider": [
-        "./../../packages/v1/source-control-core/src/server/SourceControlProvider.ts"
-      ],
-      "@goat/source-control-core/server/SourceControlRateLimit": [
-        "./../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts"
-      ],
-      "@goat/source-control-core/server/diffFileRevisions": [
-        "./../../packages/v1/source-control-core/src/server/diffFileRevisions.ts"
-      ],
-      "@goat/source-control-core/server/discovery": [
-        "./../../packages/v1/source-control-core/src/server/discovery.ts"
-      ],
-      "@goat/source-control-core/server/driver": [
-        "./../../packages/v1/source-control-core/src/server/driver.ts"
-      ],
-      "@goat/source-control-core/server/firstFetchUrl": [
-        "./../../packages/v1/source-control-core/src/server/firstFetchUrl.ts"
-      ],
-      "@goat/source-control-core/server/mergeMessage": [
-        "./../../packages/v1/source-control-core/src/server/mergeMessage.ts"
-      ],
-      "@goat/source-control-core/server/pullRequestChecks": [
-        "./../../packages/v1/source-control-core/src/server/pullRequestChecks.ts"
-      ],
-      "@goat/source-control-core/shared/definition": [
-        "./../../packages/v1/source-control-core/src/shared/definition.ts"
-      ],
-      "@goat/source-control-cursor-origin/shared/definition": [
-        "./../../packages/v1/source-control-cursor-origin/src/shared/definition.ts"
-      ],
-      "@goat/source-control-definitions/registry": [
-        "./../../packages/v1/source-control-definitions/src/registry.ts"
-      ],
-      "@goat/source-control-forgejo/shared/definition": [
-        "./../../packages/v1/source-control-forgejo/src/shared/definition.ts"
-      ],
-      "@goat/source-control-gitcafe/shared/definition": [
-        "./../../packages/v1/source-control-gitcafe/src/shared/definition.ts"
-      ],
-      "@goat/source-control-github/shared/definition": [
-        "./../../packages/v1/source-control-github/src/shared/definition.ts"
-      ],
-      "@goat/source-control-gitlab/shared/definition": [
-        "./../../packages/v1/source-control-gitlab/src/shared/definition.ts"
-      ],
-      "@goat/source-control-testing/TestSourceControlHost": [
-        "./../../packages/v1/source-control-testing/src/TestSourceControlHost.ts"
       ],
       "@noble/hashes/sha2": [
         "./src/v1/seam/npm/noble-hashes-sha2.ts"

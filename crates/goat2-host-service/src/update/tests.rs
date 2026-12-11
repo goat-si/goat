@@ -172,47 +172,78 @@ fn update_stages_the_whole_server_archive_folder() {
     assert_eq!(stage.version().unwrap(), "7");
 }
 
-/// An older archive may contain the retired helper; switching to a new version without it
-/// leaves the old version intact and does not carry its files into the active version.
+/// An older archive may contain a retired helper (the browser helper, retired in NE-3, and the
+/// forge helper, retired in Forge Step 6B); switching to a new version without it leaves the old
+/// version intact and does not carry its files into the active version.
 #[test]
-fn update_accepts_old_and_new_archives_across_browser_helper_retirement() {
-    let dir = tempfile::tempdir().unwrap();
-    let versions = dir.path().join("versions");
-    let bin = dir.path().join("bin");
-    let old_archive = dir.path().join("old.tar.gz");
-    server_archive_with(&old_archive, "7", &[], |stem| {
-        let helper = stem.join("browser-helper/dist/main.js");
-        fs::create_dir_all(helper.parent().unwrap()).unwrap();
-        fs::write(helper, b"old helper").unwrap();
-    });
-    let old = stage_archive(
-        &versions,
-        &old_archive,
-        Some(&digest(&old_archive).unwrap()),
-    )
-    .unwrap();
-    let old_target = publish_version(&old, &versions, "7").unwrap();
-    assert!(old_target.join("browser-helper/dist/main.js").is_file());
-    switch_launchers(dir.path(), &bin, &old_target).unwrap();
+fn update_accepts_old_and_new_archives_across_helper_retirements() {
+    for retired in ["browser-helper", "forge-helper"] {
+        let dir = tempfile::tempdir().unwrap();
+        let versions = dir.path().join("versions");
+        let bin = dir.path().join("bin");
+        let old_archive = dir.path().join("old.tar.gz");
+        server_archive_with(&old_archive, "7", &[], |stem| {
+            let helper = stem.join(retired).join("dist/main.js");
+            fs::create_dir_all(helper.parent().unwrap()).unwrap();
+            fs::write(helper, b"old helper").unwrap();
+        });
+        let old = stage_archive(
+            &versions,
+            &old_archive,
+            Some(&digest(&old_archive).unwrap()),
+        )
+        .unwrap();
+        let old_target = publish_version(&old, &versions, "7").unwrap();
+        assert!(old_target.join(retired).join("dist/main.js").is_file());
+        switch_launchers(dir.path(), &bin, &old_target).unwrap();
 
-    let new = stage_server_archive(
-        dir.path(),
-        "8",
-        &[
-            "browser-helper/package.json",
-            "browser-helper/dist/main.js",
-            "browser-helper/node_modules/",
-        ],
-    )
-    .unwrap();
-    let new_target = publish_version(&new, &versions, "8").unwrap();
-    switch_launchers(dir.path(), &bin, &new_target).unwrap();
-    assert!(!new_target.join("browser-helper").exists());
-    assert_eq!(
-        fs::canonicalize(bin.join("goat2-host")).unwrap(),
-        fs::canonicalize(new_target.join("goat2-host")).unwrap()
+        let omit = [
+            format!("{retired}/package.json"),
+            format!("{retired}/dist/main.js"),
+            format!("{retired}/node_modules/"),
+        ];
+        let omit: Vec<&str> = omit.iter().map(String::as_str).collect();
+        let new = stage_server_archive(dir.path(), "8", &omit).unwrap();
+        let new_target = publish_version(&new, &versions, "8").unwrap();
+        switch_launchers(dir.path(), &bin, &new_target).unwrap();
+        assert!(!new_target.join(retired).exists(), "{retired}");
+        assert_eq!(
+            fs::canonicalize(bin.join("goat2-host")).unwrap(),
+            fs::canonicalize(new_target.join("goat2-host")).unwrap()
+        );
+        assert!(old_target.join(retired).join("dist/main.js").is_file());
+    }
+}
+
+/// Forge Step 6B: this host no longer requires the forge helper in a server archive (an archive
+/// without it is complete), and an archive that still carries the legacy stand-ins older hosts
+/// require (scripts/release/server-archive-layout.ts LEGACY_FORGE_HELPER_ENTRIES) is accepted too.
+#[cfg(target_os = "linux")]
+#[test]
+fn update_needs_no_forge_helper_and_accepts_its_legacy_stand_ins() {
+    assert!(
+        !installer_linux_pieces()
+            .iter()
+            .any(|piece| piece.starts_with("forge-helper/")),
+        "install-goat2-server.sh still requires the retired forge helper"
     );
-    assert!(old_target.join("browser-helper/dist/main.js").is_file());
+    let dir = tempfile::tempdir().unwrap();
+    stage_server_archive(dir.path(), "7", &[]).expect("an archive without the forge helper");
+    let with_stand_ins = dir.path().join("stand-ins.tar.gz");
+    server_archive_with(&with_stand_ins, "8", &[], |stem| {
+        let root = stem.join("forge-helper");
+        fs::create_dir_all(root.join("dist")).unwrap();
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        fs::write(root.join("package.json"), b"{}").unwrap();
+        fs::write(root.join("node_modules/.retired"), b"retired").unwrap();
+        fs::write(root.join("dist/main.js"), b"process.exit(1);").unwrap();
+    });
+    stage_archive(
+        &dir.path().join("versions"),
+        &with_stand_ins,
+        Some(&digest(&with_stand_ins).unwrap()),
+    )
+    .expect("an archive with the legacy forge stand-ins");
 }
 
 /// An older archive may contain the retired helper; switching to a new version without it
@@ -304,13 +335,7 @@ fn update_same_version_compares_execute_bits() {
 #[test]
 fn update_refuses_a_server_archive_missing_a_piece() {
     let dir = tempfile::tempdir().unwrap();
-    for missing in [
-        "forge-helper/dist/main.js",
-        "node/bin/node",
-        "hc",
-        "runtime-manifest.json",
-        "goat2-pen",
-    ] {
+    for missing in ["node/bin/node", "hc", "runtime-manifest.json", "goat2-pen"] {
         let err = match stage_server_archive(dir.path(), "7", &[missing]) {
             Ok(_) => panic!("an archive without {missing} is refused"),
             Err(err) => err,
@@ -331,15 +356,16 @@ fn update_same_version_compares_the_whole_tree() {
     let again = stage_server_archive(dir.path(), "7", &[]).unwrap();
     assert_eq!(publish_version(&again, &versions, "7").unwrap(), target);
 
-    let helper = target.join("forge-helper/dist/main.js");
-    let original = fs::read(&helper).unwrap();
-    fs::write(&helper, b"changed").unwrap();
+    // No Node helper ships after forge Step 6B and EH-2: a bundled folder's file stands in.
+    let piece = target.join("node/LICENSE");
+    let original = fs::read(&piece).unwrap();
+    fs::write(&piece, b"changed").unwrap();
     let changed = stage_server_archive(dir.path(), "7", &[]).unwrap();
     let err = publish_version(&changed, &versions, "7").unwrap_err();
     assert!(err.contains("different contents"), "{err}");
-    fs::write(&helper, &original).unwrap();
+    fs::write(&piece, &original).unwrap();
 
-    let extra = target.join("forge-helper/node_modules/pkg/extra.js");
+    let extra = target.join("node/bin/extra.js");
     fs::write(&extra, b"extra").unwrap();
     let with_extra = stage_server_archive(dir.path(), "7", &[]).unwrap();
     assert!(publish_version(&with_extra, &versions, "7").is_err());

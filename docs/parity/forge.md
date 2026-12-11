@@ -1,7 +1,8 @@
 # Forge and pull requests (Part 3, P3-G): deliberate GOAT 2 differences
 
-P3-G runs the pinned v1 source-control drivers in a machine-wide forge helper behind the Rust host. Where
-GOAT 2 behaves differently from v1 on purpose, the owner decided it; each rule below names the decision.
+Forge providers run in the Rust host. The P3-G descriptions below record the earlier implementation and
+its parity decisions; native-provider behavior must be checked against the current host before relying on
+the implementation details. Where GOAT 2 differs from v1 on purpose, each rule names the decision.
 Every cited v1 file is byte-identical at the P3-G lift pin `25cd07b7ba5` and the parity pin `916b5ccc1b2`,
 so the refs resolve against either export.
 
@@ -15,7 +16,7 @@ so the refs resolve against either export.
 accepted). When a GET list page (`per_page=N&page=P`, N from 2 to 100) goes over the cap, the helper reads
 the same item range again as aligned smaller pages (N/k items each, pages (P-1)k+1 to Pk, splitting again
 while a sub-page still overflows) and gives v1 the joined page, so v1's cursors and "more pages" checks are
-unchanged (P3G-PAGING, `apps/forge-helper/src/drivers/gitlab-paging.ts`). Every sub-page child passes the same
+unchanged (P3G-PAGING, `apps/forge-helper/src/drivers/gitlab-paging.ts` @ `82fda87602`). Every sub-page child passes the same
 command check, binary proof and CLI-token re-read as the original call. Each child's timeout is cut to what is
 left of one budget of twice the original read's timeout (measured when it launches, so queueing for a process
 slot can add to it), and no child starts once the budget is spent. Like v1's own page-by-page reads, an item added or removed on GitLab between

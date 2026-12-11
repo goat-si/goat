@@ -22,8 +22,7 @@ test("real host reports moved and deleted workspace", async ({ page }) => {
   execFileSync("git", ["init", "-q", work]);
   const host = spawn(resolve(repo, "target/debug/goat2-host"), [], {
     cwd: repo, stdio: ["pipe", "pipe", "ignore"],
-    env: { ...process.env, GOAT2_DATA_DIR: resolve(run, "data"), GOAT2_HOST_PORT: "0", GOAT2_HOST_TOKEN: token, GOAT2_DEV_ALLOWED_ORIGINS: origin,
-      GOAT2_FORGE_HELPER_NODE: process.execPath, GOAT2_FORGE_HELPER_ENTRY: resolve(repo, "apps/forge-helper/dist/main.js") },
+    env: { ...process.env, GOAT2_DATA_DIR: resolve(run, "data"), GOAT2_HOST_PORT: "0", GOAT2_HOST_TOKEN: token, GOAT2_DEV_ALLOWED_ORIGINS: origin },
   });
   let socket: WebSocket | undefined;
   try {

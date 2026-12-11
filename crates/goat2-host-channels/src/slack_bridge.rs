@@ -39,6 +39,19 @@ pub fn slack_factory() -> TransportFactory {
     native_factory()
 }
 
+/// [slack_factory] after the host's check of the retired `GOAT2_SLACK_NATIVE` switch
+/// (`goat2_engine_api::retired_switch`): Ok is the native transport; Err(message) is a factory that
+/// refuses every start with that migration message, so the Slack settings show it until the
+/// variable is unset (as forge Step 6B refuses `GOAT2_FORGE_NATIVE=0`).
+pub fn slack_factory_checked(check: Result<(), String>) -> TransportFactory {
+    match check {
+        Ok(()) => slack_factory(),
+        Err(message) => {
+            Arc::new(move |_events| Err(SlackTransportError::Unavailable(message.clone())))
+        }
+    }
+}
+
 /// Token check through the transport (`auth.test` + `apps.connections.open`). The manager calls it
 /// on a blocking thread, never on an async worker.
 pub struct HelperVerifier {
@@ -303,6 +316,23 @@ mod tests {
     use super::*;
     use crate::slack_transport::SlackBridgeEvent;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn a_refused_retired_switch_refuses_every_transport_start_with_its_message() {
+        let factory = slack_factory_checked(Err(
+            "GOAT2_SLACK_NATIVE asks for the Node engine helper".into(),
+        ));
+        let (events, _rx) = mpsc::unbounded_channel::<SlackBridgeEvent>();
+        let Err(err) = factory(events) else {
+            panic!("a refused switch started a transport");
+        };
+        assert!(matches!(err, SlackTransportError::Unavailable(_)), "{err}");
+        assert!(
+            err.to_string()
+                .contains("GOAT2_SLACK_NATIVE asks for the Node engine helper"),
+            "{err}"
+        );
+    }
 
     /// The native factory serves `slack/*` in-process: no engine helper is needed.
     #[tokio::test]

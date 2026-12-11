@@ -115,6 +115,9 @@ const SIGN_IN_MESSAGE: &str = "Sign in with Cursor or add CURSOR_API_KEY in prov
 /// What the probe says when the configured program is the unified Grok Build binary.
 pub const GROK_MESSAGE: &str =
     "This program is Grok Build, not the Cursor CLI. Point the Cursor provider at cursor-agent.";
+/// What the probe says when the Cursor program is the same unified binary as `grok` on this machine
+/// (one canonical path or SHA-256, crate::unified). Read after "Cursor can't start:" in the app.
+pub const UNIFIED_GROK_MESSAGE: &str = "The Cursor program is unified with Grok Build (the same binary as grok on this machine). Use the Grok Build provider, or install the standalone Cursor CLI (cursor-agent) for Cursor.";
 
 /// Run a short CLI command to its end: whether it exited 0, and its stdout (bounded). The process
 /// group is ended when it runs over `timeout`; a spawn error comes back as it is (NotFound means
@@ -290,7 +293,13 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
     };
     let version = parse_version(&version_text);
     if version_text.to_ascii_lowercase().contains("grok") {
-        return Outcome::failed(true, version, GROK_MESSAGE);
+        // The installer's unified binary behind cursor-agent and grok alike gets its own notice.
+        let message = if crate::unified::launch_shares_grok_build_binary(&version_launch).await {
+            UNIFIED_GROK_MESSAGE
+        } else {
+            GROK_MESSAGE
+        };
+        return Outcome::failed(true, version, message);
     }
     let (mut status, email) = match run(&status_launch, STATUS_TIMEOUT).await {
         Ok((_, text)) => parse_status(&text),

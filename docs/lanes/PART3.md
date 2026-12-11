@@ -201,7 +201,7 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
 
 ### P3-G forge + PR (+ commit / push)
 - Branch `goat2_forge`, worktree `~/Developer/goat2_forge`, machine **macbookpro2**.
-- Scope: `apps/forge-helper` (Node, v1 packages) behind a Rust `forge` trait in the host; branch-toolbar git actions
+- Scope: native forge providers in the Rust host; branch-toolbar git actions
   (Commit / Push / Create PR, v1 `GitActionsControl`); PR chip in the thread header, PR tab (Summary / Guide /
   Timeline / Code, checks), PR list; merge / close via the dock; v1 caches (list 30s, detail 60s, checks 15s) only
   while a PR surface is open; tokens via P3-V, never to the bot; forge settings page.
@@ -253,5 +253,5 @@ behind `state/preview.ts` on those frames, with the views untouched; (d) the new
 - Per lane: v1 vs GOAT 2 scenario (browser open/act/verify, CU approve+act+stop, `screen_run` mixed cell, diff
   scopes, PR read) recorded and compared; deliberate differences written in `docs/parity/`.
 
-Lane E keeps the host skeleton and reviews new host modules. Lane G bundles `browser-helper`, `forge-helper`,
+Lane E keeps the host skeleton and reviews new host modules. Lane G bundles `browser-helper`,
 `goat2-screen-cell` and the computer-use helper, and rebuilds Dev after merges.

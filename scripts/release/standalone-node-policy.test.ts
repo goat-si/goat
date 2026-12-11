@@ -9,13 +9,12 @@ test("desktop requires macOS 13.5 and its ABI floor admits the shipped Node", ()
   assert.deepEqual(MACOS_MAX_MINOS_VERSION, [13, 5]);
 });
 
-test("Windows release smoke tests launch the installed forge helper with bundled Node", () => {
-  const workflow = readFileSync(new URL("../../.github/workflows/goat2-release.yml", import.meta.url), "utf8");
-  const start = workflow.indexOf('forge_out="$(');
-  const end = workflow.indexOf('if [ "$ARCH" = x64 ]', start);
-  assert.ok(start >= 0 && end > start);
-  const smoke = workflow.slice(start, end);
-  assert.match(smoke, /"\$install_dir\/resources\/node\/node\.exe" "\$install_dir\/resources\/forge-helper\/dist\/main\.js"/u);
-  assert.equal((smoke.match(/\$install_dir\/resources\/node\/node\.exe/gu) ?? []).length, 1);
-  assert.doesNotMatch(smoke, /ELECTRON_RUN_AS_NODE/u);
+test("Windows release smoke tests start no retired Node helper", () => {
+  // Forge Step 6B and Node Exit EH-2 retired the forge and engine helpers; their stand-ins in server archives only
+  // satisfy older updaters and are never started.
+  for (const file of ["goat2-release.yml", "goat2-windows-release.yml"]) {
+    const workflow = readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(workflow, /resources\/(?:forge|engine)-helper/u, file);
+    assert.doesNotMatch(workflow, /stage-(?:forge|engine)-helper\.sh/u, file);
+  }
 });

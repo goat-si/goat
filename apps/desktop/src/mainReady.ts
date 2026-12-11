@@ -30,15 +30,13 @@ export function logDesktopStartup(input: {
   readonly HOST_PORT: number;
   readonly DATA_DIR: string;
   readonly hostStart: { readonly command: string; readonly launcherMissing: boolean };
-  readonly forgeHelperEntry: string | null;
 }): void {
-  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart, forgeHelperEntry } = input;
+  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart } = input;
   log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
   if (hostStart.command !== hostBinary) log(`host starts through ${hostStart.command}`);
   if (hostStart.launcherMissing) {
     log("host launcher missing from this app bundle: starting the host directly (headless browsers it starts may show this app's icon in the Dock on macOS 27)");
   }
-  log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
   setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
 }
 

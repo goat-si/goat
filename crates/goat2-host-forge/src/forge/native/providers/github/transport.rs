@@ -70,6 +70,7 @@ pub(crate) struct Shared {
     pub call_timeout: Duration,
     pub clock: Clock,
     pub gh_version: GhVersionProbe,
+    pub prober: Arc<dyn super::super::v1_wire::statuses::Prober>,
     gh_socket: GhSocketProbe,
     /// The socket probe's answer, read once per backend like the helper read it once per generation.
     socket_configured: tokio::sync::OnceCell<bool>,
@@ -102,6 +103,7 @@ impl Shared {
             call_timeout: Duration::from_secs(120),
             clock,
             gh_version,
+            prober: Arc::new(super::super::v1_wire::statuses::SystemProber),
             gh_socket,
             socket_configured: tokio::sync::OnceCell::new(),
             clients: Mutex::new(HashMap::new()),

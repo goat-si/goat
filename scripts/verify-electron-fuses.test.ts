@@ -550,35 +550,41 @@ describe("bundled Node helpers and the RunAsNode fuse", () => {
     return dir;
   };
 
+  // No Node helper ships after Step 6B and EH-2: the rule is checked on a stand-in helper list.
+  const example = [{ dir: "example-helper", onShippedNode: true }] as const;
+  const audit = (dir: string, wire: number) => verifyHelperRuntimes(dir, wire, "darwin", undefined, example);
+
   it("with the fuse on, every helper may still start on the app's binary", () => {
-    const audit = verifyHelperRuntimes(resources(["forge-helper"], false), FuseState.ENABLE, "darwin");
-    assert.equal(audit.ok, true, audit.issues.join("\n"));
+    const result = audit(resources(["example-helper"], false), FuseState.ENABLE);
+    assert.equal(result.ok, true, result.issues.join("\n"));
   });
 
-  it("with the fuse off, the forge helper needs the shipped Node", () => {
-    const missing = verifyHelperRuntimes(resources(["forge-helper"], false), FuseState.DISABLE, "darwin");
+  it("with the fuse off, a helper needs the shipped Node", () => {
+    const missing = audit(resources(["example-helper"], false), FuseState.DISABLE);
     assert.equal(missing.ok, false);
-    assert.match(missing.issues.join("\n"), /forge-helper needs the shipped Node at node\/bin\/node/u);
-    const shipped = verifyHelperRuntimes(resources(["forge-helper"], true), FuseState.DISABLE, "darwin");
+    assert.match(missing.issues.join("\n"), /example-helper needs the shipped Node at node\/bin\/node/u);
+    const shipped = audit(resources(["example-helper"], true), FuseState.DISABLE);
     assert.equal(shipped.ok, true, shipped.issues.join("\n"));
   });
 
-  it("with the fuse off, all helpers use the shipped Node", () => {
-    const helpers = ["forge-helper"];
-    const missing = verifyHelperRuntimes(resources(helpers, false), FuseState.DISABLE, "darwin");
-    for (const helper of helpers) assert.ok(missing.issues.some((issue) => issue.startsWith(`${helper} needs`)));
-    const shipped = verifyHelperRuntimes(resources(helpers, true), FuseState.DISABLE, "darwin");
-    assert.equal(shipped.ok, true, shipped.issues.join("\n"));
+  it("a helper that starts on the app's binary cannot run with the fuse off", () => {
+    const onBinary = verifyHelperRuntimes(resources(["example-helper"], true), FuseState.DISABLE, "darwin", undefined, [
+      { dir: "example-helper", onShippedNode: false },
+    ]);
+    assert.match(onBinary.issues.join("\n"), /example-helper starts on the app's binary as Node/u);
+  });
+
+  it("retired helper folders are not audited", () => {
+    const audit = verifyHelperRuntimes(resources(["forge-helper", "engine-helper"], false), FuseState.DISABLE, "darwin");
+    assert.equal(audit.ok, true, audit.issues.join("\n"));
+    assert.deepEqual(audit.helpers, []);
   });
 
   it("an app with no Node helpers can turn the fuse off", () => {
     assert.equal(verifyHelperRuntimes(resources([], false), FuseState.DISABLE, "darwin").ok, true);
   });
 
-  it("the helper starts on the shipped Node", () => {
-    assert.deepEqual(
-      BUNDLED_NODE_HELPERS.filter((h) => h.onShippedNode).map((h) => h.dir),
-      ["forge-helper"],
-    );
+  it("no Node helper ships (forge Step 6B and Node Exit EH-2 retired both)", () => {
+    assert.deepEqual(BUNDLED_NODE_HELPERS, []);
   });
 });

@@ -361,13 +361,16 @@ export interface AsarIntegrityEntry {
 /** Reads Info.plist ElectronAsarIntegrity[archiveKey] from an already parsed Info.plist. */
 /**
  * The Node helpers a packaged app may carry in its resources folder, and whether the app starts each one on the Node
- * it ships beside them (<resources>/node/bin/node, Windows node\node.exe; apps/desktop/src/backend/helperNodeRuntime.ts)
+ * it ships beside them (<resources>/node/bin/node, Windows node\node.exe; goat2-engine-api process::bundled_node)
  * instead of on its own binary as Node. A helper that moves to the shipped Node flips its flag; a helper that is
- * removed from the app drops out of the bundle and so out of the check.
+ * removed from the app drops out of the bundle and so out of the check. Empty since the forge helper (Step 6B) and the
+ * engine helper (Node Exit EH-2) were retired; a future helper adds itself here.
  */
-export const BUNDLED_NODE_HELPERS: readonly { readonly dir: string; readonly onShippedNode: boolean }[] = [
-  { dir: "forge-helper", onShippedNode: true },
-];
+export interface BundledNodeHelper {
+  readonly dir: string;
+  readonly onShippedNode: boolean;
+}
+export const BUNDLED_NODE_HELPERS: readonly BundledNodeHelper[] = [];
 
 export interface HelperRuntimeAuditResult {
   readonly ok: boolean;
@@ -387,10 +390,11 @@ export function verifyHelperRuntimes(
   runAsNodeWire: number | undefined,
   platform: NodeJS.Platform = process.platform,
   exists: (path: string) => boolean = existsSync,
+  helpers: readonly BundledNodeHelper[] = BUNDLED_NODE_HELPERS,
 ): HelperRuntimeAuditResult {
   const nodeRel = platform === "win32" ? "node/node.exe" : "node/bin/node";
   const shippedNode = exists(join(resourcesDir, ...nodeRel.split("/")));
-  const present = BUNDLED_NODE_HELPERS.filter((helper) => exists(join(resourcesDir, helper.dir, "dist", "main.js")));
+  const present = helpers.filter((helper) => exists(join(resourcesDir, helper.dir, "dist", "main.js")));
   const issues: string[] = [];
   if (runAsNodeWire === FuseState.DISABLE) {
     for (const helper of present) {

@@ -22,6 +22,29 @@ pub const WINDOWS_BASE_ENV: [&str; 12] = [
     "TMP",
 ];
 
+/// Variables a forge child that runs a provider's git or CLI keeps after `env_clear()` (native GitHub
+/// git children and provider status probes).
+pub(crate) const ALLOWED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "SYSTEMROOT",
+    "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMDATA",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+];
+
 #[cfg(test)]
 mod tests {
     use super::WINDOWS_BASE_ENV;
@@ -47,7 +70,7 @@ mod tests {
                 "az credentials",
                 super::super::azure_credentials::ENV_ALLOWLIST,
             ),
-            ("forge helper", super::super::helper::ALLOWED_ENV_VARS),
+            ("forge git and status children", super::ALLOWED_ENV_VARS),
         ];
         for (site, list) in lists {
             assert_eq!(

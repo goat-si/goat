@@ -1,4 +1,5 @@
-//! Native registrations ignore retired helper configuration and switches.
+//! Native registrations never start the removed engine helper: its configuration is ignored, and a
+//! retired switch at 0 refuses only its own engine with the migration message.
 #![cfg(unix)]
 
 use goat2_host_engines::engine::sdk::host_sdk_factories;
@@ -11,6 +12,14 @@ const SWITCHES: [&str; 4] = [
     "GOAT2_MUSE_NATIVE",
     "GOAT2_OPENCODE_NATIVE",
 ];
+
+fn switch_of(kind: &str) -> &'static str {
+    match kind {
+        "cursor" => "GOAT2_CURSOR_NATIVE",
+        "muse" => "GOAT2_MUSE_NATIVE",
+        _ => "GOAT2_OPENCODE_NATIVE",
+    }
+}
 
 #[test]
 fn native_probes_never_start_the_configured_helper() {
@@ -51,12 +60,25 @@ fn native_probes_never_start_the_configured_helper() {
         }
         let factories = host_sdk_factories(dir.path());
         for kind in ["cursor", "muse", "opencode"] {
+            let refused = retired.is_some_and(|name| name == switch_of(kind));
             runtime.block_on(async {
-                let probe = tokio::time::timeout(Duration::from_secs(60), factories[kind].probe())
+                let answer = tokio::time::timeout(Duration::from_secs(60), factories[kind].probe())
                     .await
-                    .expect("probe timed out")
-                    .expect("native probe failed");
-                assert!(!probe.installed, "{kind} unexpectedly installed");
+                    .expect("probe timed out");
+                if refused {
+                    // Its retired switch at 0 asks for the removed helper: refused with the migration
+                    // message, never answered by Node (forge Step 6B's rule).
+                    let err = answer
+                        .expect_err("a switch at 0 was not refused")
+                        .to_string();
+                    assert!(
+                        err.contains("asks for the Node engine helper, which was removed"),
+                        "{err}"
+                    );
+                } else {
+                    let probe = answer.expect("native probe failed");
+                    assert!(!probe.installed, "{kind} unexpectedly installed");
+                }
             });
         }
         assert!(

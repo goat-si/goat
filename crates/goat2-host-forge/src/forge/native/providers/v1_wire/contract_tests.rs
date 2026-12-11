@@ -9,6 +9,15 @@ fn divergence(provider: &str, path: &std::path::Path, fixture: &mut ContractFixt
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
+    if name.starts_with("forge-providers")
+        && let Some(serde_json::Value::Array(entries)) = &mut fixture.rpc.result
+    {
+        // Native GitLab reads need no glab redirect proof, so the GitLab entry carries no
+        // "unavailable until redirect safety is verified" detail (statuses.rs module comment).
+        for entry in entries.iter_mut() {
+            *entry = super::statuses::native_view(entry);
+        }
+    }
     if provider == "azure-devops" && name == "pr-diff-file-contents.json" {
         // The helper answers transport: v1's getDiffFileContents returns the file texts with an
         // extra `binary` key, which the helper server's own `isContents` check then refuses, so

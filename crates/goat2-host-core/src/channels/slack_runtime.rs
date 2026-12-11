@@ -44,7 +44,9 @@ use goat2_host_channels::slack_bridge::delivery_of;
 use goat2_host_channels::slack_bridge::{
     HelperVerifier, POST_TIMEOUT, REQUEST_TIMEOUT, TransportSlot, post,
 };
-pub use goat2_host_channels::slack_bridge::{TransportFactory, slack_factory};
+pub use goat2_host_channels::slack_bridge::{
+    TransportFactory, slack_factory, slack_factory_checked,
+};
 use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransportError};
 
 /// This host's one Slack connection (the settings page edits one workspace).
@@ -243,7 +245,10 @@ pub(crate) fn sender_is_linked(host: &Host, connection: &str, team: &str, user: 
 /// Hook (host start): open the Slack state, start the bridge of every enabled connection, and
 /// follow conversation threads for replies.
 pub(crate) fn start(host: &Host) {
-    install(host, Some(slack_factory()));
+    // A retired GOAT2_SLACK_NATIVE that asks for the removed engine helper is refused (Node Exit EH-2).
+    let check =
+        goat2_engine_api::retired_switch::check_env(goat2_engine_api::retired_switch::SLACK);
+    install(host, Some(slack_factory_checked(check)));
 }
 
 /// [start] with an explicit transport factory (tests pass a fake transport).
