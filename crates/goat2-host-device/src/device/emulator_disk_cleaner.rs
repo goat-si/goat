@@ -36,9 +36,11 @@ mod probe;
 
 #[cfg(test)]
 use self::probe::RefusingToolRunner;
+#[cfg(test)]
+use self::probe::inspect_avd_folder;
 use self::probe::{
-    AvdRow, SimulatorRow, inspect_avd_folder, parse_avd_list, parse_emu_avd_name, parse_rfc3339,
-    parse_simulator_list, valid_avd_name,
+    AvdRow, SimulatorRow, parse_avd_list, parse_emu_avd_name, parse_rfc3339, parse_simulator_list,
+    valid_avd_name,
 };
 pub use self::probe::{SystemAvdFolderView, SystemCleanupToolRunner};
 use super::DeviceService;

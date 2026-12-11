@@ -154,9 +154,8 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     let hour = num(11, 13)?;
     let minute = num(14, 16)?;
     let second = num(17, 19)?;
-    if !(at(4, b'-') && at(7, b'-') && at(13, b':') && at(16, b':'))
-        || !matches!(b.get(10), Some(b'T' | b't' | b' '))
-    {
+    let separators = at(4, b'-') && at(7, b'-') && at(13, b':') && at(16, b':');
+    if !(separators && matches!(b.get(10), Some(b'T' | b't' | b' '))) {
         return None;
     }
     let mut i = 19;
