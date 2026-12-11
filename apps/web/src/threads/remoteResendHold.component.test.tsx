@@ -331,3 +331,50 @@ it("a remote thread's held Codex turn shows Stop that turn, and Stop runs on its
   const sent = transport.sent.find((f) => f.type === "stop_held_turn") as Record<string, unknown> | undefined;
   expect(sent).toMatchObject({ threadId: "held-r", nativeTurnId: "native-42", machine: { nodeId: "macmini-node" } });
 });
+
+// Owner bug 2026-12-11: a thread on mbp-hub left open went blank (composer at the top, every message gone) under
+// "mbp-hub is offline or unreachable" while mbp-hub was online, and the notice's Retry sat under the floating details card.
+it("an unreachable machine's notice sits in the chat lane above the lines the view kept, and Retry resumes from its cursor", async () => {
+  const card = startedCard({ id: "far-r", title: "On macmini", machine: MACHINE } as Partial<ThreadCard>);
+  const { host, transport, client } = mountThreadColumn({ card });
+  const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
+  if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
+  await act(async () => {
+    transport.emit({ type: "card_changed", subId: cards.subId, card });
+    client.retryThreadView(threadKey(card.id, MACHINE));
+    await Promise.resolve();
+  });
+  const subscribes = () => transport.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread" && f.machine?.nodeId === MACHINE.nodeId);
+  const sub = subscribes().at(-1);
+  if (!sub) throw new Error("missing remote subscription");
+  await act(async () => {
+    transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: MACHINE, line: {
+      v: 1, seq: 1, at: "2026-12-11T06:00:00Z", type: "input.accepted", inputId: "in1", text: "land the train", from: { kind: "user" }, clientRequestId: "c1", mode: "followup", startsRun: true,
+    } } as unknown as HostFrame);
+    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, machine: MACHINE, cursor: { epoch: "e1", seq: 1 } } as unknown as HostFrame);
+    await Promise.resolve();
+  });
+  expect(host.textContent).toContain("land the train");
+
+  await act(async () => {
+    transport.emit({ type: "error", subId: sub.subId, code: "remote_unreachable", message: "macmini is offline or unreachable" } as unknown as HostFrame);
+    await Promise.resolve();
+  });
+  const alert = host.querySelector<HTMLElement>("[role='alert']");
+  expect(alert?.textContent).toContain("macmini is offline or unreachable");
+  // The lines stay on screen under the notice.
+  expect(host.textContent).toContain("land the train");
+  // The notice keeps to the composer's chat lane, which the floating details card's inset moves clear of the card.
+  const lane = host.querySelector<HTMLElement>("[data-thread-subscription-error]");
+  expect(lane?.getAttribute("style")).toContain("--chat-lane-inset-end");
+  expect(lane?.contains(alert)).toBe(true);
+
+  const retry = [...alert!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Retry");
+  expect(retry).toBeDefined();
+  const before = subscribes().length;
+  await act(async () => { retry!.click(); await Promise.resolve(); });
+  expect(subscribes().length).toBe(before + 1);
+  expect(subscribes().at(-1)).toMatchObject({ threadId: card.id, after: { epoch: "e1", seq: 1 } });
+  expect(host.textContent).toContain("land the train");
+});
+
