@@ -1032,7 +1032,7 @@ async fn system_loopback_peer_verifier_binds_exact_established_socket_and_family
 
 #[tokio::test]
 async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_toggles() {
-    // 1. Corrupt existing provider-prefs.json -> fails closed (all disabled) & refuses vault mutation.
+    // 1. Corrupt existing provider-prefs.json -> fails closed (all disabled) & refuses toggle overwrite.
     let (_tmp1, assets1, data_dir1) = make_assets_and_dir();
     let svc1 = MediaGenService::with_byos_runtime(
         assets1,
@@ -1041,7 +1041,6 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
         false,
         ByosRuntime::disabled_for_tests(),
     );
-    // Seed an existing vault credential BEFORE corrupting provider-prefs.json.
     svc1.set_provider_api_key("openai", "sk-original-unchanged")
         .await
         .expect("initial key save succeeds");
@@ -1051,25 +1050,9 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
         b"{corrupt json",
     )
     .unwrap();
-    svc1.set_provider_api_key("openai", "sk-must-not-overwrite")
+    svc1.set_provider_enabled("openai", true)
         .await
-        .expect_err("saving key must fail before mutating vault when prefs are corrupt");
-    // Verify the prior vault secret was NOT mutated by the failed key save.
-    let vault = goat2_host_secrets::ManagedSecretsVault::open(
-        data_dir1.join("secrets"),
-        goat2_host_secrets::system_clock(),
-    )
-    .unwrap();
-    let revealed = vault
-        .read_secret_value_by_name("OPENAI_API_KEY")
-        .unwrap()
-        .expect("original OPENAI_API_KEY still exists in vault");
-    assert_eq!(
-        revealed.as_str(),
-        "sk-original-unchanged",
-        "failed key save must leave prior vault secret untouched"
-    );
-
+        .expect_err("toggle must refuse to silently overwrite corrupt prefs");
     let caps_corrupt = svc1.capabilities_live().await;
     assert!(
         caps_corrupt
@@ -1121,7 +1104,24 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
     assert!(!google_en, "google must remain OFF after concurrent toggle");
     assert!(xai_en, "untouched xai remains ON");
 
-    // 3. Vault failure after flipping OFF -> ON reverts provider-prefs.json back to OFF.
+    // 3. Saving/rotating a key on an explicitly OFF provider stores the credential in Vault
+    //    WITHOUT ever flipping its durable OFF preference back ON (zero two-phase crash window).
+    let after_key_while_off = svc2
+        .set_provider_api_key("openai", "sk-stored-while-off")
+        .await
+        .expect("saving key into vault succeeds independently of OFF toggle");
+    let openai_off = after_key_while_off
+        .providers
+        .iter()
+        .find(|p| p.provider == "openai")
+        .unwrap();
+    assert!(openai_off.has_stored_key && openai_off.detected);
+    assert!(
+        !openai_off.enabled && !openai_off.ready,
+        "saving a key must NEVER silently re-enable an explicitly disabled paid provider"
+    );
+
+    // 4. Vault failure on a disabled provider leaves provider OFF and returns storage_error.
     let (_tmp3, assets3, data_dir3) = make_assets_and_dir();
     let svc3 = MediaGenService::with_byos_runtime(
         assets3,
@@ -1131,7 +1131,6 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
         ByosRuntime::disabled_for_tests(),
     );
     svc3.set_provider_enabled("openai", false).await.unwrap();
-    // Replace `<data_dir>/secrets` with a regular file so opening `ManagedSecretsVault` fails.
     let _ = std::fs::remove_dir_all(data_dir3.join("secrets"));
     std::fs::write(data_dir3.join("secrets"), b"not-a-directory").unwrap();
     let vault_fail_err = svc3
@@ -1140,48 +1139,10 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
         .expect_err("vault open failure must fail set_provider_api_key");
     assert_eq!(vault_fail_err.code(), "storage_error");
     let after_vault_fail = svc3.capabilities_live().await;
-    let openai_reverted = after_vault_fail
+    let openai_still_off = after_vault_fail
         .providers
         .iter()
         .find(|p| p.provider == "openai")
         .unwrap();
-    assert!(
-        !openai_reverted.enabled,
-        "provider must be rolled back to OFF when vault mutation fails"
-    );
-
-    // 4. Prefs write failure (read-only media-gen dir on Unix) aborts BEFORE touching vault.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let (_tmp4, assets4, data_dir4) = make_assets_and_dir();
-        let svc4 = MediaGenService::with_byos_runtime(
-            assets4,
-            data_dir4.clone(),
-            ProviderEndpoints::default(),
-            false,
-            ByosRuntime::disabled_for_tests(),
-        );
-        svc4.set_provider_api_key("openai", "sk-before-ro")
-            .await
-            .unwrap();
-        svc4.set_provider_enabled("openai", false).await.unwrap();
-        let media_gen_dir = data_dir4.join("media-gen");
-        std::fs::set_permissions(&media_gen_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let ro_err = svc4.set_provider_api_key("openai", "sk-after-ro").await;
-        std::fs::set_permissions(&media_gen_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // When running as non-root, write fails before touching vault; secret stays "sk-before-ro".
-        if ro_err.is_err() {
-            let vault4 = goat2_host_secrets::ManagedSecretsVault::open(
-                data_dir4.join("secrets"),
-                goat2_host_secrets::system_clock(),
-            )
-            .unwrap();
-            let current = vault4
-                .read_secret_value_by_name("OPENAI_API_KEY")
-                .unwrap()
-                .unwrap();
-            assert_eq!(current.as_str(), "sk-before-ro");
-        }
-    }
+    assert!(!openai_still_off.enabled && !openai_still_off.ready);
 }
