@@ -424,6 +424,7 @@
   "desktop.updates.stagingAction": "準備中…",
   "desktop.updates.stagingDescription": "アップデート{version}を準備しています…",
   "desktop.updates.stopAndForceRestart": "停止して今すぐ再起動",
+  "desktop.updates.swapTakingLong": "予想より時間がかかっています。インストールが終わると GOAT が再び開きます。更新ログを確認できます。",
   "desktop.updates.unlinkedBundleDescription": "実行中にディスク上の GOAT 2 が移動または置き換えられました。終了して開き直し、ディスク上のバージョンを起動してください。",
   "desktop.updates.unlinkedBundleTitle": "更新を完了するには再起動が必要です",
   "desktop.updates.upToDateDescription": "GOAT は最新です（v{version}）。",

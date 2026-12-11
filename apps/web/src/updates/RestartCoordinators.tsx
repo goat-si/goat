@@ -256,7 +256,7 @@ export function RestartProgressOverlay({
         {stalled ? (
           <div data-restart-escape-hatch="" className="mt-4 space-y-3 border-t border-border pt-3">
             <p className="text-xs leading-relaxed text-warning-foreground">
-              {t("desktop.updates.restartTakingLong")}
+              {t(canForceQuit ? "desktop.updates.restartTakingLong" : "desktop.updates.swapTakingLong")}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               {canForceQuit ? (

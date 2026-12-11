@@ -280,9 +280,12 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     expect(document.querySelector("[data-restart-escape-hatch]")).not.toBeNull();
     expect(document.querySelector("[data-restart-force-quit]")).toBeNull();
     expect(document.querySelector("[data-restart-open-log]")).not.toBeNull();
+    expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).toContain("The installer reopens GOAT when it finishes");
+    expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).not.toContain("force quit");
     act(() => { pushState?.(swapping(2, true)); });
     mounted.rerender(<RestartProgressOverlay store={store} nowMs={() => 30_000} />);
     expect(document.querySelector("[data-restart-force-quit]")).not.toBeNull();
+    expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).toContain("You can force quit and reopen");
     mounted.unmount();
   });
 

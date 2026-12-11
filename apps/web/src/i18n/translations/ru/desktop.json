@@ -424,6 +424,7 @@
   "desktop.updates.stagingAction": "Подготовка…",
   "desktop.updates.stagingDescription": "Подготовка обновления{version}…",
   "desktop.updates.stopAndForceRestart": "Остановить и перезапустить сейчас",
+  "desktop.updates.swapTakingLong": "Это занимает больше времени, чем ожидалось. Установщик снова откроет GOAT после завершения; можно посмотреть журнал обновления.",
   "desktop.updates.unlinkedBundleDescription": "Приложение GOAT 2 было перемещено или заменено на диске во время работы. Закройте и откройте его снова, чтобы запустить версию с диска.",
   "desktop.updates.unlinkedBundleTitle": "Требуется перезапуск для завершения обновления",
   "desktop.updates.upToDateDescription": "GOAT обновлён до последней версии (v{version}).",
