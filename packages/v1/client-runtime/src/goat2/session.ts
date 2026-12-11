@@ -821,7 +821,7 @@ export const registerGoat2SkillsMethods = () => ({
 
 /** Commands used by the mobile artifact library; missing payloads are protocol errors. */
 export const registerGoat2ArtifactMethods = () => {
-  const command = (wire: Wire, input: unknown, type: string, key: "artifactList" | "artifactDetail" | "artifactText") =>
+  const command = (wire: Wire, input: unknown, type: string, key: "artifactList" | "artifactDetail" | "artifactText" | "artifactDeleted" | "artifactWrite") =>
     wire.command({ ...(input as object ?? {}), type } as CommandBody).pipe(
       Effect.flatMap((value) => {
         const result = value?.[key];
@@ -833,6 +833,11 @@ export const registerGoat2ArtifactMethods = () => {
     "goat2.artifactGet": (wire: Wire, input: unknown) => command(wire, input, "artifact_get", "artifactDetail"),
     "goat2.artifactReadText": (wire: Wire, input: unknown) => command(wire, input, "artifact_read_text", "artifactText"),
     "goat2.artifactSetPinned": (wire: Wire, input: unknown) => command(wire, input, "artifact_set_pinned", "artifactDetail"),
+    "goat2.artifactDelete": (wire: Wire, input: unknown) => command(wire, input, "artifact_delete", "artifactDeleted"),
+    "goat2.artifactRename": (wire: Wire, input: unknown) => command(wire, input, "artifact_rename", "artifactDetail"),
+    "goat2.artifactRestore": (wire: Wire, input: unknown) => command(wire, input, "artifact_restore", "artifactWrite"),
+    "goat2.artifactUpdate": (wire: Wire, input: unknown) => command(wire, input, "artifact_update", "artifactWrite"),
+    "goat2.artifactSetStarred": (wire: Wire, input: unknown) => command(wire, input, "artifact_set_starred", "artifactDetail"),
   };
 };
 
