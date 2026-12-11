@@ -7,7 +7,6 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { useGT } from "../../i18n/I18nProvider";
 import { environmentSession } from "../../state/session";
-import { undoGoat2MemoryRemove, watchGoat2MemorySnapshots } from "./Goat2Memory";
 import { claimMemoryUndo, clearQueuedMemoryUndo, failQueuedMemoryUndo, forgetQueuedMemoryUndo, memoryUndoHasScreen, memoryUndoSnapshot, readQueuedMemoryUndo, releaseMemoryUndo, subscribeMemoryUndo, takeInterruptedMemoryUndo, type QueuedUndo } from "./memoryUndoQueue";
 
 export function InterruptedMemoryUndoNotice() {
@@ -43,6 +42,8 @@ function BackgroundMemoryUndo({ entry }: { readonly entry: QueuedUndo }) {
 
 async function runBackgroundUndo(client: Goat2MemoryClient, entry: QueuedUndo, gt: ReturnType<typeof useGT>, signal: AbortSignal, isActive: () => boolean) {
   try {
+    // The memory client (and its wire codecs) loads only when a queued restore runs in the background.
+    const { undoGoat2MemoryRemove, watchGoat2MemorySnapshots } = await import("./Goat2Memory");
     const snapshot = await Effect.runPromise(watchGoat2MemorySnapshots(client, entry.machine).pipe(Stream.runHead), { signal });
     if (!isActive() || Option.isNone(snapshot) || readQueuedMemoryUndo() !== entry || memoryUndoHasScreen(entry.environmentId) || !claimMemoryUndo()) return;
     try {

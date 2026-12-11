@@ -18,6 +18,13 @@ afterEach(async () => {
   harness?.dispose(); vi.useRealTimers();
 });
 
+// The background restore loads the memory client with import() before it runs; flush (bounded) until it has acted.
+async function settleBackgroundRestore(done: () => boolean) {
+  for (let flush = 0; flush < 50 && !done(); flush++) {
+    await act(async () => { await vi.dynamicImportSettled(); });
+  }
+}
+
 async function setup() {
   vi.useFakeTimers();
   const h = harness = createNativeMemoryHarness();
@@ -84,6 +91,7 @@ it("restores on reconnect even after leaving Memory settings", async () => {
   await appRoot.render();
   await view?.unmount(); view = undefined;
   await act(async () => { connect("device-a"); });
+  await settleBackgroundRestore(() => alert.mock.calls.length > 0);
   expect(write).toHaveBeenCalledTimes(1);
   expect(alert).toHaveBeenCalledWith("Memory", "Restored USER.md");
   alert.mockRestore();
@@ -95,8 +103,9 @@ it("drops a queued restore when a different device reconnects in the background"
   appRoot = renderNative(h, <InterruptedMemoryUndoNotice />);
   await appRoot.render();
   await view?.unmount(); view = undefined;
-  await act(async () => { connect("device-b"); });
   const { MEMORY_UNDO_KEY } = await import("./memoryUndoQueue");
+  await act(async () => { connect("device-b"); });
+  await settleBackgroundRestore(() => !h.secureValues.has(MEMORY_UNDO_KEY));
   expect(write).not.toHaveBeenCalled();
   expect(h.secureValues.has(MEMORY_UNDO_KEY)).toBe(false);
 });
@@ -111,6 +120,7 @@ it("keeps a background failure for manual retry when Memory reopens", async () =
   await appRoot.render();
   await view?.unmount(); view = undefined;
   await act(async () => { connect("device-a"); });
+  await settleBackgroundRestore(() => alert.mock.calls.length > 0);
   expect(write).toHaveBeenCalledTimes(1);
   const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
   view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeEnv } }} />);
@@ -134,6 +144,7 @@ it("does not write twice if Memory reopens during a background restore", async (
   await appRoot.render();
   await view?.unmount(); view = undefined;
   await act(async () => { connect("device-a"); });
+  await settleBackgroundRestore(() => write.mock.calls.length > 0);
   expect(write).toHaveBeenCalledTimes(1);
   const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
   view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeEnv } }} />);

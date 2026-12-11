@@ -1,18 +1,5 @@
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
-import {
-  AuthOrchestrationOperateScope,
-  VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES,
-  type EnvironmentId,
-} from "@goat/contracts";
-import {
-  AudioModule,
-  IOSOutputFormat,
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  type RecordingStatus,
-} from "expo-audio";
-import { File } from "expo-file-system";
-import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat/contracts";
 import {
   createContext,
   use,
@@ -24,109 +11,74 @@ import {
   type ReactNode,
 } from "react";
 import { AppState, Platform } from "react-native";
-import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import { useSharedValue } from "react-native-reanimated";
 
-import {
-  microphoneOrder,
-  preferredMicrophoneInput,
-  rememberMicrophones,
-} from "../../lib/microphonePriority";
-import { getLocalVoiceTranscriber, getVoiceTranscriber } from "../../native/voiceTranscription";
-import { environmentSession } from "../../state/session";
+import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
-import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
   VOICE_RECORDING_LIMIT_SECONDS,
-  VoiceTranscriptionError,
-  throwIfVoiceTranscriptionAborted,
   voiceInputBlocksSubmission,
   type VoiceInputState,
 } from "@goat/client-runtime/voice-input";
-import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
-import { VoiceInputSession } from "./voiceInputSession";
-import { createEnvironmentWavTranscriber } from "./environmentWavTranscriber";
+import type { VoiceInputTarget } from "./voiceInputSession";
+import type { VoiceInputRuntime } from "./voiceInputRuntime";
 import { voiceGrantAtom } from "./voiceGrant";
 import { voiceRequestContextsAtom } from "./voiceEnvironment";
-import {
-  createMobileRemoteVoiceTranscriber,
-  transcribeMobileLocalModel,
-} from "./mobileSpeechRequest";
-import { sessionHasScope, useEnvironmentScope, usePreparedConnection } from "../../state/session";
-import {
-  acquireAudioSession,
-  activateAudioSession,
-  releaseAudioSession,
-} from "../../lib/audioSession";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 
 const INITIAL_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 const VOICE_METERING_INTERVAL_MS = 80;
 
-export async function readBoundedVoiceAudioBytes(
-  uri: string,
-  signal: AbortSignal,
-  openFile: (fileUri: string) => {
-    readonly size: number | null;
-    readonly bytes: () => Promise<Uint8Array>;
-  } = (fileUri) => new File(fileUri),
-): Promise<Uint8Array> {
-  throwIfVoiceTranscriptionAborted(signal);
-  const file = openFile(uri);
-  if (file.size === null || file.size > VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES) {
-    throw new VoiceTranscriptionError(
-      "transcription-failed",
-      "The voice recording is too large or unavailable.",
-    );
-  }
-  const bytes = await file.bytes();
-  throwIfVoiceTranscriptionAborted(signal);
-  return bytes;
+type VoiceInputRuntimeModule = typeof import("./voiceInputRuntime");
+
+// expo-audio, the recorder and the transcribers load the first time someone starts dictating.
+let voiceInputRuntimeModule: VoiceInputRuntimeModule | undefined;
+function loadVoiceInputRuntime(): VoiceInputRuntimeModule {
+  voiceInputRuntimeModule ??= require("./voiceInputRuntime") as VoiceInputRuntimeModule;
+  return voiceInputRuntimeModule;
 }
 
-export async function configureVoiceRecordingAudioSession(
-  audioTokenRef: { current: ReturnType<typeof acquireAudioSession> | null },
-  deps: {
-    readonly acquire?: typeof acquireAudioSession;
-    readonly activate?: typeof activateAudioSession;
-    readonly release?: typeof releaseAudioSession;
-  } = {},
-): Promise<void> {
-  const acquire = deps.acquire ?? acquireAudioSession;
-  const activate = deps.activate ?? activateAudioSession;
-  const release = deps.release ?? releaseAudioSession;
-  const token = acquire("recording");
-  audioTokenRef.current = token;
-  try {
-    await activate(token);
-  } catch (error) {
-    if (audioTokenRef.current === token) {
-      audioTokenRef.current = null;
-    }
-    await release(token).catch(() => {});
-    throw error;
-  }
+// Showcase builds set EXPO_PUBLIC_SHOWCASE; other builds never load the showcase controls here.
+function nativeShowcaseSceneActive(): boolean {
+  if (process.env.EXPO_PUBLIC_SHOWCASE !== "1") return false;
+  const showcase =
+    require("../showcase/nativeShowcaseScene") as typeof import("../showcase/nativeShowcaseScene");
+  return showcase.getNativeShowcaseScene() !== null;
 }
-// The native constructor expects platform-flattened options, as built by useAudioRecorder.
-const VOICE_RECORDING_OPTIONS = {
-  extension: RecordingPresets.HIGH_QUALITY.extension,
-  sampleRate: RecordingPresets.HIGH_QUALITY.sampleRate,
-  numberOfChannels: RecordingPresets.HIGH_QUALITY.numberOfChannels,
-  bitRate: RecordingPresets.HIGH_QUALITY.bitRate,
-  isMeteringEnabled: true,
-  ...(Platform.OS === "ios"
-    ? {
-        extension: ".wav",
-        sampleRate: 24_000,
-        numberOfChannels: 1,
-        outputFormat: IOSOutputFormat.LINEARPCM,
-        linearPCMBitDepth: 16,
-        linearPCMIsBigEndian: false,
-        linearPCMIsFloat: false,
-      }
-    : RecordingPresets.HIGH_QUALITY.android),
-};
+
+export type DeferredVoiceInputSession = ReturnType<typeof createDeferredVoiceInputSession>;
+
+/**
+ * The session composers hold. The real one (with its recorder) is built on the first start; before
+ * that nothing records, so cancel and retry have nothing to act on.
+ */
+export function createDeferredVoiceInputSession(create: () => VoiceInputRuntime) {
+  let runtime: VoiceInputRuntime | null = null;
+  return {
+    /** The loaded session and recorder, or null before the first start. */
+    get runtime(): VoiceInputRuntime | null {
+      return runtime;
+    },
+    get ownerKey(): string | null {
+      return runtime?.session.ownerKey ?? null;
+    },
+    get label(): string | null {
+      return runtime?.session.label ?? null;
+    },
+    start(target: VoiceInputTarget): Promise<void> {
+      runtime ??= create();
+      return runtime.session.start(target);
+    },
+    cancel(ownerKey: string | null): void {
+      runtime?.session.cancel(ownerKey);
+    },
+    retry(): Promise<void> {
+      return runtime?.session.retry() ?? Promise.resolve();
+    },
+  };
+}
 
 const VoiceInputContext = createContext<ReturnType<typeof useVoiceInputRuntime> | null>(null);
 
@@ -174,126 +126,39 @@ function useVoiceInputRuntime() {
   const audioLevelsRef = useRef(initialLevels);
   const audioLevels = useSharedValue(initialLevels);
 
-  const [{ session, recorder }] = useState(() => {
-    const audioToken: { current: ReturnType<typeof acquireAudioSession> | null } = {
-      current: null,
-    };
-    let session: VoiceInputSession | null = null;
-    const recorder = createLazyVoiceRecorder({
-      create: () => new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS),
-      onStatus: (status: RecordingStatus) => {
-        session?.controller.handleRecorderStatus({
-          isFinished: status.isFinished,
-          hasError: status.hasError || status.mediaServicesDidReset === true,
-          error: status.error,
-          url: status.url,
-        });
-      },
-      // Read when recording starts so preference changes do not re-render every composer.
-      selectInput: (inputs) => {
-        const preferences = registry.get(mobilePreferencesAtom);
-        if (!AsyncResult.isSuccess(preferences)) return null;
-        const known = microphoneOrder(preferences.value.microphones);
-        const order = rememberMicrophones(known, inputs);
-        if (order !== known) {
-          registry.set(updateMobilePreferencesAtom, {
-            transform: (current) => ({
-              microphones: rememberMicrophones(microphoneOrder(current.microphones), inputs),
-            }),
-          });
-        }
-        return preferredMicrophoneInput(inputs, order);
-      },
-    });
-    session = new VoiceInputSession({
-      recorder,
-      getTranscriber: () => {
-        const grant = registry.get(voiceGrantAtom);
-        if (grant === undefined) return null;
-        if (grant !== null) {
-          if (Platform.OS !== "ios") return null;
-          const canSend = () => {
-            const current = registry.get(voiceGrantAtom);
-            const context = registry.get(voiceRequestContextsAtom).get(grant.environmentId);
-            return (
-              current?.id === grant.id &&
-              current.environmentId === grant.environmentId &&
-              context !== undefined &&
-              context.prepared.target._tag !== "HubProxyConnectionTarget" &&
-              sessionHasScope(
-                registry.get(environmentSession.sessionStateAtom(grant.environmentId)),
-                AuthOrchestrationOperateScope,
-              )
-            );
-          };
-          return createEnvironmentWavTranscriber({
-            environmentId: grant.environmentId,
-            locale: Intl.DateTimeFormat().resolvedOptions().locale,
-            canSend,
-            resolveContext: () =>
-              registry.get(voiceRequestContextsAtom).get(grant.environmentId) ?? null,
-            readAudio: (uri, signal) => readBoundedVoiceAudioBytes(uri, signal),
-            upload: async (context, audio, signal, canSendAudio) =>
-              (await transcribeMobileLocalModel(context, audio, signal, canSendAudio)).text,
-          });
-        }
-        const target = session?.currentTarget;
-        const environmentId = target?.environmentId;
-        const remote =
-          Platform.OS === "ios" && environmentId
-            ? createMobileRemoteVoiceTranscriber({
-                locale: Intl.DateTimeFormat().resolvedOptions().locale,
-                providerInstanceId: target.providerInstanceId,
-                cwd: target.cwd,
-                threadId: target.threadId,
-                resolveContext: () =>
-                  registry.get(voiceRequestContextsAtom).get(environmentId) ?? null,
-                readAudioBytes: (uri, signal) => readBoundedVoiceAudioBytes(uri, signal),
-              })
-            : null;
-        return getVoiceTranscriber(remote);
-      },
-      requestPermission: async () => {
-        const permission = await requestRecordingPermissionsAsync();
-        return { granted: permission.granted, canAskAgain: permission.canAskAgain };
-      },
-      configureRecording: () => configureVoiceRecordingAudioSession(audioToken),
-      releaseRecording: async () => {
-        if (audioToken.current) await releaseAudioSession(audioToken.current);
-        audioToken.current = null;
-      },
-      deleteRecording: (uri) => new File(uri).delete(),
-      onStateChange: (nextState) =>
-        setState({
-          state: nextState,
-          ownerKey: session?.ownerKey ?? null,
-          label: session?.label ?? null,
-        }),
-    });
-    return { session, recorder };
-  });
-
-  const controller = session.controller;
+  const [session] = useState(() =>
+    createDeferredVoiceInputSession(() =>
+      loadVoiceInputRuntime().createVoiceInputRuntime({
+        registry,
+        onStateChange: (nextState, nextOwnerKey, nextLabel) =>
+          setState({ state: nextState, ownerKey: nextOwnerKey, label: nextLabel }),
+      }),
+    ),
+  );
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
       // iOS permission dialogs report inactive; cancel preparation only on background. Recorder status handles capture interruptions.
-      if (nextState === "background") controller.appMovedToBackground();
+      if (nextState === "background") session.runtime?.session.controller.appMovedToBackground();
     });
     return () => subscription.remove();
-  }, [controller]);
+  }, [session]);
 
   useEffect(
     () => () => {
-      controller.dispose();
-      recorder.release();
+      const runtime = session.runtime;
+      if (runtime === null) return;
+      runtime.session.controller.dispose();
+      runtime.recorder.release();
     },
-    [controller, recorder],
+    [session],
   );
 
   useEffect(() => {
     if (state.phase !== "recording") return;
 
+    // Recording means the first start already loaded the runtime.
+    const { activateKeepAwakeAsync, deactivateKeepAwake } = loadVoiceInputRuntime();
     const tag = `voice-input:${keepAwakeId}:${++keepAwakeSessionRef.current}`;
     const activation = activateKeepAwakeAsync(tag);
     void activation.catch(() => {});
@@ -317,8 +182,9 @@ function useVoiceInputRuntime() {
     if (state.phase !== "recording") return;
 
     const sampleRecording = () => {
-      if (controller.currentState.phase !== "recording") return;
-      const status = recorder.getStatus();
+      const runtime = session.runtime;
+      if (runtime?.session.controller.currentState.phase !== "recording") return;
+      const status = runtime.recorder.getStatus();
       if (!status?.isRecording) return;
 
       const level = normalizeVoiceInputDecibels(status.metering);
@@ -342,11 +208,14 @@ function useVoiceInputRuntime() {
     sampleRecording();
     const intervalId = setInterval(sampleRecording, VOICE_METERING_INTERVAL_MS);
     return () => clearInterval(intervalId);
-  }, [audioLevels, controller, recorder, state.phase]);
+  }, [audioLevels, session, state.phase]);
 
-  const stop = useCallback(() => controller.stop(), [controller]);
-  const cancel = useCallback(() => controller.cancel(), [controller]);
-  const localAvailable = getLocalVoiceTranscriber() !== null || getNativeShowcaseScene() !== null;
+  const stop = useCallback(
+    () => session.runtime?.session.controller.stop() ?? Promise.resolve(),
+    [session],
+  );
+  const cancel = useCallback(() => session.runtime?.session.controller.cancel(), [session]);
+  const localAvailable = getLocalVoiceTranscriber() !== null || nativeShowcaseSceneActive();
   const selectedAvailable =
     voiceGrant !== null &&
     voiceGrant !== undefined &&
@@ -362,8 +231,8 @@ function useVoiceInputRuntime() {
     const previous = previousGrant.current;
     previousGrant.current = { identity: grantIdentity, available: selectedAvailable };
     if (previous.identity !== grantIdentity || (previous.available && !selectedAvailable))
-      controller.cancel();
-  }, [controller, grantIdentity, selectedAvailable]);
+      session.runtime?.session.controller.cancel();
+  }, [session, grantIdentity, selectedAvailable]);
   const isAvailableForEnvironment = (environmentId: EnvironmentId | null) =>
     voiceGrant === undefined
       ? false
