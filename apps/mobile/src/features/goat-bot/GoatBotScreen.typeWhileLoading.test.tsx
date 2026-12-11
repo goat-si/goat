@@ -4,6 +4,17 @@ import { expect, it, vi } from "vite-plus/test";
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+const chatTab = vi.hoisted(() => ({ current: null as string | null }));
+vi.mock("./MobileBotChatSwitcher", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./MobileBotChatSwitcher")>();
+  return {
+    ...real,
+    useMobileBotChatTabs: () =>
+      chatTab.current === null
+        ? null
+        : { chats: [chatTab.current], selected: chatTab.current, chatThreadId: chatTab.current, supported: true, canReopen: false, busy: false, select: () => {}, open: () => {}, close: () => {}, reopen: () => {} },
+  };
+});
 import { composer, render, screenSession, setupComposer, typeInto } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
@@ -76,3 +87,30 @@ it("keeps the editor locked through a reconnect once the draft has a destination
     expect(screenSession.send).not.toHaveBeenCalled();
   } finally { await view.unmount(); setupComposer(); screenSession.sending = undefined; }
 });
+
+it("never lets a chat picked while the bot is still connecting adopt text typed in another chat", async () => {
+  setupComposer();
+  screenSession.send.mockClear();
+  composer.canSend = false;
+  composer.canType = true;
+  screenSession.environmentId = "env";
+  screenSession.threadId = "a";
+  screenSession.sending = null;
+  chatTab.current = null;
+  const view = await render(<GoatBotScreen visible />);
+  const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]');
+  try {
+    expect(box()?.readOnly).toBe(false);
+    await typeInto(view.container, "Written in the bot's own chat");
+    // The person picks another chat before any destination resolved; then that chat becomes the destination.
+    chatTab.current = "b";
+    await view.rerender(<GoatBotScreen visible />);
+    composer.canSend = true;
+    screenSession.threadId = "b";
+    screenSession.sending = { environmentId: "env", threadId: "b" };
+    await view.rerender(<GoatBotScreen visible />);
+    expect(box()?.value).not.toContain("Written in the bot's own chat");
+    expect(screenSession.send).not.toHaveBeenCalled();
+  } finally { await view.unmount(); setupComposer(); screenSession.sending = undefined; chatTab.current = null; }
+});
+

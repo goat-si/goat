@@ -13,16 +13,3 @@ export function useDeferredMount(): boolean {
 export function DeferredMount({ fallback, children }: { readonly fallback: ReactNode; readonly children: ReactNode }) {
   return useDeferredMount() ? children : fallback;
 }
-
-/** Calls `run` with the first element matching `selector` once it exists, for up to `maxFrames` animation frames
- * (a deferred panel appears a frame or two after the click that opened it). */
-export function whenElementMounted<T extends Element>(selector: string, run: (element: T) => void, maxFrames = 30): void {
-  let frames = 0;
-  const step = () => {
-    const element = document.querySelector<T>(selector);
-    if (element) run(element);
-    else if (++frames < maxFrames) requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
-}
-

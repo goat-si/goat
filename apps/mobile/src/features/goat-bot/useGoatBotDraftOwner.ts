@@ -5,6 +5,8 @@ interface DraftOwner {
   readonly taskId: string | null;
   /** Where the message would go; null while the session has not resolved it. */
   readonly destination: string | null;
+  /** The bot chat (tab) the draft is written in, when the caller tracks chats. */
+  readonly chatId: string | null;
   /** Counts owner changes; what the draft's files, picks and answering are keyed on. */
   readonly generation: number;
 }
@@ -37,6 +39,8 @@ export function useGoatBotDraftOwnerState(
     readonly taskId: string | null;
     readonly environmentId: string | null;
     readonly threadId: string | null;
+    /** The selected bot chat: another chat drops the draft even before any destination resolves. */
+    readonly chatId?: string | null | undefined;
   },
   onChange: () => void,
 ): { readonly generation: number; readonly destinationKnown: boolean } {
@@ -48,11 +52,13 @@ export function useGoatBotDraftOwnerState(
     botId: current.botId,
     taskId: current.taskId,
     destination,
+    chatId: current.chatId ?? null,
     generation: 0,
   });
   const changed =
     owner.botId !== current.botId ||
     owner.taskId !== current.taskId ||
+    (current.chatId !== undefined && owner.chatId !== current.chatId) ||
     (destination !== null && owner.destination !== null && destination !== owner.destination);
   // Set during render, before the new owner's screen commits, so the old draft is never shown for it.
   if (changed) {
@@ -60,6 +66,7 @@ export function useGoatBotDraftOwnerState(
       botId: current.botId,
       taskId: current.taskId,
       destination,
+      chatId: current.chatId ?? null,
       generation: owner.generation + 1,
     });
     onChange();

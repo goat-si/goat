@@ -10,7 +10,11 @@ import "../app.css";
 import "../v1/index.css";
 import "../v1/seam/v1-entry.css";
 import { mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
-import { DeferredMount, whenElementMounted } from "./deferredMount.tsx";
+import { DeferredMount } from "./deferredMount.tsx";
+import { BotInspector } from "./BotInspector.tsx";
+import { botRow, connectedClient, makeBotCard } from "./botChatTestHarness.tsx";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { ProvidersProvider } from "../providers/context.tsx";
 
 vi.setConfig({ testTimeout: 60_000 });
 beforeEach(() => setUpDom());
@@ -76,37 +80,49 @@ it("paints the clicked bot with its live composer on the first commit, before it
 });
 
 
-// Plan audit P1: "Open Work" opens the panel and scrolls its Tasks section into view. The inspector now mounts in a
-// deferred render that can span several frames for a busy bot, so the scroll waits for it instead of querying once on
-// the next frame (Workspace onOpenWork -> whenElementMounted).
-it("reaches an inspector section that mounts in a deferred render spanning several frames", async () => {
+// Review P1: "Open Work" opens the panel and scrolls its Tasks section into view. The inspector now mounts in a deferred
+// render that can take many frames for a busy bot, so the request waits in the inspector itself and is consumed when its
+// Tasks section commits, however long that takes (no frame budget to run out).
+it("scrolls Open Work's Tasks section once a slow, deferred inspector finally mounts", async () => {
   function Slow({ ms }: { readonly ms: number }) {
     const until = performance.now() + ms;
     while (performance.now() < until) { /* a busy row of a long task list */ }
     return null;
   }
+  const card = makeBotCard("t-open-work");
+  const { client } = connectedClient(card);
+  const scrolled: Element[] = [];
+  const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
+  const handled = vi.fn();
   const host = document.createElement("div");
   document.body.appendChild(host);
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
   const root = createRoot(host);
+  const started = performance.now();
   root.render(
-    createElement(DeferredMount, {
-      fallback: createElement("span", { "data-bot-panel-pending": "" }),
-      children: [
-        ...Array.from({ length: 12 }, (_, i) => createElement(Slow, { key: i, ms: 6 })),
-        createElement("div", { key: "panel", "data-bot-inspector": "scout" }, createElement("section", { "data-inspector-section": "tasks" })),
-      ],
+    createElement(HostProvider, {
+      value: { client, now: () => new Date("2026-12-11T03:00:00Z"), desktop: false, build: null },
+      children: createElement(ProvidersProvider, {
+        port: null,
+        children: createElement(DeferredMount, {
+          fallback: createElement("span", { "data-bot-panel-pending": "" }),
+          // Longer than the 30 frames a one-shot lookup used to wait.
+          children: [
+            ...Array.from({ length: 70 }, (_, i) => createElement(Slow, { key: i, ms: 10 })),
+            createElement(BotInspector, {
+              key: "inspector", bot: botRow(card), scene: null, hiddenSuggestions: [], onHideSuggestion: vi.fn(), onOpenTask: vi.fn(),
+              onEdit: vi.fn(), onOpenMemory: vi.fn(), onOpenMachines: vi.fn(), onOpenRoutines: vi.fn(), onOpenChannels: vi.fn(),
+              focusWorkNonce: 1, focusWorkRequest: 1, onFocusWorkHandled: handled,
+            }),
+          ],
+        }),
+      }),
     }),
   );
-  const selector = '[data-bot-inspector="scout"] [data-inspector-section="tasks"]';
-  let nextFrame: Element | null | undefined;
-  requestAnimationFrame(() => { nextFrame = document.querySelector(selector); });
-  const reached = new Promise<Element>((resolve) => whenElementMounted(selector, resolve, 120));
-  const section = await reached;
-  expect(section.isConnected).toBe(true);
-  // A single next-frame lookup (what Open Work did before) found nothing: the panel was still rendering.
-  expect(nextFrame).toBeNull();
+  await vi.waitFor(() => expect(handled).toHaveBeenCalledTimes(1), { timeout: 10_000, interval: 20 });
+  expect(performance.now() - started).toBeGreaterThan(500);
+  expect(scrolled.map((el) => (el as HTMLElement).dataset.inspectorSection)).toEqual(["tasks"]);
+  scrollSpy.mockRestore();
   root.unmount();
   host.remove();
 });
-

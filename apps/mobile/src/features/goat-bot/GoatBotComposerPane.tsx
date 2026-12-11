@@ -71,6 +71,8 @@ export interface GoatBotComposerPaneProps {
   readonly canSend: boolean;
   /** Typing is open while the bot still connects (session canType); Send keeps waiting for canSend. */
   readonly canType?: boolean | undefined;
+  /** The selected bot chat (tab); null for the bot's own chat. */
+  readonly chatThreadId?: string | null | undefined;
   readonly holdsDraft: boolean;
   readonly attachmentSupport: { readonly maxUploadBytes: number | null } | null;
   readonly modelMenu: GoatBotModelPillMenu | null;
@@ -119,6 +121,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     onUpdateRuntimeMode,
     canSend,
     canType = canSend,
+    chatThreadId,
     holdsDraft,
     attachmentSupport,
     modelMenu,
@@ -178,6 +181,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       taskId: taskId ?? null,
       environmentId: sendEnvironmentId,
       threadId: sendThreadId,
+      chatId: chatThreadId,
     },
     () => replaceText(templateDraft()),
   );

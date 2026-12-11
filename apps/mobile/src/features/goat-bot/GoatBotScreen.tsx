@@ -950,7 +950,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onUpdateRuntimeMode={
             session.historyEnvironmentId && session.threadId ? changeRuntimeMode : undefined
           }
-          canSend={session.canSend} canType={session.canType}
+          canSend={session.canSend} canType={session.canType} chatThreadId={chatTabs?.chatThreadId ?? null}
           holdsDraft={modelPolicy.holdsDraft}
           attachmentSupport={support}
           modelMenu={modelMenu}
