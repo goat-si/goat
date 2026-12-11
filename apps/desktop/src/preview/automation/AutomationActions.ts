@@ -22,6 +22,7 @@ import {
 } from "./AutomationPort.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, type Slot } from "./Observation.ts";
+import { maskAndAdmitJsonValue } from "./AutomationEvaluateResult.ts";
 import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import type { AutomationTabSource } from "./AutomationPorts.ts";
 import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
@@ -33,10 +34,6 @@ import { preparePdfFetchText } from "../../screen/InlinePdfRead.ts";
 
 const MAX_EVALUATE_CHARS = 16_384;
 const MAX_EVALUATE_TIMEOUT_MS = 5_000;
-const MAX_EVALUATE_RESULT_CHARS = 64_000;
-const MAX_EVALUATE_KEY_CHARS = 256;
-const MAX_EVALUATE_DEPTH = 32;
-const MAX_EVALUATE_NODES = 4_096;
 const MAX_UPLOAD_FILES = 16;
 const MAX_UPLOAD_PATH_CHARS = 4_096;
 const MAX_SELECTOR_CHARS = 2_048;
@@ -135,109 +132,6 @@ export function maskAndAdmitStrings(
   const admitted = sessions.admit(threadKey, slots);
   if ("kind" in admitted) return admitted;
   return copy;
-}
-
-interface ObjectEntrySlot {
-  key: string;
-  value: BoundedNode;
-}
-type BoundedNode =
-  | { readonly kind: "prim"; value: null | boolean | number }
-  | { readonly kind: "str"; value: string }
-  | { readonly kind: "arr"; items: BoundedNode[] }
-  | { readonly kind: "obj"; entries: ObjectEntrySlot[] };
-
-function toBoundedNode(value: unknown, depth: number, counter: { count: number }): BoundedNode {
-  if (value === null || value === undefined) return { kind: "prim", value: null };
-  if (typeof value === "boolean") return { kind: "prim", value };
-  if (typeof value === "number") return { kind: "prim", value: Number.isFinite(value) ? value : null };
-  if (typeof value === "string") return { kind: "str", value };
-  if (depth >= MAX_EVALUATE_DEPTH || counter.count >= MAX_EVALUATE_NODES) return { kind: "prim", value: null };
-  if (Array.isArray(value)) {
-    const items: BoundedNode[] = [];
-    for (const item of value) {
-      if (counter.count >= MAX_EVALUATE_NODES) break;
-      counter.count += 1;
-      items.push(toBoundedNode(item, depth + 1, counter));
-    }
-    return { kind: "arr", items };
-  }
-  if (typeof value === "object") {
-    const entries: ObjectEntrySlot[] = [];
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (counter.count >= MAX_EVALUATE_NODES) break;
-      counter.count += 1;
-      entries.push({ key, value: toBoundedNode(entry, depth + 1, counter) });
-    }
-    return { kind: "obj", entries };
-  }
-  return { kind: "prim", value: null };
-}
-
-function collectNodeSlots(node: BoundedNode, slots: Slot[]): void {
-  if (node.kind === "str") {
-    slots.push({
-      get: () => node.value,
-      set: (next) => {
-        node.value = next;
-      },
-      max: DEFAULT_OBSERVATION_LIMITS.maxRunChars,
-    });
-    return;
-  }
-  if (node.kind === "arr") {
-    for (const item of node.items) collectNodeSlots(item, slots);
-    return;
-  }
-  if (node.kind === "obj") {
-    for (const entry of node.entries) {
-      slots.push({
-        get: () => entry.key,
-        set: (next) => {
-          entry.key = next;
-        },
-        max: MAX_EVALUATE_KEY_CHARS,
-      });
-      collectNodeSlots(entry.value, slots);
-    }
-  }
-}
-
-function materializeNode(node: BoundedNode): unknown {
-  if (node.kind === "prim" || node.kind === "str") return node.value;
-  if (node.kind === "arr") return node.items.map(materializeNode);
-  const out: Record<string, unknown> = {};
-  for (const entry of node.entries) {
-    Object.defineProperty(out, entry.key, {
-      value: materializeNode(entry.value),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return out;
-}
-
-export function maskAndAdmitJsonValue(
-  sessions: ReturnType<typeof createDeliverySessions>,
-  threadKey: string,
-  value: unknown,
-): { readonly value: unknown } | AutomationRefusal {
-  const masking = sessions.masking(threadKey);
-  if ("kind" in masking) return masking;
-  const root = toBoundedNode(value, 0, { count: 0 });
-  const slots: Slot[] = [];
-  collectNodeSlots(root, slots);
-  if (slots.length > 0) {
-    maskAndCapSlots(slots, masking, MAX_EVALUATE_RESULT_CHARS);
-    const admitted = sessions.admit(threadKey, slots);
-    if ("kind" in admitted) return admitted;
-  }
-  const materialized = materializeNode(root);
-  if (Buffer.byteLength(JSON.stringify(materialized), "utf8") > MAX_EVALUATE_RESULT_CHARS) {
-    return refusal("unavailable", "The evaluation result exceeded the size limit.");
-  }
-  return { value: materialized };
 }
 
 function mapDomStatus(
@@ -842,7 +736,12 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           const masked = maskAndAdmitJsonValue(ctx.sessions, ctx.threadKey, evaluated.value);
           if ("kind" in masked) return masked.reason === "redaction_refused" || masked.reason === "redaction_history_lost" ? { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: masked.reason }) } : unknownAfterDispatch();
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-          return { receipt, result: masked.value, ...(evaluated.readOnly === true ? { readOnly: true as const } : {}) };
+          return {
+            receipt,
+            result: masked.value,
+            ...(evaluated.readOnly === true ? { readOnly: true as const } : {}),
+            ...(masked.truncation !== undefined ? { truncation: masked.truncation } : {}),
+          };
         } catch {
           return unknownAfterDispatch();
         }
@@ -895,13 +794,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           return { url: masked[0] ?? "", status: 0, ok: false, contentType: "", format, text: "", truncated: false, detail: fetched.detail };
         }
         const cap = options?.maxChars ?? DEFAULT_OBSERVATION_LIMITS.maxTextChars;
-        const prepared = fetched.ok ? preparePdfFetchText(fetched.contentType, fetched.text, options?.extractPdf, fetched.byteLength) : { text: fetched.text, ...(fetched.byteLength !== undefined ? { byteLength: fetched.byteLength } : {}) };
+        // A PDF answers its extracted text (never the raw file), extracted before masking so its text is masked too.
+        const prepared = preparePdfFetchText(fetched.contentType, fetched.text, fetched.byteLength, fetched.truncated);
         const masked = maskAndAdmitStrings(ctx.sessions, ctx.threadKey, [fetched.url, fetched.contentType, prepared.text], Math.max(DEFAULT_OBSERVATION_LIMITS.maxUrlChars, cap), Math.max(DEFAULT_OBSERVATION_LIMITS.maxTextChars, cap + DEFAULT_OBSERVATION_LIMITS.maxUrlChars));
         if ("kind" in masked) return masked;
         let text = masked[2] ?? "";
-        let truncated = fetched.truncated;
+        let truncated = fetched.truncated || prepared.truncated === true;
         if (options?.maxChars !== undefined && text.length > options.maxChars) { text = text.slice(0, options.maxChars); truncated = true; }
-        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated, ...(prepared.byteLength !== undefined ? { byteLength: prepared.byteLength } : {}), ...(prepared.pdfExtracted !== undefined ? { pdfExtracted: prepared.pdfExtracted } : {}) };
+        return { url: masked[0] ?? "", status: fetched.status, ok: fetched.ok, contentType: masked[1] ?? "", format, text, truncated, ...(prepared.byteLength !== undefined ? { byteLength: prepared.byteLength } : {}), ...(prepared.pdf !== undefined ? { pdf: prepared.pdf } : {}) };
       });
     },
 

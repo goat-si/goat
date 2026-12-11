@@ -3,7 +3,7 @@ import type { ControlSessions } from "./ControlSession.ts";
 import { loadUrlAllowingRedirects } from "./loadUrlAllowingRedirects.ts";
 import { attempt, attemptPromise, PreviewTabNotFoundError } from "./ManagerErrors.ts";
 import type { ManagedPopupTabRecord } from "./PopupLifecycle.ts";
-import { DispatchExpiredError } from "./automation/AutomationPort.ts";
+import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
 
 export function isManagedPopupTabId(tabId: string): boolean {
   return tabId.includes(":popup:");
@@ -28,7 +28,7 @@ export async function navigateManagedPopup(input: {
     return;
   }
   await attemptPromise({ operation: "navigate.loadURL", tabId, webContentsId: popupWc.id }, () =>
-    loadUrlAllowingRedirects(popupWc, url),
+    loadUrlAllowingRedirects(popupWc, url, deadlineAt, deadlineClock),
   );
 }
 

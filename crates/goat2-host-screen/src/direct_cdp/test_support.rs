@@ -82,6 +82,24 @@ impl Server {
                         .map(str::to_owned);
                     recorded.lock().unwrap().push((path.clone(), cookie));
                     let (content_type, headers, body) = route(&path);
+                    // ":hang" holds the request open without an answer (a slow page's pending request).
+                    if headers.iter().any(|(name, _)| name == ":hang") {
+                        std::future::pending::<()>().await;
+                    }
+                    // ":body-base64" answers these bytes instead of the text body (binary documents).
+                    let bytes = headers
+                        .iter()
+                        .find(|(name, _)| name == ":body-base64")
+                        .map_or_else(
+                            || body.clone().into_bytes(),
+                            |(_, value)| {
+                                base64::Engine::decode(
+                                    &base64::engine::general_purpose::STANDARD,
+                                    value,
+                                )
+                                .unwrap()
+                            },
+                        );
                     // A ":status" pseudo-header sets the status line (default 200 OK).
                     let status = headers
                         .iter()
@@ -89,14 +107,18 @@ impl Server {
                         .map_or_else(|| "200 OK".to_owned(), |(_, value)| value.clone());
                     let mut response = format!(
                         "HTTP/1.0 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        body.len()
+                        bytes.len()
                     );
-                    for (name, value) in headers.into_iter().filter(|(name, _)| name != ":status") {
+                    for (name, value) in headers
+                        .into_iter()
+                        .filter(|(name, _)| !name.starts_with(':'))
+                    {
                         response.push_str(&format!("{name}: {value}\r\n"));
                     }
                     response.push_str("\r\n");
-                    response.push_str(&body);
-                    let _ = stream.write_all(response.as_bytes()).await;
+                    let mut wire = response.into_bytes();
+                    wire.extend_from_slice(&bytes);
+                    let _ = stream.write_all(&wire).await;
                     let _ = stream.shutdown().await;
                 });
             }
@@ -143,7 +165,16 @@ pub(crate) fn port_or_skip() -> Option<DirectCdpTabPort> {
 }
 
 pub(crate) async fn send(port: &DirectCdpTabPort, value: Value) -> ScreenTabOutcome {
-    match port.send(&thread(), request(value), soon(), &[]).await {
+    send_by(port, value, soon()).await
+}
+
+/// [send] with the request's own deadline.
+pub(crate) async fn send_by(
+    port: &DirectCdpTabPort,
+    value: Value,
+    deadline: Instant,
+) -> ScreenTabOutcome {
+    match port.send(&thread(), request(value), deadline, &[]).await {
         TabSend::Answered(outcome) => outcome,
         other => panic!("not answered: {other:?}"),
     }

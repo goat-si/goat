@@ -491,7 +491,19 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
   evaluate: (expression) => {
     if (!tab) throw new ScreenError('unsupported', 'Evaluation is only available on tabs.', true);
-    return call('tab_evaluate', { expression }).then((answer) => answer.result);
+    // The raw value, or, when the browser cut it (string, node or depth caps), an explicit partial envelope so a cut
+    // JSON or HTML string is never taken for the whole.
+    return call('tab_evaluate', { expression }).then((answer) => answer && answer.truncated === true
+      ? {
+          truncated: true,
+          value: answer.result,
+          ...(Number.isSafeInteger(answer.totalChars) ? { totalChars: answer.totalChars } : {}),
+          ...(Number.isSafeInteger(answer.returnedChars) ? { returnedChars: answer.returnedChars } : {}),
+          ...(Number.isSafeInteger(answer.cutStrings) ? { cutStrings: answer.cutStrings } : {}),
+          ...(Number.isSafeInteger(answer.omittedValues) ? { omittedValues: answer.omittedValues } : {}),
+          nextStep: 'value is partial. Return less per call: slice long strings (e.g. evaluate("JSON.stringify(x).slice(4000, 8000)")), page arrays, or pick the fields you need.',
+        }
+      : answer.result);
   },
   logs: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'Logs are only available on tabs.', true);

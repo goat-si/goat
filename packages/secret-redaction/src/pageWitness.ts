@@ -121,8 +121,10 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     sensitiveCache.set(el, out);
     return out;
   }
-  // Text nodes in rendered order of the composed tree: an open shadow root's tree in place of its host's children,
-  // of which only slotted ones render (closed roots stay unread, as in observe()). Capped like the rest of the read.
+  // Text nodes in rendered order of the composed tree: an open shadow root's tree in place of its host's children
+  // (closed roots stay unread, as in observe()). A host's light children render only through the slots they are
+  // assigned to, so each slot is expanded in place to its flattened assigned nodes, or to its own fallback children
+  // when nothing is assigned. Capped like the rest of the read.
   function forEachText(root, visit) {
     var stack = [root];
     for (var count = 0; stack.length > 0 && count < 50000; count += 1) {
@@ -130,12 +132,9 @@ const PAGE_WAIT_FUNCTION = `function (args) {
       if (node.nodeType === 3) { visit(node); continue; }
       var kids = [];
       var shadow = node.nodeType === 1 ? node.shadowRoot : null;
-      if (shadow) {
-        for (var s = 0; s < shadow.childNodes.length; s += 1) kids.push(shadow.childNodes[s]);
-        for (var l = 0; l < node.childNodes.length; l += 1) if (node.childNodes[l].assignedSlot) kids.push(node.childNodes[l]);
-      } else {
-        for (var c = 0; c < node.childNodes.length; c += 1) kids.push(node.childNodes[c]);
-      }
+      var assigned = !shadow && node.nodeType === 1 && node.tagName === "SLOT" && typeof node.assignedNodes === "function" ? node.assignedNodes({ flatten: true }) : null;
+      var from = shadow ? shadow.childNodes : assigned && assigned.length > 0 ? assigned : node.childNodes;
+      for (var c = 0; c < from.length; c += 1) kids.push(from[c]);
       for (var k = kids.length - 1; k >= 0; k -= 1) stack.push(kids[k]);
     }
   }

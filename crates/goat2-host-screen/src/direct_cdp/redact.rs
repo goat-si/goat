@@ -300,23 +300,25 @@ pub(crate) fn redact_observed_text(raw: &str) -> String {
     }
     redact::redact_text(&out)
 }
-pub(crate) fn redact_unknown_value(value: &mut Value) {
-    fn walk(v: &mut Value, depth: usize) {
+/// Answers how many values past the depth cap were replaced by `"[max-depth]"`.
+pub(crate) fn redact_unknown_value(value: &mut Value) -> usize {
+    fn walk(v: &mut Value, depth: usize, cut: &mut usize) {
         if depth > 16 {
             *v = json!("[max-depth]");
+            *cut += 1;
             return;
         }
         match v {
             Value::String(s) => *s = redact_observed_text(s),
             Value::Array(a) => {
                 for v in a {
-                    walk(v, depth + 1);
+                    walk(v, depth + 1, cut);
                 }
             }
             Value::Object(m) => {
                 let old = std::mem::take(m);
                 for (k, mut v) in old {
-                    walk(&mut v, depth + 1);
+                    walk(&mut v, depth + 1, cut);
                     let key = redact_observed_text(&k);
                     let mut target = key.clone();
                     let mut i = 2;
@@ -330,7 +332,9 @@ pub(crate) fn redact_unknown_value(value: &mut Value) {
             _ => {}
         }
     }
-    walk(value, 0);
+    let mut cut = 0;
+    walk(value, 0, &mut cut);
+    cut
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

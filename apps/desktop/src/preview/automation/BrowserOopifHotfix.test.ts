@@ -13,12 +13,18 @@ import { createPreviewManager } from "../Manager.ts";
 import { createManagedPopupRegistry, type ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import { createTabStore } from "../TabLife.ts";
 import { makeTestPort, makeTestPreviewWebContents, flush } from "../../test-fixtures/previewTestkit.ts";
-import { extractInlinePdfText } from "../../screen/InlinePdfRead.ts";
+import { extractPdfText } from "../../screen/PdfText.ts";
 import { serveRequest } from "../../screen/ScreenRelay.ts";
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
 import { readyCdpStub } from "./testing/automationPorts.test.harness.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
+
+/** A PDF's readable text, or null when it gives none (the contract the inline PDF read kept before PdfText.ts). */
+const extractInlinePdfText = (raw: string | Uint8Array): string | null => {
+  const result = extractPdfText(typeof raw === "string" ? Buffer.from(raw, "latin1") : raw);
+  return result.status === "text" ? result.text : null;
+};
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD = "local:thread-hotfix2";
