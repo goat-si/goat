@@ -735,15 +735,6 @@ pub struct Inner {
     /// Relays the store's cards to `cards_tx` in cardSeq order ([card_forward]).
     card_forward: card_forward::CardForward,
     live: Mutex<HashMap<ThreadId, LiveThread>>,
-    /// Wakes the idle-ring sweep when a watch gives an entry a viewer (Perf-R8: the sweep sleeps
-    /// while no viewer could leave idle rings over the budget).
-    live_sweep_wake: tokio::sync::Notify,
-    /// Sweep passes the idle-ring task ran (tests count them to prove an idle host never wakes).
-    live_sweep_passes: std::sync::atomic::AtomicU64,
-    /// Expiry sweeps the bot expiry task ran (tests count them, [crate::bot::expiry]).
-    pub(crate) expiry_passes: std::sync::atomic::AtomicU64,
-    /// Wakes the bot expiry task when a pending escalation body was written.
-    pub(crate) expiry_wake: tokio::sync::Notify,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
     pub(crate) runtime: Mutex<HashMap<ThreadId, Runtime>>,
     /// MCP grants, Code Mode probes, reply inboxes and mailboxes, cell recovery, MCP servers,

@@ -353,7 +353,7 @@ async fn an_idle_host_never_wakes_the_sweep() {
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
-    let before = host.live_sweep_passes();
+    let before = host.inner.pressure.live_sweep.passes();
     for _ in 0..10 {
         tokio::time::advance(live_residency::LIVE_SWEEP_INTERVAL).await;
         for _ in 0..10 {
@@ -361,7 +361,7 @@ async fn an_idle_host_never_wakes_the_sweep() {
         }
     }
     assert_eq!(
-        host.live_sweep_passes(),
+        host.inner.pressure.live_sweep.passes(),
         before,
         "no sweep while nothing can go over the budget"
     );
@@ -385,14 +385,18 @@ async fn the_sweep_sleeps_again_after_trimming_the_rings_viewers_left() {
         }
     }
     assert_eq!(host.live_residency().idle_entries, 1);
-    let settled = host.live_sweep_passes();
+    let settled = host.inner.pressure.live_sweep.passes();
     for _ in 0..10 {
         tokio::time::advance(live_residency::LIVE_SWEEP_INTERVAL).await;
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
     }
-    assert_eq!(host.live_sweep_passes(), settled, "asleep again");
+    assert_eq!(
+        host.inner.pressure.live_sweep.passes(),
+        settled,
+        "asleep again"
+    );
 }
 
 /// Review R1 P2: a run's items and ended ids leave no table allocation behind, so an idle entry

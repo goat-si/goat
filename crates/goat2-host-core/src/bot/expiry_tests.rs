@@ -37,7 +37,11 @@ async fn an_idle_host_never_runs_the_expiry_sweep() {
         tokio::time::advance(tick).await;
         settle().await;
     }
-    assert_eq!(host.expiry_passes(), 0, "no sweep without an open ask");
+    assert_eq!(
+        host.inner.bot.state().expiry.passes(),
+        0,
+        "no sweep without an open ask"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -59,7 +63,11 @@ async fn an_open_ask_arms_the_expiry_sweep_and_its_close_disarms_it() {
     settle().await;
     tokio::time::advance(tick).await;
     settle().await;
-    assert_eq!(host.expiry_passes(), 1, "an open ask arms the sweep");
+    assert_eq!(
+        host.inner.bot.state().expiry.passes(),
+        1,
+        "an open ask arms the sweep"
+    );
     card.open_asks = 0;
     let _ = host
         .inner
@@ -70,7 +78,11 @@ async fn an_open_ask_arms_the_expiry_sweep_and_its_close_disarms_it() {
         tokio::time::advance(tick).await;
         settle().await;
     }
-    assert_eq!(host.expiry_passes(), 1, "asleep once the ask is closed");
+    assert_eq!(
+        host.inner.bot.state().expiry.passes(),
+        1,
+        "asleep once the ask is closed"
+    );
 }
 
 /// Review R1 P2: a pending escalation body with no open ask (a crash between writing it and
@@ -86,7 +98,11 @@ async fn an_orphaned_escalation_body_keeps_the_sweep_armed() {
     settle().await;
     tokio::time::advance(host.options().bot_guards.expiry_tick).await;
     settle().await;
-    assert_eq!(host.expiry_passes(), 1, "a pending body arms the sweep");
+    assert_eq!(
+        host.inner.bot.state().expiry.passes(),
+        1,
+        "a pending body arms the sweep"
+    );
 }
 
 /// Review R2 P2: a stale refresh that re-adds a thread whose asks closed keeps the sweep armed for
@@ -113,7 +129,7 @@ async fn a_stale_refresh_arms_the_sweep_once_at_most() {
         settle().await;
     }
     assert_eq!(
-        host.expiry_passes(),
+        host.inner.bot.state().expiry.passes(),
         1,
         "one pass, then the store says no ask is open"
     );

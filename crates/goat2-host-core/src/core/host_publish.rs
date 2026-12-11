@@ -829,8 +829,7 @@ impl Host {
         // A watch is when another thread's entry is most often found idle (its viewer moved on);
         // this one is hot now (it has a receiver).
         live_residency::enforce(&mut live, self.inner.opts.live_idle_budget_bytes);
-        // This viewer may leave with no hook: the periodic sweep has work while it is here.
-        self.inner.live_sweep_wake.notify_one();
+        self.inner.pressure.live_sweep.wake(); // it may leave with no hook: the sweep has work now
         (rx, snapshot)
     }
 }
