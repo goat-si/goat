@@ -6,7 +6,16 @@ import (
 	"testing"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
 )
+
+func TestAccountJoinRelayContextCarriesOnboardingEntitlement(t *testing.T) {
+	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"relayAllowed":false}`)) + ".sig"
+	d := &Daemon{}
+	if got := relay.EntitlementOf(d.accountJoinRelayContext(context.Background(), token)); got != token {
+		t.Fatal("join dropped onboarding entitlement")
+	}
+}
 
 func TestWaitlistUplinkSendsToken(t *testing.T) {
 	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"relayAllowed":false}`)) + ".sig"

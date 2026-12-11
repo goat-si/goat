@@ -1004,7 +1004,7 @@ func TestRelayServeObserveMode(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("observe counts=%v", counts)
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(time.Millisecond) // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
 	}
 	cancel()
 	if err := <-done; err != nil {

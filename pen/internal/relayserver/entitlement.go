@@ -150,6 +150,11 @@ func (e *Entitlement) CanRelay() bool {
 	return !strings.EqualFold(e.Tier, "anonymous")
 }
 
+// Onboarding permits a signed-in, pre-registration account to reach its own mesh.
+func (e *Entitlement) Onboarding() bool {
+	return e != nil && !e.RelayAllowed && e.AccountID != "" && !strings.EqualFold(e.Tier, "anonymous") && e.HasScope("account")
+}
+
 // HasScope reports whether e explicitly grants scope (or wildcard "*").
 func (e *Entitlement) HasScope(scope string) bool {
 	if e == nil || scope == "" {

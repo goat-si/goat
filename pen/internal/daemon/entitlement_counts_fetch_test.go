@@ -71,7 +71,7 @@ func TestSignedInNodeFetchesSlotCountsOnce(t *testing.T) {
 		t.Fatalf("hostsUsed = %d, want 1", got)
 	}
 	calls := f.RefreshCalls()
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond) // discipline-allow: test-fixed-sleep window that must see no extra refresh (absence check, many backoffs long)
 	if extra := f.RefreshCalls() - calls; extra != 0 {
 		t.Fatalf("refresh loop kept refreshing a valid token after the counts arrived: %d extra calls", extra)
 	}

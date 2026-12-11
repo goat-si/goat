@@ -337,6 +337,8 @@ type Daemon struct {
 	inviteWait map[string]chan joinOutcome
 	// boundCreated, when set, runs after a bound invite is made and before its waiter is registered (tests).
 	boundCreated func(id string)
+	// afterVouch is a test seam between a successful registry response and the membership recheck.
+	afterVouch func(nodeID string)
 	// pushFunc, when set, replaces d.push inside pushWithin (tests).
 	pushFunc func(context.Context, mesh.Member, time.Duration) string
 	// allowLoopbackCodeJoin permits loopback join.code targets in package daemon tests only.

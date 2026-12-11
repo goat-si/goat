@@ -660,7 +660,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl {
 		if s.entitlementRequired() || ent != nil {
-			k.control = ent != nil && ent.HasControlScope()
+			k.control = ent != nil && !ent.Onboarding() && ent.HasControlScope()
 		} else {
 			k.control = true
 		}
@@ -1007,6 +1007,9 @@ func (s *Server) verifyClientEntitlement(r *http.Request) (*Entitlement, uint16,
 			return nil, wire.CodeRelayAuth, "relay entitlement revoked"
 		}
 		return nil, wire.CodeNotAdmitted, "invalid relay entitlement"
+	}
+	if ent.Onboarding() {
+		return ent, 0, ""
 	}
 	if !ent.CanRelay() {
 		return nil, wire.CodeNotAdmitted, "relay disabled for entitlement"
@@ -1523,7 +1526,7 @@ func (rm *room) acceptUplink(k *sock, origin string) {
 // target room's uplink account. Returns 4404 (CodeOffline) on cross-tenant mismatch so foreign
 // online nodes are indistinguishable from offline nodes (zero presence oracle). rm.mu held.
 func (rm *room) checkClientAccount(k *sock) bool {
-	if !rm.srv.entitlementRequired() && (k.ent == nil || rm.uplink == nil || rm.uplink.ent == nil) {
+	if !rm.srv.entitlementRequired() && !k.ent.Onboarding() && (k.ent == nil || rm.uplink == nil || rm.uplink.ent == nil) {
 		return true
 	}
 	if rm.uplink == nil || rm.uplink.ent == nil || k.ent == nil || k.ent.AccountID != rm.uplink.ent.AccountID {

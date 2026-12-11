@@ -117,6 +117,8 @@ The node waits at most 10 s for the WebSocket to connect and the challenge to ar
 
 ### Entitlement renewal on the uplink (v1.21)
 
+A signed-in account's pre-registration entitlement (`relayAllowed: false`, a non-anonymous tier, an account ID, and an explicit `account` scope or wildcard) may open a metered client or tunnel socket only to a live uplink with the same entitled account; an absent, anonymous, or different-account uplink closes it with 4404. This onboarding capability does not authorize uplinks, control channels, account rooms, push, or browser WebSocket tickets; normal entitlement expiry and revocation apply.
+
 A relay that checks entitlements (an Ed25519-signed JWT the node sends as `Authorization: Bearer` on the upgrade) reads an uplink's token at the upgrade and closes the uplink with 4403 when that token expires, plus its clock skew allowance. So that a node can renew without a new socket, which would replace the uplink (4409) and end every session it carries (4404):
 
 1. After authenticating an uplink that presented an entitlement, a relay that takes renewals sends it the text `cap:1:auth-refresh`. It does not when a separate JWT check also bounds the uplink.
@@ -395,7 +397,7 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 
 Close codes travel outside Noise. A code seen on a direct-listener socket is never taken as the node's own answer (section "Direct listener").
 
-**A relay's own refusal is not the node's.** A relay forwards a node's close with the code alone. When it refuses a client or tunnel socket itself at the upgrade (an entitlement that is missing where one is required, invalid, or turns relaying off, or an entitlement it has no verifier for), it closes with a code and a reason text. Relays send that refusal as 4401; a client reads a 4401 that carries a reason as 4403, so a race goes on to its other relays and no caller takes it for the node's "not admitted" (issue #4252: an approved joiner whose entitlement one of its relays refused read that as "not approved yet" forever).
+**A relay's own refusal is not the node's.** A relay forwards a node's close with the code alone. When it refuses a client or tunnel socket itself at the upgrade (an entitlement that is missing where one is required, invalid, or turns relaying off without granting onboarding, or an entitlement it has no verifier for), it closes with a code and a reason text. Relays send that refusal as 4401; a client reads a 4401 that carries a reason as 4403, so a race goes on to its other relays and no caller takes it for the node's "not admitted" (issue #4252: an approved joiner whose entitlement one of its relays refused read that as "not approved yet" forever).
 
 ## Mesh
 
@@ -671,7 +673,7 @@ Pen 2 defaults to `https://auth.trygoat.ai` (`login.DefaultURL`), and `GOAT2_PEN
 | `POST /v1/mesh/forget` | `{"nodeId","by","ts","proof"}` | 200; 4xx and 5xx as under "Forgetting revoked machines" |
 | `POST /v1/mesh/vouch` | `{"accountId","meshId","memberSignPub","memberNoisePub","name","by","ts","proof"}` | 200 with `nodeId`, `meshId`, `alreadyRegistered`, `activeHosts`, `maxHosts`; 409 `DEVICE_LIMIT_REACHED` carries `limit` and `activeHosts`; 403 gives the denial code |
 
-The vouch proof signs `"pen-login/1 mesh-vouch" || accountId || 0x00 || meshId || 0x00 || memberSignPub || memberNoisePub || uint64BE(ts)`, with raw 32-byte member keys and a millisecond timestamp. The voucher must be an independently signed-in host in the same account and mesh; vouched nodes cannot vouch. An existing same-account member is idempotent, while a new member consumes a host slot. The member obtains its own node-bound entitlement using proof of possession at `POST /v1/entitlement/refresh`. Successful refreshes additionally return optional `activeHosts` and `activePhones` counts; absent counts are unknown, not zero. Mesh revocation uses the existing forget path to remove the account's registration.
+The vouch proof signs `"pen-login/1 mesh-vouch" || accountId || 0x00 || meshId || 0x00 || memberSignPub || memberNoisePub || uint64BE(ts)`, with raw 32-byte member keys and a millisecond timestamp. The voucher must be an independently signed-in host in the same account and mesh; vouched nodes cannot vouch. An existing same-account member is idempotent, while a new member consumes a host slot. A vouch signed no later than the member's last forget receives 409 `stale_vouch`; the voucher retries with a fresh proof after checking membership. Active members are reconciled at least every six hours. The member obtains its own node-bound entitlement using proof of possession at `POST /v1/entitlement/refresh`. Successful refreshes additionally return optional `activeHosts` and `activePhones` counts; absent counts are unknown, not zero. Mesh revocation uses the existing forget path to remove the account's registration, including after a successful vouch that raced removal.
 
 Proofs are Ed25519 signatures by the node's signing key, b64:
 
@@ -688,7 +690,7 @@ The **token** answer is `{"assertion":<assertion>,"account":{"sub","email"},"log
 
 A **member's check** against its binding: `kid` is the binding key's and the signature verifies under it; `iss` equals the binding's `loginUrl`; `sub` equals the binding's `sub`; and `iat - 60 s ≤ now < exp + 60 s`. `login.json` has proofs, an assertion and check cases at the edges of the skew.
 
-**Sign-in.** `goat2-pen login` starts the device flow, prints the user code and polls. With no mesh registered for the account it binds this node's mesh (founding a shared-epoch mesh if it has none) and registers. With a mesh registered it joins it (above) unless this node is already a member, in which case it offers to bind the mesh again and registers. Login and account-join client relay sockets carry the sign-in's entitlement, else the stored one, but never one whose claims say `relayAllowed: false` (the sign-in's entitlement before registration is such a one): a relay that checks entitlements refuses a socket carrying it, while one that lets sockets without an entitlement in carries the join.
+**Sign-in.** `goat2-pen login` starts the device flow, prints the user code and polls. With no mesh registered for the account it binds this node's mesh (founding a shared-epoch mesh if it has none) and registers. With a mesh registered it joins it (above) unless this node is already a member, in which case it offers to bind the mesh again and registers. Login and account-join client relay sockets prefer a relay-allowed entitlement from sign-in or storage, falling back to the onboarding entitlement; a qualifying pre-registration entitlement grants the limited onboarding capability described above. A joined node keeps the onboarding token until registration or refresh supplies a relay-allowed token, holding uplinks in the meantime.
 
 ## Bound invites
 

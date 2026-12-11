@@ -73,3 +73,19 @@ JWT stays unchanged (no counts in claims).
 
 - (in progress) slices dispatched.
 
+### C4 node follow-up (base `6ca3469b53`)
+
+- A successful vouch that races member removal queues a second forget; an old successful vouch is reconciled after
+  six hours. The fake registry tracks forget timestamps and rejects stale proofs; the client already preserves
+  `stale_vouch` as a `VouchError` and the vouch loop retries it with bounded backoff.
+- The first scoped suite exposed a second queue race: deduplicating a forget still in flight let its completion erase
+  a later forget. The queue now persists both requests and completes one at a time; a deterministic regression was red
+  before the change and it and the removal-race test passed 20 consecutive runs. Focused daemon race detection passed.
+- Join dials prefer relay-allowed credentials and otherwise send the account-scoped onboarding token. Finalizing a
+  join retains the token until registration or refresh replaces it, allowing the uplink gate to hold the node.
+- RED: targeted tests exposed the late-vouch leak, missing six-hour reconciliation, stale proofs accepted by the fake,
+  stripped onboarding token and missing onboarding dial credentials. GREEN: the targeted regression tests pass.
+- `gofmt -l ./internal`, `go vet ./internal/daemon/... ./internal/login/... ./internal/logintest/... ./internal/cli/...`,
+  and `go test ./internal/daemon/... ./internal/login/... ./internal/cli/... -count=1` passed in `pen/`.
+- NOT RUN: independent C4 review, cross-platform host checks, full `go test ./...` and final integration CI.
+

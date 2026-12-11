@@ -72,6 +72,7 @@ type Server struct {
 	devices             map[string]*device
 	byUser              map[string]*device
 	registry            map[string]*entry
+	forgotAt            map[string]int64
 	maxHosts            map[string]int
 	used                map[string]bool
 	names               map[string]string // assertion hash -> device name
@@ -92,7 +93,7 @@ type Server struct {
 func New() *Server {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	return &Server{MinPoll: 2 * time.Second, keys: []ed25519.PrivateKey{priv},
-		devices: map[string]*device{}, byUser: map[string]*device{}, registry: map[string]*entry{}, maxHosts: map[string]int{},
+		devices: map[string]*device{}, byUser: map[string]*device{}, registry: map[string]*entry{}, forgotAt: map[string]int64{}, maxHosts: map[string]int{},
 		used: map[string]bool{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
 		deletedAccts: map[string]bool{}, deletingAccts: map[string]bool{},
 		eaCodes: map[string]*EarlyAccessCode{}, eaAccounts: map[string]login.EarlyAccessStatus{},
@@ -698,6 +699,10 @@ func (s *Server) vouch(w http.ResponseWriter, body interface{ Read([]byte) (int,
 		reply(w, http.StatusConflict, map[string]string{"error": "mesh_mismatch"})
 		return
 	}
+	if last, ok := s.forgotAt[nodeID]; ok && int64(in.TS) <= last {
+		reply(w, http.StatusConflict, map[string]string{"error": "stale_vouch"})
+		return
+	}
 	for account, other := range s.registry {
 		if account != in.AccountID {
 			if _, exists := other.nodes[nodeID]; exists {
@@ -812,6 +817,13 @@ func (s *Server) forget(w http.ResponseWriter, r interface{ Read([]byte) (int, e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	byID := ident.NodeID(by)
+	knownSigner := false
+	for _, e := range s.registry {
+		if _, ok := e.nodes[byID]; ok {
+			knownSigner = true
+			break
+		}
+	}
 	for _, e := range s.registry {
 		if _, ok := e.nodes[in.NodeID]; !ok {
 			continue
@@ -822,10 +834,14 @@ func (s *Server) forget(w http.ResponseWriter, r interface{ Read([]byte) (int, e
 		}
 		delete(e.nodes, in.NodeID)
 		delete(e.vouchedBy, in.NodeID)
+		s.forgotAt[in.NodeID] = now.UnixMilli()
 		select {
 		case s.forgot <- in.NodeID:
 		default:
 		}
+	}
+	if knownSigner {
+		s.forgotAt[in.NodeID] = now.UnixMilli()
 	}
 	reply(w, http.StatusOK, map[string]bool{"ok": true})
 }

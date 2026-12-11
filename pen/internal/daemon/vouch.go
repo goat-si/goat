@@ -211,7 +211,7 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 		var wait time.Duration
 		switch entry.State {
 		case "vouched":
-			continue
+			wait = 6 * time.Hour
 		case "limit":
 			wait = 10 * time.Minute
 			if changed {
@@ -257,6 +257,9 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 			d.opt.Logf("vouch: registry returned mismatched member or mesh")
 			return next, true, ""
 		}
+		if err == nil && d.afterVouch != nil {
+			d.afterVouch(m.NodeID)
+		}
 		d.acctSave.Lock()
 		d.mu.Lock()
 		current := d.localAcct != nil && d.localAcct.AccountID == account && d.localAcct.LoginURL == v.Account.LoginURL && string(d.localAcct.EntitlementRaw) == token
@@ -266,6 +269,13 @@ func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible stri
 			return next, false, ""
 		}
 		if _, ok := d.view().MemberByNodeID(m.NodeID); !ok {
+			if err == nil {
+				if ferr := d.forgets.add([]PendingForget{{NodeID: m.NodeID, LoginURL: v.Account.LoginURL}}); ferr != nil {
+					d.acctSave.Unlock()
+					d.opt.Logf("forgets.json: %v", ferr)
+					return next, true, ""
+				}
+			}
 			d.acctSave.Unlock()
 			continue
 		}

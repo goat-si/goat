@@ -125,7 +125,7 @@ func TestEntitlementObserveClientTunnelAndInvalidToken(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("admitted counts=%v", got)
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(time.Millisecond) // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
 	}
 	u, _ := wire.WebSocketURL(lv.url, "/v1/node/"+id.NodeID())
 	_, resp, err := websocket.Dial(context.Background(), u, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer invalid"}}})
