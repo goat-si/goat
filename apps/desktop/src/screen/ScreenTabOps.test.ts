@@ -310,6 +310,7 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
   const tabs = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const sentCdp: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const reloads: boolean[] = [];
   const uploads: Array<{ backendNodeId: number; files: ReadonlyArray<string> }> = [];
   const selects: Array<{ backendNodeId: number; value?: string; label?: string }> = [];
   const textSelects: Array<{ backendNodeId: number; text: string }> = [];
@@ -345,6 +346,7 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
       navigate: async () => undefined,
       goBack: async () => undefined,
       goForward: async () => undefined,
+      reload: async (_id, ignoreCache) => void reloads.push(ignoreCache),
       observeSources: async () =>
         makeObserveSources({
           url: "https://example.test/page?s=super-secret-cookie-value-999",
@@ -495,6 +497,7 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
     await fs.rm(uploadDir, { recursive: true, force: true });
   }
   assert.equal((await serveRequest(port, reqId(21), { op: "reload", tabRef: refA, ignoreCache: true }, deadline, now)).kind, "ok");
+  assert.deepEqual(reloads, [true], "the guest reloads itself");
   assert.equal((await serveRequest(port, reqId(22), { op: "dialog", tabRef: refA, accept: true, promptText: "yes" }, deadline, now)).kind, "ok");
 
   // verify_state & wait_for timeout
@@ -839,6 +842,7 @@ test("throw-after-dispatch maps effecting new ops to unknown/lost_channel and re
     selectText: boom,
     uploadFiles: boom,
     evaluate: boom,
+    reload: boom,
   } as unknown as Parameters<typeof serveRequest>[0];
   const ref: AgentTabRef = { threadId: THREAD, tabId: "tab-1", generation: 1 };
   const now = () => 0;

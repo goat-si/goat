@@ -452,6 +452,7 @@ export const createPreviewManager = (
       },
       navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
       goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
+      reload: async (tabId, ignoreCache, deadlineAt) => void (await tabs.reloadAndWait(tabId, ignoreCache, deadlineAt)),
       goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),
       captureRedactedPng: async (tabId, options) => {
         const found = await sessionFor(tabId);

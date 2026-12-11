@@ -72,6 +72,11 @@ export interface AutomationTabSource {
   navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
+  /**
+   * The guest reloads itself (webContents.reload / reloadIgnoringCache) and the promise waits for the commit. Never a CDP
+   * Page.reload: on a <webview> guest that reloads the embedding window and destroys the guest.
+   */
+  reload?(runtimeTabId: string, ignoreCache: boolean, deadlineAt?: number): Promise<void>;
   /** Redacted PNG/JPEG capture through CaptureRedaction (in-memory, no disk write). */
   captureRedactedPng?(runtimeTabId: string, options?: RedactedCaptureOptions): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly mimeType?: "image/png" | "image/jpeg" } | "devtools_open" | "redaction_refused" | "transient_frame_navigation" | "capture_timeout" | "capture_surface_unavailable" | "unavailable" | null>;
   /** Safe internal DOM/action helpers gated by Manager.sessionFor. */

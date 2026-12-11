@@ -154,12 +154,13 @@ export async function executeDragSequence(input: {
       return "kind" in dropped ? dropped : receiptToOutcome(dropped.receipt);
     }
 
+    let noDragTarget = false;
     if (input.html5Drag !== null) {
       if (typeof intercept?.dispatchSyntheticHtml5Drag === "function") {
-        const h5 = input.noteEffect(
-          await intercept.dispatchSyntheticHtml5Drag(first, last, input.html5Drag.text, input.stepId("h5")),
-        );
+        const answer = await intercept.dispatchSyntheticHtml5Drag(first, last, input.html5Drag.text, input.stepId("h5"));
+        const h5 = input.noteEffect(answer);
         if ("kind" in h5) return h5;
+        noDragTarget = !("kind" in answer) && answer.result["dropped"] === false;
       } else {
         const h5 = await dispatchHtml5DragEvents(first, last, input.html5Drag, (method, params, s) =>
           input.sendStep(method, params, input.stepId(s)),
@@ -172,7 +173,12 @@ export async function executeDragSequence(input: {
       { type: "mouseReleased", x: last.x, y: last.y, button: "left", clickCount: 1 },
       input.id,
     );
-    return "kind" in rel ? rel : receiptToOutcome(rel.receipt);
+    if ("kind" in rel) return rel;
+    // The mouse went out, but the page found nothing to drag from or drop on at those points: no drag event ran.
+    const released = receiptToOutcome(rel.receipt);
+    return noDragTarget && released.kind === "ok"
+      ? { ...released, value: { _verification: { verdict: "suspected_noop", evidence: ["observed:no_drag_target"] } } }
+      : released;
   };
 
   if (input.allowIntercept && typeof input.lease.withDragIntercept === "function") {
