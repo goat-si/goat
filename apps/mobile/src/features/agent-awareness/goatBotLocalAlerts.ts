@@ -22,6 +22,7 @@ import { readHostNotificationSettings } from "./hostNotificationSettingsReader";
 import {
   allowsLiveThreadAlert,
   createLiveThreadAlertTracker,
+  heldAlertStands,
   liveAlertChannelId,
   liveAlertCopy,
   liveAlertNotification,
@@ -95,12 +96,20 @@ function watchLiveThreadAlerts(
       trigger: Platform.OS === "android" ? { channelId: liveAlertChannelId(alert.kind) } : null,
     });
   };
-  // An ask held for the desktop grace posts only if the same request still waits and alerts are still on.
-  const stillWaiting = (alert: LiveThreadAlert) =>
-    localAlertsOn(registry) &&
-    shellsNow().some(
-      (shell) => shell.id === alert.threadId && shell.source.pendingRuntimeRequest?.id === alert.requestId,
-    );
+  const cancelHolds = () => {
+    for (const timer of holds) clearTimeout(timer);
+    holds.clear();
+  };
+  // A held alert posts only if it still stands (heldAlertStands), alerts are still on and the computer still does not
+  // push to this phone; a lost connection cancels it (cancelHolds).
+  const postHeld = async (alert: LiveThreadAlert, until: "answered" | "seen", copy: ReturnType<typeof liveAlertCopy>) => {
+    if (stopped || !localAlertsOn(registry)) return;
+    const shell = shellsNow().find((candidate) => candidate.id === alert.threadId);
+    if (!heldAlertStands(alert, until, shell)) return;
+    if (await machinePushesToThisPhone(environmentId)) return;
+    if (stopped || !(await Notifications.getPermissionsAsync()).granted) return;
+    await post(alert, copy);
+  };
   const present = async (shells: ReadonlyArray<LiveThreadShellLike>) => {
     const alerts = tracker.observe(environmentId, shells);
     if (alerts.length === 0 || !localAlertsOn(registry)) return;
@@ -112,12 +121,10 @@ function watchLiveThreadAlerts(
     for (const alert of alerts) {
       if (stopped || !allowsLiveThreadAlert(alert, settings, new Date())) continue;
       const timing = localAlertTiming(alert, settings, appActive);
-      if (timing.kind === "skip") continue;
       if (timing.kind === "hold") {
         const timer = setTimeout(() => {
           holds.delete(timer);
-          if (stopped || !stillWaiting(alert)) return;
-          void post(alert, copy).catch((cause) => console.warn("GOAT could not post an alert", cause));
+          void postHeld(alert, timing.until, copy).catch((cause) => console.warn("GOAT could not post an alert", cause));
         }, timing.ms);
         holds.add(timer);
         continue;
@@ -134,6 +141,7 @@ function watchLiveThreadAlerts(
     ready,
     (live) => {
       stopShells();
+      cancelHolds();
       tracker.forget(environmentId);
       if (!live) {
         stopShells = () => {};
@@ -151,8 +159,7 @@ function watchLiveThreadAlerts(
   );
   return () => {
     stopped = true;
-    for (const timer of holds) clearTimeout(timer);
-    holds.clear();
+    cancelHolds();
     stopReady();
     stopShells();
   };

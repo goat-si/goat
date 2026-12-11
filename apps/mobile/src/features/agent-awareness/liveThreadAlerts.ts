@@ -6,6 +6,7 @@
 // Alerts carry the push doorbell shape (doorbell.ts), so taps, foreground silencing and cross-device dismissal treat
 // them as they treat pushes.
 import { isMutedByQuietHours } from "@goat2/client";
+import { hasUnseenCompletion } from "@goat2/client-runtime/state/thread-list-priority";
 import type { GoatBotAlerts, HostNotificationSettings } from "@goat2/client/notifications";
 import * as DateTime from "effect/DateTime";
 
@@ -20,6 +21,10 @@ export interface LiveThreadShellLike {
   readonly sideChatOf?: string | null | undefined;
   readonly archivedAt?: string | null | undefined;
   readonly snoozedUntil?: string | null | undefined;
+  readonly markedUnreadCompletionAt?: string | null | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly notificationCompletedAt?: string | null | undefined;
+  readonly latestRun?: { readonly completedAt: string | null; readonly status?: string } | null | undefined;
   readonly lineage: { readonly parentThreadId: string | null };
   readonly source: {
     readonly status: string;
@@ -157,20 +162,35 @@ export function allowsLiveThreadAlert(alert: LiveThreadAlert, settings: LiveAler
 /**
  * When an allowed alert posts, given what the phone can see of the computer's holds. The phone cannot see whether the
  * person is at the desktop, so with the app in front it posts now (the person is on the phone), and in the background
- * it follows the computer's rules for the desktop case: an ask waits out the desktop grace (heldEscalationSecs) and
- * posts only if still open, and other alerts stay off the phone when it notifies the phone only when away.
+ * it waits as the computer would for a person at the desktop and then checks what the computer reports: an ask waits
+ * out the desktop grace (heldEscalationSecs) and posts only if still open; with phoneOnlyWhenAway, other alerts wait
+ * the away time (awayAfterSecs) and post only if the thread is still unseen, since reading it on the desktop means the
+ * person is there.
  */
 export function localAlertTiming(
   alert: LiveThreadAlert,
   settings: LiveAlertSettings,
   appActive: boolean,
-): { readonly kind: "now" } | { readonly kind: "hold"; readonly ms: number } | { readonly kind: "skip" } {
+): { readonly kind: "now" } | { readonly kind: "hold"; readonly ms: number; readonly until: "answered" | "seen" } {
   if (appActive) return { kind: "now" };
   if (alert.kind === "needs_you") {
     const secs = settings.notifications.heldEscalationSecs;
-    return secs > 0 ? { kind: "hold", ms: secs * 1000 } : { kind: "now" };
+    return secs > 0 ? { kind: "hold", ms: secs * 1000, until: "answered" } : { kind: "now" };
   }
-  return settings.notifications.phoneOnlyWhenAway ? { kind: "skip" } : { kind: "now" };
+  if (!settings.notifications.phoneOnlyWhenAway) return { kind: "now" };
+  // The computer's own floor for the away window (goat2-host-ports push/doorbell.rs).
+  return { kind: "hold", ms: Math.max(settings.notifications.awayAfterSecs, 5) * 1000, until: "seen" };
+}
+
+/**
+ * Whether a held alert still stands against the thread as the computer now reports it: the ask still waits, or the
+ * same finished turn is still unseen (the thread list's own unseen rule, so a read on any device counts).
+ */
+export function heldAlertStands(alert: LiveThreadAlert, until: "answered" | "seen", shell: LiveThreadShellLike | undefined) {
+  if (shell === undefined) return false;
+  if (until === "answered") return shell.source.pendingRuntimeRequest?.id === alert.requestId;
+  if (alert.eventId !== "done:" + shell.id + ":" + epochMs(shell.source.latestRunCompletedAt)) return false;
+  return hasUnseenCompletion(shell);
 }
 
 /** The Android channel an alert posts to (pushChannels.ts; the push doorbells use the same ones). */

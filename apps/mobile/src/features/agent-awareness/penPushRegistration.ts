@@ -268,12 +268,15 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
   };
 
   return {
-    /** Whether the machine's push gateway holds this phone's registration, so the machine's own pushes reach it. */
+    /**
+     * Whether the machine advertised its own push gateway and that gateway holds this phone's registration, so the
+     * machine's pushes reach it. The app's fallback account does not count: a machine that advertises none may send
+     * nothing.
+     */
     async pushesTo(environmentId: string): Promise<boolean> {
       const current = await load();
-      const entry = current.environments[environmentId];
-      const target = entry === undefined ? null : (entry.push ?? deps.configTarget());
-      return target !== null && current.registrations[accountKey(target)] !== undefined;
+      const target = current.environments[environmentId]?.push;
+      return target !== undefined && current.registrations[accountKey(target)] !== undefined;
     },
     /** A machine's push advertisement from its phone_hello (null when it has none). */
     setEnvironmentTarget(

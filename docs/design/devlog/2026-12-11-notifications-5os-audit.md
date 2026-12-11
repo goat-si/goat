@@ -34,11 +34,15 @@ defect with a regression that failed first.
   follow `turnCompleteMode` (`long_only` = 60 s), bot results only with `needs_you_and_results`, quiet hours via
   `isMutedByQuietHours`. When the computer does not answer, its defaults apply and bot results stay off.
 - The first list of each connection is a baseline: opening the app never replays old work.
-- Review round 1 (two P1s): local alerts stand down for a computer whose push gateway holds this phone's registration
-  (its pushes already follow the computer's holds and presence), so one event never alerts twice. Without push, an
-  ask in the background waits out `heldEscalationSecs` and posts only if the same request still waits, and other
-  background alerts follow `phoneOnlyWhenAway`. With the app in front, alerts post now. Stopped (interrupted),
-  archived and snoozed threads never report a finished turn, like the computer's `quiet_or_archived` rule.
+- Review rounds 1 and 2 (two P1s each): local alerts stand down for a computer that advertised its own push gateway
+  and holds this phone's registration (the app's fallback push account does not count), since its pushes already
+  follow the computer's holds and presence. Without push, alerts with the app in front post now (the person is on the
+  phone). In the background the phone waits as the computer would for a person at the desktop, then checks what the
+  computer reports: an ask waits out `heldEscalationSecs` and posts only if the same request still waits; with
+  `phoneOnlyWhenAway` other alerts wait `awayAfterSecs` and post only if the thread is still unseen
+  (`hasUnseenCompletion`), since reading it on the desktop means the person is there. A held alert rechecks push
+  ownership and permission when it fires and is cancelled when the connection drops. Stopped (fenced), archived and
+  snoozed threads never report a finished turn, like the computer's `quiet_or_archived` rule.
 - Computers that serve the older attention feed keep it alone, so one bot event never alerts twice.
 - The `OS-NOTIFY` allowlist entry for `apps/web/src/NotificationSettingsScreen.tsx` grew from 3 to 5 for the test
   notification banner and its prompt, both from the person's button.

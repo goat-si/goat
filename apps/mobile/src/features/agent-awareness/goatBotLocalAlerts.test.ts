@@ -143,6 +143,8 @@ function shell(
     title: "Thread " + id,
     sideChatOf: null,
     archivedAt: source.archived ? "2026-12-11T00:00:00Z" : null,
+    // As the GOAT 2 projection reports them: an unread card marks its completion unread, a read one carries none.
+    notificationCompletedAt: null,
     markedUnreadCompletionAt: source.unread ? "2026-12-11T00:05:00Z" : null,
     lastVisitedAt: "2026-12-10T00:00:00Z",
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
