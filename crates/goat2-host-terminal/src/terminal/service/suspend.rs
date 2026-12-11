@@ -43,7 +43,17 @@ pub(super) struct SuspendPolicy {
     /// When each compression finished (tests check the pause).
     #[cfg(test)]
     pub(super) finished: std::sync::Mutex<Vec<Instant>>,
+    /// Holds the next compression after its copy was taken: tells the first sender, waits for the
+    /// receiver (tests land a subscription in that window).
+    #[cfg(test)]
+    pub(super) compress_gate: std::sync::Mutex<Option<CompressGate>>,
 }
+
+#[cfg(test)]
+pub(super) type CompressGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 
 impl SuspendPolicy {
     pub(super) fn new(idle: Option<Duration>, exited: Option<Duration>) -> Self {
@@ -53,6 +63,8 @@ impl SuspendPolicy {
             pacer: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             finished: std::sync::Mutex::default(),
+            #[cfg(test)]
+            compress_gate: std::sync::Mutex::default(),
         }
     }
 
@@ -111,6 +123,13 @@ impl Attached {
     pub(super) fn touch_and_arm(&self, state: &mut AttachedState) {
         state.suspend.idle_since = Instant::now();
         self.arm_suspend(state);
+    }
+
+    /// The terminal ended: its shorter ended time starts now, and a timer already sleeping
+    /// toward the idle time wakes to take it.
+    pub(super) fn ended_arm(&self, state: &mut AttachedState) {
+        self.touch_and_arm(state);
+        self.suspend_wake.notify_one();
     }
 
     /// Arms this attach's timer unless one waits already or nothing could be suspended. Called
@@ -197,12 +216,16 @@ async fn suspend_when_idle(attached: Weak<Attached>, jitter: f64) {
             let mut state = strong.lock_state();
             match next(&strong, &mut state, jitter) {
                 Next::Stop => return,
-                Next::SleepUntil(due) => Some(due),
+                Next::SleepUntil(due) => Some((due, strong.suspend_wake.clone())),
                 Next::Suspend => None,
             }
         };
-        if let Some(due) = wait {
-            tokio::time::sleep_until(due.into()).await;
+        if let Some((due, wake)) = wait {
+            // An end makes the due time earlier: look again then.
+            tokio::select! {
+                () = tokio::time::sleep_until(due.into()) => {}
+                () = wake.notified() => {}
+            }
             continue;
         }
         let Some(policy) = attached.upgrade().map(|a| a.suspend_policy.clone()) else {
@@ -229,12 +252,29 @@ async fn suspend_when_idle(attached: Weak<Attached>, jitter: f64) {
             }
         };
         let raw_len = ticket.len();
+        #[cfg(test)]
+        {
+            let gate = policy
+                .compress_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some((started, release)) = gate {
+                let _ = started.send(());
+                let _ = release.await;
+            }
+        }
         let started = Instant::now();
         let frame = tokio::task::spawn_blocking(move || ticket.compress()).await;
         {
             let mut state = strong.lock_state();
             state.suspend.armed = false;
-            let installed = frame.is_ok_and(|frame| state.history.install_suspended(frame));
+            // Still due under the lock: a viewer that came during the compression read the
+            // resident buffer without changing it, so the revision check alone would miss it.
+            let still_due = matches!(next(&strong, &mut state, jitter), Next::Suspend);
+            let compressed = frame.is_ok();
+            let installed =
+                still_due && frame.is_ok_and(|frame| state.history.install_suspended(frame));
             if installed {
                 tracing::debug!(
                     attach = strong.id,
@@ -243,8 +283,10 @@ async fn suspend_when_idle(attached: Weak<Attached>, jitter: f64) {
                     took_ms = started.elapsed().as_millis() as u64,
                     "terminal scrollback suspended"
                 );
-            } else {
-                // Output arrived during the compression (or it did not pay): look again.
+            } else if compressed {
+                // Output, a wake or a viewer came during the compression: look again (arming
+                // checks whether anything is left to do). A compression task that failed is not
+                // retried until the terminal's next activity.
                 strong.arm_suspend(&mut state);
             }
         }

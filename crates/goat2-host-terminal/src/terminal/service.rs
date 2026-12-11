@@ -443,6 +443,8 @@ struct Attached {
     /// This attach, for the idle timer it arms ([suspend]).
     me: Weak<Attached>,
     suspend_policy: Arc<SuspendPolicy>,
+    /// Wakes this attach's sleeping idle timer when the terminal ends ([suspend]).
+    suspend_wake: Arc<tokio::sync::Notify>,
     thread_id: String,
     cwd: String,
     channel: u32,
@@ -546,7 +548,7 @@ impl Registry {
                 if state.exited.is_none() {
                     state.exited = Some(reason.clone());
                 }
-                attached.touch_and_arm(&mut state);
+                attached.ended_arm(&mut state);
             }
             let _ = attached.events.send(TerminalEvent::Exited { reason });
             let (client, channel) = (attached.client.clone(), attached.channel);
@@ -904,6 +906,25 @@ impl TerminalService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Holds the next compression after its copy was taken: the receiver fires then, and the
+    /// compression goes on when the sender fires (tests).
+    #[cfg(test)]
+    pub(super) fn hold_next_compression(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self
+            .suspend_policy
+            .compress_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((started_tx, release_rx));
+        (started_rx, release_tx)
     }
 
     /// Sets how long after a restart for a refused holder the next one waits (tests).

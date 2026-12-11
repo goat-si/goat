@@ -73,6 +73,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         id: t.epoch,
         me: me.clone(),
         suspend_policy: t.suspend_policy.clone(),
+        suspend_wake: Arc::default(),
         thread_id: t.thread_id,
         cwd: t.cwd,
         channel,
@@ -196,7 +197,7 @@ async fn pump(
                     if state.exited.is_none() {
                         state.exited = Some(reason.clone());
                         let _ = attached.events.send(TerminalEvent::Exited { reason });
-                        attached.touch_and_arm(&mut state);
+                        attached.ended_arm(&mut state);
                     }
                 }
                 if let Some(registry) = registry.upgrade() {

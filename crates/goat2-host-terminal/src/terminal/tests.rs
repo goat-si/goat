@@ -2461,14 +2461,13 @@ async fn an_unwatched_terminal_suspends_after_its_idle_time_and_wakes_on_attach_
     tokio::time::sleep(idle * 2).await;
     assert_eq!(terminals.history_suspended(&a).map(|(s, _)| s), Some(false));
 
-    // The last viewer leaves: suspended after the idle time (give or take 15%), not before.
+    // The last viewer leaves: suspended after the idle time (give or take 15%), not before. A
+    // lower bound only, so a slow machine cannot fail it.
     drop(sub);
     let left = std::time::Instant::now();
-    tokio::time::sleep(idle.mul_f64(0.8)).await;
-    assert_eq!(terminals.history_suspended(&a).map(|(s, _)| s), Some(false));
     until_suspended(&terminals, &a, true, Duration::from_secs(5)).await;
     let waited = left.elapsed();
-    assert!(waited >= idle.mul_f64(0.85), "{waited:?}");
+    assert!(waited >= idle.mul_f64(0.8), "{waited:?}");
     let (_, frame) = terminals.history_suspended(&a).unwrap();
     assert!(frame * 4 < before.read.data.len(), "{frame} B frame");
 
@@ -2531,16 +2530,17 @@ async fn an_ended_terminal_suspends_five_seconds_after_it_ended_even_while_watch
     )
     .await;
     let before = terminals.read(&a, None, usize::MAX).unwrap();
+    // The end comes after this instant, so the time it took is a lower bound however late the
+    // test observes it.
+    let before_end = std::time::Instant::now();
     core.finish(&a, "exited", Some(0));
     core.close_streams(&a, json!({"reason": "exited", "exit_code": 0}));
     assert_eq!(until_exited(&mut sub.events).await["reason"], "exited");
-    let ended = std::time::Instant::now();
 
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    assert_eq!(terminals.history_suspended(&a).map(|(s, _)| s), Some(false));
-    until_suspended(&terminals, &a, true, Duration::from_secs(4)).await;
-    let waited = ended.elapsed();
+    until_suspended(&terminals, &a, true, Duration::from_secs(10)).await;
+    let waited = before_end.elapsed();
     eprintln!("ended terminal suspended after {waited:?}");
+    // 5 s less the 15% jitter at most.
     assert!(waited >= Duration::from_millis(4_250), "{waited:?}");
 
     // Its last output stays readable, byte for byte.
@@ -2571,7 +2571,16 @@ async fn idle_terminals_take_turns_with_a_pause_between_compressions() {
     for a in &addresses {
         until_suspended(&terminals, a, true, Duration::from_secs(10)).await;
     }
-    let finished = terminals.suspensions_finished();
+    // Each compression records its end after it installed the frame: wait for all four.
+    let started = std::time::Instant::now();
+    let finished = loop {
+        let finished = terminals.suspensions_finished();
+        if finished.len() >= 4 {
+            break finished;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{finished:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
     assert_eq!(finished.len(), 4, "{finished:?}");
     for pair in finished.windows(2) {
         let gap = pair[1] - pair[0];
@@ -2580,4 +2589,83 @@ async fn idle_terminals_take_turns_with_a_pause_between_compressions() {
             "{gap:?} between compressions"
         );
     }
+}
+
+#[tokio::test]
+async fn an_unwatched_terminal_that_ends_suspends_on_its_ended_time_not_its_idle_time() {
+    let core = FakeCore::start(vec![]).await;
+    let mut terminals = TerminalService::new(config(&core));
+    terminals.set_history_suspend(
+        Some(Duration::from_secs(60)),
+        Some(Duration::from_millis(200)),
+    );
+    let a = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap()
+        .address;
+    let sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    emit_log(&core, &a, 2_000, "run");
+    until_buffered(
+        &terminals,
+        &a,
+        "run request 1999 -> \x1b[1m200\x1b[0m 31ms\r\n",
+    )
+    .await;
+    // Unwatched: its timer is armed for the 60 s idle time.
+    drop(sub);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    core.finish(&a, "exited", Some(0));
+    core.close_streams(&a, json!({"reason": "exited", "exit_code": 0}));
+    until_suspended(&terminals, &a, true, Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn a_viewer_that_arrives_during_a_compression_keeps_the_buffer_resident() {
+    let core = FakeCore::start(vec![]).await;
+    let mut terminals = TerminalService::new(config(&core));
+    terminals.set_history_suspend(Some(Duration::from_millis(150)), None);
+    let a = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap()
+        .address;
+    let sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    emit_log(&core, &a, 2_000, "run");
+    until_buffered(
+        &terminals,
+        &a,
+        "run request 1999 -> \x1b[1m200\x1b[0m 31ms\r\n",
+    )
+    .await;
+    let (compressing, release) = terminals.hold_next_compression();
+    drop(sub);
+    tokio::time::timeout(Duration::from_secs(5), compressing)
+        .await
+        .expect("compression within 5 s")
+        .unwrap();
+    // Someone opens the terminal after the copy was taken and before the frame is installed.
+    let watcher = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let started = std::time::Instant::now();
+    while terminals.suspensions_finished().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "compression never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(terminals.history_suspended(&a).map(|(s, _)| s), Some(false));
+    // Once it is unwatched again it suspends as usual.
+    drop(watcher);
+    until_suspended(&terminals, &a, true, Duration::from_secs(5)).await;
 }

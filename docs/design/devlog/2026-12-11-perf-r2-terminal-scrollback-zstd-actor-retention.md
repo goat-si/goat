@@ -60,7 +60,7 @@ Service (`terminal/service/suspend.rs`, `service.rs`, `service/attach.rs`, `serv
 
 Actors: `ACTOR_IDLE_RETENTION_SECS` 600 -> 60.
 
-## Verification (observed on this branch, mac-studio, dev profile, so C code in zstd-sys runs unoptimized)
+## Verification (observed on the final branch head, mac-studio, dev profile, so C code in zstd-sys runs unoptimized)
 
 RED first:
 
@@ -100,7 +100,7 @@ Gates on the final tree:
 - `cargo fmt --all --check`: ok.
 - `cargo clippy -p goat2-contracts -p goat2-host-terminal -p goat2-host-kit --all-targets -- -D warnings`: ok.
 - `cargo check --workspace --locked --all-targets`: ok.
-- `cargo test -p goat2-host-terminal -p goat2-host-kit -p goat2-contracts`: 1,077 passed, 0 failed.
+- `cargo test -p goat2-host-terminal -p goat2-host-kit -p goat2-contracts`: 1,079 passed, 0 failed, 2 ignored (need a real hc or a live machine).
 - `cargo test -p goat2-host-core --lib -- idle_reclaim terminal`: 36 passed, 1 ignored (needs a real hc).
 - `cargo test -p goat2-host-ports --lib -- terminal`: 15 passed.
 - `python3 scripts/check-layers.py --manifests`: ok, 52 crates, 0 violations (the brief's
@@ -109,6 +109,28 @@ Gates on the final tree:
 
 NOT RUN: full `cargo test --workspace` and the Windows/Linux cross-check (CI fast gate covers changed crates);
 a live-app memory profile of a real 8 MiB terminal over a day.
+
+## Review (Codex `gpt-6.1-terra`, reasoning effort high, on `232c40205f`)
+
+Verdict: no P0/P1. Three P2s, all fixed before the PR opened:
+
+1. An unwatched terminal that ended while its timer slept toward the 60 s idle time waited out that
+   deadline. Each attach now has a `Notify` that the end fires (`Attached::ended_arm`), and the sleeping timer
+   wakes and takes the 5 s ended time. Test
+   `an_unwatched_terminal_that_ends_suspends_on_its_ended_time_not_its_idle_time` failed before the fix (5 s
+   wait expired) and passes after.
+2. A viewer that subscribed during a compression read the resident buffer without changing its revision, so
+   the frame was installed while the terminal was watched. The timer now re-checks, under the lock, that the
+   terminal is still due (no viewer, no newer activity) before installing. Test
+   `a_viewer_that_arrives_during_a_compression_keeps_the_buffer_resident` (a test-only gate holds the
+   compression between copy and install) failed before the fix and passes after. A compression task that
+   failed (a `JoinError`) no longer re-arms at once, so it cannot loop.
+3. Timing assertions that could fail on a loaded machine: the "not yet suspended at 80%" and "not yet at 4 s"
+   checks are replaced by lower bounds measured from before the triggering event, and the pacing test waits
+   for all four compression records before comparing gaps.
+
+Repeat proof of the five service tests: 20 of 20 runs passed with `RUST_TEST_THREADS=4` and 4 busy loops
+on a 16-core machine (the fake core is in-process; no child process is involved).
 
 ## Limits
 
