@@ -1,5 +1,5 @@
 //! Integration tests for `/clear` (`clear_session`), Bot Session Reset, and Bot Memory Reset
-//! (`reset_bot_memory`).
+//! (`reset_bot_memory`). Moved from host-core: the hosts run the bot services (briefs).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -45,18 +45,25 @@ fn seed_bot_and_global_memory(data_dir: &Path) {
     .unwrap();
 }
 
+/// Host options with the bot services installed.
+fn bot_options(data_dir: &Path) -> HostOptions {
+    let mut opts = HostOptions::new(data_dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+    opts.bot_runtime = Some(crate::BotService::FACTORY);
+    opts
+}
+
 async fn open_host(data_dir: &Path) -> (Host, Arc<FakeEngine>) {
     seed_bot_and_global_memory(data_dir);
     let fake = Arc::new(FakeEngine::new(FakeScript {
         auto_finish: true,
         ..Default::default()
     }));
-    let mut caps = goat2_host_engines::engine::codex::codex_capabilities();
+    let mut caps = crate::engine::codex::codex_capabilities();
     caps.sessions.supports_provider_switching_via_handoff = true;
     fake.set_capabilities(caps);
     let (store, _) = crate::store::LaneAStore::open(data_dir).unwrap();
     let host = Host::open(
-        HostOptions::new(data_dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        bot_options(data_dir),
         Arc::new(store),
         fake.clone(),
         crate::stall::StallRecorder::open(data_dir).unwrap(),
@@ -78,7 +85,7 @@ async fn open_host(data_dir: &Path) -> (Host, Arc<FakeEngine>) {
     })
     .await
     .unwrap();
-    host.inner.secrets.memory().rebuild_index().await.unwrap();
+    host.memory_service().rebuild_index().await.unwrap();
     (host, fake)
 }
 
@@ -486,7 +493,7 @@ async fn reset_bot_memory_invalidates_stopped_session_across_host_restart() {
     }));
     let (store2, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host2 = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        bot_options(dir.path()),
         Arc::new(store2),
         fake2.clone(),
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
