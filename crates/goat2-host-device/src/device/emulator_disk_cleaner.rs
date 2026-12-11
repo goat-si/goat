@@ -20,6 +20,20 @@
 //! re-check and before the platform tool deletes it is not caught here. For Simulators the cleaner
 //! relies on the Simulator tool refusing to delete a device that is not shut down; the AVD tool has
 //! no such guard, so an emulator launched inside that short window can lose its AVD while it starts.
+//!
+//! Reachability: nothing in the product calls [DeviceService::clean_unused_devices] yet; only its
+//! service-level test does, so no person (and no agent) can run the cleaner today. Making it
+//! reachable needs, in a later slice with its own contract review:
+//! 1. A person-only host route next to `/api/device/erase` in `device/proxy.rs` (for example
+//!    `POST /api/device/cleanup-unused`) whose request and report types live in
+//!    `packages/contracts/src/hubDeviceRoutes.ts`. A request without an explicit `dryRun: false`
+//!    is a dry run.
+//! 2. No agent path: no entry in `packages/contracts/src/agentSurface/entries/device.ts` and no
+//!    case in the MCP device dispatch, and no background or scheduled run.
+//! 3. A persisted opt-in, off by default, on the Devices Settings page
+//!    (`apps/web/src/settings/DevicesSettingsPage.tsx`): turning it on shows a preview (dry run)
+//!    with each device's action and reason, and deletion runs only after the person confirms that
+//!    list. Its strings go into every `settings.devices` translation.
 
 use std::collections::BTreeMap;
 use std::fmt;
