@@ -165,6 +165,9 @@ pub struct StatusProbeResult {
     /// Typed code of the platform preflight's first blocking issue, when it has one
     /// ([super::permissions::PlatformPreflightDiagnostics::blocking_code]).
     pub preflight_block: Option<&'static str>,
+    /// True when the check was still running at the caller's soft deadline ([Probe::Pending]):
+    /// nothing was read, so callers keep what they knew instead of treating it as an answer.
+    pub check_pending: bool,
 }
 
 /// Like [read], attaching the persisted `computerUseEnabled` toggle and helper discovery metadata
@@ -234,6 +237,7 @@ pub async fn read_waiting(
     let driver_missing = matches!(probe, Probe::NoDriver)
         .then(|| super::driver_setup::DriverMissingCause::for_this_host(true));
     let input_monitoring = probed_input_monitoring(&probe, &host);
+    let check_pending = matches!(probe, Probe::Pending { .. });
     let answered_status = match &probe {
         Probe::Answered(status) => Some(status.clone()),
         _ => None,
@@ -269,6 +273,7 @@ pub async fn read_waiting(
         input_monitoring,
         secure_desktop,
         preflight_block,
+        check_pending,
     }
 }
 

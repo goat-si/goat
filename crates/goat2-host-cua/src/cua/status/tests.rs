@@ -1296,3 +1296,69 @@ async fn host_tcc_cache_never_pins_unlinked_bundle_and_rechecks_positive_path() 
     assert!(step.contains("Quit and reopen"));
     assert!(!step.contains("terminal"));
 }
+
+/// The Settings read itself: a check already running for this launch is joined (no second
+/// driver), answered as pending at the soft deadline, and flagged so callers keep what they knew.
+#[tokio::test(start_paused = true)]
+async fn the_settings_read_joins_a_running_check_and_answers_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let helper_app = HelperApp {
+        app: dir.path().join("Never Started.app"),
+        executable: dir.path().join("never-started"),
+        bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        source: super::super::helper::HelperSource::Bundled,
+    };
+    let launch = DriverLaunch::through(helper_app, dir.path().join("probe"));
+    let slot = launch_slot(&launch);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (_release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn({
+        let slot = slot.clone();
+        async move {
+            bounded_driver_probe(
+                &slot,
+                PROBE_DEADLINES,
+                PROBE_DEADLINES.hard,
+                true,
+                move || async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    Probe::Answered(status(true, true, 4242))
+                },
+            )
+            .await
+        }
+    });
+    started_rx.await.expect("the running check started");
+
+    let read = read_for_settings(Some(launch), true, None).await;
+    assert!(read.check_pending);
+    assert_eq!(read.input_monitoring, None);
+    assert_eq!(
+        read.permissions.state,
+        ComputerUseReadiness::HelperUnreachable
+    );
+    assert_eq!(
+        read.permissions.accessibility,
+        ComputerUseGrant::Undetermined
+    );
+    assert_eq!(
+        read.permissions.screen_recording,
+        ComputerUseGrant::Undetermined
+    );
+    assert!(
+        read.permissions
+            .next_step
+            .as_deref()
+            .is_some_and(|step| step.contains("still checking")),
+        "{:?}",
+        read.permissions.next_step
+    );
+    assert_eq!(
+        slot.started_probes(),
+        1,
+        "the Settings read never starts a second driver"
+    );
+    wire(&read.permissions);
+    running.abort();
+}

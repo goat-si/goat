@@ -382,7 +382,10 @@ impl Host {
         // Settings never blocks on a stuck permission read: past the soft deadline it answers
         // that the check is still running, and the next check reuses that same check.
         let probed = crate::cua::status::read_for_settings(launch, enabled, diagnostic).await;
-        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+        // A check still running read no Input Monitoring answer: keep the tap state it had.
+        if let Some(engine) = self.inner.opts.app_engine.as_ref()
+            && !probed.check_pending
+        {
             engine.update_escape_tap_available(has_helper && probed.input_monitoring == Some(true));
         }
         let mut perms = probed.permissions;
