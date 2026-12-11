@@ -90,18 +90,24 @@ pub enum Engine {
 #[serde(rename_all = "snake_case")]
 pub enum AcpFlavor {
     Fx,
+    Antigravity,
+    Grok,
 }
 impl AcpFlavor {
     /// The provider instance id (and driver) GOAT 2 registers for it.
     pub fn instance_id(self) -> &'static str {
         match self {
             Self::Fx => "fx",
+            Self::Antigravity => "antigravity",
+            Self::Grok => "grok",
         }
     }
     /// The host variable naming its program.
     pub fn bin_env(self) -> &'static str {
         match self {
             Self::Fx => "GOAT2_FX_BIN",
+            Self::Antigravity => "GOAT2_ANTIGRAVITY_BIN",
+            Self::Grok => "GOAT2_GROK_BIN",
         }
     }
 }
@@ -715,6 +721,10 @@ pub enum SupportStatus {
     Pending,
 }
 
+/// The provider variants of a scenario: provider name -> the stream that stands in for the
+/// scenario's own ([LoadedScenario::load_for_provider]).
+pub const PROVIDERS_FILE: &str = "providers.json";
+
 /// A scenario loaded from disk, with replay streams validated against their provenance.
 #[derive(Debug)]
 pub struct LoadedScenario {
@@ -724,9 +734,50 @@ pub struct LoadedScenario {
 }
 impl LoadedScenario {
     pub fn load(dir: &std::path::Path) -> Result<Self, String> {
-        use crate::transcript;
         let data = std::fs::read(dir.join("scenario.json")).map_err(|e| e.to_string())?;
         let scenario: Scenario = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        Self::validate(dir, scenario)
+    }
+
+    /// The scenario replayed against another provider: `providers.json` beside `scenario.json`
+    /// maps a provider name to the stream (engine, transcript, provenance) that answers the
+    /// scenario's engine turns in its place. The scenario's one stream is swapped for that one
+    /// (named after the provider), so the steps and the host-level expectation stay the same. A
+    /// provider variant replays a session written for GOAT 2, which v1 never ran: its v1 target is
+    /// unsupported.
+    pub fn load_for_provider(dir: &std::path::Path, provider: &str) -> Result<Self, String> {
+        let data = std::fs::read(dir.join("scenario.json")).map_err(|e| e.to_string())?;
+        let mut scenario: Scenario = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        let variants = std::fs::read(dir.join(PROVIDERS_FILE))
+            .map_err(|e| format!("{PROVIDERS_FILE}: {e}"))?;
+        let mut variants: BTreeMap<String, Stream> =
+            serde_json::from_slice(&variants).map_err(|e| format!("{PROVIDERS_FILE}: {e}"))?;
+        let stream = variants
+            .remove(provider)
+            .ok_or_else(|| format!("{PROVIDERS_FILE} has no stream for provider {provider}"))?;
+        let mut names = scenario.streams.keys();
+        let (Some(base), None) = (names.next().cloned(), names.next()) else {
+            return Err("a provider variant swaps the scenario's only stream".into());
+        };
+        for thread in scenario.threads.values_mut() {
+            if thread.stream.as_deref() == Some(base.as_str()) {
+                thread.stream = Some(provider.to_owned());
+            }
+        }
+        scenario.streams = BTreeMap::from([(provider.to_owned(), stream)]);
+        scenario.targets.insert(
+            "v1".into(),
+            serde_json::from_value(serde_json::json!({
+                "status": "unsupported",
+                "reason": format!("provider variant {provider}: a session written for GOAT 2"),
+            }))
+            .map_err(|e| e.to_string())?,
+        );
+        Self::validate(dir, scenario)
+    }
+
+    fn validate(dir: &std::path::Path, scenario: Scenario) -> Result<Self, String> {
+        use crate::transcript;
         if scenario.v != 1 {
             return Err("scenario version must be 1".into());
         }

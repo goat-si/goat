@@ -76,9 +76,28 @@ fn probe(args: &[String]) -> Option<i32> {
     Some(0)
 }
 
-/// fx launches `fx acp` (goat2-engine-acp agents/fx.rs `launch`).
+/// The launch arguments of the flavor this process stands in for (`GOAT2_PARITY_ACP_FLAVOR`,
+/// set by the runner; fx when absent). fx launches `fx acp` (goat2-engine-acp agents/fx.rs
+/// `launch`). Antigravity with a harness binary passes `--alsologtostderr` (Linux adds
+/// `--uid=` first), and without one `acp --gemini-dir <dir> --app-data-dir antigravity-acp`
+/// (agents/antigravity_auth.rs `spawn_args`).
 fn serves_acp(args: &[String]) -> bool {
-    args == ["acp"]
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match std::env::var("GOAT2_PARITY_ACP_FLAVOR").as_deref() {
+        Ok("antigravity") => matches!(
+            words.as_slice(),
+            ["--alsologtostderr"]
+                | ["--uid=", "--alsologtostderr"]
+                | [
+                    "acp",
+                    "--gemini-dir",
+                    _,
+                    "--app-data-dir",
+                    "antigravity-acp"
+                ]
+        ),
+        _ => words == ["acp"],
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -1177,6 +1177,7 @@ pub mod drive {
         if let Some(flavor) = acp {
             command
                 .env(flavor.bin_env(), &fake_acp)
+                .env("GOAT2_PARITY_ACP_FLAVOR", flavor.instance_id())
                 .env("GOAT2_ACP_MCP_BRIDGE", base.join("acp").join(ACP_BRIDGE));
         }
         command
@@ -1308,7 +1309,17 @@ pub mod drive {
     }
 
     pub fn run(scenario_dir: &Path) -> Result<ObservedTrace, String> {
-        let scenario = LoadedScenario::load(scenario_dir)?;
+        run_for(scenario_dir, None)
+    }
+
+    /// [run], or with `provider` the scenario's provider variant
+    /// ([LoadedScenario::load_for_provider]): the same steps and expectation, answered by that
+    /// provider's recording.
+    pub fn run_for(scenario_dir: &Path, provider: Option<&str>) -> Result<ObservedTrace, String> {
+        let scenario = match provider {
+            Some(provider) => LoadedScenario::load_for_provider(scenario_dir, provider)?,
+            None => LoadedScenario::load(scenario_dir)?,
+        };
         if let Some(reason) = unsupported(&scenario) {
             return Ok(trace(
                 &scenario,
@@ -1921,7 +1932,8 @@ pub mod drive {
         };
         let dir = PathBuf::from(value("--scenario")?);
         let out = PathBuf::from(value("--out")?);
-        let trace = run(&dir)?;
+        let provider = value("--provider").ok();
+        let trace = run_for(&dir, provider.as_deref())?;
         let tmp = out.with_extension(format!("{}.tmp", std::process::id()));
         std::fs::write(
             &tmp,
