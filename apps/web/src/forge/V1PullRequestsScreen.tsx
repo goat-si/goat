@@ -2,7 +2,7 @@ import { useLatestRef } from "../lib/useLatest";
 // Full-screen Pull Requests inbox and split detail reader for GOAT 2's `/pull-requests` route (`mode: "pulls"`).
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab } from "@goat2/contracts-rs";
-import { LayersIcon, MaximizeIcon, MinimizeIcon, PlusIcon, XIcon } from "../components/solar";
+import { LayersIcon, PlusIcon } from "../components/solar";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
 import { WorkspacePageContainer } from "../components/WorkspacePageContainer";
@@ -20,7 +20,6 @@ import { RefreshIcon } from "../components/ui/refresh-icon";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { Separator } from "../components/ui/separator";
 import { Spinner } from "../components/ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -31,6 +30,7 @@ import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { COMPACT_LABEL_CLASS, V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
 import { ForgeListViewSwitch } from "./ForgeListViewSwitch.tsx";
+import { PullsDetailPaneControls } from "./PullsDetailPaneControls.tsx";
 import { IssueCreatedNotice, NewIssueButton, type CreatedIssue } from "./IssueWriteControls.tsx";
 import { issueExecutor, issueRepositoriesForPages } from "./issueWritePort.ts";
 import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
@@ -953,46 +953,7 @@ export function V1PullRequestsScreen({
             onDetailLoaded={(detail) => hydrateFromDetail(selectedEntry.key, detail)}
             fallbackLabels={enrichmentByKey[selectedEntry.key]?.labels ?? selectedEntry.labels}
             headerInset="page"
-            paneControls={<>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={
-                        detailMaximized ? webT("pulls.restoreDetail") : webT("pulls.maximizeDetail")
-                      }
-                      onClick={() => setDetailMaximized((value) => !value)}
-                    />
-                  }
-                >
-                  {detailMaximized ? (
-                    <MinimizeIcon aria-hidden className="size-3.5" />
-                  ) : (
-                    <MaximizeIcon aria-hidden className="size-3.5" />
-                  )}
-                </TooltipTrigger>
-                <TooltipPopup side="bottom">
-                  {detailMaximized ? webT("pulls.restoreDetail") : webT("pulls.maximizeDetail")}
-                </TooltipPopup>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={webT("pulls.closeDetail")}
-                      onClick={handleCloseDetail}
-                    />
-                  }
-                >
-                  <XIcon aria-hidden className="size-3.5" />
-                </TooltipTrigger>
-                <TooltipPopup side="bottom">{webT("pulls.closeDetail")}</TooltipPopup>
-              </Tooltip>
-            </>}
+            paneControls={<PullsDetailPaneControls maximized={detailMaximized} onToggleMaximized={() => setDetailMaximized((value) => !value)} onClose={handleCloseDetail} />}
           />
         </aside>
       ) : null}
