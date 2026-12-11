@@ -156,7 +156,7 @@ fn build_with_handoff_options_and_range(
         for entry in &mut recent {
             match entry {
                 Said::Person(t) | Said::Bot(t) => {
-                    *t = crate::core::handoff::redact_handoff_text(values, t);
+                    *t = goat2_host_ports::core::handoff::redact_handoff_text(values, t);
                 }
             }
         }

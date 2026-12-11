@@ -12,15 +12,9 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import type { PullRequestReviewerCandidate } from "@goat/contracts";
-import { useEffect, useRef, useState } from "react";
-import {
-  FlatList,
-  Platform,
-  Pressable,
-  ScrollView,
-  View,
-  type ScrollViewProps,
-} from "react-native";
+import { memo, useEffect, useRef, useState } from "react";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { Platform, Pressable, ScrollView, View, type ScrollViewProps } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeScrollViewMarker as ScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -70,11 +64,65 @@ function truncationLabel(
   }
 }
 
+const ReviewerRow = memo(function ReviewerRow({
+  item,
+  onPress,
+  allowed,
+  pending,
+  gt,
+}: {
+  item: PullRequestReviewerCandidate;
+  onPress: (item: PullRequestReviewerCandidate) => void;
+  allowed: boolean | undefined;
+  pending: string | null;
+  gt: SafeGTFn;
+}) {
+  const id = `${item.kind}:${item.id}`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        item.isRequested
+          ? item.kind === "team"
+            ? gt("Remove review request from team {login}", { login: item.login })
+            : gt("Remove review request from {login}", { login: item.login })
+          : item.kind === "team"
+            ? gt("Request review from team {login}", { login: item.login })
+            : gt("Request review from {login}", { login: item.login })
+      }
+      accessibilityState={{ disabled: !allowed || pending !== null }}
+      disabled={!allowed || pending !== null}
+      onPress={() => onPress(item)}
+      className="min-h-16 flex-row items-center gap-3 border-b border-border-subtle px-4 py-3 active:opacity-70"
+    >
+      <PullRequestAvatar actor={item} size={32} />
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-sm font-goat-medium" numberOfLines={1}>
+          {item.name || item.login}
+        </Text>
+        <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+          {item.kind === "team" ? gt("{login} · Team", { login: item.login }) : item.login}
+        </Text>
+      </View>
+      {pending === id ? (
+        <AppActivityIndicator />
+      ) : item.isRequested ? (
+        <View className="flex-row items-center gap-1.5">
+          <Text className="text-xs text-foreground-muted">{gt("Requested")}</Text>
+          <SymbolView name="checkmark" size={14} tintColorClassName="accent-icon" />
+        </View>
+      ) : (
+        <SymbolView name="plus" size={16} tintColorClassName="accent-icon-muted" />
+      )}
+    </Pressable>
+  );
+});
+
 export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequestParams>) {
   const gt = useSafeGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const listRef = useRef<FlatList<PullRequestReviewerCandidate>>(null);
+  const listRef = useRef<LegendListRef>(null);
   const nativeMetrics = useNativeLayoutMetrics();
   const integratedSearch =
     NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED &&
@@ -131,7 +179,7 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
   const queryError = result.error ?? view.searchError;
   useEffect(() => {
     if (candidates.length === 0) return;
-    listRef.current?.scrollToOffset({
+    void listRef.current?.scrollToOffset({
       offset: Platform.OS === "ios" ? -insets.top : 0,
       animated: false,
     });
@@ -205,7 +253,11 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
         }}
       />
       {listCandidates ? (
-        <FlatList
+        <LegendList
+          recycleItems
+          estimatedItemSize={64} // Reviewer rows have a 64-point minimum.
+          contentInsetStartAdjustment={Platform.OS === "ios" ? insets.top : 0}
+          extraData={{ allowed, pending, gt }}
           ref={listRef}
           data={candidates}
           keyExtractor={(candidate) => `${candidate.kind}:${candidate.id}`}
@@ -249,49 +301,9 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
               ) : null}
             </View>
           }
-          renderItem={({ item }) => {
-            const id = `${item.kind}:${item.id}`;
-            return (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  item.isRequested
-                    ? item.kind === "team"
-                      ? gt("Remove review request from team {login}", { login: item.login })
-                      : gt("Remove review request from {login}", { login: item.login })
-                    : item.kind === "team"
-                      ? gt("Request review from team {login}", { login: item.login })
-                      : gt("Request review from {login}", { login: item.login })
-                }
-                accessibilityState={{ disabled: !allowed || pending !== null }}
-                disabled={!allowed || pending !== null}
-                onPress={() => void update(item)}
-                className="min-h-16 flex-row items-center gap-3 border-b border-border-subtle px-4 py-3 active:opacity-70"
-              >
-                <PullRequestAvatar actor={item} size={32} />
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <Text className="text-sm font-goat-medium" numberOfLines={1}>
-                    {item.name || item.login}
-                  </Text>
-                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                    {item.kind === "team"
-                      ? gt("{login} · Team", { login: item.login })
-                      : item.login}
-                  </Text>
-                </View>
-                {pending === id ? (
-                  <AppActivityIndicator />
-                ) : item.isRequested ? (
-                  <View className="flex-row items-center gap-1.5">
-                    <Text className="text-xs text-foreground-muted">{gt("Requested")}</Text>
-                    <SymbolView name="checkmark" size={14} tintColorClassName="accent-icon" />
-                  </View>
-                ) : (
-                  <SymbolView name="plus" size={16} tintColorClassName="accent-icon-muted" />
-                )}
-              </Pressable>
-            );
-          }}
+          renderItem={({ item }) => (
+            <ReviewerRow item={item} onPress={update} allowed={allowed} pending={pending} gt={gt} />
+          )}
           ListEmptyComponent={
             (result.isPending && !result.data) || view.searchPending ? (
               <AppActivityIndicator className="my-8" />

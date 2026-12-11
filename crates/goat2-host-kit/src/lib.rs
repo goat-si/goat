@@ -34,6 +34,7 @@ pub mod pressure_events;
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
 pub mod push;
+pub mod scan_loop;
 pub mod settings;
 pub mod staging;
 pub mod stall;

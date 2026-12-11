@@ -117,6 +117,14 @@ impl BotRuntime for NoBots {
         None
     }
 
+    fn forget_brief_record(
+        &self,
+        _: &Host,
+        _: &goat2_contracts::BotProfile,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn frame_turn(
         &self,
         _: &Host,

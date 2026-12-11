@@ -50,6 +50,21 @@ function setup(options: { readonly hidden?: boolean } = {}) {
 
 const card = (id: string): ThreadCard => ({ id, kind: "thread", title: id, status: "idle", cardSeq: 1, updatedAt: "2026-12-09T00:00:00Z" }) as unknown as ThreadCard;
 
+describe("sign_in_changed", () => {
+  it("reaches every watcher with its kind, keeps going past a failing watcher, and stops after unsubscribe", () => {
+    const { client, platform, deliver } = setup();
+    const heard: string[] = [];
+    const stop = client.watchSignInChanged((kind) => heard.push(`a:${kind}`));
+    client.watchSignInChanged(() => { throw new Error("boom"); });
+    client.watchSignInChanged((kind) => heard.push(`b:${kind}`));
+    deliver({ type: "sign_in_changed", kind: "mcpOAuth" });
+    stop();
+    deliver({ type: "sign_in_changed", kind: "githubApp" });
+    expect(heard).toEqual(["a:mcpOAuth", "b:mcpOAuth", "b:githubApp"]);
+    expect(platform.warn).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("HostClientCore on its platform", () => {
   it("subscribes on an open transport and answers a command by its reqId, timing it on the platform's timers", async () => {
     const { client, sent, timers, deliver } = setup();

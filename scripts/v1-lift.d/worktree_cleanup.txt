@@ -1,3 +1,0 @@
-# lane P5-U2 worktree cleanup (PRD part5 parallel-worktrees 6)
-adapted:apps/web/src/components/settings/WorktreeCleanupPreviewPanel.tsx 6f882a15f4544cf2d892f9124c10ec501ff8184d74b110395a28d777b7bc63a7  # GOAT 2: a confirmed cleanup shows Cleaning up and the host run's progress, and cannot start twice while the host runs it (UX lane + lane WC, owner report 2026-12-07)
-apps/web/src/components/WorktreeCleanupNotice.tsx

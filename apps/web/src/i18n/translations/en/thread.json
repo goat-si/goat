@@ -3,6 +3,7 @@
   "thread.agentActivityUnavailable": "Agent activity is unavailable",
   "thread.cancel": "Cancel",
   "thread.cancelEditing": "Cancel editing",
+  "thread.clearSessionFailed": "Could not clear the session.",
   "thread.composerAria": "Message",
   "thread.composerPlaceholder": "Ask anything. @ files, $ skills, / commands",
   "thread.dismiss": "Dismiss",

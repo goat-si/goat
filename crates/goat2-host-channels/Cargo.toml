@@ -18,7 +18,6 @@ same_layer_deps = ["goat2-host-secrets"]
 [dependencies]
 goat2-contracts.workspace = true
 goat2-control.workspace = true
-goat2-engine-sdk.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
 goat2-secret-redaction.workspace = true

@@ -231,6 +231,11 @@ pub(super) async fn execute_6(
         Command::DeleteBot { bot_id, .. } => crate::bot::commands::delete_bot(host, &bot_id)
             .await
             .map_err(Refused::from),
+        Command::ResetBotMemory { bot_id, .. } => {
+            super::reset_bot_memory::reset_bot_memory(host, &bot_id)
+                .await
+                .map_err(Refused::from)
+        }
         Command::ListBotProposals { .. } => crate::bot::proposals::list(host)
             .await
             .map_err(Refused::from),

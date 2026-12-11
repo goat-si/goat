@@ -4,13 +4,14 @@ import { spawnSync } from "node:child_process";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeLegacyBrowserHelperStandIns, writeLegacyForgeHelperStandIns } from "./package-platform-release.ts";
+import { writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns } from "./package-platform-release.ts";
 import { requiredServerArchiveEntries } from "./release-types.ts";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   LEGACY_BROWSER_HELPER_ENTRIES,
+  LEGACY_ENGINE_HELPER_ENTRIES,
   LEGACY_FORGE_HELPER_ENTRIES,
   legacyUpdateCompatEntries,
   CUA_DRIVER_BUNDLE_PLATFORMS,
@@ -101,6 +102,25 @@ describe("NE-3 legacy browser archive compatibility", () => {
   });
 });
 
+describe("EH-2 legacy engine archive compatibility", () => {
+  it("keeps the retired engine helper for old updaters on every supported target", async () => {
+    for (const [platform, arch] of [["linux", "x64"], ["linux", "arm64"], ["darwin", "arm64"], ["windows", "x64"], ["windows", "arm64"]] as const) {
+      for (const entry of LEGACY_ENGINE_HELPER_ENTRIES) {
+        assert.ok(legacyUpdateCompatEntries(platform, arch).includes(entry));
+        assert.ok(!requiredServerArchiveEntries(platform, arch).includes(entry));
+      }
+    }
+    const dir = await mkdtemp(join(tmpdir(), "retired-engine-"));
+    try {
+      await writeLegacyEngineHelperStandIns(dir);
+      assert.deepEqual(JSON.parse(await readFile(join(dir, "engine-helper/package.json"), "utf8")), { name: "@goat2/engine-helper-retired", private: true });
+      assert.ok((await lstat(join(dir, "engine-helper/node_modules/.retired"))).isFile());
+      const child = spawnSync(process.execPath, [join(dir, "engine-helper/dist/main.js")], { encoding: "utf8" });
+      assert.equal(child.status, 1);
+      assert.equal(child.stderr, "the engine helper is retired\n");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+});
 
 describe("Step 6B legacy forge archive compatibility", () => {
   it("ships inert stand-ins for old updaters on every target", async () => {

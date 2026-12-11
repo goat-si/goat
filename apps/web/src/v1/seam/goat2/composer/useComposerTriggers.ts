@@ -68,6 +68,7 @@ export interface UseComposerTriggersInput {
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  readonly canClear?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
   readonly onInteractionModeChange?: ((mode: "plan" | "default") => void) | undefined;
   /** Suspended while editing a queued message, answering a dock question, or when input is disabled. */
@@ -75,6 +76,7 @@ export interface UseComposerTriggersInput {
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   readonly onOpenModelPicker?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
+  readonly onClearSession?: (() => void) | undefined;
   readonly onOpenComputerUseSettings?: ((settingsAction?: string) => void) | undefined;
   readonly onOpenStatusSheet?: ((snapshot: ComposerStatusSnapshot) => void) | undefined;
   readonly statusSnapshotOverride?: Partial<ComposerStatusSnapshot> | null | undefined;
@@ -126,12 +128,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providers,
     sideChatAvailable,
     canFork,
+    canClear,
     interactionModeEnabled,
     onInteractionModeChange,
     suspended = false,
     editorRef,
     onOpenModelPicker,
     onForkThread,
+    onClearSession,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
     statusSnapshotOverride,
@@ -171,6 +175,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providers,
     sideChatAvailable,
     canFork,
+    ...(canClear !== undefined ? { canClear } : {}),
     interactionModeEnabled,
     expandedOtherHarnesses,
     ...(providerDriver !== undefined ? { providerDriver } : {}),
@@ -295,6 +300,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onRetrySearch,
     onOpenModelPicker,
     onForkThread,
+    onClearSession,
     onInteractionModeChange,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
@@ -322,6 +328,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       onRetrySearch,
       onOpenModelPicker,
       onForkThread,
+      onClearSession,
       onInteractionModeChange,
       onOpenComputerUseSettings,
       onOpenStatusSheet,
@@ -460,6 +467,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           } else if (item.command === "fork") {
             editor?.clearTrigger(current);
             stateRef.current.onForkThread?.();
+          } else if (item.command === "clear") {
+            editor?.clearTrigger(current);
+            stateRef.current.onClearSession?.();
           } else if (item.command === "status") {
             editor?.clearTrigger(current);
             const s = stateRef.current;

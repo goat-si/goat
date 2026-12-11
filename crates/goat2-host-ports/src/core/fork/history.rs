@@ -569,8 +569,15 @@ pub fn portable_context(
         lineage.seq
     ));
     let mut segments = vec![(thread_id.clone(), lines.to_vec(), lineage.seq)];
+    let source_cleared = lines
+        .iter()
+        .any(|line| line.seq <= lineage.seq && matches!(line.event, LogEvent::SessionCleared(_)));
     let mut seen = HashSet::from([thread_id.clone()]);
-    let mut ancestor = source_card.forked_from;
+    let mut ancestor = if source_cleared {
+        None
+    } else {
+        source_card.forked_from
+    };
     while let Some(link) = ancestor {
         if segments.len() > MAX_ANCESTORS {
             return Err(command_error(
@@ -627,7 +634,14 @@ pub fn portable_context(
                 ),
             ));
         }
-        ancestor = card.forked_from;
+        let ancestor_cleared = ancestor_lines
+            .iter()
+            .any(|line| line.seq <= link.seq && matches!(line.event, LogEvent::SessionCleared(_)));
+        ancestor = if ancestor_cleared {
+            None
+        } else {
+            card.forked_from
+        };
         segments.push((link.thread_id, ancestor_lines, link.seq));
     }
     segments.reverse();
@@ -643,6 +657,12 @@ pub fn portable_context(
             .filter(|line| line.seq <= segment_seq)
             .collect();
         selected.sort_by_key(|line| line.seq);
+        if let Some(clear_idx) = selected
+            .iter()
+            .rposition(|line| matches!(line.event, LogEvent::SessionCleared(_)))
+        {
+            selected = selected.split_off(clear_idx + 1);
+        }
         render_segment(&mut renderer, store, &segment_id, &selected)?;
     }
     let mut output = header;

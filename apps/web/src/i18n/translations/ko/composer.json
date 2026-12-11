@@ -144,6 +144,7 @@
   "composer.searchMentions": "파일, 탭, 스레드 또는 모델을 검색하려면 입력해 주세요",
   "composer.sessionStatus": "세션 상태",
   "composer.slashBuild": "구현 모드로 전환",
+  "composer.slashClear": "컨텍스트를 비우고 새 세션 시작",
   "composer.slashCommands": "슬래시 명령",
   "composer.slashFork": "이 스레드를 새 대화로 분기",
   "composer.slashModel": "모델, 추론 수준 또는 속도 전환",

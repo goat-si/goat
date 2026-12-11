@@ -60,7 +60,7 @@
   "settings.skillsMcp.hostLoading": "Carregando configurações do host…",
   "settings.skillsMcp.hostUnavailable": "Conecte-se ao host do GOAT para gerenciar as configurações de Habilidades e MCP.",
   "settings.skillsMcp.injectionBadge": "Salvo no host · Injeção no engine indisponível",
-  "settings.skillsMcp.lazyStartDescription": "Inicia este servidor quando uma conversa o usa pela primeira vez e o encerra após 2 minutos sem uso. Deixe desativado para servidores que mantêm estado, como páginas abertas ou sessões.",
+  "settings.skillsMcp.lazyStartDescription": "Inicia este servidor quando uma conversa o usa pela primeira vez e o encerra após 2 minutos sem uso. Desative para servidores que mantêm estado, como páginas abertas ou sessões.",
   "settings.skillsMcp.lazyStartTitle": "Iniciar sob demanda",
   "settings.skillsMcp.listing.core": "Ferramentas básicas",
   "settings.skillsMcp.listing.core_eval": "Básicas + goat_eval",

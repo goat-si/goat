@@ -2261,6 +2261,47 @@ describe("mobile composer drafts", () => {
     expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
   });
 
+  it("flushes pending drafts on an Android blur (Recents, the notification shade)", async () => {
+    const listeners = new Map<string, (state: string) => void>();
+    const dispose = installComposerDraftBackgroundFlush(
+      {
+        addEventListener: (type, next) => {
+          listeners.set(type, next);
+          return { remove: () => listeners.delete(type) };
+        },
+      },
+      "android",
+    );
+    onTestFinished(dispose);
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    composerDraftFileMocks.resetWrites();
+    setComposerDraftText("environment-1:thread-1", "typed before Recents");
+    listeners.get("blur")?.("active");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).drafts["environment-1:thread-1"].text,
+    ).toBe("typed before Recents");
+    dispose();
+    expect([...listeners.keys()]).toEqual([]);
+  });
+
+  it("does not listen for blur on iOS", () => {
+    const types: string[] = [];
+    installComposerDraftBackgroundFlush(
+      {
+        addEventListener: (type) => {
+          types.push(type);
+          return { remove: () => undefined };
+        },
+      },
+      "ios",
+    )();
+    expect(types).toEqual(["change"]);
+  });
+
   it("lands a still-debounced draft write when flushed", async () => {
     const draftKey = "environment-1:thread-1";
     setComposerDraftText(draftKey, "typed right before the restart");

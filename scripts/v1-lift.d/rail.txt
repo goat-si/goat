@@ -1,2 +1,0 @@
-# Left rail destination preferences logic (G23 Item D / Issue #5)
-apps/web/src/components/sidebar/destinationRail.logic.ts

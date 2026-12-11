@@ -26,3 +26,12 @@ pub fn rules_fingerprint() -> String {
     .map(|b| format!("{b:02x}"))
     .collect()
 }
+
+/// Forgets the brief the bot's session got, so its next message starts a fresh, briefed session
+/// (`/clear` and a bot memory reset; the record lives in goat2-host-bot's bot services).
+pub(crate) fn forget_record(
+    host: &crate::core::Host,
+    bot: &goat2_contracts::BotProfile,
+) -> std::io::Result<()> {
+    host.bot_runtime().forget_brief_record(host, bot)
+}

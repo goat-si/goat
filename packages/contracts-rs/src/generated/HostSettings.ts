@@ -68,10 +68,17 @@ agentToolListing: AgentToolListing,
  */
 enableAgentThemeWrites: boolean,
 /**
- * Names of user-configured stdio MCP servers started on demand in new sessions.
- * Listed servers stop after two idle minutes and restart on the next call.
+ * Names of user-configured stdio MCP servers started on demand in new sessions (PERF-P0-09 opt-in).
+ * On Unix every stdio server is on demand by default (Perf-R5), so this list only matters when the host runs
+ * with `GOAT2_MCP_LAZY_DEFAULT=0`; it is kept so older settings files and clients keep working.
  */
 mcpLazyStartServers: Array<string>,
+/**
+ * Names of user-configured stdio MCP servers that start with every new session and stay up (Perf-R5).
+ * Every other stdio server starts on its first call and stops after two idle minutes. Wins over
+ * [Self::mcp_lazy_start_servers].
+ */
+mcpEagerServers: Array<string>,
 /**
  * Built-in skills switched off on this host (v1 `disabledBuiltInSkills`,
  * `packages/contracts/src/computerUseSettings.ts:13-19` @916b5ccc1b2). Stored as open strings

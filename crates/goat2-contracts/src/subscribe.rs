@@ -256,6 +256,10 @@ impl HostFrame {
     pub fn keybindings_updated(rules: Vec<crate::KeybindingEntry>) -> Self {
         Self::KeybindingsUpdated { rules }
     }
+
+    pub fn sign_in_changed(kind: crate::SignInChangeKind) -> Self {
+        Self::SignInChanged { kind }
+    }
 }
 
 // Client input is strict while the log's attachment remains forward-compatible.

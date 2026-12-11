@@ -1,7 +1,7 @@
 // HostClient layer 6: host capability watches, computer use, and pull request, VCS status/branch, preview frame and live view subscriptions.
 // Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
 import { type HostCapabilityField } from "../computerUsePermissions.ts";
-import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type LiveViewRemoteGuardAction, type LiveViewRemoteState, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef } from "@goat2/contracts-rs";
+import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type LiveViewRemoteGuardAction, type LiveViewRemoteState, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef, type SignInChangeKind } from "@goat2/contracts-rs";
 import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
 import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
 import { type CommandResult } from "../wire.ts";
@@ -75,6 +75,9 @@ export abstract class HostClientWatches extends HostClientFeeds {
   saveKeybindings(rules: ReadonlyArray<KeybindingEntry>, options?: { readonly ifAbsent?: boolean }, clientRequestId = newId()): Promise<CommandResult> { return this.command(keybindingsSaveBody(rules, options), clientRequestId); }
   /** Subscribes to `keybindings_updated` pushes (a save from any window on this machine). */
   watchKeybindingsUpdated(cb: (rules: ReadonlyArray<KeybindingEntry>) => void): () => void { this.keybindingsWatchers.add(cb); return () => { this.keybindingsWatchers.delete(cb); }; }
+  /** Subscribes to `sign_in_changed` pushes: an MCP server or GitHub App sign-in on this machine started, ended or signed
+   * out. The frame names only the kind; the watcher reads that status again. Local UI connections only. */
+  watchSignInChanged(cb: (kind: SignInChangeKind) => void): () => void { this.signInChangedWatchers.add(cb); return () => { this.signInChangedWatchers.delete(cb); }; }
   /** Subscribes to `notification_dismissed`: a request resolved or a thread was read on some surface (N-2). Sent once
    * this connection reported client presence. */
   watchNotificationDismissed(cb: (frame: NotificationDismissedFrame) => void): () => void { this.notificationDismissedWatchers.add(cb); return () => { this.notificationDismissedWatchers.delete(cb); }; }

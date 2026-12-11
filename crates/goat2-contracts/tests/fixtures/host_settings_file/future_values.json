@@ -12,6 +12,7 @@
       "goat:my-skill"
     ],
     "mcpLazyStartServers": [],
+    "mcpEagerServers": [],
     "agentToolListing": "full",
     "enableAgentThemeWrites": true,
     "disabledBuiltInSkills": [

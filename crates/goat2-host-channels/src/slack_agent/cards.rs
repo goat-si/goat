@@ -21,7 +21,7 @@ use super::{
     ACTION_APPROVE, ACTION_APPROVE_SESSION, ACTION_DENY, ACTION_OPTION, BUTTON_TEXT_LIMIT,
     BUTTON_VALUE_LIMIT, MAX_BUTTONS, SECTION_TEXT_LIMIT,
 };
-use crate::slack_helper::SlackTransportError;
+use crate::slack_transport::SlackTransportError;
 
 /// A card that surely never reached Slack is tried again on its own while its request is open
 /// (and the bridge runs): 1 s doubling to at most a minute apart, or when Slack's retry-after says.

@@ -49,6 +49,7 @@ import {
 } from "./one-hop-demand";
 import { entryHostFirstTargetStoreLayer } from "./one-hop-boot-order";
 import {
+  MOBILE_BACKGROUND_PEER_RELEASE_MS,
   releaseEvictedPeer,
   runMobileOneHopDemand,
   type MobileDemandState,
@@ -601,6 +602,62 @@ describe("mobile 1-hop connection demand (D6)", () => {
         vi.useRealTimers();
       })));
       expect(unsubscribed).toBe(true);
+    }),
+  );
+
+  it.effect("a native background mark releases the peer while JS timers are paused", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const governor = createMobileSocketGovernor();
+      const harness = yield* makeHarness({ targets: FIVE });
+      const demand = createMobileOneHopDemand({ ...manualTimers().options, readConfiguredHome: () => env(1) });
+      let change: (state: "background" | "active") => void = () => {};
+      let mark: () => void = () => {};
+      let nowMs = 5_000_000;
+      let quiesceUnsubscribed = false;
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, {
+          governor,
+          now: () => nowMs,
+          subscribeBackground: (listener: (state: "background" | "active") => void) => {
+            change = listener;
+            return () => undefined;
+          },
+          subscribeBackgroundQuiesce: (listener: () => void) => {
+            mark = listener;
+            return () => { quiesceUnsubscribed = true; };
+          },
+        }));
+        demand.setHome(env(1));
+        demand.setSurface({ routeEnvironmentId: env(5) });
+        yield* awaitPhase(registry, env(5), (state) => state.phase === "connected");
+
+        // A mark after a foreground return releases nothing.
+        change("background");
+        nowMs += 3_000;
+        change("active");
+        nowMs += MOBILE_BACKGROUND_PEER_RELEASE_MS;
+        mark();
+        expect(demand.activePeer()).not.toBeNull();
+
+        // Backgrounded: the setTimeout never fires (fake timers stay put); only the clock and the marks move.
+        change("background");
+        nowMs += 5_000;
+        mark();
+        expect(demand.activePeer()).not.toBeNull();
+        nowMs += MOBILE_BACKGROUND_PEER_RELEASE_MS - 5_000 - 5;
+        mark();
+        yield* TestClock.adjust("1 second");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+        change("active");
+        yield* awaitPhase(registry, env(5), (state) => state.desired && state.phase === "connected");
+      }).pipe(Effect.provide(harness.registryLayer), Effect.scoped, Effect.ensuring(Effect.sync(() => {
+        governor.dispose();
+        vi.useRealTimers();
+      })));
+      expect(quiesceUnsubscribed).toBe(true);
     }),
   );
 

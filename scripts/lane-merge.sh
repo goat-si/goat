@@ -52,13 +52,13 @@
 #  2. Smart gate on that candidate (owner 2026-12-01, Option A), in YOUR worktree, with no push lock held (only the
 #     checkout lock of step 0):
 #     - no Rust change (nothing under crates/, no Cargo.toml/Cargo.lock): no cargo at all; pnpm -r typecheck when
-#       TS changed, pnpm check:ratchets, the v1 lift check when apps/web/src/v1/ or the lift lists changed, conflict markers;
+#       TS changed, pnpm check:ratchets, the v1 graph check when its inputs change, conflict markers;
 #     - Rust changed: cargo fmt --check, cargo check --workspace --all-targets --locked, then clippy + cargo test
 #       -p <crate> for the touched crates only (root manifests alone: the workspace check, no crate tests);
 #       plus the TS checks above when TS changed too.
 #     Order, cheapest first (owner 2026-12-05): compile (fmt + check; red = gates() exit 3), then the cheap combined
 #     checks (cargo test -p goat2-contracts when goat2-contracts or a crate using it changed, pnpm -r typecheck,
-#     pnpm check:ratchets, the v1 lift check, conflict markers; red = exit 4), then clippy and the long cargo test,
+#     pnpm check:ratchets, the v1 graph check, conflict markers; red = exit 4), then clippy and the long cargo test,
 #     then the Pen and mobile gates (red = exit 1). A red bisect gates prefixes only up to the stage that went red.
 #     Lanes on every machine gate in parallel.
 #  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
@@ -84,13 +84,12 @@ set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
 # Self-hosting safety: scrub ambient GOAT 2 host/agent runtime vars before running gate build/test
 # commands so tests never inherit the running GOAT 2 app's data dir, port, owner id, or helpers.
-# Preserves GOAT2_MERGE_*, disk-preflight threshold variables and GOAT_V1_LIFT_SOURCE (the GOAT 1 checkout the v1 lift
-# check reads; the check's own error message asks for it). Never prints variable values.
+# Preserves GOAT2_MERGE_* and disk-preflight threshold variables. Never prints variable values.
 scrub_self_hosting_env() {
   local name
   while IFS= read -r name; do
     case "$name" in
-      GOAT2_MERGE_*|GOAT2_MIN_FREE_GB|GOAT2_WARN_FREE_GB|GOAT_V1_LIFT_SOURCE) ;;
+      GOAT2_MERGE_*|GOAT2_MIN_FREE_GB|GOAT2_WARN_FREE_GB) ;;
       GOAT2_*|GOAT_*|T3CODE_*|T3_ACP_MCP_*|ELECTRON_RUN_AS_NODE) unset "$name" ;;
     esac
   done < <(compgen -e)
@@ -252,12 +251,12 @@ NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/
 
 # Paths no Rust build or test reads (crates include files from pen/, scripts/, packages/secret-redaction/,
 # apps/server/, run apps/*-helper and embed their own *.md, so none of those are here). A goat2 move inside these
-# keeps a cargo pass valid. From scripts/ only data no crate reads (checked with rg over crates/): the v1 lift lists
-# and their checker, the Paper board parts and renderer.
+# keeps a cargo pass valid. From scripts/ only data no crate reads (checked with rg over crates/):
+# the Paper board parts and renderer.
 # The TS packages, the desktop app (src, Electron scripts, the Swift helpers it builds), the bundled skill, the
 # workflows and the root *.md files were checked the same way (owner 2026-12-05: TS-only and docs-only goat2 moves must
 # not restart Rust tests); crates mention some of them only in comments.
-RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/|packages/v1/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|\.agents/skills/|\.github/|[^/]+\.md$|docs/|design/|scripts/v1-lift\.d/|scripts/v1-lift\.py$|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
+RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/|packages/v1/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|\.agents/skills/|\.github/|[^/]+\.md$|docs/|design/|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
 NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 # Resumable desk rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed). With
 # --batch, every stage that passes is recorded on this machine under GOAT2_MERGE_CACHE_DIR, keyed by what it read:
@@ -339,25 +338,14 @@ mobile_gate() {
   # @goat2/client (packages/goat2-client) is shared by the phone and the web; its own suite takes about a second.
   pnpm --filter @goat2/client test && pnpm --filter @goat/mobile test --maxWorkers=6
 }
-# The lifted v1 files must stay GOAT 1's bytes at V1_REF or their recorded adaptation (scripts/v1-lift.py --check, CI
-# Repo Hygiene "v1 lift check"). 475aaf1945c landed a change to a lifted file because this gate did not run it. Runs
-# when the candidate changes the lifted tree, the seam, the lift lists or a workspace package the lift uses in place
-# (packages/v1/contracts, shared, provider-*, source-control-*); GOAT 1 comes from ~/Developer/goat (the
-# script's default) or, when that lacks V1_REF, from this repository after fetching the pinned commit as CI does.
-# Returns 2 when GOAT 1 at V1_REF is on neither: the machine cannot run the check, which is not a squash's fault.
-v1_lift_gate() {
-  [ -f scripts/v1-lift.py ] || return 0
-  grep -Eq '^(apps/web/src/v1/|scripts/v1-lift|packages/v1/(contracts/|shared/|provider-|source-control-))' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
-  local ref full tried src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}"
-  tried="$src"
-  ref="$(sed -n 's/^V1_REF = "\([0-9a-f]*\)"$/\1/p' scripts/v1-lift.py)"
-  if ! git -C "$src" cat-file -e "$ref^{commit}" 2>/dev/null; then
-    full="$(sed -n 's/^ *V1_LIFT_REF_FULL: *\([0-9a-f]*\)$/\1/p' .github/workflows/ci.yml | head -1)"
-    src="$(git rev-parse --show-toplevel)"
-    git cat-file -e "$ref^{commit}" 2>/dev/null || { [ -n "$full" ] && git fetch -q --no-tags --depth=1 origin "$full"; } ||
-      { echo "v1 lift check: GOAT 1 at $ref is neither in $tried nor fetchable from origin; set GOAT_V1_LIFT_SOURCE to a GOAT 1 checkout that has it"; return 2; }
-  fi
-  GOAT_V1_LIFT_SOURCE="$src" python3 scripts/v1-lift.py --check
+# The v1 graph check (apps/web/scripts/check-v1-graph.mjs, CI Repo Hygiene and Fast TypeScript checks) when one of its
+# inputs changes: the v1 tree, its alias and paths config, the plugin whose rules it mirrors, the in-place packages, or
+# the manifests and lockfile it reads dependencies and the Base UI version from. Returns 2 only when node is missing.
+v1_graph_gate() {
+  [ -f apps/web/scripts/check-v1-graph.mjs ] || return 0
+  grep -Eq '^(apps/web/src/v1/|apps/web/tsconfig\.v1|apps/web/vite-plugin-v1\.ts|apps/web/scripts/check-v1-graph|apps/web/package\.json$|packages/v1/|package\.json$|pnpm-lock\.yaml$)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  command -v node >/dev/null 2>&1 || { echo "v1 graph check: node is unavailable"; return 2; }
+  node apps/web/scripts/check-v1-graph.mjs || return 1
 }
 # goat2-contracts generates the wire fixtures and TS bindings; its tests (generated drift, roundtrip, fixture
 # inventory) fail when two squashes that are each fine meet (train 29: a fixture inventory missing identity_read).
@@ -406,9 +394,9 @@ cheap_stage() {
     node scripts/check-discipline.ts "${squash}^1" "$squash" || { echo "cheap check red: discipline on $squash"; return 1; }
   done
   pnpm check:ratchets || { echo "cheap check red: pnpm check:ratchets"; return 1; }
-  local v=0; v1_lift_gate || v=$?
-  [ "$v" = 2 ] && { echo "cheap check could not run on this machine: v1 lift check"; return 2; }
-  [ "$v" = 0 ] || { echo "cheap check red: v1 lift check"; return 1; }
+  local v=0; v1_graph_gate || v=$?
+  [ "$v" = 2 ] && { echo "cheap check could not run on this machine: v1 graph check"; return 2; }
+  [ "$v" = 0 ] || { echo "cheap check red: v1 graph check"; return 1; }
   markers || { echo "cheap check red: conflict markers"; return 1; }
 }
 # Smart scope (owner 2026-12-01, Option A, docs/lanes/PART1.md): prints "<MODE> <crates...>".
@@ -432,7 +420,6 @@ for c in changed:
     owned = False
     for n, d in pk.items():
         if c == d or c.startswith(d + "/"): hit.add(n); owned = True
-    if c.startswith("apps/engine-helper/") and "goat2-engine-sdk" in pk: hit.add("goat2-engine-sdk")
     if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
     if c.startswith("crates/") and not owned: unowned = True
 # PART_HOT split (2026-12-03): the goat2-host-* crates hold code moved out of goat2-host and goat2-host re-exports
@@ -503,12 +490,7 @@ gates() {
   local rk="" ck="" lk="" cache_args=()
   if [ -n "$CACHE_ON" ]; then
     rk=$(rust_key) || rk=""
-    # the v1 lift check reads the pinned GOAT 1 commit (V1_REF) from a checkout outside this repository: whether that
-    # checkout has it, and its tree, are part of the key
-    local v1src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}" v1ref
-    v1ref=$(sed -n 's/^V1_REF = "\([0-9a-f]*\)"$/\1/p' scripts/v1-lift.py 2>/dev/null)
-    ck=$(printf '%s %s %s %s %s %s\n' "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse "${BASE:-HEAD~1}^{tree}")" "$mode" "$scope_mode" \
-      "$v1src" "$(git -C "$v1src" rev-parse -q --verify "${v1ref:-none}^{tree}" 2>/dev/null || echo none)" | git hash-object --stdin)
+    ck=$(printf '%s %s %s %s\n' "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse "${BASE:-HEAD~1}^{tree}")" "$mode" "$scope_mode" | git hash-object --stdin)
     [ -n "$rk" ] && lk=$(printf '%s %s %s\n' "$rk" "$mode" "$crates" | git hash-object --stdin) && cache_args=(--cache-dir "$CACHE_DIR" --cache-key "$rk")
   fi
   # --shard: stage 3's tests run through scripts/lib/shard_gate.py. It starts now, so the shard hosts build and run
@@ -780,7 +762,7 @@ PY
     unpublish_cand; exit 1
   fi
   if [ "$rc" = 6 ]; then
-    echo "GATE COULD NOT RUN on $CAND: this machine lacks what a check needs (see above). No squash is blamed and nothing is bisected; fix the machine (e.g. GOAT_V1_LIFT_SOURCE=<a GOAT 1 checkout>) or run on another one."
+    echo "GATE COULD NOT RUN on $CAND: this machine lacks what a check needs (see above). No squash is blamed and nothing is bisected; fix the machine or run on another one."
     unpublish_cand; git reset -q --hard "$BASE"; exit 1
   fi
   if [ "$rc" -ne 0 ]; then

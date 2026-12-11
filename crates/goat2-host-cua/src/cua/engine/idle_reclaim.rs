@@ -51,7 +51,8 @@ impl ReclaimActivity {
         *self.calls.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    #[cfg(test)]
+    /// Only the unix idle-reclaim tests drive a fake driver to a stop.
+    #[cfg(all(test, unix))]
     pub(super) async fn wait_stop_completed(&self) {
         tokio::time::timeout(Duration::from_secs(10), self.stop_completed.notified())
             .await

@@ -4370,6 +4370,34 @@
         }
       ]
     },
+    "SessionClearReason": {
+      "description": "Why a thread or bot conversation cleared its active provider context window.",
+      "oneOf": [
+        {
+          "const": "user_clear",
+          "description": "User invoked `/clear` or the thread clear-session action.",
+          "type": "string"
+        },
+        {
+          "const": "bot_session_reset",
+          "description": "User explicitly reset a bot's active session.",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionCleared": {
+      "description": "`session.cleared`: resets the active provider session context without removing prior\ntranscript lines. Written at [crate::limits::SESSION_CLEARED_LINE_VERSION].",
+      "properties": {
+        "clearedBy": {
+          "$ref": "#/$defs/Actor"
+        },
+        "reason": {
+          "$ref": "#/$defs/SessionClearReason",
+          "default": "user_clear"
+        }
+      },
+      "type": "object"
+    },
     "SettledOverride": {
       "anyOf": [
         {
@@ -7141,6 +7169,19 @@
       "properties": {
         "type": {
           "const": "provider.switched",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/SessionCleared",
+      "properties": {
+        "type": {
+          "const": "session.cleared",
           "type": "string"
         }
       },

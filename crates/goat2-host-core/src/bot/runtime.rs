@@ -84,6 +84,13 @@ pub trait BotRuntime: Send + Sync + 'static {
         engine_ref: &EngineRef,
         inputs: &mut [EngineInput],
     ) -> Option<PendingBrief>;
+    /// Forgets the brief the bot's session got, so its next message starts a fresh, briefed
+    /// session.
+    fn forget_brief_record(
+        &self,
+        host: &Host,
+        bot: &goat2_contracts::BotProfile,
+    ) -> std::io::Result<()>;
     fn frame_turn(
         &self,
         host: &Host,

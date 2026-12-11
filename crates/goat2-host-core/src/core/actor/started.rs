@@ -54,7 +54,39 @@ impl Actor {
                 // Provider start may finish after the policy changed, even if it had no L1
                 // memory. Do not admit a session built for an earlier capability generation.
                 let policy_fence = self.host.inner.secrets.memory().send_fence_read().await;
-                if !capability_policy_current(&self.host, &self.id, capabilities.policy) {
+                let bot_reset_fenced = capabilities.bot_reset_epoch.as_ref().is_some_and(
+                    |(bot_id, captured_epoch)| {
+                        goat2_host_ports::core::bot_reset_fence::current_epoch(
+                            &self.host.options().data_dir,
+                            bot_id,
+                        ) != *captured_epoch
+                            || goat2_host_ports::core::bot_reset_fence::is_in_progress(
+                                &self.host.options().data_dir,
+                                bot_id,
+                            )
+                            || goat2_host_ports::core::bot_reset_fence::invalidates_ref(
+                                &self.host.options().data_dir,
+                                bot_id,
+                                &handle.engine_ref.id,
+                            )
+                    },
+                ) || self.host.inner.store.card(&self.id).is_some_and(|c| {
+                    resolve_owning_bot(&self.host, &c).is_some_and(|bot| {
+                        goat2_host_ports::core::bot_reset_fence::is_in_progress(
+                            &self.host.options().data_dir,
+                            bot.bot_id.as_str(),
+                        ) || goat2_host_ports::core::bot_reset_fence::invalidates_ref(
+                            &self.host.options().data_dir,
+                            bot.bot_id.as_str(),
+                            &handle.engine_ref.id,
+                        )
+                    })
+                });
+                if self.memory_reset_pending
+                    || bot_reset_fenced
+                    || !capability_policy_current(&self.host, &self.id, capabilities.policy)
+                {
+                    self.memory_reset_pending = false;
                     handle.session.shutdown().await;
                     drop(policy_fence);
                     drop(permit);
@@ -138,6 +170,7 @@ impl Actor {
                         memory_free_instructions: memory_free_instructions
                             .filter(|_| frozen_l1.is_some()),
                         memory_withdrawal: None,
+                        memory_forced_withdrawn: false,
                         frozen_l1,
                         provided_receipt_recorded,
                         recalled_chunks,

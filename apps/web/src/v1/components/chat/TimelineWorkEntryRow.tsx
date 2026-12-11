@@ -63,6 +63,7 @@ import {
   workEntryReadOutput,
 } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
+import { SessionClearedDivider } from "../../seam/goat2/timeline/SessionClearedDivider";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector, fileChangeDiffTarget } from "./V2ItemInspector";
 import { FileChangeInlineDiff } from "./FileChangeInlineDiff";
@@ -543,6 +544,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         },
       }
     : undefined;
+
+  if (workEntry.id.startsWith("session_cleared:")) return <SessionClearedDivider entryId={workEntry.id} />;
 
   return (
     <WorkLogRow

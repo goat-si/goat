@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+vi.mock("@legendapp/list/react-native", () => ({ LegendList: ({ renderItem }: { renderItem: () => ReactNode }) => createElement("div", null, renderItem()) }));
 vi.mock("react-native", () => ({
   Animated: { Value: class {}, View: ({ children }: { children?: ReactNode }) => createElement("div", null, children), timing: () => ({}), sequence: () => ({}), loop: () => ({ start: () => {}, stop: () => {} }) },
   Platform: { OS: "ios" },

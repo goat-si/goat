@@ -1,2 +1,0 @@
-apps/web/src/components/chat/ThreadWorkspaceBanner.tsx
-apps/web/src/components/chat/useThreadWorkspaceStatus.ts

@@ -904,6 +904,7 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
         before = first.seq;
         for line in lines.into_iter().rev() {
             let said = match line.event {
+                LogEvent::SessionCleared(_) => break 'pages,
                 LogEvent::InputAccepted(i)
                     if i.from.is_human() && !exclude.contains(&i.input_id) =>
                 {

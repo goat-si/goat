@@ -369,17 +369,7 @@ async fn screen_capable_multi_engine_parity() {
     // 1. All 11 built-in engine factories report screen_approval_identity() == true.
     let dir = tempfile::tempdir().unwrap();
     let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
-    // Both registrations of Cursor, OpenCode and Muse: native (the default) and the engine helper
-    // (each switch `0`), whatever this process's environment says.
-    let helper = || {
-        Some(goat2_engine_sdk::HelperLaunch::new(
-            "node",
-            "/opt/engine-helper/dist/main.js",
-        ))
-    };
-    use crate::engine::sdk::{NativeEngines, sdk_factories_native};
-    let sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::ALL);
-    let helper_sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::NONE);
+    let sdk = crate::engine::sdk::host_sdk_factories(dir.path());
     // Native Cursor checks its approvals against cursor-agent's recorded MCP call shapes
     // (goat2-engine-cursor mcp_identity, docs/gaps/acp-screen-identity.md).
     assert!(sdk["cursor"].screen_approval_identity());
@@ -389,9 +379,6 @@ async fn screen_capable_multi_engine_parity() {
         ("opencode", sdk["opencode"].clone()),
         ("muse", sdk["muse"].clone()),
         ("cursor", sdk["cursor"].clone()),
-        ("cursor (helper)", helper_sdk["cursor"].clone()),
-        ("opencode (helper)", helper_sdk["opencode"].clone()),
-        ("muse (helper)", helper_sdk["muse"].clone()),
         (
             "fx",
             Arc::new(crate::engine::acp::fx_factory(dir.path(), None)),

@@ -2432,7 +2432,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     // + remoteLiveAccess (owner 2026-12-09 opt-out, person only).
     // + blockedBrowserHosts (Track 6A-2, person only).
     // + notifications (#4885, person only).
-    assert_eq!(keys.len(), 47);
+    // + mcpEagerServers (Perf-R5, agent writable).
+    assert_eq!(keys.len(), 48);
 
     let agent_count = keys
         .iter()
@@ -2442,8 +2443,8 @@ async fn config_keys_lists_all_31_settings_offline() {
         .iter()
         .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
         .count();
-    // mcpLazyStartServers (#4455) is the 19th agent-writable key.
-    assert_eq!(agent_count, 19);
+    // mcpLazyStartServers (#4455) is the 19th agent-writable key, mcpEagerServers (Perf-R5) the 20th.
+    assert_eq!(agent_count, 20);
     // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three;
     // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one;
     // providerOrder (#4257) adds one; enableAgentBrowserAccess (Part 6A-4) adds one; directMode (TS-1) adds one; remoteLiveAccess adds one;

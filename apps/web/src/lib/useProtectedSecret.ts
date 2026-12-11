@@ -102,12 +102,18 @@ export function useProtectedSecret(
   // oxlint-disable-next-line goat/react-effect-budget -- Schedules the 500ms clickjacking-defense arming timer only while the surface is actively visible and focused.
   useEffect(() => {
     if (!active || !surfaceFocused || state.phase !== "arming") return;
-    const delay = remainingArmDelayMs(state, Date.now());
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const armWhenReady = () => {
       const now = Date.now();
+      const remaining = remainingArmDelayMs(state, now);
+      if (remaining > 0) {
+        timer = setTimeout(armWhenReady, remaining);
+        return;
+      }
       setNowMs(now);
       setState((prev) => armProtectedSecret(prev, now));
-    }, delay);
+    };
+    timer = setTimeout(armWhenReady, remainingArmDelayMs(state, Date.now()));
     return () => clearTimeout(timer);
   }, [active, surfaceFocused, state.phase, state.armedAtMs]);
 

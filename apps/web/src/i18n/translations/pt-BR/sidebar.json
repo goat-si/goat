@@ -60,6 +60,7 @@
   "sidebar.list.searchResultsAria": "Resultados da busca de conversas",
   "sidebar.list.showMore": "Mostrar mais {count}",
   "sidebar.list.threads": "Conversas",
+  "sidebar.menu.clearSession": "Limpar sessão",
   "sidebar.menu.copyThread": "Copiar thread",
   "sidebar.organize.advanced": "Avançado",
   "sidebar.organize.archivedOnly": "Apenas arquivadas",

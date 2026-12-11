@@ -405,10 +405,19 @@ const config: ExpoConfig = {
       {
         android: {
           minSdkVersion: 24,
+          // R8 shrinks code and drops unused resources in release builds.
+          enableMinifyInReleaseBuilds: true,
+          enableShrinkResourcesInReleaseBuilds: true,
           // SDK 58 lacks Kotlin 2.3's runtime-inert annotation. R8 needs explicit InputMerger constructors for widgets.
+          // The Pen AAR is a raw file dependency, so its gomobile classes (called back from Go over JNI) are kept here;
+          // the terminal's JNI symbols name GhosttyBridge and its native methods.
           extraProguardRules: [
             "-dontwarn kotlin.MustUseReturnValues",
             "-keep class * extends androidx.work.InputMerger { <init>(); }",
+            "-keep class go.** { *; }",
+            "-keep class mobile.** { *; }",
+            "-keep class penbridge.** { *; }",
+            "-keep class expo.modules.goatterminal.GhosttyBridge { native <methods>; }",
           ].join("\n"),
         },
         ios: {
@@ -428,6 +437,7 @@ const config: ExpoConfig = {
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
+    "./plugins/withAndroidReleasePerf.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidEdgeToEdgeTheme.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",

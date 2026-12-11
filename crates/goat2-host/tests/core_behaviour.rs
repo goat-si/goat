@@ -7709,6 +7709,56 @@ async fn a_sign_in_answer_for_another_flow_is_refused_and_an_instant_success_rep
     eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
 }
 
+/// A browser sign-in that finishes while the provider still reads as signed out: the providers
+/// list that carries the success must not also say "signed out" for as long as the re-probe runs
+/// (a real CLI probe takes seconds), or every window shows "Not signed in" with a Sign in button
+/// right after the person finished in the browser.
+#[tokio::test]
+async fn a_finished_browser_sign_in_never_publishes_the_old_signed_out_row() {
+    let t = setup(manual()).await;
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "chatgpt", "name": "Sign in with ChatGPT", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    t.fake.set_provider_setup(
+        Some((vec![method], auth_state("codex", "waiting", None))),
+        None,
+    );
+    let mut signed_out = ready_probe("0.167.0");
+    signed_out.auth.status = goat2_contracts::ServerProviderAuthStatus::Unauthenticated;
+    t.fake.set_probe(Ok(signed_out));
+    t.host.command(refresh("bs-0", None)).await.unwrap();
+    eventually_provider(&t, |e| {
+        e.probe.auth.status == goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+    })
+    .await;
+    t.host.command(auth_start("bs-1")).await.unwrap();
+    let updates = t.fake.auth_updates().unwrap();
+    // The re-probe after the browser step stays in flight for the whole check.
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    let hold = t.fake.hold_probes();
+    updates
+        .send(auth_state("codex", "succeeded", None))
+        .unwrap();
+    let codex = eventually_provider(&t, |e| {
+        e.auth_flow
+            .as_ref()
+            .is_some_and(|f| f.phase == goat2_contracts::ProviderAuthPhase::Succeeded)
+    })
+    .await;
+    assert_ne!(
+        codex.probe.auth.status,
+        goat2_contracts::ServerProviderAuthStatus::Unauthenticated,
+        "a finished sign-in was published next to the old signed-out probe"
+    );
+    drop(hold);
+    eventually_provider(&t, |e| {
+        e.probe.auth.status == goat2_contracts::ServerProviderAuthStatus::Authenticated
+            && e.probe.version.as_deref() == Some("0.168.0")
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn inputs_behind_a_continuation_with_no_answer_still_run() {
     let t = setup(manual()).await;

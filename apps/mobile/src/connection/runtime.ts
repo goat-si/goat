@@ -694,6 +694,12 @@ const layerOneHopDemand = Layer.effectDiscard(
       });
       return () => subscription.remove();
     },
+    // The governor's background close needs the same marks; it ignores them unless it holds an overdue close.
+    subscribeBackgroundQuiesce: (listener) =>
+      ConnectionPlatform.subscribePenBackgroundQuiesce(() => {
+        listener();
+        mobileSocketGovernor.onBackgroundQuiesce();
+      }),
   }).pipe(Effect.forkScoped),
 );
 

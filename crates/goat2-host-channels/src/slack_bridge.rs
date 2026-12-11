@@ -1,52 +1,27 @@
 //! The Slack bridge's transport side, moved out of goat2-host-core (`channels::slack_runtime`,
-//! host-core Wave C): the slot that starts the engine-helper on first use, the token check through
-//! it, the outbox post with its delivery result, and the helper's envelopes and answers read into
+//! host-core Wave C): the transport factory, the token check through
+//! it, the outbox post with its delivery result, and transport envelopes and answers read into
 //! channel types. The host owns the bridges, leases and loops.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{ReplyAddress, SlackChannelSummary};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
 
 use crate::slack::{
     SlackChannelError, SlackDeliveryResult, SlackInboundEvent, SlackManagerError,
     SlackTokenVerifier, VerifiedSlackIdentity,
 };
 use crate::slack_agent::{AgentState, GOAT_ICON};
-use crate::slack_helper::{
-    SlackBridgeEvent, SlackHelperProcess, SlackTransport, SlackTransportError,
-};
+use crate::slack_transport::{SlackTransport, SlackTransportError};
+pub use crate::slack_transport::{TransportFactory, TransportSlot};
 
-/// How long a helper request other than a post may take.
+/// How long a transport request other than a post may take.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a post (or a channel listing) may take.
 pub const POST_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Starts the Slack helper on first use.
-pub type TransportFactory = Arc<
-    dyn Fn(
-            mpsc::UnboundedSender<SlackBridgeEvent>,
-        ) -> Result<Arc<dyn SlackTransport>, SlackTransportError>
-        + Send
-        + Sync,
->;
-
-/// Environment switch for the native Rust Slack runtime ([crate::slack_native]).
-pub const SLACK_NATIVE_ENV: &str = "GOAT2_SLACK_NATIVE";
-
-/// True unless `GOAT2_SLACK_NATIVE` is `0`, `false`, `no` or `off` (any case): the native runtime is
-/// the default (Node Exit EH-1); an explicit off puts Slack back on the engine helper.
-pub fn native_slack_enabled() -> bool {
-    native_switch_on(std::env::var(SLACK_NATIVE_ENV).ok().as_deref())
-}
-
-fn native_switch_on(value: Option<&str>) -> bool {
-    goat2_engine_sdk::native_switch::native_selected(value.map(std::ffi::OsStr::new))
-}
 
 /// The native runtime as a transport factory: Slack in this process, no Node helper.
 pub fn native_factory() -> TransportFactory {
@@ -59,91 +34,25 @@ pub fn native_factory() -> TransportFactory {
     })
 }
 
-/// The production factory. By default the native Rust runtime serves Slack (it needs no engine
-/// helper and never resolves one); with `GOAT2_SLACK_NATIVE=0` the engine helper does, when the host
-/// has one. [None] = switched off with no helper, so Slack is unavailable on this host.
-pub fn helper_factory_from_env() -> Option<TransportFactory> {
-    if native_slack_enabled() {
-        return Some(native_factory());
-    }
-    let launch = goat2_engine_sdk::HelperLaunch::from_env()?;
-    Some(Arc::new(move |events| {
-        SlackHelperProcess::spawn(&launch, events).map(|p| p as Arc<dyn SlackTransport>)
-    }))
+/// The production Slack transport factory, always in-process.
+pub fn slack_factory() -> TransportFactory {
+    native_factory()
 }
 
-/// The host's one Slack helper: started on first use, forgotten when it exits, closed at shutdown.
-pub struct TransportSlot {
-    factory: Option<TransportFactory>,
-    /// Set at shutdown once the bridges are stopped: no helper is started after it.
-    closed: AtomicBool,
-    current: tokio::sync::Mutex<Option<Arc<dyn SlackTransport>>>,
-    events: mpsc::UnboundedSender<SlackBridgeEvent>,
-}
-
-impl TransportSlot {
-    pub fn new(
-        factory: Option<TransportFactory>,
-        events: mpsc::UnboundedSender<SlackBridgeEvent>,
-    ) -> Self {
-        Self {
-            factory,
-            closed: AtomicBool::new(false),
-            current: tokio::sync::Mutex::new(None),
-            events,
+/// [slack_factory] after the host's check of the retired `GOAT2_SLACK_NATIVE` switch
+/// (`goat2_engine_api::retired_switch`): Ok is the native transport; Err(message) is a factory that
+/// refuses every start with that migration message, so the Slack settings show it until the
+/// variable is unset (as forge Step 6B refuses `GOAT2_FORGE_NATIVE=0`).
+pub fn slack_factory_checked(check: Result<(), String>) -> TransportFactory {
+    match check {
+        Ok(()) => slack_factory(),
+        Err(message) => {
+            Arc::new(move |_events| Err(SlackTransportError::Unavailable(message.clone())))
         }
-    }
-
-    /// True when this host can start the helper (the engine helper is there).
-    pub fn serves(&self) -> bool {
-        self.factory.is_some()
-    }
-
-    pub async fn get(&self) -> Result<Arc<dyn SlackTransport>, SlackTransportError> {
-        let mut current = self.current.lock().await;
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(SlackTransportError::NotSent(
-                "Slack is shut down on this host".into(),
-            ));
-        }
-        if let Some(transport) = current.as_ref() {
-            return Ok(transport.clone());
-        }
-        let factory = self.factory.as_ref().ok_or_else(|| {
-            SlackTransportError::NotSent(
-                "Slack is switched to the engine helper (GOAT2_SLACK_NATIVE=0), which this host does not have"
-                    .into(),
-            )
-        })?;
-        let transport = factory(self.events.clone())?;
-        *current = Some(transport.clone());
-        Ok(transport)
-    }
-
-    pub async fn request(
-        &self,
-        method: &str,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<Value, SlackTransportError> {
-        self.get().await?.request(method, params, timeout).await
-    }
-
-    /// The helper exited: the next request starts a new one.
-    pub async fn forget(&self) {
-        self.current.lock().await.take();
-    }
-
-    /// Host shutdown: no helper starts after this. Returns the running helper for the caller to
-    /// close.
-    pub async fn close(&self) -> Option<Arc<dyn SlackTransport>> {
-        let mut current = self.current.lock().await;
-        self.closed.store(true, Ordering::SeqCst);
-        current.take()
     }
 }
 
-/// Token check through the helper (`auth.test` + `apps.connections.open`). The manager calls it
+/// Token check through the transport (`auth.test` + `apps.connections.open`). The manager calls it
 /// on a blocking thread, never on an async worker.
 pub struct HelperVerifier {
     slot: Arc<TransportSlot>,
@@ -177,7 +86,7 @@ impl SlackTokenVerifier for HelperVerifier {
     }
 }
 
-/// Posts one outbox row as a markdown block (the helper falls back to mrkdwn when Slack refuses
+/// Posts one outbox row as a markdown block (the transport falls back to mrkdwn when Slack refuses
 /// it). A bound bot's reply carries the bot's name (v1 SlackChannelAdapter.ts:295-300,410-411):
 /// as `username` with the GOAT icon, or before the text once Slack answered `missing_scope`
 /// (no `chat:write.customize`), which posted nothing, so the post is tried again at once.
@@ -246,7 +155,7 @@ pub async fn post(
 pub fn delivery_of(answer: Result<Value, SlackTransportError>) -> SlackDeliveryResult {
     let value = match answer {
         Ok(value) => value,
-        // Never reached the helper, or the helper refused before posting (no running bridge).
+        // Never reached the transport, or the transport refused before posting (no running bridge).
         Err(SlackTransportError::NotSent(message) | SlackTransportError::Unavailable(message)) => {
             return SlackDeliveryResult::RetryableError {
                 message,
@@ -262,7 +171,7 @@ pub fn delivery_of(answer: Result<Value, SlackTransportError>) -> SlackDeliveryR
         Err(SlackTransportError::Failed { code, message }) if code == "bad_request" => {
             return SlackDeliveryResult::PermanentError { code, message };
         }
-        // Timed out, or the helper stopped while the post was in its hands: unknown outcome.
+        // Timed out, or the transport stopped while the post was in its hands: unknown outcome.
         Err(err) => {
             return SlackDeliveryResult::Ambiguous {
                 message: err.to_string(),
@@ -294,7 +203,7 @@ pub fn delivery_of(answer: Result<Value, SlackTransportError>) -> SlackDeliveryR
     }
 }
 
-/// The helper's `slack_inbound` envelope as the inbound event the manager admits, under this host's
+/// The transport's `slack_inbound` envelope as the inbound event the manager admits, under this host's
 /// holder id.
 pub fn inbound_event(
     holder_machine_id: &str,
@@ -370,7 +279,7 @@ pub fn short_hash(parts: &[&str]) -> String {
         .collect()
 }
 
-/// The channels in the helper's `slack/list_channels` answer (an entry without an id is skipped).
+/// The channels in the transport's `slack/list_channels` answer (an entry without an id is skipped).
 pub fn channel_summaries(answer: &Value) -> Vec<SlackChannelSummary> {
     let channels = answer
         .get("channels")
@@ -405,28 +314,24 @@ pub fn rfc3339(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slack_transport::SlackBridgeEvent;
+    use tokio::sync::mpsc;
 
     #[test]
-    fn the_native_switch_is_on_unless_explicitly_off() {
-        for on in [
-            None,
-            Some(""),
-            Some("1"),
-            Some(" true "),
-            Some("yes"),
-            Some("on"),
-        ] {
-            assert!(native_switch_on(on), "{on:?}");
-        }
-        for off in [
-            Some("0"),
-            Some("false"),
-            Some(" FALSE "),
-            Some("no"),
-            Some("off"),
-        ] {
-            assert!(!native_switch_on(off), "{off:?}");
-        }
+    fn a_refused_retired_switch_refuses_every_transport_start_with_its_message() {
+        let factory = slack_factory_checked(Err(
+            "GOAT2_SLACK_NATIVE asks for the Node engine helper".into(),
+        ));
+        let (events, _rx) = mpsc::unbounded_channel::<SlackBridgeEvent>();
+        let Err(err) = factory(events) else {
+            panic!("a refused switch started a transport");
+        };
+        assert!(matches!(err, SlackTransportError::Unavailable(_)), "{err}");
+        assert!(
+            err.to_string()
+                .contains("GOAT2_SLACK_NATIVE asks for the Node engine helper"),
+            "{err}"
+        );
     }
 
     /// The native factory serves `slack/*` in-process: no engine helper is needed.

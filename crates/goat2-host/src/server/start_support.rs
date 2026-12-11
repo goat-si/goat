@@ -1,5 +1,4 @@
 use super::*;
-use goat2_engine_sdk::HelperLaunch;
 /// Authenticated endpoint serving ephemeral, line-preserving redacted code cell scripts
 /// referenced by `RequestOpened.code_cell_approval.script_blob_id` (`D-2026-12-01-R` §9.5 #3).
 /// Returns 401 without valid UI bearer token, 200 `{ "script": "..." }` while the approval is
@@ -107,9 +106,13 @@ pub(super) fn built_in_factories(
             ) {
                 factories.insert(driver, Arc::new(factory));
             }
-            // SDK engines (lane P2-S): Pi, OmO, and Cursor, Muse, OpenCode native or on the engine
-            // helper as engine::sdk::host_selection picks (Node Exit EH-1).
-            let (_, sdk) = crate::engine::sdk::host_sdk_factories(data_dir, HelperLaunch::from_env);
+            // SDK engines: Pi, OmO and the native Cursor, Muse and OpenCode drivers (Node Exit EH-2 deleted
+            // the engine helper). A retired GOAT2_*_NATIVE switch that asks for it is refused: logged here,
+            // and that engine (or Slack) answers the same message until the variable is unset.
+            for message in goat2_engine_api::retired_switch::refusals_from_env() {
+                tracing::warn!("{message}");
+            }
+            let sdk = crate::engine::sdk::host_sdk_factories(data_dir);
             factories.extend(sdk);
         }
         EngineChoice::Fake => {

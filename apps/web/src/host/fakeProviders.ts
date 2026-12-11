@@ -32,7 +32,7 @@ const codexModel = (slug: string, name: string, isDefault = false, ultrafast = f
         ...(ultrafast ? [{ id: "ultrafast", label: "Ultrafast", description: "Even faster, more expensive" }] : [])] }] },
 });
 
-/** A Cursor model with a Fast switch and no reasoning steps (engine-helper cursor catalog maps Cursor's "fast" to
+/** A Cursor model with a Fast switch and no reasoning steps (native Cursor catalog maps Cursor's "fast" to
  * fastMode); Cursor reports Fast on as its default, which v1 shows as off until chosen (withImplicitFastModeDefault). */
 const cursorFastModel = (slug: string, name: string): ServerProviderModel => ({
   ...model(slug, name),

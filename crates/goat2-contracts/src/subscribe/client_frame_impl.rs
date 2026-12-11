@@ -120,6 +120,9 @@ impl ClientFrame {
             | Self::RetryThread {
                 client_request_id, ..
             }
+            | Self::ClearSession {
+                client_request_id, ..
+            }
             | Self::ApproveWorktreeScript {
                 client_request_id, ..
             }
@@ -280,6 +283,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::DeleteBot {
+                client_request_id, ..
+            }
+            | Self::ResetBotMemory {
                 client_request_id, ..
             }
             | Self::ListBotNotes {

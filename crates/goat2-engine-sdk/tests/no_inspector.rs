@@ -1,6 +1,6 @@
 //! No Node inspector in a child the host starts, whoever started the host (owner 2026-11-30):
 //! Electron's fuse does not cover run-as-node mode, so a host started with NODE_OPTIONS=--inspect-brk
-//! (an older app, or by hand) would otherwise start an engine helper that opens a debugger and
+//! (an older app, or by hand) could otherwise start a child that opens a debugger and
 //! pauses before its own guard runs. Own test binary because it sets process environment variables.
 
 use std::time::Duration;

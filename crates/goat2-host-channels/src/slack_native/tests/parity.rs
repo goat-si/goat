@@ -1,20 +1,16 @@
-//! Differential parity: the same scripted conversation with Slack runs once through the native
-//! runtime and once through the engine-helper's TypeScript `SlackIpc` (Node, via
-//! `parity_harness.ts` on the real JSONL transport), each against its own mock Slack. Every
-//! answer, error, event, ACK and request Slack received must be the same.
+//! Native Slack conversations checked against helper transcripts recorded on the EH-2 base.
+//! Volatile fields and the test temporary directory are normalized.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_engine_sdk::HelperLaunch;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::mock::{APP_TOKEN, Answer, BOT_TOKEN, Mock, USER_TOKEN, WAIT, dm, events_api};
-use crate::slack_helper::{SlackBridgeEvent, SlackHelperProcess, SlackTransport};
 use crate::slack_native::sidecar::ReconnectPolicy;
 use crate::slack_native::transport::{NativeSlackOptions, NativeSlackTransport};
+use crate::slack_transport::{SlackBridgeEvent, SlackTransport};
 
 /// Keys whose values depend on the clock or on random ids.
 const VOLATILE: [&str; 4] = ["receivedAt", "lastConnectedAt", "expiresAtMs", "handoffId"];
@@ -56,25 +52,6 @@ impl Side {
             host_rewrite: Some(mock.origin.clone()),
         };
         let transport = NativeSlackTransport::new(tx, options).expect("native transport");
-        Self {
-            mock,
-            transport,
-            events,
-            log: Vec::new(),
-            handoff: String::new(),
-        }
-    }
-
-    async fn helper() -> Self {
-        let mock = Mock::start().await;
-        let (tx, events) = mpsc::unbounded_channel();
-        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("src/slack_native/tests/parity_harness.ts");
-        let mut launch = HelperLaunch::new("node", entry);
-        launch
-            .env
-            .push(("SLACK_PARITY_ORIGIN".into(), mock.origin.clone().into()));
-        let transport = SlackHelperProcess::spawn(&launch, tx).expect("node harness starts");
         Self {
             mock,
             transport,
@@ -200,8 +177,8 @@ fn leased(extra: Value) -> Value {
     params
 }
 
-/// Runs `scenario` on both sides and compares them entry by entry.
-async fn compare<F>(scenario: F)
+/// Compare native behavior with the helper transcript recorded by the original parity suite.
+async fn compare<F>(golden: &str, temp: Option<&str>, scenario: F)
 where
     F: for<'a> Fn(
         &'a mut Side,
@@ -209,34 +186,28 @@ where
 {
     let mut native = Side::native().await;
     scenario(&mut native).await;
-    let mut helper = Side::helper().await;
-    scenario(&mut helper).await;
-    let (native_log, native_slack) = native.finish().await;
-    let (helper_log, helper_slack) = helper.finish().await;
-    for (index, (n, t)) in native_log.iter().zip(&helper_log).enumerate() {
-        assert_eq!(
-            n, t,
-            "transcript entry {index} differs (left native, right TypeScript)"
-        );
+    let (log, slack) = native.finish().await;
+    let mut actual = serde_json::to_value((log, slack)).unwrap();
+    if let Some(temp) = temp {
+        fn scrub(value: &mut Value, temp: &str) {
+            match value {
+                Value::String(text) if text.contains(temp) => {
+                    *text = text.replace(temp, "<TEMP>").replace('\\', "/");
+                }
+                Value::Array(items) => items.iter_mut().for_each(|item| scrub(item, temp)),
+                Value::Object(items) => items.values_mut().for_each(|item| scrub(item, temp)),
+                _ => {}
+            }
+        }
+        scrub(&mut actual, temp);
     }
-    assert_eq!(native_log.len(), helper_log.len(), "transcript length");
-    for (index, (n, t)) in native_slack.iter().zip(&helper_slack).enumerate() {
-        assert_eq!(
-            n, t,
-            "Slack request {index} differs (left native, right TypeScript)"
-        );
-    }
-    assert_eq!(
-        native_slack.len(),
-        helper_slack.len(),
-        "Slack request count"
-    );
-    assert!(!native_slack.is_empty(), "the scenario reached Slack");
+    let expected: Value = serde_json::from_str(golden).expect("valid recorded transcript");
+    assert_eq!(actual, expected, "native transcript and Slack requests");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parity_of_token_checks_validation_and_one_shot_calls() {
-    compare(|s| Box::pin(async move {
+    compare(include_str!("golden_tokens.json"), None, |s| Box::pin(async move {
         s.call("slack/auth_test", json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN })).await;
         s.mock.answer("auth.test", Answer::json(json!({ "ok": false, "error": "invalid_auth" })));
         s.call("slack/auth_test", json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN })).await;
@@ -266,7 +237,7 @@ async fn parity_of_token_checks_validation_and_one_shot_calls() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parity_of_the_socket_mode_conversation() {
-    compare(|s| Box::pin(async move {
+    compare(include_str!("golden_socket.json"), None, |s| Box::pin(async move {
         s.start().await;
         s.mock.push(events_api("env-1", "Ev0001", dm("hi <@U0BOT>", "1700000001.000100")));
         s.inbound().await;
@@ -329,7 +300,7 @@ async fn parity_of_the_socket_mode_conversation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parity_of_posts_agent_surfaces_and_streams() {
-    compare(|s| Box::pin(async move {
+    compare(include_str!("golden_posts.json"), None, |s| Box::pin(async move {
         s.start().await;
         let post = |text: &str, extra: Value| {
             let mut p = leased(json!({ "replyAddress": { "channelId": "C0OPEN", "threadTs": "1.000001" }, "text": text }));
@@ -384,7 +355,8 @@ async fn parity_of_tool_methods_and_files() {
     std::fs::write(&file, b"# notes").expect("write");
     let file = file.to_str().expect("utf8").to_owned();
     let dest = dir.path().to_str().expect("utf8").to_owned();
-    compare(move |s| {
+    let temp = dest.clone();
+    compare(include_str!("golden_tools.json"), Some(&temp), move |s| {
         let file = file.clone();
         let dest = dest.clone();
         Box::pin(async move {

@@ -260,6 +260,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<MemoryEditResult>(&cfg)?;
         export::<MemoryRememberResult>(&cfg)?;
         export::<MemoryForgetResult>(&cfg)?;
+        export::<BotMemoryResetResult>(&cfg)?;
+        export::<SessionClearReason>(&cfg)?;
+        export::<SessionCleared>(&cfg)?;
+        export::<SessionClearedResult>(&cfg)?;
         export::<MemorySourceResult>(&cfg)?;
         export::<MemoryBudgetSnapshot>(&cfg)?;
         export::<MemoryStatusSnapshot>(&cfg)?;

@@ -3,6 +3,7 @@
   "thread.agentActivityUnavailable": "Agentenaktivität ist nicht verfügbar",
   "thread.cancel": "Abbrechen",
   "thread.cancelEditing": "Bearbeitung abbrechen",
+  "thread.clearSessionFailed": "Die Sitzung konnte nicht geleert werden.",
   "thread.composerAria": "Nachricht",
   "thread.composerPlaceholder": "Frag, was du möchtest. @ Dateien, $ Skills, / Befehle",
   "thread.dismiss": "Ausblenden",

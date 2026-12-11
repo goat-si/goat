@@ -2,11 +2,11 @@
 //!
 //! The host splits before it writes the outbox, so every Slack message is its own outbox row with
 //! its own idempotency key and delivery state: a failure after the first message never resends the
-//! messages that already landed. The engine-helper chunks at the same limit (its
+//! messages that already landed. The former engine-helper used the same limit (its
 //! `DEFAULT_SLACK_CHUNK_CHARS`), so a host chunk always leaves the helper as one message.
 
 /// Longest Slack message the host sends, in UTF-16 code units (JavaScript string length, the
-/// unit the engine-helper chunker counts in).
+/// unit the former engine-helper chunker counted in).
 pub const SLACK_CHUNK_UTF16_UNITS: usize = 3_500;
 
 /// Splits `text` into chunks of at most [SLACK_CHUNK_UTF16_UNITS] UTF-16 units. A cut prefers the

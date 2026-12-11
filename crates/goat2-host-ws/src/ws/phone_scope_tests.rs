@@ -105,6 +105,46 @@ fn project_script_edits_need_settings_write_and_other_project_edits_do_not() {
     assert!(!phone_frame_allowed_for_scopes(&remote, owner));
 }
 
+#[test]
+fn clear_session_and_reset_bot_memory_enforce_scopes_and_reject_remote_phone_calls() {
+    let read_only = ["orchestration:read"];
+    let operate = ["orchestration:read", "orchestration:operate"];
+    let memory_write = ["orchestration:read", "memory:write"];
+    let owner = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES;
+
+    let clear_local = frame(json!({
+        "type": "clear_session", "reqId": "r1", "clientRequestId": "c1",
+        "threadId": "t-1", "reason": "user_clear"
+    }));
+    assert!(!phone_frame_allowed_for_scopes(&clear_local, &read_only));
+    assert!(!phone_frame_allowed_for_scopes(&clear_local, &memory_write));
+    assert!(phone_frame_allowed_for_scopes(&clear_local, &operate));
+    assert!(phone_frame_allowed_for_scopes(&clear_local, owner));
+
+    let clear_remote = frame(json!({
+        "type": "clear_session", "reqId": "r2", "clientRequestId": "c2",
+        "threadId": "t-1", "reason": "user_clear",
+        "machine": { "nodeId": "peer", "name": "Peer" }
+    }));
+    assert!(!phone_frame_allowed_for_scopes(&clear_remote, owner));
+
+    let reset_local = frame(json!({
+        "type": "reset_bot_memory", "reqId": "r3", "clientRequestId": "c3",
+        "botId": "main"
+    }));
+    assert!(!phone_frame_allowed_for_scopes(&reset_local, &read_only));
+    assert!(!phone_frame_allowed_for_scopes(&reset_local, &operate));
+    assert!(phone_frame_allowed_for_scopes(&reset_local, &memory_write));
+    assert!(phone_frame_allowed_for_scopes(&reset_local, owner));
+
+    let reset_remote = frame(json!({
+        "type": "reset_bot_memory", "reqId": "r4", "clientRequestId": "c4",
+        "botId": "main",
+        "machine": { "nodeId": "peer", "name": "Peer" }
+    }));
+    assert!(!phone_frame_allowed_for_scopes(&reset_remote, owner));
+}
+
 struct NullSpeechBackend;
 
 #[async_trait::async_trait]

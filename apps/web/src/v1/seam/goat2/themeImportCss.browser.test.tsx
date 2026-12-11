@@ -59,7 +59,7 @@ async function connected(): Promise<FakeHost> {
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
   const stop = connectAppearanceHost(client);
   open.push({ stop, client });
-  await vi.waitFor(() => expect(getAppearancePaletteState().hostSyncStatus).toBe("synced"));
+  await vi.waitFor(() => expect(getAppearancePaletteState().hostSyncStatus).toBe("synced"), WAIT);
   return fake;
 }
 
@@ -91,6 +91,13 @@ async function uploadFiles(container: HTMLElement, files: ReadonlyArray<{ name: 
 
 function importError(container: HTMLElement): string | null {
   return container.querySelector("[data-theme-import-error]")?.textContent ?? null;
+}
+
+// A theme with CSS joins the list while the host checks it. Under load that can take longer than vi.waitFor's 1 s default,
+// so callers wait WAIT; an import the window refused (offline, invalid) fails here with its error instead of an empty list.
+function expectProvisionalTheme(container: HTMLElement, id: string): void {
+  expect(importError(container)).toBeNull();
+  expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual([id]);
 }
 
 function savedThemes(fake: FakeHost): ReadonlyArray<EnvironmentThemeRecord> | undefined {
@@ -145,8 +152,9 @@ describe("Settings › Appearance › theme file CSS", () => {
     expect(importError(container)).toBeNull();
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("custom-harbor-night");
     expect(document.documentElement.hasAttribute("data-goat-theme-root")).toBe(true);
-    await vi.waitFor(() =>
-      expect(savedThemes(fake)?.map((theme) => [theme.id, theme.css])).toEqual([["custom-harbor-night", SIDEBAR_CSS]]),
+    await vi.waitFor(
+      () => expect(savedThemes(fake)?.map((theme) => [theme.id, theme.css])).toEqual([["custom-harbor-night", SIDEBAR_CSS]]),
+      WAIT,
     );
   });
 
@@ -194,7 +202,7 @@ describe("Settings › Appearance › theme file CSS", () => {
       setActiveThemePalette("ocean");
     });
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ocean");
-    await vi.waitFor(() => expect(getComputedStyle(target).color).not.toBe(PAINTED));
+    await vi.waitFor(() => expect(getComputedStyle(target).color).not.toBe(PAINTED), WAIT);
   });
 
   it("keeps nothing when the host refuses the theme's CSS (its sanitizer also checks contrast) and says so", async () => {
@@ -231,7 +239,7 @@ describe("Settings › Appearance › theme file CSS", () => {
     fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
     const container = await renderScreen();
     await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
-    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-harbor-night"]));
+    await vi.waitFor(() => expectProvisionalTheme(container, "custom-harbor-night"), WAIT);
 
     const plain = JSON.stringify({ name: "Sand Dune", colors: { canvas: "#101010", text: "#f5f5f5" } });
     await upload(container, "sand-dune.json", plain);
@@ -240,7 +248,7 @@ describe("Settings › Appearance › theme file CSS", () => {
 
     const both = ["custom-harbor-night", "custom-sand-dune"];
     await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(both), WAIT);
-    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(both));
+    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(both), WAIT);
     expect(getAppearancePaletteState().activePaletteId).toBe("custom-sand-dune");
     expect(fake.getAppearance().themeId).toBe("custom-sand-dune");
   });
@@ -251,14 +259,14 @@ describe("Settings › Appearance › theme file CSS", () => {
     fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
     const container = await renderScreen();
     await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
-    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-harbor-night"]));
+    await vi.waitFor(() => expectProvisionalTheme(container, "custom-harbor-night"), WAIT);
     await act(async () => {
       setActiveThemePalette("ocean");
     });
     fake.holdAppearanceUpdates(null);
     await act(async () => answer());
     await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(["custom-harbor-night"]), WAIT);
-    await vi.waitFor(() => expect(fake.getAppearance().themeId).toBe("ocean"));
+    await vi.waitFor(() => expect(fake.getAppearance().themeId).toBe("ocean"), WAIT);
     expect(getAppearancePaletteState().activePaletteId).toBe("ocean");
     expect(importError(container)).toBeNull();
   });
@@ -270,13 +278,13 @@ describe("Settings › Appearance › theme file CSS", () => {
     const container = await renderScreen();
     const sand = JSON.stringify({ version: 1, name: "Sand Dune", appearance: "dark", colors: { canvas: "#101010", text: "#f5f5f5" }, css: SIDEBAR_CSS });
     await upload(container, "sand-dune.json", sand);
-    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]));
+    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]), WAIT);
     await act(async () => {
       removeImportedCustomTheme("custom-sand-dune");
     });
     fake.holdAppearanceUpdates(null);
     await act(async () => answer());
-    await vi.waitFor(() => expect(fake.received.filter((frame) => frame.type === "update_appearance").length).toBe(2));
+    await vi.waitFor(() => expect(fake.received.filter((frame) => frame.type === "update_appearance").length).toBe(2), WAIT);
     await vi.waitFor(() => expect(fake.getAppearance().customThemes).toEqual([]), WAIT);
     expect(getAppearancePaletteState().customThemes).toEqual([]);
     expect(getAppearancePaletteState().activePaletteId).toBe("goat-chat");
@@ -306,7 +314,7 @@ describe("Settings › Appearance › theme file CSS", () => {
     expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-harbor-night"]);
     expect(getAppearancePaletteState().activePaletteId).toBe("custom-harbor-night");
     await vi.waitFor(() => expect(getComputedStyle(target).color).toBe(PAINTED), WAIT);
-    await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(["custom-harbor-night"]));
+    await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(["custom-harbor-night"]), WAIT);
   });
 
   it("lets only the latest selection import: a slower earlier file read never replaces a newer import", async () => {
@@ -329,7 +337,7 @@ describe("Settings › Appearance › theme file CSS", () => {
     });
     await choose(slow);
     await upload(container, "fast.json", JSON.stringify({ name: "Fast Dawn", colors: { canvas: "#101820", text: "#f5f5f5" } }));
-    await vi.waitFor(() => expect(document.documentElement.getAttribute("data-theme-palette")).toBe("custom-fast-dawn"));
+    await vi.waitFor(() => expect(document.documentElement.getAttribute("data-theme-palette")).toBe("custom-fast-dawn"), WAIT);
 
     await act(async () => finishSlowRead(slowBody));
     for (let turn = 0; turn < 20; turn += 1) await act(async () => Promise.resolve());

@@ -27,6 +27,12 @@ export const DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS = 60_000;
 export const DIRECT_SOCKET_LAN_IDLE_CLOSE_MS = 300_000;
 export const DIRECT_SOCKET_SWITCH_GRACE_MS = 15_000;
 export const DIRECT_SOCKET_BACKGROUND_CLOSE_MS = 30_000;
+/**
+ * Android pauses JS timers with the host, so background closes also run on the native background marks
+ * (GoatPen "onBackgroundQuiesce"). A mark and the JS arm come from the same pause a few milliseconds apart: a
+ * deadline this close counts as reached.
+ */
+export const NATIVE_BACKGROUND_MARK_TOLERANCE_MS = 1_000;
 export const PEN_OVER_CAP_CLOSE_CODE = 4430;
 export const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
 export const PEN_OVER_CAP_BACKOFF_MS = 60_000;
@@ -125,6 +131,8 @@ export interface MobileSocketGovernor {
   readonly focusMachine: (machine: GovernedMachineRef | null) => void;
   readonly setVisibleMachines: (machines: ReadonlyArray<GovernedMachineRef>) => void;
   readonly onAppStateChange: (state: MobileAppForegroundState) => void;
+  /** A native background mark: runs a background close whose deadline passed while JS timers were paused. */
+  readonly onBackgroundQuiesce: () => void;
   readonly getBackoff: (nodeId: string) => ReconnectBackoffController;
   readonly recordOverCap: (nodeId: string, retryAfterMs?: number) => number;
   readonly getOverCapUntilMs: (nodeId: string) => number | null;
@@ -165,6 +173,7 @@ export function createMobileSocketGovernor(
   let racer: ActiveSlotEntry | null = null;
   let directCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let directTimerReason: "idle" | "switch-grace" | "background" | null = null;
+  let directCloseDeadlineMs = 0;
   let directLastActivityAtMs = 0;
   let appState: MobileAppForegroundState = "active";
 
@@ -232,6 +241,7 @@ export function createMobileSocketGovernor(
     const targetSocketId = directSlot.socketId;
     directTimerReason = reason;
     directLastActivityAtMs = nowFn();
+    directCloseDeadlineMs = directLastActivityAtMs + delayMs;
     const arm = (waitMs: number) => {
       directCloseTimer = setTimeout(() => {
         directCloseTimer = null;
@@ -465,6 +475,17 @@ export function createMobileSocketGovernor(
         scheduleDirectClose(DIRECT_SOCKET_BACKGROUND_CLOSE_MS, "background");
       } else if (nextState === "active") {
         armDirectIdleTimer();
+      }
+    },
+
+    onBackgroundQuiesce: () => {
+      if (
+        appState === "background" &&
+        directSlot !== null &&
+        directTimerReason === "background" &&
+        nowFn() + NATIVE_BACKGROUND_MARK_TOLERANCE_MS >= directCloseDeadlineMs
+      ) {
+        closeSlot("direct", "background");
       }
     },
 

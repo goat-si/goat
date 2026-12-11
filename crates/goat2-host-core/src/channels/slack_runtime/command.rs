@@ -15,7 +15,7 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
     if !rt.serves() {
         return Err(command_error(
             Reason::NotAvailable,
-            "Slack is switched to the engine helper (GOAT2_SLACK_NATIVE=0), which this host does not have",
+            "Slack transport is not available on this host",
         ));
     }
     let result = match request {
@@ -146,7 +146,7 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
     })
 }
 
-/// The channels the bot can see, through the running bridge (its bot token stays in the helper).
+/// The channels the bot can see, through the running bridge (its bot token stays in the transport).
 pub(super) async fn list_channels(
     rt: &Arc<SlackRuntime>,
     connection_id: &str,

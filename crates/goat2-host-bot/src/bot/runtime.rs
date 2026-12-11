@@ -216,6 +216,14 @@ impl BotRuntime for BotService {
         ))
     }
 
+    fn forget_brief_record(
+        &self,
+        host: &Host,
+        bot: &goat2_contracts::BotProfile,
+    ) -> std::io::Result<()> {
+        super::brief::forget_record(host, bot)
+    }
+
     fn frame_turn(
         &self,
         host: &Host,

@@ -12,7 +12,7 @@ use goat2_contracts::{
     UserNotified,
 };
 use goat2_host_channels::slack_agent::{LOADING_MESSAGES, Shown};
-use goat2_host_channels::slack_helper::{SlackBridgeEvent, SlackTransport, SlackTransportError};
+use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 use goat2_host_core::channels::slack_runtime::{
     DEFAULT_CONNECTION_ID, SlackRuntime, TransportFactory, runtime, test_flush_once as flush_once,
     test_handle_command as handle_command, test_install as install,
@@ -29,7 +29,7 @@ const CHANNEL: &str = "C0123456789";
 
 type Answer = Box<dyn Fn(&str, &Value) -> Result<Value, SlackTransportError> + Send + Sync>;
 
-/// Stands in for the engine-helper: records every request, answers from [Answer].
+/// Stands in for the Slack transport: records every request, answers from [Answer].
 struct FakeHelper {
     calls: Mutex<Vec<(String, Value)>>,
     answer: Mutex<Answer>,

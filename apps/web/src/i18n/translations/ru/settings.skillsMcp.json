@@ -60,7 +60,7 @@
   "settings.skillsMcp.hostLoading": "Загрузка настроек хоста…",
   "settings.skillsMcp.hostUnavailable": "Подключитесь к хосту GOAT, чтобы управлять настройками навыков и MCP.",
   "settings.skillsMcp.injectionBadge": "Сохранено на хосте · внедрение в движок недоступно",
-  "settings.skillsMcp.lazyStartDescription": "Запускает сервер при первом использовании в беседе и останавливает после 2 минут бездействия. Оставьте выключенным для серверов, сохраняющих состояние, например открытые страницы или сеансы.",
+  "settings.skillsMcp.lazyStartDescription": "Запускает сервер при первом использовании в беседе и останавливает после 2 минут бездействия. Выключите для серверов, сохраняющих состояние, например открытые страницы или сеансы.",
   "settings.skillsMcp.lazyStartTitle": "Запускать по запросу",
   "settings.skillsMcp.listing.core": "Базовые инструменты",
   "settings.skillsMcp.listing.core_eval": "Базовые + goat_eval",

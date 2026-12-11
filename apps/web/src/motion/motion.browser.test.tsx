@@ -217,6 +217,41 @@ describe("Web motion renderer (Chromium)", () => {
     expect(reduced.container.textContent).toBe("No motion text");
   });
 
+  it("StreamingWordReveal starts no word fades while its text is off-screen and fades new words once it is in view", async () => {
+    let setTextRef: ((next: string) => void) | null = null;
+    function Harness() {
+      const [text, setText] = useState("Hello");
+      setTextRef = setText;
+      return <StreamingWordReveal text={text} active />;
+    }
+    const { container } = mount(<Harness />);
+    let text = "Hello";
+    const append = (more: string) => {
+      text += more;
+      act(() => setTextRef?.(text));
+    };
+    const words = () => container.querySelectorAll("[data-goat-reveal-word]").length;
+    const wordFades = () =>
+      document.getAnimations().filter((a) => (a as CSSAnimation).animationName === "goat-word-reveal").length;
+
+    container.style.cssText = "position: absolute; top: 5000px";
+    await vi.waitFor(() => {
+      append(" below");
+      expect(words()).toBe(0);
+    });
+    for (let i = 0; i < 5; i += 1) append(` streamed ${i}`);
+    expect(words()).toBe(0);
+    expect(wordFades()).toBe(0);
+    expect(container.textContent).toBe(text);
+
+    container.style.cssText = "";
+    await vi.waitFor(() => {
+      append(" seen");
+      expect(words()).toBeGreaterThan(0);
+    });
+    expect(container.textContent).toBe(text);
+  });
+
   it("WebWorkShimmerArbiter grants at most one shimmer by rank", async () => {
     function Probe({ id, rank }: { readonly id: string; readonly rank: number }) {
       const active = useWebWorkShimmerTurn(true, rank);

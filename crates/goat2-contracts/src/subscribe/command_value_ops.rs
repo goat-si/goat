@@ -27,6 +27,14 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub memory_forget: Option<crate::MemoryForgetResult>,
+            /// Result of `reset_bot_memory`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub bot_memory_reset: Option<crate::BotMemoryResetResult>,
+            /// Result of `clear_session`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub session_cleared: Option<crate::SessionClearedResult>,
             /// Result of `memory_sync_now`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

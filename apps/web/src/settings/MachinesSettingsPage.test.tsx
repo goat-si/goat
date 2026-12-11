@@ -124,6 +124,7 @@ function makeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
     agentToolListing: "core",
     enableAgentThemeWrites: false,
     mcpLazyStartServers: [],
+    mcpEagerServers: [],
     disabledBuiltInSkills: [],
     mcpServers: {},
     storageCleanup: {

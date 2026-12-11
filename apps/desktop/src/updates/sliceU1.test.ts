@@ -165,7 +165,7 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
     });
     assert.equal(code, 1);
     assert.equal(await readFile(join(target, "Contents", "version"), "utf8"), "old");
-    assert.match(await readFile(logPath, "utf8"), /integrity check failed/i);
+    assert.match(await readFile(logPath, "utf8"), /integrity check failed \(code \d+\); installed app left unchanged/);
   });
 
   it("M5/P1#2: boot guard waits & exits fail-closed on active swap.lock without taking SingletonLock", async () => {

@@ -120,18 +120,6 @@ vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  FlatList: (
-    props: {
-      data: ReadonlyArray<{ key: string }>;
-      renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
-    } & Record<string, unknown>,
-  ) => (
-    <div>
-      {props.data.map((item, index) => (
-        <div key={item.key}>{props.renderItem({ item, index })}</div>
-      ))}
-    </div>
-  ),
   // Like iOS, a sheet reports its dismissal once it has gone.
   Modal: function Modal({
     children,
@@ -239,7 +227,23 @@ vi.mock("./GoatBotShimmerText", () => ({ GoatBotShimmerText: () => null }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 // The native Markdown renderer cannot load under Vitest.
 vi.mock("./GoatBotMarkdown", () => ({ GoatBotMarkdown: () => null }));
-vi.mock("@legendapp/list/react-native", () => ({ LegendList: () => null }));
+// The chat's timeline renders nothing here; Home's list mounts all of its entries.
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: (
+    props: {
+      testID?: string;
+      data: ReadonlyArray<{ key: string }>;
+      renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
+    } & Record<string, unknown>,
+  ) =>
+    props.testID === "goat-bot-home-scroll" ? (
+      <div>
+        {props.data.map((item, index) => (
+          <div key={item.key}>{props.renderItem({ item, index })}</div>
+        ))}
+      </div>
+    ) : null,
+}));
 vi.mock("@react-navigation/elements", async () => ({
   HeaderHeightContext: (await import("react")).createContext<number | undefined>(undefined),
 }));

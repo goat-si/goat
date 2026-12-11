@@ -14,7 +14,6 @@ pub mod brain_deadline;
 pub mod conpty;
 pub mod fs_gate;
 pub mod install_lock;
-pub mod native_switch;
 pub mod node_inspector;
 pub mod owned_groups;
 #[cfg(windows)]
@@ -22,6 +21,7 @@ pub mod owner_acl;
 pub mod path_env;
 pub mod private_fs;
 pub mod process;
+pub mod retired_switch;
 pub mod spawn_guard;
 pub mod terminal_text;
 pub mod time;

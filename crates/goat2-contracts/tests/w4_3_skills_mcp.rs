@@ -16,6 +16,7 @@ fn older_settings_json_decodes_with_w4_3_defaults() {
     assert!(!old.settings.enable_agent_theme_writes);
     assert_eq!(old.settings.disabled_built_in_skills, Vec::<String>::new());
     assert!(old.settings.mcp_servers.is_empty());
+    assert!(old.settings.mcp_eager_servers.is_empty());
 
     // Forward compatibility: a future 6th built-in skill written by a newer GOAT build decodes cleanly.
     let future: HostSettingsFile = serde_json::from_value(json!({
@@ -40,6 +41,8 @@ fn older_settings_json_decodes_with_w4_3_defaults() {
     assert!(defaults.disabled_built_in_skills.is_empty());
     assert!(defaults.mcp_servers.is_empty());
     assert!(defaults.mcp_lazy_start_servers.is_empty());
+    // Perf-R5: nothing is eager by default, so every stdio server starts on demand.
+    assert!(defaults.mcp_eager_servers.is_empty());
 }
 
 #[test]
@@ -52,6 +55,7 @@ fn update_settings_new_fields_are_absent_only() {
         "agentToolListing": "core_eval",
         "enableAgentThemeWrites": true,
         "mcpLazyStartServers": ["example"],
+        "mcpEagerServers": ["stateful"],
         "disabledBuiltInSkills": ["goat-discipline", "goat-docs"]
     });
     let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
@@ -62,6 +66,7 @@ fn update_settings_new_fields_are_absent_only() {
         "agentToolListing",
         "enableAgentThemeWrites",
         "mcpLazyStartServers",
+        "mcpEagerServers",
         "disabledBuiltInSkills",
     ] {
         let mut null_frame = frame.clone();

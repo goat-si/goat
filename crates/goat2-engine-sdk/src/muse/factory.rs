@@ -1,4 +1,4 @@
-//! [EngineFactory] for the native Muse driver: what [HelperFactory](crate::HelperFactory) does for the
+//! [EngineFactory] for the native Muse driver: what the former helper did for the
 //! Muse driver, without the Node engine helper.
 
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use goat2_engine_api::{
 use serde_json::Value;
 
 use super::launch::MuseLaunch;
-use crate::helper::AttachmentResolver;
+use crate::attachments::AttachmentResolver;
 
 /// Starts, probes and asks native Muse sessions (`muse serve` over MSP), one process per thread.
 #[derive(Clone, Default)]

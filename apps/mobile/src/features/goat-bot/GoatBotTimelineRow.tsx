@@ -16,6 +16,7 @@ import { lazy, memo, Suspense, useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+import { isSessionClearedEntryId, SessionClearedDividerRow } from "../../components/SessionClearedDividerRow";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MemoryReportLink } from "../settings/SettingsMemoryEntryPoints";
 import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
@@ -159,6 +160,9 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
     );
   }
   if (row.kind === "event") {
+    if (isSessionClearedEntryId(row.id)) {
+      return <SessionClearedDividerRow entryId={row.id} />;
+    }
     if (row.botProposal) {
       return <GoatBotProposalCard card={row.botProposal} resolve={props.resolveProposal} />;
     }

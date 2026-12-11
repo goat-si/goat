@@ -53,20 +53,30 @@ impl Host {
             .unwrap_or_default()
     }
 
-    /// The pending upload sweep: at startup, then every [crate::assets::uploads::SWEEP_INTERVAL]
-    /// (v1 PendingAttachmentSweep.ts).
+    /// Sweep at startup, then every 15 minutes while busy or every hour after two idle passes.
+    /// An abandoned partial becomes eligible after an hour and is removed within one idle period.
     pub(super) fn spawn_upload_sweep(&self) {
         let host = self.clone();
         let task = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(crate::assets::uploads::SWEEP_INTERVAL);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut scan = goat2_host_kit::scan_loop::AdaptiveScanLoop::new(
+                goat2_host_kit::scan_loop::ScanCadence {
+                    active: crate::assets::uploads::SWEEP_INTERVAL,
+                    idle: Duration::from_millis(crate::assets::uploads::PARTIAL_UPLOAD_MAX_AGE_MS),
+                    idle_streak: 2,
+                },
+                Arc::new(tokio::sync::Notify::new()),
+            );
             // At startup every draft binding left by the last run is settled, whatever its age
             // (nothing of this process is binding yet).
             let mut older_than_ms = None;
             loop {
-                tick.tick().await;
+                scan.next_pass().await;
                 let swept = host.sweep_attachment_uploads_settling(older_than_ms).await;
                 older_than_ms = Some(crate::assets::uploads::PARTIAL_UPLOAD_MAX_AGE_MS);
+                let busy = swept != crate::assets::uploads::SweepReport::default()
+                    || host.attachment_uploads().uploads_in_progress() > 0
+                    || *host.inner.sched.watch_active().borrow() > 0;
+                scan.record(busy);
                 if swept != crate::assets::uploads::SweepReport::default() {
                     tracing::info!(
                         target: "goat2_host_core::core",
@@ -206,27 +216,39 @@ impl Host {
         self.track(&task);
     }
 
-    /// Periodic 10-minute TTL sweeper for `<data_dir>/external_mailboxes.sqlite` (P2-B5-3).
+    /// TTL sweep after 10 minutes, then every 10 minutes while busy or 30 minutes after two idle passes.
     /// Holds only a `Weak<Inner>` and is registered via `self.track(&task)` so it stops cleanly
     /// when `Host` shuts down or drops.
     pub(super) fn spawn_external_mailbox_sweeper(&self) {
         let weak = Arc::downgrade(&self.inner);
         let task = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(10 * 60));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            interval.tick().await;
+            let active = Duration::from_secs(10 * 60);
+            let mut scan = goat2_host_kit::scan_loop::AdaptiveScanLoop::new(
+                goat2_host_kit::scan_loop::ScanCadence {
+                    active,
+                    idle: Duration::from_secs(30 * 60),
+                    idle_streak: 2,
+                },
+                Arc::new(tokio::sync::Notify::new()),
+            )
+            .with_first_pass_after(active);
             loop {
-                interval.tick().await;
+                scan.next_pass().await;
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
-                if let Err(err) = inner
+                let busy = match inner
                     .mcp
                     .external_mailboxes()
                     .sweep_expired(external_mailbox::now_unix_ms())
                 {
-                    tracing::warn!(target: "goat2_host_core::core", error = ?err, "periodic external mailbox TTL sweep failed");
-                }
+                    Ok(count) => count > 0,
+                    Err(err) => {
+                        tracing::warn!(target: "goat2_host_core::core", error = ?err, "periodic external mailbox TTL sweep failed");
+                        true
+                    }
+                };
+                scan.record(busy);
             }
         });
         self.track(&task);

@@ -23,7 +23,7 @@ use goat2_host_ports::core::disk_schedule;
 mod facade_access;
 mod folder_status;
 pub(crate) mod fork;
-pub mod handoff;
+pub(crate) mod handoff;
 mod host_adapters;
 mod host_background;
 pub mod host_bot;
@@ -34,6 +34,8 @@ mod host_maintenance;
 pub mod host_mcp;
 pub mod host_mesh;
 pub use host_mesh::PenServiceTask;
+#[cfg(test)]
+mod clear_session_tests;
 mod host_open;
 mod host_options;
 mod host_pressure;

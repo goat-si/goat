@@ -1,5 +1,7 @@
 {
+  "timeline.botSessionReset": "Session du bot réinitialisée",
   "timeline.compactingFor": "Compactage depuis {duration}",
+  "timeline.contextCleared": "Contexte effacé",
   "timeline.copyToComposer": "Copier dans la zone de saisie",
   "timeline.fork.here": "Dupliquer à partir d’ici",
   "timeline.fork.menuAria": "Dupliquer depuis cette réponse",

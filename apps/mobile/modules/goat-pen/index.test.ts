@@ -99,6 +99,7 @@ import {
   getSocketBackpressure,
   lanDiscoveryStatus,
   addLanCandidateListener,
+  addBackgroundQuiesceListener,
   isMachineSocketCapEnforced,
   isMediaProxyAvailable,
   isPenOverCapError,
@@ -359,6 +360,19 @@ describe("Pen native wrapper", () => {
     } finally {
       delete nativeMock.lanDiscoveryStatus;
     }
+  });
+  it("reports native background marks with a valid elapsed time", () => {
+    const seen = vi.fn();
+    const subscription = addBackgroundQuiesceListener(seen);
+    const deliver = mock.listeners.get("onBackgroundQuiesce")!;
+    deliver({ elapsedMs: 10_000 });
+    deliver({ elapsedMs: -1 });
+    deliver({ elapsedMs: "30000" });
+    deliver(null);
+    deliver({ elapsedMs: 30_000 });
+    expect(seen.mock.calls).toEqual([[{ elapsedMs: 10_000 }], [{ elapsedMs: 30_000 }]]);
+    subscription.remove();
+    expect(mock.listeners.has("onBackgroundQuiesce")).toBe(false);
   });
   it("drops what it queued for a socket the app closed before listening (a race loser, a pairing probe)", () => {
     const deliver = mock.listeners.get("onSocketMessage")!;

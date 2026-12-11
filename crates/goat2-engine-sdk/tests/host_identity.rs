@@ -1,5 +1,5 @@
 //! The GOAT 2 host's UI bearer token (GOAT2_HOST_TOKEN) must never reach an engine child:
-//! not the engine helper, not a Pi/OmO session, not the Pi version probe. Own test binary because it
+//! not a Pi/OmO session or Pi version probe. Own test binary because it
 //! sets process environment variables.
 
 #[cfg(unix)]

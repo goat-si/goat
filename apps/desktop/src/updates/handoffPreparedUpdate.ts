@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, readFile, rm, writeFile } from "node:fs/promises";
+import { rawFs } from "./rawFs.ts";
 import { dirname, isAbsolute, join } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import {
@@ -16,6 +16,9 @@ import { acquireSwapLock, releaseSwapLock, SWAP_LOCK_TTL_MS, updateSwapLockHelpe
 import { helperEnvironment, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
 import { HELPER_PID_FILENAME } from "./updateLeftovers.ts";
 import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
+
+// Real files only: the Electron ASAR hook would turn app.asar into a folder (rawFs.ts).
+const { access, lstat, readFile, rm, writeFile } = rawFs;
 
 function fail(detail: string): never {
   throw new UpdateDiagnostic("updateDiagnostic77", { v1: detail });

@@ -34,7 +34,7 @@ const PHOTOS = "D:\\Photos";
 const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "locales\\en-US.pak"];
 const OLD_FILES = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\old-only.dll"];
 // #4262: files an earlier in-place install left in the helper folders; no uninstaller lists them.
-const STALE_FILES = ["resources\\engine-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
+const STALE_FILES = ["resources\\forge-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
 const NEW_VERSION = "0.2.0-nightly.20261206.1";
 const OLD_VERSION = "0.1.0-nightly.20261201.1";
 
@@ -627,7 +627,7 @@ describe("Windows NSIS installer run with /S", () => {
   it("removes a link inside a marked folder as a link and never deletes what it points to", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
     addPhotos(disk);
-    disk.links.set(OLD_DIR + "\\resources\\engine-helper\\cache", PHOTOS);
+    disk.links.set(OLD_DIR + "\\resources\\forge-helper\\cache", PHOTOS);
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
     assertUpdated(disk, [PHOTOS]);
     assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg"]);
@@ -647,7 +647,7 @@ describe("Windows NSIS installer run with /S", () => {
   it("never follows a link inside a marked folder that cannot be removed; the folder stays marked", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
     addPhotos(disk);
-    const link = OLD_DIR + "\\resources\\engine-helper\\cache";
+    const link = OLD_DIR + "\\resources\\forge-helper\\cache";
     disk.links.set(link, PHOTOS);
     assert.equal(run(disk, "Install", DEFAULT_DIR, { linkRemovalFails: [link] }), 6, "the leftover stays in the way");
     assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg"], "nothing the link points to is deleted");

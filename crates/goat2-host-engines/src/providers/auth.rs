@@ -649,10 +649,11 @@ impl Providers {
             if !keep(s.auth.get(instance_id)) {
                 return Ok(false);
             }
-            // A finished sign-in may be another account: the old limits go until the engine
-            // reports the new ones.
+            // A finished sign-in makes the old probe (signed out, or another account) and its
+            // limits stale in the same step: the list that carries the success shows the row as
+            // checking, never "signed out", for as long as the re-probe runs.
             if state.phase == ProviderAuthPhase::Succeeded {
-                forget_usage(&mut s, instance_id);
+                invalidate_probes(&mut s, instance_id);
             }
             s.auth.insert(instance_id.to_owned(), state);
         }

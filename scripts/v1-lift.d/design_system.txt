@@ -1,8 +1,0 @@
-# GOAT 2 desktop redesign adaptations for auto-lifted shared modules
-# goatConnect: the web uses packages/v1/shared in place (devlog 2026-12-08-v1-packages-mirror-cleanup-phase2), which carries
-# f425d22b09's text (status "Unavailable", the Tailscale install guide); the redesign's only requirement, no "Coming soon"
-# text, still holds (ProviderInstanceIconAndContentPolish.test.tsx). Since Cut 2C the text lives in
-# packages/goat2-client/src/shared/goatConnect.ts and the v1 file re-exports it, pinned in cut2c_client.txt.
-# themePalettes: the desktop code well (DESIGN.md --surface-code-well) differs from the phone's GOAT 1 colors, so the web
-# answers this one module from seam/packages/shared/src/themePalettes.ts for every import, packages/v1/shared's own included.
-bridge:packages/shared/src/themePalettes.ts

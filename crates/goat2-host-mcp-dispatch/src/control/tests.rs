@@ -1930,8 +1930,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
 
     let descriptors = settings::all_setting_descriptors();
     // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
-    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only).
-    assert_eq!(descriptors.len(), 47);
+    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5).
+    assert_eq!(descriptors.len(), 48);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2000,7 +2000,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["agentWritable"], desc.agent_writable);
         assert_eq!(serialized["description"], desc.description);
     }
-    assert_eq!(agent_count, 19);
+    assert_eq!(agent_count, 20);
     assert_eq!(person_count, 28);
 }
 
@@ -2132,6 +2132,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             agent_tool_listing,
             enable_agent_theme_writes,
             mcp_lazy_start_servers,
+            mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
             remote_live_access: _,
@@ -2204,6 +2205,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(agent_tool_listing, Some(AgentToolListing::Full));
             assert_eq!(enable_agent_theme_writes, Some(true));
             assert_eq!(mcp_lazy_start_servers, None);
+            assert_eq!(mcp_eager_servers, None);
             assert_eq!(disabled_built_in_skills, Some(vec!["browser".to_owned()]));
             assert_eq!(
                 provider_order,

@@ -60,7 +60,7 @@
   "settings.skillsMcp.hostLoading": "正在加载主机设置…",
   "settings.skillsMcp.hostUnavailable": "连接到 GOAT 主机后才能管理技能与 MCP 设置。",
   "settings.skillsMcp.injectionBadge": "已保存在主机 · 引擎注入不可用",
-  "settings.skillsMcp.lazyStartDescription": "线程首次使用时启动此服务器，闲置 2 分钟后停止。对于保留打开的页面或会话等状态的服务器，请保持关闭。",
+  "settings.skillsMcp.lazyStartDescription": "线程首次使用时启动此服务器，闲置 2 分钟后停止。对于保留打开的页面或会话等状态的服务器，请关闭此项。",
   "settings.skillsMcp.lazyStartTitle": "按需启动",
   "settings.skillsMcp.listing.core": "核心工具",
   "settings.skillsMcp.listing.core_eval": "核心工具 + goat_eval",

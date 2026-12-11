@@ -60,6 +60,7 @@
   "sidebar.list.searchResultsAria": "스레드 검색 결과",
   "sidebar.list.showMore": "{count}개 더 보기",
   "sidebar.list.threads": "스레드",
+  "sidebar.menu.clearSession": "세션 초기화",
   "sidebar.menu.copyThread": "스레드 복사",
   "sidebar.organize.advanced": "고급",
   "sidebar.organize.archivedOnly": "보관된 항목만",

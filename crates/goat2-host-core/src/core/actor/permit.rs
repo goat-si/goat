@@ -167,6 +167,34 @@ impl Actor {
         // removal): a cleanup removing it holds it exclusively, and then the start waits, with
         // its inputs queued, and tries again shortly.
         let engine = crate::worktree::wiring::engine_in_workspace(&card);
+        // A bot whose memory reset is in progress starts no engine: a session started now is shut
+        // down when it comes up (started.rs), and retrying at once spawned provider sessions in a
+        // loop. The start waits, its inputs queued, and tries again shortly.
+        if let Some(bot) = resolve_owning_bot(&self.host, &card)
+            && goat2_host_ports::core::bot_reset_fence::is_in_progress(
+                &self.host.options().data_dir,
+                bot.bot_id.as_str(),
+            )
+        {
+            drop(permit);
+            self.phase = Phase::Idle;
+            if for_goal {
+                self.fail_pending_goal_control(
+                    Reason::NotAllowed,
+                    "the bot's memory is being reset; try again in a moment",
+                );
+                if !self.pending().is_empty() {
+                    self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                    self.arm_tick();
+                }
+                return;
+            }
+            self.withdraw_starts();
+            tracing::info!(thread = %self.id, bot = %bot.bot_id, "the start waits: the bot's memory reset is in progress");
+            self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+            self.arm_tick();
+            return;
+        }
         match crate::worktree::lease::try_share(std::path::Path::new(&engine.cwd)) {
             Ok(hold) => self.workspace_hold = Some(hold),
             Err(reason) => {
@@ -200,6 +228,22 @@ impl Actor {
         // memory that was turned off (or whose ceiling changed) since it started: a fresh session
         // without it, resuming the same conversation, takes this turn.
         let memory_withdrawn = self.session_memory_withdrawn();
+        let bot_memory_ref_invalidated = card.engine_ref.as_ref().is_some_and(|r| {
+            resolve_owning_bot(&self.host, &card).is_some_and(|bot| {
+                goat2_host_ports::core::bot_reset_fence::invalidates_ref(
+                    &self.host.options().data_dir,
+                    bot.bot_id.as_str(),
+                    &r.id,
+                )
+            })
+        });
+        let memory_forced_withdrawn = self.memory_reset_pending
+            || bot_memory_ref_invalidated
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.memory_forced_withdrawn);
+        self.memory_reset_pending = false;
         // An interrupt sent out of band for a stopped start of this session names no turn, and the
         // engine applies it to whatever it dispatches when it lands: no turn goes to this session
         // while one is outstanding. The turn gives its permit back and waits queued, the actor
@@ -252,6 +296,7 @@ impl Actor {
             || pending_handoff_fresh
             || session_cwd_changed
             || memory_withdrawn
+            || memory_forced_withdrawn
             || stale_interrupt)
             && self.session.is_some()
         {
@@ -260,7 +305,9 @@ impl Actor {
                 None if pending_handoff_fresh => {
                     "pending provider handoff requires a fresh session".to_owned()
                 }
-                None if memory_withdrawn => MEMORY_WITHDRAWN_RESTART.to_owned(),
+                None if memory_withdrawn || memory_forced_withdrawn => {
+                    MEMORY_WITHDRAWN_RESTART.to_owned()
+                }
                 None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
@@ -321,7 +368,7 @@ impl Actor {
             provider_catalog_epoch: 0,
             thread_id: self.id.clone(),
             engine,
-            resume: if rotate.is_some() || pending_handoff_fresh {
+            resume: if rotate.is_some() || pending_handoff_fresh || memory_forced_withdrawn {
                 None
             } else {
                 card.engine_ref.clone()
@@ -502,6 +549,16 @@ impl Actor {
                         &spec.thread_id,
                     );
                     started_caps.policy = Some((policy_generation, session_caps));
+                    started_caps.bot_reset_epoch =
+                        host.inner.store.card(&spec.thread_id).and_then(|c| {
+                            resolve_owning_bot(&host, &c).map(|bot| {
+                                let epoch = goat2_host_ports::core::bot_reset_fence::current_epoch(
+                                    &host.options().data_dir,
+                                    bot.bot_id.as_str(),
+                                );
+                                (bot.bot_id.as_str().to_owned(), epoch)
+                            })
+                        });
                     drop(capability_fence);
                     let personal_skills = session_caps.personal_skills;
                     let session_skills = tokio::task::spawn_blocking(move || {
