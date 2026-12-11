@@ -550,6 +550,21 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData).not.toHaveBeenCalled();
   });
 
+  it("ends an abandoned composition on blur so keys after refocus reach the terminal", async () => {
+    vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "ㅎ");
+    surface.input.value = "ㅎ";
+    // Focus leaves mid-syllable and the IME never sends compositionend.
+    surface.input.dispatchEvent(new Event("blur"));
+    expect(surface.input.value).toBe("");
+    surface.input.dispatchEvent(new Event("focus"));
+    key(surface, "c", "KeyC", { ctrlKey: true });
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["\x03"]);
+  });
+
   function paste(surface: GhosttyTerminalSurface, text: string) {
     surface.input.dispatchEvent(
       Object.assign(new Event("paste", { cancelable: true }), {

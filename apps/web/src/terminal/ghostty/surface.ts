@@ -1214,6 +1214,12 @@ export class GhosttyTerminalSurface {
   private readonly onBlur = () => {
     this.setFocused(false);
     this.pasteShortcutGesture = null;
+    // An IME may never send compositionend when focus leaves mid-syllable; a composition
+    // left open would hold every later key as IME input, so it ends here with its text.
+    if (this.composing) {
+      this.composing = false;
+      this.input.value = "";
+    }
     this.hidePreedit();
     this.refreshHoveredLink();
     this.cursorOn = true;
