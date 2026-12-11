@@ -132,10 +132,11 @@ function defaultSpawnDetached(file: string, args: readonly string[], env: NodeJS
     };
     const onSpawn = () => finish();
     const onError = (err: Error) => finish(err);
-    const timer = setTimeout(
-      () => finish(new Error(`detached relaunch helper spawn timed out (${file})`)),
-      DEFAULT_SPAWN_WAIT_TIMEOUT_MS,
-    );
+    const timer = setTimeout(() => {
+      const timeoutError = new Error();
+      timeoutError.name = "ETIMEDOUT";
+      finish(Object.assign(timeoutError, { code: "ETIMEDOUT" }));
+    }, DEFAULT_SPAWN_WAIT_TIMEOUT_MS);
     timer.unref?.();
     child.once("spawn", onSpawn);
     child.once("error", onError);
