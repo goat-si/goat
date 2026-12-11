@@ -23,6 +23,7 @@ import {
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
   resolveSettingsRoute,
+  withPreservedScope,
 } from "./SettingsMode.tsx";
 import { permissionsAvailable } from "./PermissionsPage.tsx";
 import { normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from "./settingsSearch.ts";
@@ -212,11 +213,13 @@ export function SettingsNav({
   onOpen,
   returnControl,
   memoryReviewPending = false,
+  currentSearch,
 }: {
   readonly path: string;
   readonly onOpen: (path: string, hash?: string) => void;
   readonly returnControl?: SettingsNavReturnProps | null | undefined;
   readonly memoryReviewPending?: boolean;
+  readonly currentSearch?: Readonly<Record<string, string>> | undefined;
 }) {
   const locale = useWebLocale();
   const webT = useWebT();
@@ -292,14 +295,15 @@ export function SettingsNav({
 
   const openSearchResult = (item: SettingsSearchEntry) => {
     clearSearch();
-    const resolved = resolveSettingsRoute(item.path, undefined, item.targetId ? `#${item.targetId}` : undefined);
+    const preserved = withPreservedScope(currentSearch);
+    const resolved = resolveSettingsRoute(item.path, preserved, item.targetId ? `#${item.targetId}` : undefined);
     const samePage = resolved.kind === "settings" && resolved.canonicalPath === canonicalActivePath;
     if (item.targetId) {
       revealTargetBeforeScroll(item.targetId);
     }
     onOpen(item.path, item.targetId ? `#${item.targetId}` : undefined);
     if (item.targetId && resolved.kind === "settings") {
-      setV1Location({ pathname: resolved.canonicalPath, hash: `#${item.targetId}`, search: {} });
+      setV1Location({ pathname: resolved.canonicalPath, hash: `#${item.targetId}`, search: withPreservedScope(currentSearch, resolved.search) });
       scheduleTargetScroll(item.targetId, samePage);
     }
   };

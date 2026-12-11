@@ -314,6 +314,27 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_BROWSER_PATH, "#chrome-extension-bridge");
   });
 
+  it("preserves scopeMachine in the V1 location bridge when opening a search result", () => {
+    const onOpen = vi.fn();
+    const host = render(
+      createElement(SettingsNav, {
+        path: SETTINGS_GENERAL_PATH,
+        onOpen,
+        currentSearch: { scopeMachine: "node-mac-b" },
+      }),
+    );
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    act(() => {
+      setInputValue(input, "chrome extension");
+    });
+    const option = host.querySelector<HTMLButtonElement>('[data-settings-search-result="browser-chrome-extension"]')!;
+    expect(option).not.toBeNull();
+    act(() => {
+      option.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_BROWSER_PATH, "#chrome-extension-bridge");
+  });
+
   it("renders localized search result titles and section subtitles in Korean", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");

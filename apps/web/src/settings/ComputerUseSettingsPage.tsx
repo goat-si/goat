@@ -57,8 +57,8 @@ export { SETTINGS_COMPUTER_USE_PATH };
 type PermissionPane = GuidePane;
 
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
-  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+  backgroundColor: "var(--surface-well)",
+  border: "1px solid var(--border-subtle)",
   borderRadius: 12,
   padding: "18px 20px",
   display: "flex",
@@ -67,8 +67,8 @@ const CARD_STYLE: CSSProperties = {
 };
 
 const SECONDARY_BUTTON: CSSProperties = {
-  backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
-  border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
+  backgroundColor: "var(--surface-well)",
+  border: "1px solid var(--border-bevel-inner)",
   borderRadius: 8,
   cursor: "pointer",
   padding: "5px 11px",

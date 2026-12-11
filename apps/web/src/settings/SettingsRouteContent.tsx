@@ -172,6 +172,7 @@ export function SettingsRouteContent({
   const settingsNav = (
     <SettingsNav
       path={activeSettingsPath}
+      currentSearch={ui.settingsSearch}
       memoryReviewPending={memoryReviewPending}
       returnControl={returnControl}
       onOpen={(path, hash) => navigateSettings(path, hash)}

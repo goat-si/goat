@@ -32,7 +32,14 @@ Redesign GOAT 2 Settings (`apps/web/src/settings/`, `settingsSearch.ts`, i18n ac
 ## Decisions
 - **Keep `/settings/devices` path with label `Phone & Devices` (`폰 · 디바이스`)**: Preserves every existing deep link and host scope rule while immediately signaling Phone Use in the sidebar.
 - **Keep `GeneralBrowserSection` mounted on `General` as well as `Browser`**: Prevents breaking `GeneralSettingsPage.test.tsx` and keeps sibling `GeneralSettingsPage` merges conflict-free while giving `Browser` a complete unified surface.
-- **Honest Chrome Extension card**: Describes the local Native Messaging architecture (`goat2-host chrome-bridge status`) without fake switches or `Planned` placeholders until the extension bridge host capability ships.
+- **Honest Chrome Extension card**: Reflects the merged host-side Native Messaging bridge (`goat2-host chrome-bridge status` from `#5271`), clearly states that agents currently browse in the isolated built-in browser until a companion extension connects, and keeps blocked-site claims strictly scoped to the desktop and headless engines.
+
+## Review Rounds
+- **Round 1 (`codex / gpt-6.1-terra`, high)**: `P0: 0, P1: 2, P2: 2, P3: 1`.
+  - Resolved P1 #1 & P2 #2 by merging latest `origin/goat2` (`cee40305205`, including `#5271` E2 Chrome bridge, `#5272` Usage ledger, and `#5273` `upload_guard.rs`) cleanly with 0 conflicts.
+  - Resolved P1 #2 by tightening Chrome extension card copy across all 9 locales so every statement matches shipped host capabilities (`E2` CLI bridge present; blocked-site enforcement stated accurately for desktop & headless engines).
+  - Resolved P2 #1 by passing `currentSearch` into `SettingsNav` and preserving `?scopeMachine=` in `setV1Location` on search jump.
+  - Resolved P3 by removing hardcoded hex fallbacks in `BrowserSettingsPage.tsx` and `ComputerUseSettingsPage.tsx`.
 
 ## Verification Proofs
 - `pnpm -r typecheck` -> 16/16 workspace packages passed (exit 0).

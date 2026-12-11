@@ -140,7 +140,7 @@ export function BrowserSettingsMain() {
               display: "flex",
               flexDirection: "column",
               gap: 6,
-              borderTop: "1px solid var(--border-subtle, var(--goat2-line, #F0F0F0))",
+              borderTop: "1px solid var(--border-subtle)",
               paddingTop: 12,
               ...text(12, MUTED),
             }}
