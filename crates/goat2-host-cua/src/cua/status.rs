@@ -280,6 +280,31 @@ pub async fn read_waiting(
 /// The check slots by driver launch (executable, state dir).
 type LaunchSlots = HashMap<(PathBuf, PathBuf), ProbeSlot<Probe>>;
 
+/// Test seam: occupies `launch`'s check slot with a check that has started (proved before this
+/// returns, with no clock advanced) and answers only when the returned sender fires. Keep the
+/// sender to hold the check stuck.
+#[cfg(test)]
+pub(crate) async fn hold_driver_check(launch: &DriverLaunch) -> tokio::sync::oneshot::Sender<()> {
+    let slot = launch_slot(launch);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let first = bounded_driver_probe(
+        &slot,
+        PROBE_DEADLINES,
+        Duration::ZERO,
+        launch.helper.is_some(),
+        move || async move {
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            Probe::Failed
+        },
+    )
+    .await;
+    assert!(matches!(first, Probe::Pending { .. }), "{first:?}");
+    started_rx.await.expect("the held check started");
+    release_tx
+}
+
 /// The one check slot per driver launch (its executable and state dir): checks on the same
 /// launch share one driver, and a check never starts a driver on a state dir another check's
 /// driver still uses.
