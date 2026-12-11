@@ -49,7 +49,7 @@ export function SliderRow(props: SliderRowProps) {
         }}
       >
         <View importantForAccessibility="no-hide-descendants">
-          <NativeThemeHost style={{ height: 48, width: "100%" }}>
+          <NativeThemeHost ignoreSafeAreaKeyboardInsets style={{ height: 48, width: "100%" }}>
             <Slider
               min={props.min}
               max={props.max}

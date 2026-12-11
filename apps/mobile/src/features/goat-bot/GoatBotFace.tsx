@@ -1,4 +1,5 @@
-import { normalizeBotAvatarCrop } from "@goat2/bot-face/shapes";
+import { normalizeBotAvatarCrop, sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
+import type { EnvironmentId } from "@goat2/contracts";
 import {
   FACE_MOTION_RANK,
   GOAT_BOT_HEAD_EYES_ORIGIN,
@@ -16,7 +17,7 @@ import {
   type GoatBotFaceInput,
   type GoatBotFaceState,
 } from "@goat2/client-runtime/goatBot";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import {
   Animated as NativeAnimated,
   Easing,
@@ -36,7 +37,12 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
 import { goatBotSleepingAccent } from "./goatBotSleepingAccent";
 import { MobileBotFacePreset, mobileBotShape } from "./MobileBotFacePreset";
+import { directMobileBotAvatarUri, hasMobileBotAvatarImage } from "./mobileBotAvatarPath";
 import { useMobileGoatBotFace, useMobileGoatBotFaceMotion } from "./useMobileGoatBotFace";
+
+const LazyMobileBotAvatarImageBridge = lazy(async () => ({
+  default: (await import("./MobileBotAvatarImageBridge")).MobileBotAvatarImageBridge,
+}));
 
 const ThemedPath = withUniwind(Path);
 const FACE_ENTERING = FadeIn.duration(150).reduceMotion(ReduceMotion.System);
@@ -252,11 +258,7 @@ function avatarCropRadius(crop: string | null | undefined, size: number): number
   return size / 2;
 }
 
-/**
- * The bot's avatar: a custom uploaded/generated image when set, else its chosen preset/emoji/face.
- * The ring and dot carry the state either way; callers put the face label in their own row label.
- */
-export function GoatBotFaceAvatar(props: {
+interface GoatBotFaceAvatarProps {
   readonly state: GoatBotFaceState;
   readonly size: number;
   readonly motion?: FaceMotion | null;
@@ -264,11 +266,56 @@ export function GoatBotFaceAvatar(props: {
   readonly emoji?: string | null | undefined;
   /** A resolved custom avatar image URI (local file/data or Pen-cached image). */
   readonly imageUri?: string | null | undefined;
+  /** Unresolved host-managed avatar path (`/api/bots/avatars/...`) resolved only when set. */
+  readonly avatarImageUrl?: string | null | undefined;
+  /** Owning environment used to resolve `avatarImageUrl` over Pen when needed. */
+  readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
   /** Crop framing (`circle` | `rounded` | `square`). */
   readonly imageCrop?: string | null | undefined;
   /** A member's color fills its circle, with text that reads on it. */
   readonly accent?: GoatBotAccent | null | undefined;
   /** The surface behind the avatar; the screen when absent. */
+  readonly surface?: GoatBotAvatarSurface;
+}
+
+/**
+ * The bot's avatar: a custom uploaded/generated image when set, else its chosen preset/emoji/face.
+ * The ring and dot carry the state either way; callers put the face label in their own row label.
+ * Pen media resolution mounts only when a host-managed `avatarImageUrl` is actually configured so
+ * default SVG/preset faces never subscribe to session connection hooks.
+ */
+export function GoatBotFaceAvatar(props: GoatBotFaceAvatarProps) {
+  const directExplicit = typeof props.imageUri === "string" && props.imageUri.trim() !== "" ? props.imageUri : null;
+  if (directExplicit !== null) {
+    return <GoatBotFaceAvatarInner {...props} imageUri={directExplicit} />;
+  }
+  const directFromUrl = directMobileBotAvatarUri(props.avatarImageUrl);
+  if (directFromUrl !== null) {
+    return <GoatBotFaceAvatarInner {...props} imageUri={directFromUrl} />;
+  }
+  const safePath = sanitizeBotAvatarPath(props.avatarImageUrl);
+  if (safePath !== null && props.avatarEnvironmentId) {
+    return (
+      <Suspense fallback={<GoatBotFaceAvatarInner {...props} imageUri={null} />}>
+        <LazyMobileBotAvatarImageBridge
+          environmentId={props.avatarEnvironmentId}
+          avatarImageUrl={safePath}
+          render={(resolvedUri) => <GoatBotFaceAvatarInner {...props} imageUri={resolvedUri} />}
+        />
+      </Suspense>
+    );
+  }
+  return <GoatBotFaceAvatarInner {...props} imageUri={null} />;
+}
+
+function GoatBotFaceAvatarInner(props: {
+  readonly state: GoatBotFaceState;
+  readonly size: number;
+  readonly motion?: FaceMotion | null;
+  readonly emoji?: string | null | undefined;
+  readonly imageUri?: string | null | undefined;
+  readonly imageCrop?: string | null | undefined;
+  readonly accent?: GoatBotAccent | null | undefined;
   readonly surface?: GoatBotAvatarSurface;
 }) {
   const [failedUri, setFailedUri] = useState<string | null>(null);
@@ -417,6 +464,8 @@ function GoatBotHeaderTitle(props: {
   readonly title: string;
   readonly emoji: string | null;
   readonly imageUri?: string | null | undefined;
+  readonly avatarImageUrl?: string | null | undefined;
+  readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
   readonly imageCrop?: string | null | undefined;
   readonly accent: GoatBotAccent | null;
   readonly onPress?: (() => void) | undefined;
@@ -444,6 +493,8 @@ function GoatBotHeaderTitle(props: {
               motion={props.motion}
               emoji={props.emoji}
               imageUri={props.imageUri}
+              avatarImageUrl={props.avatarImageUrl}
+              avatarEnvironmentId={props.avatarEnvironmentId}
               imageCrop={props.imageCrop}
               accent={props.accent}
               surface="chip"
@@ -467,6 +518,8 @@ function GoatBotHeaderTitle(props: {
           motion={props.motion}
           emoji={props.emoji}
           imageUri={props.imageUri}
+          avatarImageUrl={props.avatarImageUrl}
+          avatarEnvironmentId={props.avatarEnvironmentId}
           imageCrop={props.imageCrop}
           accent={props.accent}
         />
@@ -493,6 +546,8 @@ export function GoatBotChipFace(props: {
   /** The bot's profile avatar, or a member's initial. */
   readonly emoji?: string | null | undefined;
   readonly imageUri?: string | null | undefined;
+  readonly avatarImageUrl?: string | null | undefined;
+  readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
   readonly imageCrop?: string | null | undefined;
   readonly accent?: GoatBotAccent | null | undefined;
 }) {
@@ -503,6 +558,8 @@ export function GoatBotChipFace(props: {
       size={24}
       emoji={props.emoji}
       imageUri={props.imageUri}
+      avatarImageUrl={props.avatarImageUrl}
+      avatarEnvironmentId={props.avatarEnvironmentId}
       imageCrop={props.imageCrop}
       accent={props.accent}
       surface="chip"
@@ -519,6 +576,8 @@ export function GoatBotHeaderFace(props: {
   /** The bot's profile avatar. */
   readonly emoji?: string | null | undefined;
   readonly imageUri?: string | null | undefined;
+  readonly avatarImageUrl?: string | null | undefined;
+  readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
   readonly imageCrop?: string | null | undefined;
   readonly accent?: GoatBotAccent | null | undefined;
   /** Opens the bot's home; absent on a task's own screen, whose header is that task. */
@@ -528,7 +587,9 @@ export function GoatBotHeaderFace(props: {
   const shape = mobileBotShape(props.emoji);
   const picture = goatBotPicture(props.emoji);
   const emoji = shape ?? picture;
-  const hasImage = typeof props.imageUri === "string" && props.imageUri.trim() !== "";
+  const hasImage =
+    (typeof props.imageUri === "string" && props.imageUri.trim() !== "") ||
+    hasMobileBotAvatarImage(props.avatarImageUrl);
   // The header shows whenever its screen is focused, which the motion hook already checks; an
   // emoji or custom image has no animated eyes, so it never takes the moving face slot.
   const motion = useMobileGoatBotFaceMotion(
@@ -542,6 +603,8 @@ export function GoatBotHeaderFace(props: {
   const onPress = props.onPress;
   const accent = props.accent ?? null;
   const imageUri = props.imageUri ?? null;
+  const avatarImageUrl = props.avatarImageUrl ?? null;
+  const avatarEnvironmentId = props.avatarEnvironmentId ?? null;
   const imageCrop = props.imageCrop ?? null;
   const renderTitle = useCallback(
     () => (
@@ -551,18 +614,20 @@ export function GoatBotHeaderFace(props: {
         title={title}
         emoji={emoji}
         imageUri={imageUri}
+        avatarImageUrl={avatarImageUrl}
+        avatarEnvironmentId={avatarEnvironmentId}
         imageCrop={imageCrop}
         accent={accent}
         onPress={onPress}
       />
     ),
-    [state, motion, title, emoji, imageUri, imageCrop, accent, onPress],
+    [state, motion, title, emoji, imageUri, avatarImageUrl, avatarEnvironmentId, imageCrop, accent, onPress],
   );
   return (
     <NativeStackScreenOptions
       // The title is also the navigation bar's accessible name; the stack's default says GOAT Bot.
       options={{ title, headerTitle: renderTitle }}
-      optionsVersion={`${title}:${state}:${emoji ?? ""}:${imageUri ?? ""}:${imageCrop ?? ""}:${accent?.background ?? ""}:${motion === null ? "still" : "moving"}:${onPress ? "chip" : "title"}`}
+      optionsVersion={`${title}:${state}:${emoji ?? ""}:${imageUri ?? ""}:${avatarEnvironmentId ?? ""}:${avatarImageUrl ?? ""}:${imageCrop ?? ""}:${accent?.background ?? ""}:${motion === null ? "still" : "moving"}:${onPress ? "chip" : "title"}`}
     />
   );
 }

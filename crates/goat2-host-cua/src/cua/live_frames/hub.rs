@@ -198,10 +198,15 @@ pub struct LiveFramesHub {
     state_signal: Arc<LiveStateSignal>,
     wake: Arc<Notify>,
     source_wake: Arc<Notify>,
+    /// Tells the run loop that the helper task set `needs_retry`, so it arms its retry timer.
+    retry_wake: Arc<Notify>,
     pending_source_cmd: Arc<Mutex<Option<SourceCommand>>>,
     source_idle: tokio::sync::watch::Sender<bool>,
     #[cfg(test)]
     capture_idle_waiting: Notify,
+    /// Run-loop wakeups from its timers (Perf-R7 idle tests count them).
+    #[cfg(test)]
+    pub(super) timer_wakes: std::sync::atomic::AtomicU64,
     reconcile_lock: Arc<tokio::sync::Mutex<()>>,
     frame_tx: mpsc::UnboundedSender<HelperFrameMessage>,
     shutdown: Arc<AtomicBool>,

@@ -20,16 +20,7 @@ impl MemoryStore {
         }
 
         // 2. Scoped markdown directories (v1 + v2 machines/companies)
-        for dir_name in [
-            "projects",
-            "machines",
-            "companies",
-            "concepts",
-            "agent",
-            "people",
-            "sites",
-            "threads",
-        ] {
+        for &dir_name in crate::paths::SCOPED_PAGE_DIRS.iter().chain(&["threads"]) {
             let dir = resolve_no_symlinks(&self.root, Path::new(dir_name))?;
             if !dir.exists() {
                 continue;
@@ -76,6 +67,11 @@ impl MemoryStore {
                 let mem_rel = format!("bots/{bot_id}/MEMORY.md");
                 if let Some(entry) = self.build_regular_entry(&mem_rel, &conflicts_by_slug)? {
                     entries.push(entry);
+                }
+                for rel in parts::list_bot_taxonomy_pages(&self.root, &bot_id)? {
+                    if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
+                        entries.push(entry);
+                    }
                 }
                 let routines_rel = Path::new("bots").join(&bot_id).join("routines");
                 let routines_dir = resolve_no_symlinks(&self.root, &routines_rel)?;
@@ -148,6 +144,7 @@ impl MemoryStore {
             if let Some(merged) = render_merged_date(&self.root, &date)? {
                 let labels = labels::derive_file_labels(&merged.path, &merged.content);
                 entries.push(MemoryFileEntry {
+                    entity_kind: None,
                     path: merged.path,
                     kind: MemoryFileKind::Episodic,
                     bytes: merged.bytes,

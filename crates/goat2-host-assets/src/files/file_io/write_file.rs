@@ -3,10 +3,10 @@
 use super::*;
 
 pub(super) struct WriteTarget {
-    relative: String,
-    real_root: PathBuf,
-    segments: Vec<std::ffi::OsString>,
-    real_target: PathBuf,
+    pub(super) relative: String,
+    pub(super) real_root: PathBuf,
+    pub(super) segments: Vec<std::ffi::OsString>,
+    pub(super) real_target: PathBuf,
 }
 
 // Test seam: runs on the resolving thread between a failed resolve and the look that tells a missing

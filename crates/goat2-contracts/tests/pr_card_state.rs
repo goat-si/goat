@@ -383,6 +383,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         fleet_usage: false,
         keybindings: false,
         appearance_sync: false,
+        appearance_review: false,
         storage_measure: false,
         dev_import: None,
         pull_request_methods: Vec::new(),

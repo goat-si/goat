@@ -338,6 +338,14 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_sync: bool,
+                /// This host knows appearance layout slots, theme history and the agent theme review
+                /// (`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on
+                /// `update_appearance`). On a phone connection it also means the phone may read the
+                /// appearance (`orchestration:read`), receive `appearance_updated`, and answer a review
+                /// (`settings:write`, `themeAction` only). Omitted when false, as an older host sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                appearance_review: bool,
                 /// This host accepts `measure_storage`. Omitted on older hosts.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

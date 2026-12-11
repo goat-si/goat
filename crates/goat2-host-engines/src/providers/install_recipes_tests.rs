@@ -41,17 +41,84 @@ fn every_recipe_runs_as_this_user_with_an_official_source() {
             "claudeAgent",
             "cursor",
             "opencode",
+            "antigravity",
             "grok",
             "pi",
             "omo",
+            "muse",
+            "fx",
         ] {
             assert!(recipe_for(driver).is_some(), "{driver}");
         }
     }
-    // No official non-interactive installer: set up by hand (the provider's own page).
-    for driver in ["antigravity", "muse", "fx", "acpRegistry", "nope"] {
+    // Registry agents install through the registry; an unknown driver has nothing to install.
+    for driver in ["acpRegistry", "nope"] {
         assert!(recipe_for(driver).is_none(), "{driver}");
     }
+}
+
+/// Antigravity, Muse Code and fx install with the script each vendor's own install page gives
+/// (antigravity.google/docs/cli/getting-started, dev.meta.ai/docs/muse-code,
+/// fx.sh/docs/getting-started/installation), each putting its CLI in `~/.local/bin`.
+#[cfg(unix)]
+#[test]
+fn antigravity_muse_and_fx_use_their_vendors_installers() {
+    for (driver, url, binary) in [
+        (
+            "antigravity",
+            "https://antigravity.google/cli/install.sh",
+            "agy",
+        ),
+        ("muse", "https://dev.meta.ai/install.sh", "muse"),
+        ("fx", "https://fx.sh/setup.sh", "fx"),
+    ] {
+        let recipe = recipe_for(driver).expect(driver);
+        assert_eq!(recipe.method, Method::VendorScript { url }, "{driver}");
+        assert_eq!(recipe.binary, binary, "{driver}");
+        assert_eq!(recipe.vendor_bin_dir, None, "{driver}");
+    }
+}
+
+/// Google's installer stops at once (exit 0) when `~/.local/bin/agy` exists, and the CLI updates
+/// itself: a reinstall or update of an installed Antigravity is refused with why, never reported as
+/// done. Every other recipe reinstalls (Muse Code's refreshes its launcher, fx's replaces fx).
+#[test]
+fn a_self_updating_cli_is_never_reinstalled_over_itself() {
+    let agy = recipe_for("antigravity");
+    if cfg!(unix) {
+        let agy = agy.expect("antigravity recipe");
+        let why = reinstall_refusal(agy, true).expect("refused while installed");
+        assert!(why.contains("updates itself"), "{why}");
+        assert_eq!(reinstall_refusal(agy, false), None);
+    }
+    for recipe in RECIPES.iter().filter(|r| r.driver != "antigravity") {
+        assert_eq!(reinstall_refusal(recipe, true), None, "{}", recipe.driver);
+    }
+}
+
+/// A CLI installed with npm, Volta, pnpm or Bun outside the PATH an app started outside a terminal
+/// gets is still found once the install ends.
+#[cfg(unix)]
+#[test]
+fn the_installed_binary_is_found_in_node_manager_folders() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = search_dirs(None, Some(home.path()));
+    for dir in [
+        ".npm-global/bin",
+        ".volta/bin",
+        ".local/share/pnpm",
+        ".bun/bin",
+    ] {
+        assert!(dirs.contains(&home.path().join(dir)), "{dir}: {dirs:?}");
+    }
+    let recipe = recipe_for("antigravity").expect("antigravity recipe");
+    let volta = home.path().join(".volta/bin");
+    std::fs::create_dir_all(&volta).unwrap();
+    let program = volta.join("agy");
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(find_installed(recipe, &dirs), Some(program));
 }
 
 #[test]
@@ -122,6 +189,7 @@ static SH_RECIPE: Recipe = Recipe {
         url: "https://example.invalid/install",
     },
     vendor_bin_dir: None,
+    self_updating: false,
 };
 
 #[cfg(unix)]
@@ -325,6 +393,7 @@ static NPM_RECIPE: Recipe = Recipe {
         extra_args: &[],
     },
     vendor_bin_dir: None,
+    self_updating: false,
 };
 
 #[cfg(unix)]

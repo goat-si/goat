@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "アーティファクト: Studio を開く",
+  "shortcuts.command.railJump": "レール: 項目 {number} へ移動",
   "shortcuts.command.settingsOpen": "設定: 開く",
   "shortcuts.command.shortcutsHelp": "ショートカット: 一覧を表示",
   "shortcuts.help.builtin.browserHardReload": "ブラウザページをハードリロード",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "スレッド",
   "shortcuts.help.paletteAction": "キーボードショートカット一覧",
   "shortcuts.help.searchPlaceholder": "ショートカットを検索",
-  "shortcuts.help.title": "キーボードショートカット"
+  "shortcuts.help.title": "キーボードショートカット",
+  "shortcuts.railJump.palette": "{name} に移動"
 }

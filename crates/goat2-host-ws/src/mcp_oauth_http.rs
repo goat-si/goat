@@ -8,8 +8,10 @@
 //!   The page it renders carries no token, sends no referrer and runs no script.
 //!
 //! The broker behind [McpOAuthApi] lives in goat2-host-mcp; the facade wires it in. Sign-in is
-//! local to this machine: the redirect goes to this host's loopback port, which a browser on
-//! another machine cannot reach, so a remote host's servers are signed in on that host.
+//! The redirect always goes to this host's loopback port, the machine whose browser signs in. A
+//! server configured on another machine is signed in from here too: the `remote` routes relay
+//! the sign-in over Pen 2 and the callback hands its answer to that machine, which keeps the
+//! tokens ([crate::mcp_oauth_relay]).
 
 use std::sync::Arc;
 
@@ -31,24 +33,35 @@ use crate::account_http::{
     read_bounded_body,
 };
 use crate::http_guard::HttpGuard;
+use crate::mcp_oauth_relay::{McpOAuthRelay, RelayedSignIns};
 
-const MAX_BODY_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024;
 
 #[derive(Clone)]
-struct McpOAuthHttpState {
+pub(crate) struct McpOAuthHttpState {
+    pub(crate) api: Arc<dyn McpOAuthApi>,
+    pub(crate) ui_token: String,
+    pub(crate) http_guard: HttpGuard,
+    /// How another machine's sign-ins are relayed (None: this host signs in only its own servers).
+    pub(crate) relay: Option<Arc<dyn McpOAuthRelay>>,
+    pub(crate) relayed: Arc<RelayedSignIns>,
+}
+
+/// The `/api/mcp/oauth/*` router; with a `relay`, also the `/api/mcp/oauth/remote/*` routes.
+pub fn router(
     api: Arc<dyn McpOAuthApi>,
     ui_token: String,
     http_guard: HttpGuard,
-}
-
-/// The `/api/mcp/oauth/*` router.
-pub fn router(api: Arc<dyn McpOAuthApi>, ui_token: String, http_guard: HttpGuard) -> Router {
+    relay: Option<Arc<dyn McpOAuthRelay>>,
+) -> Router {
     let state = McpOAuthHttpState {
         api,
         ui_token,
         http_guard,
+        relay,
+        relayed: Arc::default(),
     };
-    Router::new()
+    let router = Router::new()
         .route(
             MCP_OAUTH_STATUS_PATH,
             get(get_status).options(preflight_get),
@@ -61,11 +74,14 @@ pub fn router(api: Arc<dyn McpOAuthApi>, ui_token: String, http_guard: HttpGuard
             MCP_OAUTH_REVOKE_PATH,
             post(post_revoke).options(preflight_post),
         )
-        .route(MCP_OAUTH_CALLBACK_PATH, get(get_callback))
-        .with_state(state)
+        .route(MCP_OAUTH_CALLBACK_PATH, get(get_callback));
+    crate::mcp_oauth_relay::remote_routes(router).with_state(state)
 }
 
-async fn preflight_get(State(s): State<McpOAuthHttpState>, headers: HeaderMap) -> Response {
+pub(crate) async fn preflight_get(
+    State(s): State<McpOAuthHttpState>,
+    headers: HeaderMap,
+) -> Response {
     cors_preflight_response(
         &s.http_guard,
         &headers,
@@ -74,7 +90,10 @@ async fn preflight_get(State(s): State<McpOAuthHttpState>, headers: HeaderMap) -
     )
 }
 
-async fn preflight_post(State(s): State<McpOAuthHttpState>, headers: HeaderMap) -> Response {
+pub(crate) async fn preflight_post(
+    State(s): State<McpOAuthHttpState>,
+    headers: HeaderMap,
+) -> Response {
     cors_preflight_response(
         &s.http_guard,
         &headers,
@@ -83,13 +102,13 @@ async fn preflight_post(State(s): State<McpOAuthHttpState>, headers: HeaderMap) 
     )
 }
 
-fn finish(s: &McpOAuthHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
+pub(crate) fn finish(s: &McpOAuthHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
     attach_no_store_headers(&mut resp);
     attach_origin_cors(&s.http_guard, headers, &mut resp);
     resp
 }
 
-fn unauthorized(s: &McpOAuthHttpState, headers: &HeaderMap) -> Response {
+pub(crate) fn unauthorized(s: &McpOAuthHttpState, headers: &HeaderMap) -> Response {
     finish(
         s,
         headers,
@@ -100,7 +119,7 @@ fn unauthorized(s: &McpOAuthHttpState, headers: &HeaderMap) -> Response {
     )
 }
 
-fn status_for(code: McpOAuthErrorCode) -> StatusCode {
+pub(crate) fn status_for(code: McpOAuthErrorCode) -> StatusCode {
     match code {
         McpOAuthErrorCode::InvalidRequest | McpOAuthErrorCode::NotHttpServer => {
             StatusCode::BAD_REQUEST
@@ -110,7 +129,11 @@ fn status_for(code: McpOAuthErrorCode) -> StatusCode {
     }
 }
 
-fn oauth_error(s: &McpOAuthHttpState, headers: &HeaderMap, code: McpOAuthErrorCode) -> Response {
+pub(crate) fn oauth_error(
+    s: &McpOAuthHttpState,
+    headers: &HeaderMap,
+    code: McpOAuthErrorCode,
+) -> Response {
     finish(
         s,
         headers,
@@ -118,7 +141,7 @@ fn oauth_error(s: &McpOAuthHttpState, headers: &HeaderMap, code: McpOAuthErrorCo
     )
 }
 
-async fn read_json<T: serde::de::DeserializeOwned>(
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
     s: &McpOAuthHttpState,
     headers: &HeaderMap,
     body: Body,
@@ -138,7 +161,7 @@ async fn get_status(State(s): State<McpOAuthHttpState>, headers: HeaderMap) -> R
 }
 
 /// The loopback redirect URI for this host (RFC 8252 section 7.3: IP literal, the bound port).
-fn redirect_uri(s: &McpOAuthHttpState) -> Option<String> {
+pub(crate) fn redirect_uri(s: &McpOAuthHttpState) -> Option<String> {
     let port = s.http_guard.config().bound_port?;
     Some(format!("http://127.0.0.1:{port}{MCP_OAUTH_CALLBACK_PATH}"))
 }
@@ -397,6 +420,13 @@ async fn get_callback(
     Query(cb): Query<McpOAuthCallback>,
 ) -> Response {
     let copy = callback_copy(&headers);
+    // A sign-in this host relayed for another machine: that machine finishes it.
+    if let Some(done) = crate::mcp_oauth_relay::complete_relayed(&s, &cb).await {
+        return match done {
+            Ok(server) => callback_page(copy, true, Some(&server), ""),
+            Err(message) => callback_page(copy, false, None, message),
+        };
+    }
     match s.api.complete_login(cb).await {
         Ok(server) => callback_page(copy, true, Some(&server), ""),
         Err(code) => callback_page(copy, false, None, code.message()),
@@ -453,7 +483,7 @@ mod tests {
 
     async fn app(api: Arc<FakeApi>) -> App {
         let guard = HttpGuard::new(crate::http_guard::HttpGuardConfig::base(Some(4123), false));
-        let router = router(api, "ui-token-0123456789".into(), guard);
+        let router = router(api, "ui-token-0123456789".into(), guard, None);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {

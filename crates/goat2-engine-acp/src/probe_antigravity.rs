@@ -234,11 +234,19 @@ pub fn resolve_antigravity_runtime(
     {
         return Ok(external(found));
     }
+    // Installed by hand where the PATH of an app started outside a terminal does not reach:
+    // Google's installer (`~/.local/bin`), a Node manager, or Homebrew.
     #[cfg(unix)]
-    if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
-        let local_agy = PathBuf::from(home).join(".local").join("bin").join("agy");
-        if let Some(found) = resolve_executable(&local_agy, None, env) {
-            return Ok(external(found));
+    {
+        let home = env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+        let dirs = home
+            .iter()
+            .flat_map(|home| super::support::USER_BIN_DIRS.iter().map(|d| home.join(d)))
+            .chain(super::support::SYSTEM_BIN_DIRS.iter().map(PathBuf::from));
+        for dir in dirs {
+            if let Some(found) = resolve_executable(&dir.join("agy"), None, env) {
+                return Ok(external(found));
+            }
         }
     }
     Err(NOT_INSTALLED)
@@ -1044,6 +1052,41 @@ mod tests {
     #[cfg(unix)]
     fn executable(path: &Path, body: &[u8]) {
         crate::test_script::write_script(path, std::str::from_utf8(body).unwrap());
+    }
+
+    /// `agy` installed into a user folder that the PATH of an app started outside a terminal lacks
+    /// (Google's installer, npm, Volta, pnpm, Bun) is still found, in that order, and nothing is
+    /// found while no folder has it.
+    #[cfg(unix)]
+    #[test]
+    fn agy_outside_the_app_path_is_found_in_the_usual_user_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let env = std::collections::BTreeMap::from([
+            ("PATH".to_owned(), elsewhere.to_string_lossy().into_owned()),
+            ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+        ]);
+        let program = Path::new("agy_acp_server");
+        assert_eq!(
+            resolve_antigravity_runtime(None, program, &env, None),
+            Err(NOT_INSTALLED)
+        );
+        for folder in [
+            ".bun/bin",
+            ".local/share/pnpm",
+            ".volta/bin",
+            ".npm-global/bin",
+            ".local/bin",
+        ] {
+            let bin = home.join(folder);
+            std::fs::create_dir_all(&bin).unwrap();
+            executable(&bin.join("agy"), b"#!/bin/sh\n");
+            let found = resolve_antigravity_runtime(None, program, &env, None).unwrap();
+            assert_eq!(found.executable, bin.join("agy"), "{folder}");
+            assert!(!found.managed);
+        }
     }
 
     /// v1 resolve (AntigravityInstallation.ts:272-308) and completedRelease (:189-226): the

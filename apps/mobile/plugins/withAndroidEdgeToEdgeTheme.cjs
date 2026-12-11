@@ -47,6 +47,9 @@ function withEdgeToEdgeThemeStyles(config) {
     assignStyleItem(appTheme, "android:enforceStatusBarContrast", "false", {
       "tools:targetApi": "q",
     });
+    assignStyleItem(appTheme, "android:windowLayoutInDisplayCutoutMode", "shortEdges", {
+      "tools:targetApi": "p",
+    });
 
     return nextConfig;
   });

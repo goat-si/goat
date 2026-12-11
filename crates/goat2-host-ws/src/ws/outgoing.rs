@@ -40,6 +40,16 @@ pub(super) enum Body {
         /// The rest of the frame after the `items` array.
         tail: String,
     },
+    /// A frame every subscription of one broadcast value sends alike ([SharedFrame], Perf-R8):
+    /// the text serialized once with an empty `subId`, shared by every subscription's queue, and
+    /// this subscription's id, put in at `at` when the socket writer sends it.
+    Shared {
+        text: Arc<String>,
+        /// Byte offset in `text` of the closing quote of the empty `subId`.
+        at: usize,
+        /// The subscription's id, escaped as the inside of a JSON string.
+        sub: String,
+    },
     /// A desktop relay request (P3-S): written only if its gate admits it right before the
     /// write (still pending on this attachment, deadline not passed, tab not known stale), which
     /// stamps its budgetMs; the write itself is bounded by the request's deadline. Otherwise
@@ -70,6 +80,7 @@ impl Outgoing {
         match &self.body {
             Body::Text(text) => text.len(),
             Body::Inbox { head, items, tail } => head.len() + items.len() + tail.len(),
+            Body::Shared { text, sub, .. } => text.len() + sub.len(),
             Body::Relay { len, .. } => *len,
             Body::PreviewFrame { .. } => 0,
         }
@@ -96,6 +107,14 @@ impl Outgoing {
                 text.push_str(&items);
                 text.push_str(&tail);
                 text
+            }
+            Body::Shared { text, at, sub } => {
+                let (head, tail) = text.split_at(at);
+                let mut joined = String::with_capacity(text.len() + sub.len());
+                joined.push_str(head);
+                joined.push_str(&sub);
+                joined.push_str(tail);
+                joined
             }
         }
     }

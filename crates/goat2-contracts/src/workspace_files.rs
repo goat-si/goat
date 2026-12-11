@@ -196,6 +196,14 @@ pub struct WorkspaceFile {
     pub next_offset: Option<u64>,
 }
 
+/// `command_result.value.workspaceDirectoryCreated`: the folder `workspace_create_directory` made,
+/// relative to the workspace (`./a`, `a/` and `b/../a` all report `a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDirectoryCreated {
+    pub relative_path: String,
+}
+
 /// v1 `ProjectWriteFileResult`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "New project name",
   "settings.projects.add.nameOptionalLabel": "Project name (optional)",
   "settings.projects.add.nameOptionalPlaceholder": "Derived from folder name",
+  "settings.projects.add.newFolder": "New folder",
   "settings.projects.add.suggestionsAria": "Folder suggestions",
   "settings.projects.add.title": "Add project",
   "settings.projects.add.titleAria": "New project title",

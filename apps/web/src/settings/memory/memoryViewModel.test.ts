@@ -162,10 +162,10 @@ describe("groupMemoryFiles, extractMarkdownHistoryLines, and summarizeHistoryEnt
       entry("misc-note.md", "concept"),
     ]);
 
-    expect(groups.map((g) => g.id)).toEqual(["core", "conflicts", "projects", "threads", "other"]);
+    expect(groups.map((g) => g.id)).toEqual(["core", "projects", "external", "threads", "conflicts", "other"]);
     expect(groups[0]?.files.map((f) => f.path)).toEqual(["USER.md", "MEMORY.md", "TAXONOMY.md"]);
-    expect(groups[1]?.isConflictGroup).toBe(true);
-    expect(groups[2]?.files.map((f) => f.path)).toEqual(["projects/a.md", "projects/z.md"]);
+    expect(groups[4]?.isConflictGroup).toBe(true);
+    expect(groups[1]?.files.map((f) => f.path)).toEqual(["projects/a.md", "projects/z.md"]);
   });
 
   it("extracts bullet and numbered entries under ## History and summarizes MemoryHistoryEntry cleanly", () => {
@@ -359,9 +359,10 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
 
     const allGroups = groupMemoryFiles(files);
     expect(allGroups.map((g) => [g.id, g.label])).toEqual([
-      ["core", "Core memory"],
+      ["core", "Me"],
+      ["people", "People & Orgs"],
+      ["external", "External Sources"],
       ["machines", "Machines"],
-      ["companies", "Companies"],
       ["bots", "Bots"],
     ]);
 
@@ -398,6 +399,10 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
       "sites/",
       "agent/",
       "bots/",
+      "entities/",
+      "work/",
+      "playbooks/",
+      "tasks/",
     ]);
     const tpl = buildNewPageTemplate("machines/mini.md", "Mac Mini", "2026-12-02T09:00:00Z");
     expect(tpl).toContain("kind: machine");

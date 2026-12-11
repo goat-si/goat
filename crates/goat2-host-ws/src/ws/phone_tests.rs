@@ -1686,3 +1686,37 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     let _ = ws_stream.close(None).await;
     verified_srv.abort();
 }
+
+#[test]
+fn a_phone_makes_a_new_folder_only_on_its_own_host_with_filesystem_write() {
+    let tree: ClientFrame = serde_json::from_value(json!({
+        "type": "workspace_create_directory", "reqId": "r", "clientRequestId": "c",
+        "cwd": "/repo", "threadId": "t", "relativePath": "src/new"
+    }))
+    .unwrap();
+    let browsed: ClientFrame = serde_json::from_value(json!({
+        "type": "create_directory", "reqId": "r", "clientRequestId": "c",
+        "parentPath": "~/", "name": "new-app"
+    }))
+    .unwrap();
+    for frame in [&tree, &browsed] {
+        assert!(phone_frame_allowed_for_scopes(frame, &["filesystem:write"]));
+        assert!(!phone_frame_allowed_for_scopes(
+            frame,
+            &["filesystem:read", "orchestration:operate"]
+        ));
+    }
+    let elsewhere: ClientFrame = serde_json::from_value(json!({
+        "type": "create_directory", "reqId": "r", "clientRequestId": "c",
+        "parentPath": "~/", "name": "new-app", "machine": {"nodeId": "cc-07", "name": "cc-07"}
+    }))
+    .unwrap();
+    assert!(!phone_frame_allowed_for_scopes(
+        &elsewhere,
+        &[
+            "filesystem:write",
+            "filesystem:read",
+            "orchestration:operate"
+        ]
+    ));
+}

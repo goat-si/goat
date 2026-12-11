@@ -10,4 +10,6 @@ export interface IconButtonProps {
   readonly tintColorClassName?: string;
   /** Android only. */
   readonly iconScale?: number;
+  /** Android only: slimmer 40dp horizontal footprint while preserving 48dp vertical touch target. */
+  readonly compact?: boolean;
 }

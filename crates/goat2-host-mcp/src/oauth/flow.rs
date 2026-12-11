@@ -51,6 +51,9 @@ pub(crate) struct PendingLogin {
     redirect_uri: String,
     scopes: Vec<String>,
     expires_at_ms: i64,
+    /// The server's sign-in epoch this login started under; it may only store its tokens while
+    /// the epoch is unchanged (no sign-out and no newer sign-in started since).
+    epoch: u64,
 }
 
 /// RFC 7636 S256 challenge for `verifier`.
@@ -137,6 +140,26 @@ impl McpOAuthBroker {
             }
         }
         found.map(|idx| pending.remove(idx))
+    }
+
+    fn sign_in_epoch(&self, server: &str) -> u64 {
+        self.sign_in_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(server)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Starts a new sign-in epoch for `server` (a login started or a sign-out) and returns it.
+    fn bump_sign_in_epoch(&self, server: &str) -> u64 {
+        let mut epochs = self
+            .sign_in_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let epoch = epochs.entry(server.to_owned()).or_default();
+        *epoch = epoch.wrapping_add(1);
+        *epoch
     }
 
     async fn register_client(
@@ -262,6 +285,9 @@ impl McpOAuthBroker {
         while pending.len() >= MAX_PENDING {
             pending.remove(0);
         }
+        // Taken under the pending lock, like the sign-out's bump, so the newest started sign-in
+        // (or a later sign-out) always wins over an older exchange still in flight.
+        let epoch = self.bump_sign_in_epoch(&req.server);
         pending.push(PendingLogin {
             state,
             server: req.server.clone(),
@@ -275,6 +301,7 @@ impl McpOAuthBroker {
             redirect_uri: redirect_uri.to_owned(),
             scopes,
             expires_at_ms,
+            epoch,
         });
         drop(pending);
         self.note_change();
@@ -378,6 +405,12 @@ impl McpOAuthBroker {
         {
             let lock = self.refresh_lock(&p.server);
             let _flight = lock.lock().await;
+            // A sign-out happened or a newer sign-in started while this code was being exchanged:
+            // the person's latest choice wins, so these tokens are dropped.
+            if self.sign_in_epoch(&p.server) != p.epoch {
+                tracing::info!(server = %p.server, "MCP OAuth sign-in superseded during the code exchange");
+                return Err(McpOAuthErrorCode::InvalidState);
+            }
             self.store
                 .save(&record)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
@@ -412,8 +445,12 @@ impl McpOAuthBroker {
     }
 
     fn expiring(rec: &McpOAuthRecord) -> bool {
-        rec.expires_at_ms
-            .is_some_and(|at| at.saturating_sub(REFRESH_SKEW_MS) <= now_ms())
+        rec.expires_at_ms.is_some_and(|at| {
+            // Refresh a minute early, or halfway through a shorter lifetime, so a token issued
+            // for a minute or less is still used before it is replaced.
+            let lifetime = at.saturating_sub(rec.updated_at_ms).max(0);
+            at.saturating_sub(REFRESH_SKEW_MS.min(lifetime / 2)) <= now_ms()
+        })
     }
 
     /// The endpoint policy fixed at sign-in for `server` (also used for the gateway's upstream).
@@ -427,7 +464,10 @@ impl McpOAuthBroker {
     /// A current access token for `server`, refreshing first when it is about to expire.
     pub async fn access_token(&self, server: &str) -> Result<String, McpOAuthErrorCode> {
         let rec = self.usable_record(server)?;
-        if !Self::expiring(&rec) {
+        // Without a refresh token an expiring token is still the best there is until it expires.
+        let unrefreshable_but_valid =
+            rec.refresh_token.is_none() && rec.expires_at_ms.is_some_and(|at| at > now_ms());
+        if !Self::expiring(&rec) || unrefreshable_but_valid {
             return Ok(rec.access_token);
         }
         self.refresh(server, &rec.access_token).await
@@ -443,6 +483,10 @@ impl McpOAuthBroker {
             return Ok(rec.access_token);
         }
         let Some(refresh_token) = rec.refresh_token.clone() else {
+            // Nothing to refresh with, but the token has not expired and nobody refused it yet.
+            if rec.access_token != rejected && rec.expires_at_ms.is_some_and(|at| at > now_ms()) {
+                return Ok(rec.access_token);
+            }
             self.mark_needs_sign_in(&mut rec);
             return Err(McpOAuthErrorCode::Refresh);
         };
@@ -498,7 +542,20 @@ impl McpOAuthBroker {
         if self.store.save(rec).is_err() {
             tracing::warn!(server = %rec.server, "could not record that MCP OAuth needs sign-in");
         }
+        self.note_change();
         tracing::info!(server = %rec.server, "MCP OAuth session needs sign-in again");
+    }
+
+    /// The server refused `token` even after a refresh: it needs a new sign-in. Nothing changes
+    /// when a newer token was stored meanwhile.
+    pub(crate) async fn mark_rejected(&self, server: &str, token: &str) {
+        let lock = self.refresh_lock(server);
+        let _flight = lock.lock().await;
+        if let Ok(mut rec) = self.usable_record(server)
+            && rec.access_token == token
+        {
+            self.mark_needs_sign_in(&mut rec);
+        }
     }
 
     /// Signs out: deletes the local record and any sign-in still waiting, then revokes at the
@@ -512,10 +569,11 @@ impl McpOAuthBroker {
             .store
             .load(server)
             .map_err(|_| McpOAuthErrorCode::Store)?;
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|p| p.server != server);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.retain(|p| p.server != server);
+            self.bump_sign_in_epoch(server);
+        }
         self.drop_server_grants(server);
         if let Some(rec) = rec {
             self.store

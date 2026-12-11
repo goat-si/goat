@@ -178,6 +178,42 @@ describe("GithubAppSignInCard", () => {
     expect(view.frames().at(-1)).toMatchObject({ action: "signOut", host: "github.com" });
   });
 
+  it("keeps polling a pending sign-in after the host fails to answer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const view = mount();
+    await view.answer(view.frames()[0]!, signedOut);
+    act(() => view.button("Sign in")!.click());
+    await view.answer(view.frames().at(-1)!, {
+      ...signedOut,
+      hosts: [
+        {
+          host: "github.com",
+          state: "pending",
+          prompt: { userCode: "ABCD-1234", verificationUri: "https://github.com/login/device", expiresAt: Date.now() + 900_000 },
+        },
+      ],
+    });
+    const fail = async () => {
+      const before = view.frames().length;
+      await act(async () => {
+        vi.advanceTimersByTime(GITHUB_APP_PENDING_POLL_MS);
+        await Promise.resolve();
+      });
+      expect(view.frames().length).toBe(before + 1);
+      const poll = view.frames().at(-1)!;
+      expect(poll).toMatchObject({ action: "status" });
+      await act(async () => {
+        view.transport.emit({ type: "command_result", reqId: poll.reqId, ok: false, error: { code: "unavailable", reason: "host_busy", message: "Host is busy.", retryable: true } });
+        await Promise.resolve();
+      });
+    };
+    // Two failures in a row with the same message: the card still asks again.
+    await fail();
+    await fail();
+    await fail();
+    expect(view.container.querySelector("[role=alert]")?.textContent).toBe("Host is busy.");
+  });
+
   it("shows a failed sign-in as an alert and lets the user cancel a pending one", async () => {
     const view = mount();
     await view.answer(view.frames()[0]!, {

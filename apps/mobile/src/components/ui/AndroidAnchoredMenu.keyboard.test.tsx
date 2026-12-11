@@ -5,7 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 type Measured = (x: number, y: number, width: number, height: number) => void;
 // Measurements the anchor asked for and the test has not answered yet; the overlay answers at once.
-const h = vi.hoisted(() => ({ held: [] as Measured[], keyboard: true }));
+const h = vi.hoisted(() => ({ held: [] as Measured[], keyboard: true, keyboardCalls: 0 }));
 vi.mock("react-native", async () => {
   const { useEffect } = await import("react");
   type Props = {
@@ -37,8 +37,13 @@ vi.mock("react-native", async () => {
   return { View, Pressable, ScrollView: View };
 });
 vi.mock("react-native-keyboard-controller", () => ({
-  useKeyboardState: (pick: (state: { isVisible: boolean; height: number }) => unknown) =>
-    pick({ isVisible: h.keyboard, height: h.keyboard ? 250 : 0 }),
+  KeyboardController: {
+    isVisible: () => h.keyboard,
+  },
+  useKeyboardState: (pick: (state: { isVisible: boolean; height: number }) => unknown) => {
+    h.keyboardCalls += 1;
+    return pick({ isVisible: h.keyboard, height: h.keyboard ? 250 : 0 });
+  },
 }));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
 vi.mock("./OverlayPortal", () => ({
@@ -72,6 +77,7 @@ const click = (container: HTMLElement, label: string) =>
 async function mountMenu(options: { inTab?: boolean } = {}) {
   h.held.length = 0;
   h.keyboard = true;
+  h.keyboardCalls = 0;
   const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "measureInWindow");
   Object.defineProperty(HTMLElement.prototype, "measureInWindow", {
     configurable: true,
@@ -146,10 +152,13 @@ async function mountMenu(options: { inTab?: boolean } = {}) {
   };
 }
 
-it("closes an anchored menu when the keyboard hides", async () => {
+it("closes an anchored menu when the keyboard hides and skips useKeyboardState while closed", async () => {
   await using menu = await mountMenu();
+  // A closed menu must not subscribe to useKeyboardState on every IME frame.
+  expect(h.keyboardCalls).toBe(0);
   await menu.request();
   await menu.measure(300, 48);
+  expect(h.keyboardCalls).toBeGreaterThan(0);
   expect(menu.items()).toEqual(["Hide"]);
   await menu.hideKeyboard();
   expect(menu.items()).toEqual([]);

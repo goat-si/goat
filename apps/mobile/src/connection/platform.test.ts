@@ -699,3 +699,38 @@ describe("subscribePenBackgroundQuiesce", () => {
     remove();
   });
 });
+
+describe("mobile Pen socket and the offline approval data (P9-2)", () => {
+  beforeEach(() => {
+    native.cancelOpen.mockReset().mockResolvedValue(undefined);
+    native.closeSocket.mockReset().mockResolvedValue(undefined);
+    native.onSocketMessage.mockReset().mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockReset().mockImplementation(() => ({ remove() {} }));
+  });
+
+  it("fails the machine's offline data closed only when the machine no longer lists this phone", async () => {
+    const refused = vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {});
+    const target = {
+      nodeId: "node-offline-revocation",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "key-1",
+      environmentId: "env-offline-revocation",
+    };
+    const options = { capEnabled: false, loadNoiseKey: async () => "key-1", offlineRevocation: { refused } };
+
+    native.openSocket.mockReset().mockImplementation(async () => {
+      throw Object.assign(new Error("ERR_PEN_REFUSED: refused (4401)"), { code: "ERR_PEN_REFUSED" });
+    });
+    const plain = createMobilePenSocket(target, options);
+    await vi.waitFor(() => expect(plain.readyState).toBe(3));
+    expect(refused).not.toHaveBeenCalled();
+
+    native.openSocket.mockReset().mockImplementation(async () => {
+      throw Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), { code: "ERR_PEN_REFUSED" });
+    });
+    const unlisted = createMobilePenSocket(target, options);
+    await vi.waitFor(() => expect(unlisted.readyState).toBe(3));
+    expect(refused.mock.calls).toEqual([["env-offline-revocation", "key-1"]]);
+  });
+});

@@ -22,11 +22,16 @@ vi.mock("expo-crypto", () => ({
 }));
 
 const secureStore = new Map<string, string>();
-let failNextRead = false;
+// Reads of the DPoP proof key (a missing key is also looked up under its legacy name); the access token store reads
+// its own key from the same store.
+let reads = 0;
+let failReads = 0;
 vi.mock("expo-secure-store", () => ({
   getItemAsync: (key: string) => {
-    if (failNextRead) {
-      failNextRead = false;
+    if (!key.includes("dpop")) return Promise.resolve(secureStore.get(key) ?? null);
+    reads += 1;
+    if (failReads > 0) {
+      failReads -= 1;
       return Promise.reject(new Error("keychain locked"));
     }
     return Promise.resolve(secureStore.get(key) ?? null);
@@ -42,21 +47,45 @@ vi.mock("expo-secure-store", () => ({
 }));
 
 describe("managed relay DPoP signer", () => {
-  it.effect("loads the proof key again after a failed read", () =>
-    Effect.gen(function* () {
+  const signerLayer = () =>
+    ManagedRelayLayer.layer("https://relay.example.test").pipe(
+      Layer.provide(Layer.mergeAll(FetchHttpClient.layer, Dpop.layer)),
+    );
+
+  it.effect("creates the proof key in the background once the layer is built", () => {
+    secureStore.clear();
+    reads = 0;
+    failReads = 0;
+    return Effect.gen(function* () {
       const signer = yield* ManagedRelay.ManagedRelayDpopSigner;
-      failNextRead = true;
+      // No request has asked for the key yet; the warm-up alone reads, generates and stores it.
+      yield* Effect.promise(() =>
+        vi.waitFor(() => assert.equal([...secureStore.keys()].filter((key) => key.includes("dpop")).length, 1), {
+          timeout: 10_000,
+          interval: 10,
+        }),
+      );
+      const warmReads = reads;
+      assert.isAbove(warmReads, 0);
+
+      // The first use reuses the warmed key instead of loading it again.
+      const thumbprint = yield* signer.thumbprint;
+      assert.equal(yield* signer.thumbprint, thumbprint);
+      assert.equal(reads, warmReads);
+    }).pipe(Effect.provide(signerLayer()));
+  });
+
+  it.effect("keeps no failed load: the next use reads the proof key again", () => {
+    failReads = Number.POSITIVE_INFINITY;
+    return Effect.gen(function* () {
+      const signer = yield* ManagedRelay.ManagedRelayDpopSigner;
+      // The warm-up and this call both fail while the keychain is locked.
       const failed = yield* Effect.flip(signer.thumbprint);
       assert.equal(failed._tag, "ManagedRelayDpopKeyLoadError");
 
+      failReads = 0;
       const thumbprint = yield* signer.thumbprint;
       assert.equal(yield* signer.thumbprint, thumbprint);
-    }).pipe(
-      Effect.provide(
-        ManagedRelayLayer.layer("https://relay.example.test").pipe(
-          Layer.provide(Layer.mergeAll(FetchHttpClient.layer, Dpop.layer)),
-        ),
-      ),
-    ),
-  );
+    }).pipe(Effect.provide(signerLayer()));
+  });
 });

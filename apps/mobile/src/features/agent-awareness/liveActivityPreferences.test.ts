@@ -12,7 +12,10 @@ import {
   CloudEnvironmentLinkError,
   linkEnvironmentToCloudWithPreference,
 } from "../cloud/linkEnvironment";
-import { setLiveActivityUpdatesEnabled } from "./liveActivityPreferences";
+import {
+  resolveLiveActivityOperatingMode,
+  setLiveActivityUpdatesEnabled,
+} from "./liveActivityPreferences";
 import { updateAgentAwarenessRegistrationPreferences } from "./remoteRegistration";
 
 vi.mock("expo-secure-store", () => ({
@@ -161,5 +164,20 @@ describe("liveActivityPreferences", () => {
       expect(linkEnvironmentToCloudWithPreference).not.toHaveBeenCalled();
       expect(updateAgentAwarenessRegistrationPreferences).toHaveBeenCalledTimes(1);
     }).pipe(Effect.provide(layerTest));
+  });
+
+  it("resolves local Live Activity operating mode with capability and Low Power Mode", () => {
+    expect(
+      resolveLiveActivityOperatingMode({ enabled: false, supported: true, lowPowerMode: false }),
+    ).toBe("disabled");
+    expect(
+      resolveLiveActivityOperatingMode({ enabled: true, supported: false, lowPowerMode: false }),
+    ).toBe("disabled");
+    expect(
+      resolveLiveActivityOperatingMode({ enabled: true, supported: true, lowPowerMode: false }),
+    ).toBe("standard");
+    expect(
+      resolveLiveActivityOperatingMode({ enabled: true, supported: true, lowPowerMode: true }),
+    ).toBe("low_power");
   });
 });

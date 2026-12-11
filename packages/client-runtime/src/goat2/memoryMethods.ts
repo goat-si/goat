@@ -27,6 +27,10 @@ function command<K extends keyof CommandValue>(wire: Wire, body: CommandBody, ke
   }));
 }
 
+export function listGoat2MemoryExternalSources(wire: Wire) {
+  return command(wire, { type: "memory_external_sources" }, "memoryExternalSources");
+}
+
 export function listGoat2MemoryFiles(wire: Wire, input: Input<"memory_list_files"> = {}) {
   return command(wire, { ...input, type: "memory_list_files" }, "memoryFiles");
 }
@@ -59,6 +63,7 @@ export function clearGoat2Session(wire: Wire, input: Input<"clear_session">) {
 }
 
 export interface Goat2MemoryClient {
+  "goat2.memory.externalSources"(): ReturnType<typeof listGoat2MemoryExternalSources>;
   [GOAT2_MEMORY_METHODS.status](): ReturnType<typeof subscribeGoat2Memory>;
   [GOAT2_MEMORY_METHODS.listFiles](input?: Input<"memory_list_files">): ReturnType<typeof listGoat2MemoryFiles>;
   [GOAT2_MEMORY_METHODS.readFile](input: Input<"memory_read_file">): ReturnType<typeof readGoat2MemoryFile>;
@@ -76,6 +81,7 @@ export interface Goat2SessionClient {
 }
 
 export const registerGoat2MemoryMethods = () => ({
+  "goat2.memory.externalSources": (wire: Wire) => listGoat2MemoryExternalSources(wire),
   [GOAT2_MEMORY_METHODS.status]: (wire: Wire) => subscribeGoat2Memory(wire),
   [GOAT2_MEMORY_METHODS.listFiles]: (wire: Wire, input: unknown) => listGoat2MemoryFiles(wire, input as Input<"memory_list_files"> | undefined),
   [GOAT2_MEMORY_METHODS.readFile]: (wire: Wire, input: unknown) => readGoat2MemoryFile(wire, input as Input<"memory_read_file">),

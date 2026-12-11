@@ -6,6 +6,7 @@ import {
   type ScopedThreadRef,
   THREAD_JUMP_KEYBINDING_COMMANDS,
   BOT_JUMP_KEYBINDING_COMMANDS,
+  RAIL_JUMP_KEYBINDING_COMMANDS,
 } from "@goat2/contracts";
 import {
   type GoatVizErrorMessage,
@@ -85,6 +86,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "bot.previous",
   "bot.next",
   ...BOT_JUMP_KEYBINDING_COMMANDS,
+  ...RAIL_JUMP_KEYBINDING_COMMANDS,
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 ]);

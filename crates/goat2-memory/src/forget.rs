@@ -9,7 +9,6 @@ use goat2_contracts::{MemoryForgetTarget, MemoryHlc};
 use serde::{Deserialize, Serialize};
 use unicode_general_category::{GeneralCategory as Gc, get_general_category};
 use unicode_normalization::UnicodeNormalization;
-use uuid::Uuid;
 
 use crate::MemoryError;
 use crate::episodic::{EpisodicRecord, parse_shard_records, render_markdown_shard};
@@ -137,7 +136,7 @@ impl ForgetTombstone {
             let salt = self
                 .salt
                 .clone()
-                .unwrap_or_else(|| format!("s-{}", Uuid::new_v4().simple()));
+                .unwrap_or_else(|| crate::io::generated_hex_id("s-"));
             let hashes = compute_salted_shingles(&salt, trimmed);
             if !hashes.is_empty() {
                 self.salt = Some(salt);

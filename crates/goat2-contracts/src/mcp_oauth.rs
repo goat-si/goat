@@ -21,6 +21,25 @@ pub const MCP_OAUTH_LOGIN_PATH: &str = "/api/mcp/oauth/login";
 pub const MCP_OAUTH_REVOKE_PATH: &str = "/api/mcp/oauth/revoke";
 /// Engines reach an OAuth-connected server at `<host origin>/mcp/gateway/<server name>`.
 pub const MCP_OAUTH_GATEWAY_PREFIX: &str = "/mcp/gateway/";
+/// Home host, ui token, `?machine=<nodeId>`: another machine's HTTP MCP servers, with the same
+/// bodies and answers as [MCP_OAUTH_STATUS_PATH], [MCP_OAUTH_LOGIN_PATH] and
+/// [MCP_OAUTH_REVOKE_PATH]. The home host relays them over Pen 2; a sign-in returns to this
+/// host's loopback [MCP_OAUTH_CALLBACK_PATH], which hands the answer to that machine. That
+/// machine exchanges the code and keeps the tokens: no token crosses Pen 2.
+pub const MCP_OAUTH_REMOTE_STATUS_PATH: &str = "/api/mcp/oauth/remote/status";
+/// See [MCP_OAUTH_REMOTE_STATUS_PATH].
+pub const MCP_OAUTH_REMOTE_LOGIN_PATH: &str = "/api/mcp/oauth/remote/login";
+/// See [MCP_OAUTH_REMOTE_STATUS_PATH].
+pub const MCP_OAUTH_REMOTE_REVOKE_PATH: &str = "/api/mcp/oauth/remote/revoke";
+/// Peer routes (Pen 2, `ManageSettings`) the home host calls on the machine that owns the servers.
+/// `GET`: [McpOAuthStatusResponse].
+pub const MCP_OAUTH_PEER_STATUS_PATH: &str = "/peer/mcp/oauth/status";
+/// `POST` [McpOAuthPeerLoginRequest] -> [McpOAuthLoginResponse].
+pub const MCP_OAUTH_PEER_LOGIN_PATH: &str = "/peer/mcp/oauth/login";
+/// `POST` [McpOAuthRevokeRequest] -> [McpOAuthStatusResponse].
+pub const MCP_OAUTH_PEER_REVOKE_PATH: &str = "/peer/mcp/oauth/revoke";
+/// `POST` [McpOAuthPeerCompleteRequest] -> [McpOAuthPeerCompleteResponse].
+pub const MCP_OAUTH_PEER_COMPLETE_PATH: &str = "/peer/mcp/oauth/complete";
 /// Most scopes a login request may name.
 pub const MAX_MCP_OAUTH_SCOPES: usize = 32;
 /// Longest scope token or static client id accepted from the UI.
@@ -44,6 +63,22 @@ pub fn is_goat_mcp_gateway_url(url: &str) -> bool {
         && path
             .strip_prefix(MCP_OAUTH_GATEWAY_PREFIX)
             .is_some_and(crate::is_valid_mcp_server_name)
+}
+
+/// Whether `uri` is a host's own loopback sign-in callback, exactly
+/// `http://127.0.0.1:<port>`[MCP_OAUTH_CALLBACK_PATH] (RFC 8252 section 7.3): the only redirect a
+/// relayed sign-in may name, so a sign-in answer can only ever return to a GOAT host's own port.
+pub fn is_loopback_callback_uri(uri: &str) -> bool {
+    let Some(rest) = uri.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let Some((port, path)) = rest.split_once('/') else {
+        return false;
+    };
+    port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+        && format!("/{path}") == MCP_OAUTH_CALLBACK_PATH
 }
 
 /// RFC 6749 section 3.3 scope token characters: %x21 / %x23-5B / %x5D-7E (no space, quote or
@@ -244,6 +279,60 @@ pub struct McpOAuthRevokeRequest {
     pub server: String,
 }
 
+/// [MCP_OAUTH_PEER_LOGIN_PATH]: a sign-in another machine starts for this one; the answer returns
+/// to `redirect_uri`, that machine's loopback callback ([is_loopback_callback_uri]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpOAuthPeerLoginRequest {
+    pub login: McpOAuthLoginRequest,
+    pub redirect_uri: String,
+}
+
+impl McpOAuthPeerLoginRequest {
+    /// [McpOAuthLoginRequest::validate] and a loopback callback redirect.
+    pub fn validate(&self) -> Result<(), McpOAuthErrorCode> {
+        self.login.validate()?;
+        if !is_loopback_callback_uri(&self.redirect_uri) {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
+        Ok(())
+    }
+}
+
+/// [MCP_OAUTH_PEER_COMPLETE_PATH]: the authorization server's answer, as the home host's callback
+/// received it. The code is useless without the PKCE verifier, which never leaves the machine that
+/// started the sign-in.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpOAuthPeerCompleteRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iss: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for McpOAuthPeerCompleteRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpOAuthPeerCompleteRequest")
+            .field("state", &self.state.as_ref().map(|_| "<redacted>"))
+            .field("code", &self.code.as_ref().map(|_| "<redacted>"))
+            .field("iss", &self.iss)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+/// Answer to [McpOAuthPeerCompleteRequest]: the server that is now signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthPeerCompleteResponse {
+    pub server: String,
+}
+
 /// Error body of every `/api/mcp/oauth/*` route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -319,6 +408,47 @@ mod tests {
             serde_json::to_value(&conn).unwrap(),
             json!({"server": "linear", "state": "needs_sign_in", "scopes": [], "client": "dynamic",
                    "expiresAtMs": 5, "error": "refresh"})
+        );
+    }
+
+    #[test]
+    fn a_relayed_sign_in_may_only_return_to_a_loopback_callback() {
+        assert!(is_loopback_callback_uri(
+            "http://127.0.0.1:4100/api/mcp/oauth/callback"
+        ));
+        for uri in [
+            "https://127.0.0.1:4100/api/mcp/oauth/callback",
+            "http://localhost:4100/api/mcp/oauth/callback",
+            "http://127.0.0.1/api/mcp/oauth/callback",
+            "http://127.0.0.1:0/api/mcp/oauth/callback",
+            "http://127.0.0.1:99999/api/mcp/oauth/callback",
+            "http://127.0.0.1:4100/api/mcp/oauth/callback?x=1",
+            "http://127.0.0.1:4100/api/mcp/oauth/callback/",
+            "http://127.0.0.1:4100@evil.example/api/mcp/oauth/callback",
+            "http://evil.example:4100/api/mcp/oauth/callback",
+        ] {
+            assert!(!is_loopback_callback_uri(uri), "{uri}");
+        }
+        let req: McpOAuthPeerLoginRequest = serde_json::from_value(json!({
+            "login": {"server": "linear"},
+            "redirectUri": "http://127.0.0.1:4100/api/mcp/oauth/callback"
+        }))
+        .unwrap();
+        assert!(req.validate().is_ok());
+        let away = McpOAuthPeerLoginRequest {
+            redirect_uri: "https://evil.example/cb".into(),
+            ..req
+        };
+        assert_eq!(away.validate(), Err(McpOAuthErrorCode::InvalidRequest));
+        let complete = McpOAuthPeerCompleteRequest {
+            state: Some("s".into()),
+            code: Some("c".into()),
+            ..Default::default()
+        };
+        let shown = format!("{complete:?}");
+        assert!(
+            !shown.contains("\"c\"") && !shown.contains("\"s\""),
+            "{shown}"
         );
     }
 

@@ -38,6 +38,7 @@ import type {
 } from "../../lib/threadActivity";
 import type { CompactBeforeSendState } from "./CompactBeforeSendNotice";
 import type { ThreadFeedHistoryControls } from "./ThreadFeed";
+import type { PullRefreshBinding } from "../../state/use-environment-pull-refresh";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import type { RedirectBeforeDispatch } from "../../state/redirectSettings";
 
@@ -110,6 +111,7 @@ export interface ThreadDetailScreenProps {
   /** The thread's messages are still catching up with the host (opening it, or a resync on return). */
   readonly threadCatchingUp?: boolean;
   readonly historyControls?: ThreadFeedHistoryControls;
+  readonly pullRefresh?: PullRefreshBinding | null;
   readonly activeThreadBusy: boolean;
   readonly canStopThread: boolean;
   readonly queuedRunEdit: QueuedRunEdit | null;

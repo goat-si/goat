@@ -298,6 +298,14 @@ keybindings?: boolean,
  */
 appearanceSync?: boolean,
 /**
+ * This host knows appearance layout slots, theme history and the agent theme review
+ * (`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on
+ * `update_appearance`). On a phone connection it also means the phone may read the
+ * appearance (`orchestration:read`), receive `appearance_updated`, and answer a review
+ * (`settings:write`, `themeAction` only). Omitted when false, as an older host sends.
+ */
+appearanceReview?: boolean,
+/**
  * This host accepts `measure_storage`. Omitted on older hosts.
  */
 storageMeasure?: boolean,

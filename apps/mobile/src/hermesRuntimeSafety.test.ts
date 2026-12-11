@@ -11,7 +11,8 @@ import { describe, expect, it } from "vite-plus/test";
  * Third-party node_modules are out of scope. Sources:
  * - Hermes Intl ships Collator, DateTimeFormat and NumberFormat only (meta/hermes doc/IntlAPIs.md, doc/Features.md);
  *   Array.fromAsync is unimplemented (doc/Features.md). Intl.Locale and Intl.DisplayNames exist only after
- *   src/i18n/intl-polyfills.ts runs, so other modules must not reach them at import time.
+ *   src/i18n/intl-polyfills.ts runs (it installs each @formatjs polyfill only where the runtime lacks the API), so other
+ *   modules must not reach them at import time.
  * - React Native installs no structuredClone, URLPattern or crypto global, and its URL class has no static
  *   canParse/parse (react-native Libraries/Core/setUpXHR.js, Libraries/Blob/URL.js).
  *

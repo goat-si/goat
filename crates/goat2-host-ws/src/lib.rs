@@ -13,6 +13,7 @@ pub mod channel_oauth_http;
 pub mod fleet_routing_http;
 pub mod http_wire;
 pub mod mcp_oauth_http;
+pub mod mcp_oauth_relay;
 pub mod media_gen_http;
 pub(crate) mod peer_http_proxy;
 pub mod phone_pairing;
@@ -29,7 +30,14 @@ pub fn auth_routing_router(
     auth: (std::path::PathBuf, String, http_guard::HttpGuard),
 ) -> axum::Router {
     let mcp_oauth = match host.0.mcp_oauth_api() {
-        Some(api) => mcp_oauth_http::router(api, auth.1.clone(), auth.2.clone()),
+        Some(api) => mcp_oauth_http::router(
+            api,
+            auth.1.clone(),
+            auth.2.clone(),
+            Some(std::sync::Arc::new(mcp_oauth_relay::PenRelay(
+                host.0.clone(),
+            ))),
+        ),
         None => axum::Router::new(),
     };
     account_http::router_with_host(

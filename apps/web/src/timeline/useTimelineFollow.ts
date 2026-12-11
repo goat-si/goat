@@ -29,6 +29,12 @@ export interface UseTimelineFollowInput {
   readonly listRef: RefObject<LegendListRef | null>;
   /** Pending/optimistic user messages sent from the composer (outbox / starting). */
   readonly pending?: ReadonlyArray<{ readonly id: string }> | undefined;
+  /**
+   * Find is open in this timeline. Find moves the list itself (jumps to
+   * matches, older pages it reads), so reaching the end does not re-arm follow
+   * while it is open; closing it resumes follow only when the reader is at the end.
+   */
+  readonly suspended?: boolean | undefined;
 }
 
 export interface UseTimelineFollowResult {
@@ -72,7 +78,7 @@ function samePendingIds(
 }
 
 export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFollowResult {
-  const { threadKey, listRef, pending } = input;
+  const { threadKey, listRef, pending, suspended = false } = input;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const keyUpGuardUntilRef = useRef(0);
   const postSendGuardUntilRef = useRef(0);
@@ -176,6 +182,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
 
   // Written at commit, before the layout effects and scroll handlers that read (and advance) it.
   const followRef = useLatestRef<TimelineFollow>(follow);
+  const suspendedRef = useLatestRef(suspended);
 
   const shouldOfferScrollToEnd = follow.mode !== "following" && !isAtEnd;
   const showScrollToEnd =
@@ -332,7 +339,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
       deferredEndCheckTimerRef.current = setTimeout(() => {
         deferredEndCheckTimerRef.current = null;
         const scrollNode = viewportRef.current?.scrollNode;
-        if (!scrollNode || followRef.current.mode !== "released") return;
+        if (!scrollNode || followRef.current.mode !== "released" || suspendedRef.current) return;
         const stillAtEnd = resolveTimelineIsAtEnd({
           contentLength: scrollNode.scrollHeight,
           scroll: scrollNode.scrollTop,
@@ -355,8 +362,31 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
         ? current
         : { threadKey, isAtEnd: nextIsAtEnd },
     );
+    if (nextIsAtEnd && suspendedRef.current) return;
     applyFollowEvent({ type: nextIsAtEnd ? "reachedEnd" : "leftEnd" });
   });
+
+  // Closing find: follow the live end again only from the end itself. Find
+  // closing because another thread opened leaves that thread's opening follow alone.
+  const committedSuspendedRef = useRef({ threadKey, suspended });
+  // oxlint-disable-next-line goat/react-effect-budget -- reads the scroll node at the commit that closes find, before paint
+  useLayoutEffect(() => {
+    const previous = committedSuspendedRef.current;
+    committedSuspendedRef.current = { threadKey, suspended };
+    if (!previous.suspended || suspended || previous.threadKey !== threadKey) return;
+    const scrollNode = viewportRef.current?.scrollNode;
+    if (!scrollNode) return;
+    const atEnd = resolveTimelineIsAtEnd({
+      contentLength: scrollNode.scrollHeight,
+      scroll: scrollNode.scrollTop,
+      scrollLength: scrollNode.clientHeight,
+    });
+    if (atEnd) applyFollowEvent({ type: "followEnd" });
+    else {
+      applyFollowEvent({ type: "navigated" });
+      applyFollowEvent({ type: "leftEnd" });
+    }
+  }, [applyFollowEvent, suspended, threadKey]);
 
   const handleToolOutputCollapsedAtEnd = useStableCallback(() => {
     keyUpGuardUntilRef.current = 0;
@@ -375,7 +405,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
   });
 
   return {
-    liveFollowEnabled: follow.mode === "following",
+    liveFollowEnabled: follow.mode === "following" && !suspended,
     isAtEnd,
     showScrollToEnd,
     attachTimelineViewport,

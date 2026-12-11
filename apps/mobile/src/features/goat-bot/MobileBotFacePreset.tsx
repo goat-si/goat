@@ -95,26 +95,74 @@ function memberStateEyes(shape: MobileBotShape, state: GoatBotFaceState) {
   }
 }
 
-export function MobileBotFacePreset({
-  shape,
-  color,
-  size,
-  state = "idle",
-  motion = null,
-}: {
-  readonly shape: MobileBotShape;
-  readonly color?: string | null;
+interface PresetLayerProps {
+  readonly bodyPath: string;
+  readonly fillColor: string;
   readonly size: number;
-  readonly state?: GoatBotFaceState;
-  readonly motion?: FaceMotion | null;
-}) {
-  const art = SHAPES[shape];
-  const eyesArt = memberStateEyes(shape, state);
+  readonly eyesArt: ReturnType<typeof memberStateEyes>;
+}
+
+function PresetBodySvg({ bodyPath, fillColor, size, eyesArt }: PresetLayerProps) {
+  return (
+    <Svg style={StyleSheet.absoluteFill} width={size} height={size} viewBox="0 0 40 40">
+      <Path d={bodyPath} fill={fillColor} />
+      {eyesArt.sleepMark ? (
+        <Path
+          d={GOAT_BOT_HEAD_SLEEP_MARK_PATH}
+          transform="translate(-4 0) scale(2)"
+          fill="none"
+          stroke={fillColor}
+          strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : null}
+    </Svg>
+  );
+}
+
+function PresetEyesSvg({ size, eyesArt }: Pick<PresetLayerProps, "size" | "eyesArt">) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 40 40">
+      {eyesArt.eyes ? (
+        <ThemedPath d={eyesArt.eyes} colorClassName="accent-screen" fill="currentColor" />
+      ) : null}
+      {eyesArt.strokes ? (
+        <ThemedPath
+          d={eyesArt.strokes}
+          colorClassName="accent-screen"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH * 1.9}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : null}
+      {eyesArt.accent ? (
+        <ThemedPath
+          d={eyesArt.accent}
+          colorClassName="accent-screen"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+        />
+      ) : null}
+    </Svg>
+  );
+}
+
+function AnimatedMobileBotFacePreset({
+  bodyPath,
+  fillColor,
+  size,
+  eyesArt,
+  motion,
+}: PresetLayerProps & { readonly motion: FaceMotion }) {
   const progress = useAnimatedValue(0);
   // oxlint-disable-next-line goat/react-effect-budget -- drives native-driver eye + body loop while active
   useEffect(() => {
     progress.setValue(0);
-    if (motion === null) return;
     const loop = NativeAnimated.loop(
       NativeAnimated.timing(progress, {
         toValue: 1,
@@ -127,7 +175,7 @@ export function MobileBotFacePreset({
     return () => loop.stop();
   }, [motion, progress]);
 
-  const frames = motion?.frames ?? STILL_FRAMES;
+  const frames = motion.frames.length >= 2 ? motion.frames : STILL_FRAMES;
   const inputRange = frames.map((frame) => frame.at);
   const translateX = progress.interpolate({
     inputRange,
@@ -142,7 +190,7 @@ export function MobileBotFacePreset({
     outputRange: frames.map((frame) => frame.scaleY),
   });
 
-  const bodyFrames = motion?.bodyFrames && motion.bodyFrames.length >= 2 ? motion.bodyFrames : STILL_BODY_FRAMES;
+  const bodyFrames = motion.bodyFrames && motion.bodyFrames.length >= 2 ? motion.bodyFrames : STILL_BODY_FRAMES;
   const bodyInput = bodyFrames.map((frame) => frame.at);
   const bodyTx = progress.interpolate({
     inputRange: bodyInput,
@@ -165,14 +213,13 @@ export function MobileBotFacePreset({
     outputRange: bodyFrames.map((frame) => frame.scaleY),
   });
 
-  const fillColor = color ?? COLORS.zinc.hex;
   return (
     <View style={{ width: size, height: size }}>
       <NativeAnimated.View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
-          motion?.bodyFrames
+          motion.bodyFrames
             ? {
                 transform: [
                   { translateX: bodyTx },
@@ -185,59 +232,83 @@ export function MobileBotFacePreset({
             : undefined,
         ]}
       >
-        <Svg style={StyleSheet.absoluteFill} width={size} height={size} viewBox="0 0 40 40">
-          <Path d={art.body} fill={fillColor} />
-          {eyesArt.sleepMark ? (
-            <Path
-              d={GOAT_BOT_HEAD_SLEEP_MARK_PATH}
-              transform="translate(-4 0) scale(2)"
-              fill="none"
-              stroke={fillColor}
-              strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          ) : null}
-        </Svg>
+        <PresetBodySvg bodyPath={bodyPath} fillColor={fillColor} size={size} eyesArt={eyesArt} />
         <NativeAnimated.View
           pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            motion
-              ? {
-                  transform: [{ translateX }, { translateY }, { scaleY }],
-                }
-              : undefined,
-          ]}
+          style={[StyleSheet.absoluteFill, { transform: [{ translateX }, { translateY }, { scaleY }] }]}
         >
-          <Svg width={size} height={size} viewBox="0 0 40 40">
-            {eyesArt.eyes ? (
-              <ThemedPath d={eyesArt.eyes} colorClassName="accent-screen" fill="currentColor" />
-            ) : null}
-            {eyesArt.strokes ? (
-              <ThemedPath
-                d={eyesArt.strokes}
-                colorClassName="accent-screen"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH * 1.9}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            ) : null}
-            {eyesArt.accent ? (
-              <ThemedPath
-                d={eyesArt.accent}
-                colorClassName="accent-screen"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.8}
-                strokeLinecap="round"
-              />
-            ) : null}
-          </Svg>
+          <PresetEyesSvg size={size} eyesArt={eyesArt} />
         </NativeAnimated.View>
       </NativeAnimated.View>
     </View>
+  );
+}
+
+export function MobileBotFacePreset({
+  shape,
+  color,
+  size,
+  state = "idle",
+  motion = null,
+}: {
+  readonly shape: MobileBotShape;
+  readonly color?: string | null;
+  readonly size: number;
+  readonly state?: GoatBotFaceState;
+  readonly motion?: FaceMotion | null;
+}) {
+  const art = SHAPES[shape];
+  const eyesArt = memberStateEyes(shape, state);
+  const fillColor = color ?? COLORS.zinc.hex;
+  if (motion !== null) {
+    return (
+      <AnimatedMobileBotFacePreset
+        bodyPath={art.body}
+        fillColor={fillColor}
+        size={size}
+        eyesArt={eyesArt}
+        motion={motion}
+      />
+    );
+  }
+  return (
+    <Svg width={size} height={size} viewBox="0 0 40 40">
+      <Path d={art.body} fill={fillColor} />
+      {eyesArt.sleepMark ? (
+        <Path
+          d={GOAT_BOT_HEAD_SLEEP_MARK_PATH}
+          transform="translate(-4 0) scale(2)"
+          fill="none"
+          stroke={fillColor}
+          strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : null}
+      {eyesArt.eyes ? (
+        <ThemedPath d={eyesArt.eyes} colorClassName="accent-screen" fill="currentColor" />
+      ) : null}
+      {eyesArt.strokes ? (
+        <ThemedPath
+          d={eyesArt.strokes}
+          colorClassName="accent-screen"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH * 1.9}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : null}
+      {eyesArt.accent ? (
+        <ThemedPath
+          d={eyesArt.accent}
+          colorClassName="accent-screen"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+        />
+      ) : null}
+    </Svg>
   );
 }

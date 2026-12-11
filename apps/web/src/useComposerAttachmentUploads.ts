@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   composerAttachmentDedupKeys,
   deduplicateAttachmentBatch,
@@ -130,6 +130,24 @@ function incomingFileDedupKeys(
     lastModified: file.lastModified > 0 ? file.lastModified : undefined,
     contentHash,
   });
+}
+
+function sameUploadItem(a: ComposerUploadItem, b: ComposerUploadItem | undefined): boolean {
+  if (b === undefined) return false;
+  const left: Readonly<Record<string, unknown>> = a;
+  const right: Readonly<Record<string, unknown>> = b;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.is(left[key], right[key]));
+}
+
+/** One composer's items: returns the array it returned last while every item still has the same fields. */
+function createItemsSharer(): (next: ComposerUploadItem[]) => ComposerUploadItem[] {
+  let previous: ComposerUploadItem[] = [];
+  return (next) => {
+    if (next.length === previous.length && next.every((item, index) => sameUploadItem(item, previous[index]))) return previous;
+    previous = next;
+    return next;
+  };
 }
 
 /**
@@ -467,7 +485,10 @@ export function useComposerAttachmentUploads({
     return chipIds;
   };
 
-  const items: ComposerUploadItem[] = useRenderPhase(() =>
+  // The previous array while no item changed: the column re-renders on every streamed delta, and a fresh items array made
+  // a fresh uploads value that re-rendered the whole composer each time (Perf-R9, timelineStreamingRenders.browser.test.tsx).
+  const [shareItems] = useState(createItemsSharer);
+  const items: ComposerUploadItem[] = useRenderPhase(() => shareItems(
     entries.map(({ attachment, previewUrl, error, snapShotContext, preparing, pasteChipId }) => {
       const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
       const status = error ? "failed" : preparing ? "uploading" : state?.status ?? "uploading";
@@ -489,7 +510,7 @@ export function useComposerAttachmentUploads({
             : {}),
         ...(state?.status === "uploading" ? { progress: state.progress } : {}),
       };
-    }),
+    })),
   );
 
   const seen = new Set<string>();

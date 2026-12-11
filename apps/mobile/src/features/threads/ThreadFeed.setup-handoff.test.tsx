@@ -1,8 +1,8 @@
 import { MessageId, RunId, TurnItemId } from "@goat2/contracts";
-import { createRef, type ReactNode } from "react";
+import { createRef, type ComponentProps, type ReactNode } from "react";
 import type { SharedValue } from "react-native-reanimated";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createNativeMemoryHarness,
   renderNative,
@@ -139,7 +139,13 @@ vi.mock("./work-log-layout", () => {
     WorkLogPressable: Container,
   };
 });
-vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: (props: { label: string; accessibilityLabel?: string; onPress?: () => void }) => (
+    <button type="button" aria-label={props.accessibilityLabel ?? props.label} onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../state/threads", () => ({ environmentThreadDetails: {}, threadEnvironment: {} }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => () => {} }));
@@ -222,13 +228,23 @@ vi.mock("@legendapp/list/keyboard", () => ({
     renderItem,
     ListHeaderComponent,
     ListFooterComponent,
+    refreshing,
+    onRefresh,
   }: {
     data: Array<{ id: string }>;
     renderItem: (info: { item: unknown; index: number }) => ReactNode;
     ListHeaderComponent?: ReactNode;
     ListFooterComponent?: ReactNode;
+    refreshing?: boolean;
+    onRefresh?: () => void;
   }) => (
     <div>
+      {/* The native refresh control above the rows, and its spinner while refreshing. */}
+      {onRefresh ? (
+        <div data-testid="feed-refresh-control">
+          {refreshing ? <span role="progressbar">Refreshing</span> : null}
+        </div>
+      ) : null}
       {ListHeaderComponent}
       {data.map((item, index) => (
         <div key={item.id} data-rowid={item.id}>
@@ -661,4 +677,97 @@ it("reopens finished setup details, preserves failure access, and shows nothing 
     await view.unmount();
     h.dispose();
   }
+});
+
+// A pull on the timeline's top edge refreshes only once the start of the conversation is loaded;
+// while earlier history remains, that edge keeps loading it.
+describe("pull to refresh on the thread timeline", () => {
+  const baseProps = () => ({
+    environmentId: nativeEnv,
+    threadId,
+    threadTitle: "Thread",
+    detailRef: null,
+    feed: testFeed(),
+    queuedMessages: [],
+    dispatchingMessageId: null,
+    onEditPendingMessage: null,
+    contentPresentation: { kind: "ready" as const },
+    agentLabel: "Agent",
+    latestRun: null,
+    activeWorkStartedAt: null,
+    listRef: createRef<LegendListRef>(),
+    freeze: shared(false),
+    anchorMessageId: null,
+    contentInsetEndAdjustment: shared(0),
+    keyboardOffset: 0,
+  });
+  const history = (overrides: { hasMoreHistory: boolean; loading: boolean }) => ({
+    cursor: null,
+    error: null,
+    onLoadEarlier: () => {},
+    onLoadThrough: async () => true,
+    ...overrides,
+  });
+
+  async function show(props: Partial<ComponentProps<typeof ThreadFeed>>) {
+    const h = createNativeMemoryHarness();
+    const view = renderNative(h, <ThreadFeed {...baseProps()} {...props} />);
+    await view.render();
+    return {
+      control: () => view.container.querySelector('[data-testid="feed-refresh-control"]'),
+      spinner: () => view.container.querySelector('[role="progressbar"]'),
+      loadEarlier: () => view.container.querySelector('[aria-label="Load earlier activity"]'),
+      rerender: (next: Partial<ComponentProps<typeof ThreadFeed>>) =>
+        view.rerender(<ThreadFeed {...baseProps()} {...next} />),
+      close: async () => {
+        await view.unmount();
+        h.dispose();
+      },
+    };
+  }
+
+  it("offers a pull when the whole conversation is loaded and shows its spinner while it runs", async () => {
+    const onRefresh = vi.fn();
+    const feed = await show({ pullRefresh: { refreshing: false, onRefresh } });
+    try {
+      expect(feed.control()).not.toBeNull();
+      expect(feed.spinner()).toBeNull();
+      await feed.rerender({ pullRefresh: { refreshing: true, onRefresh } });
+      expect(feed.spinner()?.textContent).toBe("Refreshing");
+      await feed.rerender({ pullRefresh: { refreshing: false, onRefresh } });
+      expect(feed.spinner()).toBeNull();
+    } finally {
+      await feed.close();
+    }
+  });
+
+  it("keeps the top edge for Load earlier while earlier history remains", async () => {
+    const feed = await show({
+      pullRefresh: { refreshing: false, onRefresh: () => {} },
+      historyControls: history({ hasMoreHistory: true, loading: false }),
+    });
+    try {
+      expect(feed.loadEarlier()).not.toBeNull();
+      expect(feed.control()).toBeNull();
+    } finally {
+      await feed.close();
+    }
+  });
+
+  it("offers no pull while the last earlier page is still loading", async () => {
+    const feed = await show({
+      pullRefresh: { refreshing: false, onRefresh: () => {} },
+      historyControls: history({ hasMoreHistory: false, loading: true }),
+    });
+    try {
+      expect(feed.control()).toBeNull();
+      await feed.rerender({
+        pullRefresh: { refreshing: false, onRefresh: () => {} },
+        historyControls: history({ hasMoreHistory: false, loading: false }),
+      });
+      expect(feed.control()).not.toBeNull();
+    } finally {
+      await feed.close();
+    }
+  });
 });

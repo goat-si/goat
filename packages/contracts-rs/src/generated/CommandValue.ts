@@ -32,6 +32,7 @@ import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
+import type { DirectoryBrowseEntry } from "./DirectoryBrowseEntry.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
@@ -72,6 +73,7 @@ import type { MemoryDreamPendingApproval } from "./MemoryDreamPendingApproval.ts
 import type { MemoryDreamReport } from "./MemoryDreamReport.ts";
 import type { MemoryEditResult } from "./MemoryEditResult.ts";
 import type { MemoryEffectivePromptPreview } from "./MemoryEffectivePromptPreview.ts";
+import type { MemoryExternalSourcesResult } from "./MemoryExternalSourcesResult.ts";
 import type { MemoryFileDocument } from "./MemoryFileDocument.ts";
 import type { MemoryFileEntry } from "./MemoryFileEntry.ts";
 import type { MemoryForgetResult } from "./MemoryForgetResult.ts";
@@ -145,6 +147,7 @@ import type { TurnMemoryReceipt } from "./TurnMemoryReceipt.ts";
 import type { UsageLedgerScopeReport } from "./UsageLedgerScopeReport.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
+import type { WorkspaceDirectoryCreated } from "./WorkspaceDirectoryCreated.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
 import type { WorkspaceFileWritten } from "./WorkspaceFileWritten.ts";
 import type { WorkspaceGitStatusList } from "./WorkspaceGitStatusList.ts";
@@ -367,6 +370,14 @@ workspaceFile?: WorkspaceFile,
  */
 workspaceFileWritten?: WorkspaceFileWritten,
 /**
+ * `workspace_create_directory`: the folder was made.
+ */
+workspaceDirectoryCreated?: WorkspaceDirectoryCreated,
+/**
+ * `create_directory`: the folder that was made, by name and full path.
+ */
+directoryCreated?: DirectoryBrowseEntry,
+/**
  * `workspace_git_status`: the workspace's changed paths.
  */
 workspaceGitStatus?: WorkspaceGitStatusList,
@@ -444,6 +455,10 @@ memoryCompact?: MemoryCompactResult,
  * Result of `memory_rebuild_index`.
  */
 memoryRebuildIndex?: MemoryRebuildIndexResult,
+/**
+ * Result of every `memory_external_source*` command: all registered external folders.
+ */
+memoryExternalSources?: MemoryExternalSourcesResult,
 /**
  * Result of `memory_dream_now`.
  */

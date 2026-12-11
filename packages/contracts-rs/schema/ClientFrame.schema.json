@@ -14,6 +14,112 @@
       ],
       "type": "string"
     },
+    "AppearanceThemeAction": {
+      "description": "The person's appearance action on `update_appearance` `themeAction`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keep the theme under review `generation` (optionally saving it as a custom theme). A stale\ngeneration changes nothing.",
+          "properties": {
+            "generation": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "keep",
+              "type": "string"
+            },
+            "saveAs": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AppearanceThemeSaveAs"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Undo the theme under review `generation`. A stale generation changes nothing.",
+          "properties": {
+            "generation": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "revert",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Go back to a history entry; the current appearance goes into history first.",
+          "properties": {
+            "kind": {
+              "const": "restore",
+              "type": "string"
+            },
+            "snapshotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "snapshotId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Default look: no environment theme, no palette, no layout; the current one goes into history.",
+          "properties": {
+            "kind": {
+              "const": "resetToDefault",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AppearanceThemeSaveAs": {
+      "additionalProperties": false,
+      "description": "Name for the copy `keep` saves into `customThemes` (Save preset).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
     "ApprovedFallback": {
       "description": "One pre-approved backup model of a bot (`BotProfile.approvedFallbacks`, in the order tried).\nAn entry on another provider than the bot's own carries the person's consent.",
       "properties": {
@@ -7963,6 +8069,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "themeAction": {
+          "$ref": "#/$defs/AppearanceThemeAction",
+          "description": "Keep, undo, restore or reset ([crate::AppearanceThemeAction]); sent only when\n`host_status.appearanceReview` is true. A phone may send this field and nothing else."
+        },
         "themeId": {
           "type": [
             "string",
@@ -13566,6 +13676,97 @@
     },
     {
       "additionalProperties": false,
+      "description": "Make a new folder in a thread's workspace (the Files tree's New folder). `relativePath` names\nthe folder relative to the workspace (`a/b` makes `a` too when it is missing); every segment\nis a plain folder name: not empty, `.` or `..`, no control character, at most 255 bytes, not\na Git metadata name, and on a Windows host none of `<>:\"|?*`, no trailing dot or space and\nno device name. As `workspace_write_file` the host resolves the thread's own folder on the\nmachine that runs it (`cwd` is never trusted to pick another checkout), refuses a path\noutside it, through a link out of it, in a Git folder or in the host's data folder outside\nits managed worktrees, and never replaces anything: the last folder must be new.\nOn Unix every folder is made relative to its parent held from `/` without following links;\non Windows each parent is held open as itself (no reparse point followed, not renameable\nwhile held) and checked to be the folder that was resolved before the next one is made.\nAnswer: `command_result` with `workspaceDirectoryCreated`. Refusals (`error.reason`):\n`invalid_name`, `already_exists` (`conflict`), `workspace_path_outside_root`,\n`resolved_path_outside_root`, `permission_denied`, `operation_failed`, `thread_not_found`,\n`not_available` (the workspace is not ready). A mutation: a repeat of the same\n`clientRequestId` replays the first answer (kept as a durable receipt), other arguments on it\nare an `idempotency_conflict`. Folders made on the way stay when the last step is refused.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine; omitted for the current host."
+        },
+        "relativePath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "Resolve this thread's workspace instead of trusting the supplied cwd."
+        },
+        "type": {
+          "const": "workspace_create_directory",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "threadId",
+        "relativePath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Make a new folder under a folder Add project is browsing (the folder browser's New folder).\n`parentPath` is resolved as `browse_directory` resolves a path (absolute, `~` expanded by the\nhost, a Windows path only on a Windows host; trimmed, at most\n[crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units); `name` is one plain folder name (the\nrules of `workspace_create_directory`). The parent must be an existing folder outside a Git\nfolder and outside the host's data folder (its managed worktrees excepted); the folder is\nmade with one non-recursive create that never replaces anything, under the parent held as\n`workspace_create_directory` holds it. Answer: `command_result` with `directoryCreated`\n(`fullPath` is the parent as resolved, not through its links, joined with `name`). Refusals\n(`code` / `reason`): `invalid_request` / `invalid_name`, `invalid_request` /\n`windows_path_unsupported`, `invalid_request` / `parent_not_absolute`, `not_found` /\n`parent_missing`, `failed_precondition` / `parent_not_directory`, `conflict` /\n`already_exists`, `permission_denied` / `permission_denied`, `permission_denied` /\n`protected_location`, `internal` / `create_directory_failed`. A message never carries the\npath. A mutation: a repeat of the same `clientRequestId` replays the first answer (a durable\nreceipt), other arguments on it are an `idempotency_conflict`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another machine of this fleet makes it (mesh capability\n`ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it."
+        },
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
+        "parentPath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "create_directory",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "parentPath",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`\nparity). Resolves `.app` bundle icons without triggering OS permission prompts, caches\nbounded 64x64 PNGs under `<dataDir>/cache/native-app-icons/`, and serves them through the\nhost's `/api/assets/{token}/native-app-icon.png` route. Answer: `command_result` with\n`assetUrl`, or `not_found` / `not_available` when unavailable. A read: answered afresh,\nnever replayed.",
       "properties": {
         "app": {
@@ -16519,6 +16720,151 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List the external read-only markdown folders (Memory v3) and their index status.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_sources",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Register a local markdown folder as a read-only memory source (a person's action:\nvalidated fail-closed on the owning host, then indexed; files are never modified).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "label": {
+          "description": "Display label; defaults to the folder name.",
+          "maxLength": 120,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "path": {
+          "description": "Absolute folder path on the owning machine.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_source_add",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Re-index one external folder now (incremental).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceId": {
+          "description": "Registered source id (`src-<hex>`).",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_source_refresh",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "sourceId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Unregister one external folder and purge its index rows (files on disk untouched).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceId": {
+          "description": "Registered source id (`src-<hex>`).",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_source_remove",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "sourceId"
       ],
       "type": "object"
     },

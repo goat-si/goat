@@ -4,6 +4,10 @@
 // instant offline/disconnected/unmounted cache fallback.
 import { useSyncExternalStore } from "react";
 import type {
+  AppearanceLayoutSlots,
+  AppearanceThemeAction,
+  AppearanceThemeReview,
+  AppearanceThemeSnapshot,
   ClientAppearanceSettings,
   EnvironmentThemeRecord,
   MachineColorRecord,
@@ -16,6 +20,19 @@ import {
   type ThemeDefinition,
 } from "@goat2/client/theme-palettes";
 import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";
+import {
+  applyMachineColorToDom,
+  importedThemeToRecord,
+  readHistory,
+  readLayout,
+  readReview,
+  recordToImportedTheme,
+  sameJson,
+  sameMachineColor,
+  sameThemeList,
+  sanitizeMachineColor,
+  themeKey,
+} from "./appearanceHostRecords.ts";
 import {
   DEFAULT_THEME_PALETTE_ID,
   MIN_IMPORT_CONTRAST,
@@ -40,6 +57,14 @@ export interface AppearancePaletteSnapshot {
   readonly environmentTheme: ImportedThemePalette | null;
   readonly machineColor: MachineColorRecord | null;
   readonly hostSyncStatus: HostAppearanceSyncStatus;
+  /** Agent-owned layout slots (appearance.theme_set layout); null = default structure. */
+  readonly layout: AppearanceLayoutSlots | null;
+  /** An agent change waiting for the person's Keep; the host reverts it at expiresAt. */
+  readonly themeReview: AppearanceThemeReview | null;
+  /** Confirmed looks a person can go back to, newest first. */
+  readonly themeHistory: ReadonlyArray<AppearanceThemeSnapshot>;
+  /** The host takes themeAction (host_status.appearanceReview). */
+  readonly reviewSupported: boolean;
 }
 
 export interface AppearanceHostPort {
@@ -56,6 +81,10 @@ const SERVER_SNAPSHOT: AppearancePaletteSnapshot = {
   environmentTheme: null,
   machineColor: null,
   hostSyncStatus: "local",
+  layout: null,
+  themeReview: null,
+  themeHistory: [],
+  reviewSupported: false,
 };
 
 const listeners = new Set<() => void>();
@@ -81,109 +110,6 @@ function parseThemeMode(raw: unknown): ThemeModeLike | null {
   return null;
 }
 
-function recordToImportedTheme(
-  record: EnvironmentThemeRecord,
-  source: "native-json" | "host-environment",
-): ImportedThemePalette | null {
-  const id = typeof record.id === "string" ? record.id.trim() : "";
-  const label = typeof record.label === "string" ? record.label.trim() : "";
-  const appearance: ThemeAppearance | null =
-    record.appearance === "light" ? "light" : record.appearance === "dark" ? "dark" : null;
-  const safeColors = sanitizeThemeColorMap(record.colors);
-  if (!id || !label || !appearance || !safeColors) return null;
-  const canvas = safeColors["canvas"];
-  const text = safeColors["text"];
-  if (!canvas || !text) return null;
-  const canvasRgba = parseColorToRgba(canvas);
-  const textRgba = parseColorToRgba(text);
-  if (!canvasRgba || !textRgba) return null;
-  if (computeCompositedContrast(canvasRgba, textRgba) < MIN_IMPORT_CONTRAST) return null;
-
-  const validateVariantColors = (
-    rawVariant: Readonly<Record<string, string>> | undefined,
-  ): Readonly<Record<string, string>> | null => {
-    if (!rawVariant) return null;
-    const sanitized = sanitizeThemeColorMap(rawVariant);
-    if (!sanitized) return null;
-    const variantCanvas = sanitized["canvas"] ?? canvas;
-    const variantText = sanitized["text"] ?? text;
-    const variantCanvasRgba = parseColorToRgba(variantCanvas);
-    const variantTextRgba = parseColorToRgba(variantText);
-    if (!variantCanvasRgba || !variantTextRgba) return null;
-    if (computeCompositedContrast(variantCanvasRgba, variantTextRgba) < MIN_IMPORT_CONTRAST) {
-      return null;
-    }
-    return sanitized;
-  };
-
-  const css = readThemeCss(record.css);
-  let variants: Partial<Record<ThemeAppearance, Readonly<Record<string, string>>>> | undefined;
-  if (record.variants) {
-    const light = validateVariantColors(record.variants.light);
-    const dark = validateVariantColors(record.variants.dark);
-    if (light || dark) {
-      variants = {
-        ...(light ? { light } : {}),
-        ...(dark ? { dark } : {}),
-      };
-    }
-  }
-
-  return {
-    id,
-    label,
-    appearance,
-    colors: safeColors,
-    ...(variants ? { variants } : {}),
-    ...(css ? { css } : {}),
-    source,
-  };
-}
-
-function importedThemeToRecord(theme: ImportedThemePalette): EnvironmentThemeRecord {
-  const colors: Record<string, string> = { ...theme.colors };
-  const lightVariant = theme.variants?.light ? { ...theme.variants.light } : undefined;
-  const darkVariant = theme.variants?.dark ? { ...theme.variants.dark } : undefined;
-  return {
-    id: theme.id,
-    label: theme.label,
-    appearance: theme.appearance,
-    colors,
-    ...(lightVariant || darkVariant
-      ? {
-          variants: {
-            ...(lightVariant ? { light: lightVariant } : {}),
-            ...(darkVariant ? { dark: darkVariant } : {}),
-          },
-        }
-      : {}),
-    ...(theme.css ? { css: theme.css } : {}),
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-function sanitizeMachineColor(raw: MachineColorRecord | null | undefined): MachineColorRecord | null {
-  if (!raw || typeof raw !== "object") return null;
-  const color = typeof raw.color === "string" && isSafeCssColor(raw.color) ? raw.color.trim() : undefined;
-  const label = typeof raw.label === "string" && raw.label.trim().length > 0 ? raw.label.trim() : undefined;
-  if (!color && !label) return null;
-  return {
-    ...(color ? { color } : {}),
-    ...(label ? { label } : {}),
-    ...(typeof raw.updatedAt === "string" ? { updatedAt: raw.updatedAt } : {}),
-  };
-}
-
-function applyMachineColorToDom(machineColor: MachineColorRecord | null): void {
-  if (typeof document === "undefined" || !document.documentElement) return;
-  const root = document.documentElement;
-  if (machineColor?.color && isSafeCssColor(machineColor.color)) {
-    root.style.setProperty("--goat2-machine-color", machineColor.color);
-  } else {
-    root.style.removeProperty("--goat2-machine-color");
-  }
-}
-
 function ensureInitialized(): void {
   if (initialized) return;
   initialized = true;
@@ -197,6 +123,10 @@ function ensureInitialized(): void {
     environmentTheme: null,
     machineColor: null,
     hostSyncStatus: activePort ? (hostUnsupported ? "unsupported" : "syncing") : "local",
+    layout: null,
+    themeReview: null,
+    themeHistory: [],
+    reviewSupported: false,
   };
 }
 
@@ -419,12 +349,19 @@ function isPristineHostAppearance(remote: ClientAppearanceSettings): boolean {
   const rawThemeId = typeof remote.themeId === "string" ? remote.themeId.trim() : "";
   const hasThemeId = rawThemeId.length > 0 && rawThemeId !== DEFAULT_THEME_PALETTE_ID;
   const hasCustomThemes = (remote.customThemes ?? []).length > 0;
+  // An agent layout, an open review or theme history means the host is not fresh: uploading this window's cached
+  // palette would count as the person's choice and close an unconfirmed review without a Keep.
+  const hasAgentState =
+    readLayout(remote.layout) !== null ||
+    readReview(remote.themeReview) !== null ||
+    readHistory(remote.themeHistory).length > 0;
   return (
     mode === "system" &&
     !hasThemeId &&
     !hasCustomThemes &&
     !remote.environmentTheme &&
-    !remote.machineColor
+    !remote.machineColor &&
+    !hasAgentState
   );
 }
 
@@ -475,6 +412,9 @@ interface HostAppearanceState {
   readonly customThemes: ReadonlyArray<ImportedThemePalette>;
   readonly environmentTheme: ImportedThemePalette | null;
   readonly machineColor: MachineColorRecord | null;
+  readonly layout: AppearanceLayoutSlots | null;
+  readonly themeReview: AppearanceThemeReview | null;
+  readonly themeHistory: ReadonlyArray<AppearanceThemeSnapshot>;
 }
 
 function hostAppearanceToState(remote: ClientAppearanceSettings): HostAppearanceState {
@@ -492,33 +432,12 @@ function hostAppearanceToState(remote: ClientAppearanceSettings): HostAppearance
       ? recordToImportedTheme(remote.environmentTheme, "host-environment")
       : null,
     machineColor: sanitizeMachineColor(remote.machineColor),
+    layout: readLayout(remote.layout),
+    themeReview: readReview(remote.themeReview),
+    themeHistory: readHistory(remote.themeHistory),
   };
 }
 
-/** What a theme looks like, independent of where it came from and when the host stamped it. */
-function themeKey(theme: ImportedThemePalette | null): string {
-  if (!theme) return "";
-  const normalized = recordToImportedTheme(importedThemeToRecord(theme), "native-json") ?? theme;
-  return JSON.stringify([
-    normalized.id,
-    normalized.label,
-    normalized.appearance,
-    normalized.colors,
-    normalized.variants ?? null,
-    normalized.css ?? null,
-  ]);
-}
-
-function sameThemeList(
-  a: ReadonlyArray<ImportedThemePalette>,
-  b: ReadonlyArray<ImportedThemePalette>,
-): boolean {
-  return a.length === b.length && a.every((theme, index) => themeKey(theme) === themeKey(b[index] ?? null));
-}
-
-function sameMachineColor(a: MachineColorRecord | null, b: MachineColorRecord | null): boolean {
-  return (a?.color ?? null) === (b?.color ?? null) && (a?.label ?? null) === (b?.label ?? null);
-}
 
 function sameHostAppearance(a: ClientAppearanceSettings, b: ClientAppearanceSettings): boolean {
   const left = hostAppearanceToState(a);
@@ -528,7 +447,10 @@ function sameHostAppearance(a: ClientAppearanceSettings, b: ClientAppearanceSett
     left.activePaletteId === right.activePaletteId &&
     sameThemeList(left.customThemes, right.customThemes) &&
     themeKey(left.environmentTheme) === themeKey(right.environmentTheme) &&
-    sameMachineColor(left.machineColor, right.machineColor)
+    sameMachineColor(left.machineColor, right.machineColor) &&
+    sameJson(left.layout, right.layout) &&
+    sameJson(left.themeReview, right.themeReview) &&
+    sameJson(left.themeHistory, right.themeHistory)
   );
 }
 
@@ -553,7 +475,18 @@ export function applyHostAppearanceSnapshot(remote: ClientAppearanceSettings): v
   const sameThemes = sameThemeList(state.customThemes, next.customThemes);
   const sameEnvironment = themeKey(state.environmentTheme) === themeKey(next.environmentTheme);
   const sameMachine = sameMachineColor(state.machineColor, next.machineColor);
-  if (state.activePaletteId === next.activePaletteId && sameThemes && sameEnvironment && sameMachine) {
+  const sameLayout = sameJson(state.layout, next.layout);
+  const sameReview = sameJson(state.themeReview, next.themeReview);
+  const sameHistory = sameJson(state.themeHistory, next.themeHistory);
+  if (
+    state.activePaletteId === next.activePaletteId &&
+    sameThemes &&
+    sameEnvironment &&
+    sameMachine &&
+    sameLayout &&
+    sameReview &&
+    sameHistory
+  ) {
     if (state.hostSyncStatus !== "synced") {
       setState({ ...state, hostSyncStatus: "synced" });
     } else if (modeChanged) {
@@ -568,12 +501,29 @@ export function applyHostAppearanceSnapshot(remote: ClientAppearanceSettings): v
   writeStoredActivePaletteId(next.activePaletteId);
 
   setState({
+    ...state,
     activePaletteId: next.activePaletteId,
     customThemes: nextCustomThemes,
     environmentTheme: sameEnvironment ? state.environmentTheme : next.environmentTheme,
     machineColor: sameMachine ? state.machineColor : next.machineColor,
+    layout: sameLayout ? state.layout : next.layout,
+    themeReview: sameReview ? state.themeReview : next.themeReview,
+    themeHistory: sameHistory ? state.themeHistory : next.themeHistory,
     hostSyncStatus: "synced",
   });
+}
+
+/**
+ * Sends the person's answer to an agent theme review, or a history restore or reset, to the host
+ * (`update_appearance` `themeAction`). False when no host that takes it is connected or the host refused it; the
+ * host's answer and push update the state either way.
+ */
+export function sendAppearanceThemeAction(action: AppearanceThemeAction): Promise<boolean> {
+  ensureInitialized();
+  const port = activePort;
+  if (!port || hostUnsupported || !state.reviewSupported) return Promise.resolve(false);
+  localMutationSeq += 1;
+  return port.save({ themeAction: action }).catch(() => false);
 }
 
 /** Returns true if paletteId matches Default, a built-in theme, an imported custom theme, or the host environment theme. */
@@ -908,6 +858,8 @@ export function connectAppearanceHost(client: HostClient): () => void {
         }
         capabilityKnown = true;
         const advertised = (status as { readonly appearanceSync?: unknown }).appearanceSync === true;
+        const reviewSupported = (status as { readonly appearanceReview?: unknown }).appearanceReview === true;
+        if (reviewSupported !== state.reviewSupported) setState({ ...state, reviewSupported });
         const becameSupported = !capabilitySupported && advertised;
         capabilitySupported = advertised;
         hostUnsupported = !advertised;

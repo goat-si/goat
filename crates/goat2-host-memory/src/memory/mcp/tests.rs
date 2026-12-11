@@ -163,6 +163,11 @@ async fn isolated_bot_blocks_every_shared_memory_mcp_op_and_cross_bot_access() {
             source_id: None,
             provenance: None,
             client_request_id: None,
+            category: None,
+            subject: None,
+            entity_kind: None,
+            due: None,
+            status: None,
         },
         None,
         &alpha_isolated,
@@ -181,6 +186,11 @@ async fn isolated_bot_blocks_every_shared_memory_mcp_op_and_cross_bot_access() {
             source_id: None,
             provenance: None,
             client_request_id: None,
+            category: None,
+            subject: None,
+            entity_kind: None,
+            due: None,
+            status: None,
         },
         None,
         &alpha_isolated,
@@ -199,12 +209,20 @@ async fn isolated_bot_blocks_every_shared_memory_mcp_op_and_cross_bot_access() {
             source_id: None,
             provenance: None,
             client_request_id: None,
+            category: None,
+            subject: None,
+            entity_kind: None,
+            due: None,
+            status: None,
         },
         None,
         &alpha_isolated,
     )
     .await;
-    assert!(matches!(rem_thread, SurfaceResult::Ok { .. }));
+    assert!(
+        matches!(rem_thread, SurfaceResult::Ok { .. }),
+        "thread-scope remember from an isolated bot: {rem_thread:?}"
+    );
 
     // 5. memory.source refuses shared paths and other bots, allows own bot path.
     assert_denied(
@@ -575,5 +593,327 @@ async fn isolated_bot_status_redacts_pending_l1_and_unscoped_bot_forget_preserve
     assert!(
         !beta_after_user.contains("ALPHA_BETA_PHRASE_77"),
         "ordinary-user forget must use the same bot scope as its replicated op: {beta_after_user}"
+    );
+}
+
+fn remember_args(
+    text: &str,
+    category: Option<goat2_contracts::MemoryCategory>,
+) -> MemoryRememberArgs {
+    MemoryRememberArgs {
+        scope: MemoryScope::User,
+        text: text.into(),
+        memory_id: None,
+        project_key: None,
+        source_id: None,
+        provenance: None,
+        category,
+        subject: None,
+        entity_kind: None,
+        due: None,
+        status: None,
+        client_request_id: None,
+    }
+}
+
+fn ok_value(res: SurfaceResult, label: &str) -> Value {
+    match res {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("{label}: expected ok, got {other:?}"),
+    }
+}
+
+fn search_args(query: &str, scope: Option<MemoryScope>) -> MemorySearchArgs {
+    MemorySearchArgs {
+        query: query.into(),
+        scope_environment_id: None,
+        scope,
+        project_key: None,
+        thread_id: None,
+        limit: Some(20),
+    }
+}
+
+#[tokio::test]
+async fn v3_remember_files_taxonomy_facts_for_a_regular_thread() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-v3", true, false).expect("open");
+    let caller = make_caller("thr-user-1", "run-1", ThreadKind::User);
+    let scope = BotMemoryScope::default();
+
+    let entity = ok_value(
+        handle_remember_with_scope(
+            &svc,
+            &caller,
+            remember_args("Dana Kim is my thesis advisor.", None),
+            None,
+            &scope,
+        )
+        .await,
+        "entity",
+    );
+    assert_eq!(entity["path"], "entities/dana-kim.md");
+    assert_eq!(entity["category"], "entity");
+
+    let mut task = remember_args(
+        "Submit the grant report",
+        Some(goat2_contracts::MemoryCategory::Task),
+    );
+    task.due = Some("2026-12-20".into());
+    let task = ok_value(
+        handle_remember_with_scope(&svc, &caller, task, None, &scope).await,
+        "task",
+    );
+    assert_eq!(task["path"], "tasks/open.md");
+    let page = fs::read_to_string(svc.memory_root().join("tasks/open.md")).unwrap();
+    assert!(
+        page.contains("- [ ] Submit the grant report (due 2026-12-20)"),
+        "{page}"
+    );
+
+    let rule = ok_value(
+        handle_remember_with_scope(
+            &svc,
+            &caller,
+            remember_args("Prefer concise status summaries.", None),
+            None,
+            &scope,
+        )
+        .await,
+        "rule",
+    );
+    assert_eq!(rule["path"], "MEMORY.md");
+    assert_eq!(rule["category"], "rules");
+
+    let again = ok_value(
+        handle_remember_with_scope(
+            &svc,
+            &caller,
+            remember_args("dana kim is my thesis advisor", None),
+            None,
+            &scope,
+        )
+        .await,
+        "dedup",
+    );
+    assert_eq!(again["memoryId"], entity["memoryId"]);
+}
+
+#[tokio::test]
+async fn v3_isolated_bot_files_only_into_its_own_taxonomy_folders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-v3b", true, false).expect("open");
+    let caller = make_caller("thr-bot-alpha", "run-a1", ThreadKind::Bot);
+    let isolated = BotMemoryScope::for_bot("bot-alpha", true);
+
+    let filed = ok_value(
+        handle_remember_with_scope(
+            &svc,
+            &caller,
+            remember_args(
+                "Dana Kim is my thesis advisor.",
+                Some(goat2_contracts::MemoryCategory::Entity),
+            ),
+            None,
+            &isolated,
+        )
+        .await,
+        "bot entity",
+    );
+    assert_eq!(filed["path"], "bots/bot-alpha/entities/dana-kim.md");
+    assert!(
+        !svc.memory_root().join("entities").exists(),
+        "nothing shared written"
+    );
+    assert!(
+        !svc.memory_root().join("TAXONOMY.md").exists(),
+        "no shared filing guide"
+    );
+
+    for (label, category) in [
+        ("no category", None),
+        ("rules", Some(goat2_contracts::MemoryCategory::Rules)),
+    ] {
+        let res = handle_remember_with_scope(
+            &svc,
+            &caller,
+            remember_args("Dana Kim is my thesis advisor.", category),
+            None,
+            &isolated,
+        )
+        .await;
+        assert_denied(&res, label);
+    }
+    // A non-isolated bot writes the shared folders like a regular thread.
+    let shared = ok_value(
+        handle_remember_with_scope(
+            &svc,
+            &make_caller("thr-bot-beta", "run-b1", ThreadKind::Bot),
+            remember_args("Hanbit University is where I study design.", None),
+            None,
+            &BotMemoryScope::for_bot("bot-beta", false),
+        )
+        .await,
+        "shared bot",
+    );
+    assert_eq!(shared["path"], "entities/hanbit-university.md");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn v3_external_folder_joins_search_read_and_forget_without_touching_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-v3e", true, false).expect("open");
+    let vault_base = tempfile::Builder::new()
+        .prefix("memv3-vault-")
+        .tempdir()
+        .unwrap();
+    let vault = vault_base.path().join("notes");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
+        vault.join("travel.md"),
+        "# Travel\n\nPassport renewal needs two photos.\n",
+    )
+    .unwrap();
+
+    let added = svc
+        .external_source_add(vault.to_string_lossy().into_owned(), Some("Notes".into()))
+        .await
+        .expect("add");
+    assert_eq!(added.sources.len(), 1);
+    let src = &added.sources[0];
+    assert_eq!(src.file_count, 1);
+    let ext_path = format!("external/{}/travel.md", src.id);
+
+    let caller = make_caller("thr-user-2", "run-2", ThreadKind::User);
+    let scope = BotMemoryScope::default();
+    let parsed: MemorySearchResult = serde_json::from_value(ok_value(
+        handle_search_with_scope(
+            &svc,
+            &caller,
+            search_args("passport renewal photos", None),
+            &scope,
+        )
+        .await,
+        "search",
+    ))
+    .unwrap();
+    let hit = parsed
+        .hits
+        .iter()
+        .find(|h| h.path == ext_path)
+        .expect("external hit");
+    assert_eq!(hit.external_source.as_ref().unwrap().label, "Notes");
+
+    let project_scoped: MemorySearchResult = serde_json::from_value(ok_value(
+        handle_search_with_scope(
+            &svc,
+            &caller,
+            search_args("passport renewal photos", Some(MemoryScope::Project)),
+            &scope,
+        )
+        .await,
+        "project search",
+    ))
+    .unwrap();
+    assert!(
+        project_scoped
+            .hits
+            .iter()
+            .all(|h| !h.path.starts_with("external/"))
+    );
+
+    let bot_caller = make_caller("thr-bot-alpha", "run-a2", ThreadKind::Bot);
+    let isolated = BotMemoryScope::for_bot("bot-alpha", true);
+    let bot_search: MemorySearchResult = serde_json::from_value(ok_value(
+        handle_search_with_scope(
+            &svc,
+            &bot_caller,
+            search_args("passport renewal photos", None),
+            &isolated,
+        )
+        .await,
+        "bot search",
+    ))
+    .unwrap();
+    assert!(
+        bot_search
+            .hits
+            .iter()
+            .all(|h| !h.path.starts_with("external/")),
+        "{bot_search:?}"
+    );
+    assert_denied(
+        &handle_read_with_scope(
+            &svc,
+            &bot_caller,
+            MemoryReadArgs {
+                path: ext_path.clone(),
+                include_history: None,
+            },
+            &isolated,
+        )
+        .await,
+        "isolated bot reads external",
+    );
+
+    let doc = ok_value(
+        handle_read_with_scope(
+            &svc,
+            &caller,
+            MemoryReadArgs {
+                path: ext_path.clone(),
+                include_history: None,
+            },
+            &scope,
+        )
+        .await,
+        "read external",
+    );
+    assert_eq!(doc["kind"], "external");
+    assert!(doc["content"].as_str().unwrap().contains("two photos"));
+
+    let forgot = ok_value(
+        handle_forget_with_scope(
+            &svc,
+            &caller,
+            MemoryForgetArgs {
+                memory_id: None,
+                sentence: None,
+                source_id: None,
+                path: Some(ext_path.clone()),
+                client_request_id: None,
+            },
+            &scope,
+        )
+        .await,
+        "forget external",
+    );
+    assert_eq!(forgot["externalUntouched"][0], ext_path.as_str());
+    assert!(
+        vault.join("travel.md").exists(),
+        "the file on disk is untouched"
+    );
+    let after: MemorySearchResult = serde_json::from_value(ok_value(
+        handle_search_with_scope(
+            &svc,
+            &caller,
+            search_args("passport renewal photos", None),
+            &scope,
+        )
+        .await,
+        "search after forget",
+    ))
+    .unwrap();
+    assert!(after.hits.iter().all(|h| h.path != ext_path));
+
+    let removed = svc
+        .external_source_remove(src.id.clone())
+        .await
+        .expect("remove");
+    assert!(removed.sources.is_empty());
+    assert_eq!(
+        fs::read_to_string(vault.join("travel.md")).unwrap(),
+        "# Travel\n\nPassport renewal needs two photos.\n"
     );
 }

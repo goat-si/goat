@@ -755,6 +755,10 @@
       "types": "./src/goat2/machineIdentity.ts",
       "default": "./src/goat2/machineIdentity.ts"
     },
+    "./goat2/usage-ledger": {
+      "types": "./src/goat2/usageLedgerView.ts",
+      "default": "./src/goat2/usageLedgerView.ts"
+    },
     "./goat2/memory": {
       "types": "./src/goat2/memoryMethods.ts",
       "default": "./src/goat2/memoryMethods.ts"

@@ -1,7 +1,8 @@
 // Sign-in row for one HTTP MCP server (W4-5 MCP OAuth gateway): the host signs in once, keeps and renews
-// the token, and every engine reaches the server through GOAT. Shown only for this machine's own servers:
-// the sign-in returns to this host's loopback port.
-import type { McpOAuthConnection } from "@goat2/contracts-rs";
+// the token, and every engine reaches the server through GOAT. The sign-in always returns to this window's
+// host's loopback port; for another machine's server that host hands the answer to that machine, which
+// keeps the tokens.
+import type { MachineRef, McpOAuthConnection } from "@goat2/contracts-rs";
 import { useState } from "react";
 import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import {
@@ -40,26 +41,28 @@ function issuerHost(conn: McpOAuthConnection | undefined): string {
   }
 }
 
-let defaultStore: McpOAuthStore | null = null;
+function openSafely(url: string): void {
+  const safe = safeAuthorizationUrl(url);
+  if (safe) void openExternalUrl(safe).catch(() => window.open(safe, "_blank", "noopener,noreferrer"));
+}
 
-function storeOrDefault(store: McpOAuthStore | undefined): McpOAuthStore {
+function storeOrDefault(store: McpOAuthStore | undefined, machine: MachineRef | null | undefined): McpOAuthStore {
   if (store) return store;
-  defaultStore ??= sharedMcpOAuthStore((url) => {
-    const safe = safeAuthorizationUrl(url);
-    if (safe) void openExternalUrl(safe).catch(() => window.open(safe, "_blank", "noopener,noreferrer"));
-  });
-  return defaultStore;
+  return sharedMcpOAuthStore(openSafely, machine?.nodeId);
 }
 
 export function McpOAuthRow({
   server,
   store,
+  machine,
 }: {
   readonly server: string;
   readonly store?: McpOAuthStore;
+  /** The machine the server is configured on, when it is not this window's host. */
+  readonly machine?: MachineRef | null;
 }) {
   const t = useWebT();
-  const oauth = storeOrDefault(store);
+  const oauth = storeOrDefault(store, machine);
   const snap = useMcpOAuth(oauth);
   const [clientId, setClientId] = useState("");
   if (snap.phase === "unavailable" || snap.phase === "idle") return null;

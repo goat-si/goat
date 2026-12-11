@@ -28,7 +28,9 @@ import { serverEnvironment } from "../../state/server";
 import type { EnvironmentUsageStatus } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
-import { UsageDailyChart } from "./UsageDailyChart";
+import type { LedgerHeatmap } from "@goat2/client-runtime/goat2/usage-ledger";
+import { UsageDailyChart, type UsageChartKind } from "./UsageDailyChart";
+import { UsageTokenHeatmap } from "./UsageTokenHeatmap";
 import type { UsageChartMetric } from "./usageChartData";
 import { PROVIDER_LABEL, useProviderColors, useUsageMixColors } from "./usageProviders";
 
@@ -207,28 +209,51 @@ export function ChartCard(props: {
   readonly timeZone: string;
   readonly periodOnlyModel?: ModelTotals;
   readonly periodLabel: string;
+  /** Bars or stacked lines. */
+  readonly kind?: UsageChartKind;
+  /** The contribution calendar shown instead of the chart (30D, All). */
+  readonly heatmap?: LedgerHeatmap | null;
+  /** Names a column; with `axisLabels` for columns that are not days or ISO hours (a ledger's "00".."23"). */
+  readonly formatLabel?: (key: string) => string;
+  readonly axisLabels?: readonly [string, string];
+  /** Heatmap / Line / Bar, at the top right of the card. */
+  readonly viewControl?: ReactNode;
 }) {
   const gt = useSafeGT();
   const { merged, metric } = props;
   const colors = useProviderColors();
   const hasActivity = props.daily.some((period) => period.totalTokens > 0);
+  const heatmap = props.heatmap ?? null;
+  const startLabel =
+    props.axisLabels?.[0] ??
+    (props.isPast24Hours
+      ? formatHourShort(props.days[0] ?? "", props.timeZone)
+      : formatDayShort(props.sinceDay));
+  const endLabel =
+    props.axisLabels?.[1] ??
+    (props.isPast24Hours
+      ? formatHourShort(props.days[props.days.length - 1] ?? "", props.timeZone)
+      : formatDayShort(props.untilDay));
 
   return (
     <View className="gap-4 rounded-[24px] border-continuous bg-grouped-card p-4">
-      <View className="gap-0.5">
-        <Text className="text-sm text-foreground-muted">
-          {metric === "cost" ? gt("Raw token cost") : gt("Processed tokens")}
-        </Text>
-        <Text className="text-4xl font-goat-bold tabular-nums text-foreground">
-          {metric === "cost" ? `${formatUsd(merged.costUsd)}*` : formatTokens(merged.totalTokens)}
-        </Text>
-        <Text className="text-sm text-foreground-muted">
-          {metric === "cost"
-            ? gt("* if billed at full API rate")
-            : merged.sessions === 1
-              ? gt("Across {count} session", { count: formatCount(merged.sessions) })
-              : gt("Across {count} sessions", { count: formatCount(merged.sessions) })}
-        </Text>
+      <View className="flex-row items-start justify-between gap-3">
+        <View className="min-w-0 shrink gap-0.5">
+          <Text className="text-sm text-foreground-muted">
+            {metric === "cost" ? gt("Raw token cost") : gt("Processed tokens")}
+          </Text>
+          <Text className="text-4xl font-goat-bold tabular-nums text-foreground">
+            {metric === "cost" ? `${formatUsd(merged.costUsd)}*` : formatTokens(merged.totalTokens)}
+          </Text>
+          <Text className="text-sm text-foreground-muted">
+            {metric === "cost"
+              ? gt("* if billed at full API rate")
+              : merged.sessions === 1
+                ? gt("Across {count} session", { count: formatCount(merged.sessions) })
+                : gt("Across {count} sessions", { count: formatCount(merged.sessions) })}
+          </Text>
+        </View>
+        {props.viewControl ?? null}
       </View>
 
       {props.periodOnlyModel ? (
@@ -254,12 +279,16 @@ export function ChartCard(props: {
             {gt("Daily usage by model isn't available yet. This shows the total for the period.")}
           </Text>
         </View>
+      ) : heatmap !== null ? (
+        <UsageTokenHeatmap heatmap={heatmap} metric={metric} />
       ) : hasActivity ? (
         <UsageDailyChart
           days={props.days}
           daily={props.daily}
           metric={metric}
           height={CHART_HEIGHT}
+          kind={props.kind ?? "bar"}
+          {...(props.formatLabel ? { formatLabel: props.formatLabel } : {})}
         />
       ) : (
         <View style={{ height: CHART_HEIGHT }} className="items-center justify-center">
@@ -269,19 +298,11 @@ export function ChartCard(props: {
         </View>
       )}
 
-      {!props.periodOnlyModel ? (
+      {!props.periodOnlyModel && heatmap === null ? (
         <View className="gap-2">
           <View className="flex-row items-center justify-between">
-            <Text className="text-xs text-foreground-tertiary">
-              {props.isPast24Hours
-                ? formatHourShort(props.days[0] ?? "", props.timeZone)
-                : formatDayShort(props.sinceDay)}
-            </Text>
-            <Text className="text-xs text-foreground-tertiary">
-              {props.isPast24Hours
-                ? formatHourShort(props.days[props.days.length - 1] ?? "", props.timeZone)
-                : formatDayShort(props.untilDay)}
-            </Text>
+            <Text className="text-xs text-foreground-tertiary">{startLabel}</Text>
+            <Text className="text-xs text-foreground-tertiary">{endLabel}</Text>
           </View>
           <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
             {merged.providers.map((provider) => (

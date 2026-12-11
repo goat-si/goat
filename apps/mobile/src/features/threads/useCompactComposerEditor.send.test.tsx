@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 vi.mock("react-native", () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: "ios" },
+  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
 }));
 
 // Each timed change a shared value receives, in order, so a test can see restarts.

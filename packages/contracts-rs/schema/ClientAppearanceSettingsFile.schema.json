@@ -1,5 +1,250 @@
 {
   "$defs": {
+    "AppearanceLayoutSlots": {
+      "additionalProperties": false,
+      "description": "Typed, additive layout slots an agent may set with `appearance.theme_set` `layout`. Every slot is\noptional; an absent slot is today's look. Decoded strictly on input; persisted copies are read\nleniently ([AppearanceLayoutSlots::from_lenient_value]) so a value from a newer build is dropped,\nnever a reason to refuse the settings file.",
+      "properties": {
+        "chatWidth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayoutChatWidth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "composerLayout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerLayout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "composerStyle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerStyle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cornerRadius": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CornerRadius"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sidebarRowLayout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowLayout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sidebarStyle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarStyle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toolbarDensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolbarDensity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toolbarVisibility": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Accessory name -> shown. Only [HIDEABLE_TOOLBAR_ACCESSORIES] may be false.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "typography": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppearanceTypography"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AppearanceReviewApplied": {
+      "description": "What an agent write put on screen; a review restores its baseline only while this still holds.",
+      "properties": {
+        "environmentThemeUpdatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppearanceLayoutSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "themeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AppearanceThemeReview": {
+      "description": "An agent appearance change waiting for the person's Keep. The host reverts to the baseline\nsnapshot at `expiresAt` (a hard deadline later agent writes never extend).",
+      "properties": {
+        "applied": {
+          "$ref": "#/$defs/AppearanceReviewApplied",
+          "default": {}
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "generation": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "generation",
+        "snapshotId",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "AppearanceThemeSnapshot": {
+      "description": "One confirmed appearance a person can go back to (Settings > Appearance > Recent themes).",
+      "properties": {
+        "environmentTheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppearanceLayoutSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "savedAt": {
+          "type": "string"
+        },
+        "themeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "savedAt"
+      ],
+      "type": "object"
+    },
+    "AppearanceTypography": {
+      "additionalProperties": false,
+      "description": "`layout.typography`: allowlisted font families and a bounded size scale. Never a font URL or a free name.",
+      "properties": {
+        "fontScale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monoFont": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonoFont"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monoFontFamily": {
+          "description": "A code font installed on the device, by family name. Wins over `monoFont`; same rules as `uiFontFamily`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uiFont": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiFont"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uiFontFamily": {
+          "description": "A font installed on the device, by family name (e.g. a Hangul or coding font). Wins over `uiFont`; rendered\nas `\"<name>\", <default stack>`, never downloaded. Letters, digits, spaces, `-`, `_`, `.`; at most\n[MAX_FONT_FAMILY_CHARS] characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ClientAppearanceSettings": {
       "additionalProperties": true,
       "description": "Persisted client appearance settings under `<dataDir>/settings/client.json`.",
@@ -21,6 +266,17 @@
             }
           ]
         },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppearanceLayoutSlots"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Agent-owned layout slots (`appearance.theme_set` `layout`). Top level on purpose: an older\nbuild keeps unknown top-level keys in [Self::extra] and writes them back."
+        },
         "machineColor": {
           "anyOf": [
             {
@@ -31,6 +287,13 @@
             }
           ]
         },
+        "themeHistory": {
+          "description": "Confirmed appearances, newest first, at most [MAX_THEME_HISTORY].",
+          "items": {
+            "$ref": "#/$defs/AppearanceThemeSnapshot"
+          },
+          "type": "array"
+        },
         "themeId": {
           "type": [
             "string",
@@ -40,9 +303,54 @@
         "themeMode": {
           "default": "system",
           "type": "string"
+        },
+        "themeReview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppearanceThemeReview"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An agent change waiting for the person's Keep."
+        },
+        "themeReviewGeneration": {
+          "description": "Last review generation handed out, so an answer to an older review can never match a newer\none. 0 (omitted) before the first agent change.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
+    },
+    "ComposerLayout": {
+      "description": "`layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the\ncontrol row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the\ncontrols gathered at the right; the access and model labels stay. Combines with `composerStyle`.",
+      "enum": [
+        "stacked",
+        "inline",
+        "compact-bar"
+      ],
+      "type": "string"
+    },
+    "ComposerStyle": {
+      "description": "`layout.composerStyle`: how the composer card sits under the timeline.",
+      "enum": [
+        "floating",
+        "docked",
+        "minimal"
+      ],
+      "type": "string"
+    },
+    "CornerRadius": {
+      "description": "`layout.cornerRadius`: the shared corner radius scale.",
+      "enum": [
+        "sharp",
+        "default",
+        "soft"
+      ],
+      "type": "string"
     },
     "EnvironmentThemeRecord": {
       "description": "Stored environment theme definition.",
@@ -115,6 +423,20 @@
       },
       "type": "object"
     },
+    "FontScale": {
+      "description": "`layout.typography.fontScale`: multiplies the person's own text sizes. A finite number; the host clamps it to\n[MIN_FONT_SCALE]..=[MAX_FONT_SCALE].",
+      "format": "double",
+      "type": "number"
+    },
+    "LayoutChatWidth": {
+      "description": "`layout.chatWidth`: the reading width of the timeline and composer. The person's own Chat width\nsetting wins over it when that setting is not its default.",
+      "enum": [
+        "narrow",
+        "standard",
+        "wide"
+      ],
+      "type": "string"
+    },
     "MachineColorRecord": {
       "description": "Persisted accent color identity for this host machine.",
       "properties": {
@@ -138,6 +460,53 @@
         }
       },
       "type": "object"
+    },
+    "MonoFont": {
+      "description": "`layout.typography.monoFont`: an allowlisted code font family installed on the device.",
+      "enum": [
+        "system",
+        "jetbrains",
+        "sf-mono",
+        "geist-mono"
+      ],
+      "type": "string"
+    },
+    "SidebarRowLayout": {
+      "description": "`layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and\npinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row\nsetting wins over it when that setting is not its default.",
+      "enum": [
+        "slim",
+        "compact",
+        "card"
+      ],
+      "type": "string"
+    },
+    "SidebarStyle": {
+      "description": "`layout.sidebarStyle`: sidebar row spacing.",
+      "enum": [
+        "default",
+        "compact"
+      ],
+      "type": "string"
+    },
+    "ToolbarDensity": {
+      "description": "`layout.toolbarDensity`: spacing of the composer toolbar and other control rows.",
+      "enum": [
+        "compact",
+        "default",
+        "comfortable"
+      ],
+      "type": "string"
+    },
+    "UiFont": {
+      "description": "`layout.typography.uiFont`: an allowlisted interface font family installed on the device (no font files are\ndownloaded). `system` is the default stack.",
+      "enum": [
+        "system",
+        "pretendard",
+        "inter",
+        "serif",
+        "mono"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -819,7 +819,7 @@ function ThreadNavigationSidebarPane(
                 }
                 contentContainerStyle={[
                   styles.threadListContent,
-                  Platform.OS === "android" ? { paddingHorizontal: 0 } : null,
+                  Platform.OS === "android" ? { paddingHorizontal: 6 } : null,
                   {
                     paddingBottom: Math.max(insets.bottom, 16) + 16,
                     paddingTop: 6,
@@ -857,11 +857,11 @@ function ThreadNavigationSidebarPane(
           Platform.OS === "android"
             ? {
                 marginTop: stickyHeaderHeight,
-                marginHorizontal: 4,
+                marginHorizontal: props.width < 240 ? 2 : 4,
                 paddingBottom: insets.bottom,
                 backgroundColor: drawerColor,
-                borderTopLeftRadius: 28,
-                borderTopRightRadius: 28,
+                borderTopLeftRadius: props.width < 240 ? 20 : 28,
+                borderTopRightRadius: props.width < 240 ? 20 : 28,
                 overflow: "hidden",
               }
             : { paddingBottom: insets.bottom }
@@ -892,7 +892,7 @@ function ThreadNavigationSidebarPane(
                 renderItem={renderListItem}
                 contentContainerStyle={[
                   styles.threadListContent,
-                  Platform.OS === "android" ? { paddingHorizontal: 0 } : null,
+                  Platform.OS === "android" ? { paddingHorizontal: 6 } : null,
                   {
                     paddingBottom:
                       Platform.OS === "android"
@@ -918,6 +918,7 @@ function ThreadNavigationSidebarPane(
       {Platform.OS === "android" ? (
         <ThreadListToolbar
           sidebar
+          compact={props.width < 240}
           onLayout={handleStickyHeaderLayout}
           searchQuery={props.searchQuery}
           onSearchQueryChange={props.onSearchQueryChange}

@@ -13,7 +13,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Text,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -25,9 +24,10 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { Button } from "../../components/ui/Button";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText } from "../../components/ui/AppText";
 import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
-import { useMobileBotAvatarUri } from "./useMobileBotAvatarUri";
+import { hasMobileBotAvatarImage } from "./mobileBotAvatarPath";
 import { useMobileGoatBotFace, useMobileGoatBotFaceMotion } from "./useMobileGoatBotFace";
 import { useMobileMemberStatus } from "./useMobileMemberStatus";
 import { MobileBotRowSignalMarks } from "./MobileBotRowSignalMarks";
@@ -75,13 +75,13 @@ export function MobileHomeSegments(props: {
               : "min-h-[44px] flex-1 items-center justify-center rounded-md px-3 py-2"
           }
         >
-          <Text
+          <AppText
             numberOfLines={1}
             maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
             className="text-sm font-semibold text-foreground"
           >
             {label}
-          </Text>
+          </AppText>
         </Pressable>
       ))}
     </View>
@@ -151,16 +151,13 @@ export function MobileBotRosterView(props: {
   const mainEmoji = goatBotPicture(mainEntry?.profile?.avatar);
   const { scrollRef, rowRef, onScreen, measure, hold, settle, measureUnlessCoasting } =
     useRowOnScreen();
-  // An emoji has no eyes, so the main row then never takes the one moving face.
-  const mainAvatarUri = useMobileBotAvatarUri(
-    props.mainEnvironmentId ?? null,
-    mainEntry?.profile?.avatarImageUrl,
-  );
+  // An emoji or custom image has no animated eyes, so the main row then never takes the one moving face.
+  const mainHasImage = hasMobileBotAvatarImage(mainEntry?.profile?.avatarImageUrl);
   const mainMotion = useMobileGoatBotFaceMotion(
     mainFace.state,
     FACE_MOTION_RANK.list,
     mainFace.since,
-    onScreen && mainAvatarUri === null && (mainEmoji === null || Object.hasOwn(SHAPES, mainEmoji)),
+    onScreen && !mainHasImage && (mainEmoji === null || Object.hasOwn(SHAPES, mainEmoji)),
   );
   // A row with its long press, through the panel's menu when it draws one.
   const withMenu = (
@@ -228,18 +225,19 @@ export function MobileBotRosterView(props: {
                     size={88}
                     motion={mainMotion}
                     emoji={mainEmoji}
-                    imageUri={mainAvatarUri}
+                    avatarImageUrl={bot.profile?.avatarImageUrl}
+                    avatarEnvironmentId={props.mainEnvironmentId ?? null}
                     imageCrop={bot.profile?.avatarCrop}
                     accent={bot.profile?.color ? goatBotAccent({ role: "member", color: bot.profile.color }) : undefined}
                     surface={selected ? "selected" : "screen"}
                   />
                   <View className="max-w-full flex-row items-center gap-2">
-                    <Text
+                    <AppText
                       numberOfLines={1}
                       className="shrink text-base font-semibold text-foreground"
                     >
                       {bot.profile?.name ?? "GOAT Bot"}
-                    </Text>
+                    </AppText>
                     <MobileBotRowSignalMarks signals={mainSignals} />
                   </View>
                   {props.preview ? (
@@ -250,13 +248,13 @@ export function MobileBotRosterView(props: {
                           className="h-2 w-2 rounded-full bg-adaptive-blue-500-400"
                         />
                       ) : null}
-                      <Text numberOfLines={1} className="shrink text-sm text-foreground-muted">
+                      <AppText numberOfLines={1} className="shrink text-sm text-foreground-muted">
                         {props.preview}
-                      </Text>
+                      </AppText>
                     </View>
                   ) : null}
                   {props.slackEnabled ? (
-                    <Text className="text-xs text-foreground-muted">{gt("Also in Slack")}</Text>
+                    <AppText className="text-xs text-foreground-muted">{gt("Also in Slack")}</AppText>
                   ) : null}
                 </Pressable>
               ))}
@@ -285,9 +283,9 @@ export function MobileBotRosterView(props: {
             onPress={() => setHiddenOpen((open) => !open)}
             className="min-h-[44px] justify-center px-4 py-3"
           >
-            <Text className="text-foreground-muted">
+            <AppText className="text-foreground-muted">
               {gt("Hidden bots ({count})", { count: props.members.hidden.length })}
-            </Text>
+            </AppText>
           </Pressable>
           {hiddenOpen
             ? props.members.hidden.map((profile) => (
@@ -307,11 +305,11 @@ export function MobileBotRosterView(props: {
       ) : null}
       {props.members && props.members.deleted.length > 0 ? (
         <View>
-          <Text accessibilityRole="header" className="px-4 pt-3 text-foreground-muted">
+          <AppText accessibilityRole="header" className="px-4 pt-3 text-foreground-muted">
             {gt("Deleted bots")}
-          </Text>
+          </AppText>
           {props.members.canRestore && props.members.unavailable !== undefined ? (
-            <Text
+            <AppText
               accessibilityElementsHidden
               importantForAccessibility="no-hide-descendants"
               className="px-4 text-sm text-foreground-muted"
@@ -319,7 +317,7 @@ export function MobileBotRosterView(props: {
               {gt("Restore: {reason}", {
                 reason: props.members.unavailable.replace(/^Unavailable/, "unavailable"),
               })}
-            </Text>
+            </AppText>
           ) : null}
           {props.members.deleted.map((profile) => (
             <View key={profile.botId} className="flex-row items-center pr-4">
@@ -333,8 +331,8 @@ export function MobileBotRosterView(props: {
                 onPress={() => props.onOpenBot({ kind: "member", profile })}
                 className="min-h-[44px] flex-1 flex-row items-center justify-between px-4 py-3"
               >
-                <Text className="text-foreground-muted">{profile.name}</Text>
-                <Text className="text-foreground-muted">{gt("Deleted")}</Text>
+                <AppText className="text-foreground-muted">{profile.name}</AppText>
+                <AppText className="text-foreground-muted">{gt("Deleted")}</AppText>
               </Pressable>
               {props.members?.canRestore ? (
                 <Pressable
@@ -348,7 +346,7 @@ export function MobileBotRosterView(props: {
                   onPress={() => props.members?.onRestoreDeleted(profile)}
                   className="min-h-[44px] min-w-[44px] items-center justify-center px-3"
                 >
-                  <Text
+                  <AppText
                     className={
                       props.members.unavailable === undefined
                         ? "font-goat-medium text-primary-text"
@@ -356,7 +354,7 @@ export function MobileBotRosterView(props: {
                     }
                   >
                     {gt("Restore")}
-                  </Text>
+                  </AppText>
                 </Pressable>
               ) : null}
             </View>
@@ -386,13 +384,13 @@ export function MobileBotRosterView(props: {
             )}
             {props.members.unavailable === undefined ? null : (
               // The hint says it to a screen reader; this says it on screen.
-              <Text
+              <AppText
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants"
                 className="pt-2 text-center text-sm text-foreground-muted"
               >
                 {props.members.unavailable}
-              </Text>
+              </AppText>
             )}
           </>
         ) : (
@@ -460,7 +458,6 @@ function MemberRow(props: {
   ]
     .filter((part) => part !== null)
     .join(", ");
-  const memberAvatarUri = useMobileBotAvatarUri(bot.environmentId, bot.avatarImageUrl);
   return (
     <Pressable
       accessibilityRole="button"
@@ -479,16 +476,17 @@ function MemberRow(props: {
         size={40}
         motion={null}
         emoji={bot.avatar ?? mobileGoatBotMemberPicture(bot)}
-        imageUri={memberAvatarUri}
+        avatarImageUrl={bot.avatarImageUrl}
+        avatarEnvironmentId={bot.environmentId}
         imageCrop={bot.avatarCrop}
         accent={goatBotAccent(bot)}
         surface={props.selected === true ? "selected" : "screen"}
       />
       <View className="min-w-0 flex-1 gap-0.5">
         <View className="min-w-0 flex-row items-center gap-2">
-          <Text numberOfLines={1} className="shrink font-semibold text-foreground">
+          <AppText numberOfLines={1} className="shrink font-semibold text-foreground">
             {bot.name}
-          </Text>
+          </AppText>
           <MobileBotRowSignalMarks signals={signals} />
           {waitingCount > 0 ? (
             // The bubble sets waiting apart from the unread pill by shape; on a selected light row
@@ -507,7 +505,8 @@ function MemberRow(props: {
                     : "accent-warning-foreground"
                 }
               />
-              <Text
+              <AppText
+                maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
                 className={
                   props.selected === true
                     ? "text-xs font-semibold text-thread-selected-foreground"
@@ -515,7 +514,7 @@ function MemberRow(props: {
                 }
               >
                 {waitingCount}
-              </Text>
+              </AppText>
             </View>
           ) : null}
         </View>
@@ -527,9 +526,9 @@ function MemberRow(props: {
                 className="h-2 w-2 rounded-full bg-adaptive-blue-500-400"
               />
             ) : null}
-            <Text numberOfLines={1} className="shrink text-sm text-foreground-muted">
+            <AppText numberOfLines={1} className="shrink text-sm text-foreground-muted">
               {line}
-            </Text>
+            </AppText>
           </View>
         ) : null}
       </View>

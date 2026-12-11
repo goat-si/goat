@@ -1288,7 +1288,7 @@ impl AuthFlows {
         let refuse = |message: &str| Err(EngineError::Unavailable(message.into()));
         let instance = target.instance_id.clone();
         let slot = self.slot(&instance);
-        let (callback, request, updates) = {
+        let (callback, request) = {
             let _op = slot.op.lock().await;
             let mut flow = lock(&slot.flow);
             let Some(active) = flow.as_mut().filter(|f| f.id == flow_id) else {
@@ -1305,7 +1305,7 @@ impl AuthFlows {
                 return refuse(WRONG_CALLBACK);
             };
             active.completing = true;
-            (callback, request, active.updates.clone())
+            (callback, request)
         };
         if crate::auth_callback::deliver(&callback, &request)
             .await
@@ -1324,7 +1324,9 @@ impl AuthFlows {
             VERIFYING,
             None,
         );
-        let _ = updates.send(verifying.clone());
+        // Only while the flow is still the active one: a flow that ended during the delivery
+        // already sent its terminal state, and nothing may follow it on its stream.
+        slot.publish(flow_id, verifying.clone());
         Ok(verifying)
     }
 
@@ -1442,6 +1444,11 @@ impl AuthFlows {
         let _op = slot.op.lock().await;
         if slot.writer_lingers() {
             return Err((RefreshErrorKind::Transient, STILL_ENDING.into()));
+        }
+        // A running sign-in's Codex may write the instance's credentials at any moment: a second
+        // Codex on the same home must not refresh them underneath it.
+        if lock(&slot.flow).is_some() {
+            return Err((RefreshErrorKind::Transient, IN_PROGRESS.into()));
         }
         let redact = redactor(options, target);
         let scrub = |raw: &str| goat2_secret_redaction::redact_text(&redact.apply(raw));

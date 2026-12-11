@@ -2,7 +2,7 @@
 export const DESKTOP_TEXT_EN = {
   file: "File", edit: "Edit", view: "View", speech: "Speech",
   about: "About {name}", hide: "Hide {name}", quitNamed: "Quit {name}",
-  checkUpdates: "Check for Updates…", settings: "Settings…", keyboardShortcuts: "Keyboard Shortcuts", startHost: "Start Host", restartHost: "Restart GOAT Host…",
+  checkUpdates: "Check for Updates…", settings: "Settings…", keyboardShortcuts: "Keyboard Shortcuts", resetAppearance: "Reset Appearance to Default", startHost: "Start Host", restartHost: "Restart GOAT Host…",
   closeDevTools: "Close Developer Tools", closeWindow: "Close Window", reload: "Reload",
   forceReload: "Force Reload", toggleDevTools: "Toggle Developer Tools", actualSize: "Actual Size",
   zoomIn: "Zoom In", zoomOut: "Zoom Out", noSuggestions: "No suggestions", copyLink: "Copy Link",

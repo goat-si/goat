@@ -17,14 +17,18 @@ import {
   useThreadUndoNotice,
 } from "./thread-undo-notice";
 
-export function ThreadUndoNotice(props: { readonly visible: boolean }) {
-  const notice = useThreadUndoNotice();
+type ActiveUndoNotice = NonNullable<ReturnType<typeof useThreadUndoNotice>>;
+
+function ThreadUndoNoticeBanner(props: { readonly notice: ActiveUndoNotice }) {
+  const { notice } = props;
   const insets = useSafeAreaInsets();
   const columnMetrics = useNativeColumnLayoutMetrics();
   const rootMetrics = useNativeLayoutMetrics();
   const workspace = useWorkspaceTabs();
   const deviceType = useDeviceType();
-  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
+  const keyboardHeight = useKeyboardState((keyboard) =>
+    keyboard.isVisible && keyboard.height > 0 ? keyboard.height : 0,
+  );
   const horizontalInsets =
     Platform.OS === "ios"
       ? deviceType === "phone"
@@ -41,7 +45,6 @@ export function ThreadUndoNotice(props: { readonly visible: boolean }) {
   // Replacing a notice must also cancel the native gesture tracking the old one.
   const [instance, setInstance] = useState({ notice, key: 0 });
   if (instance.notice !== notice) setInstance({ notice, key: instance.key + 1 });
-  if (!props.visible || notice === null) return null;
   const foldedResting =
     rootMetrics?.hasHinge &&
     rootMetrics.horizontalSizeClass === "compact" &&
@@ -67,7 +70,11 @@ export function ThreadUndoNotice(props: { readonly visible: boolean }) {
               columnMetrics?.safeArea.bottom ?? 0,
               (workspace?.bottomClearance ?? 0) - workspacePadding,
             ) + 8
-      : Math.max(insets.bottom + 12, workspace?.bottomClearance ?? 0);
+      : Math.max(
+          insets.bottom + 12,
+          workspace?.bottomClearance ?? 0,
+          keyboardHeight > 0 ? keyboardHeight + 12 : 0,
+        );
   return (
     <View
       key={instance.key}
@@ -92,4 +99,10 @@ export function ThreadUndoNotice(props: { readonly visible: boolean }) {
       />
     </View>
   );
+}
+
+export function ThreadUndoNotice(props: { readonly visible: boolean }) {
+  const notice = useThreadUndoNotice();
+  if (!props.visible || notice === null) return null;
+  return <ThreadUndoNoticeBanner notice={notice} />;
 }

@@ -3,8 +3,8 @@
     "path": "appearance.theme_read",
     "name": "goat_appearance_theme_read",
     "summary": "Read active appearance theme, agent theme write policy, and machine accent color.",
-    "description": "Read the current appearance state on this host, including whether agent theme writes are enabled, the active theme identifier, color mode, environment theme record, and machine accent color.",
-    "guide": "Inspect the host's current appearance configuration and policy toggle (enableAgentThemeWrites) before calling appearance.theme_set or machine.color_set, or to reconcile after an uncertain write outcome.",
+    "description": "Read the current appearance state on this host: whether agent theme writes are enabled, the active theme identifier, color mode, environment theme record, layout slots, any open review of an agent change, and the machine accent color.",
+    "guide": "Inspect the host's appearance and policy toggle (enableAgentThemeWrites) before calling appearance.theme_set or machine.color_set, or to reconcile after an uncertain write. themeReview is present while an agent change waits for the person's Keep; the host reverts it at themeReview.expiresAt.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
@@ -29,10 +29,13 @@
   {
     "path": "appearance.theme_set",
     "name": "goat_appearance_theme_set",
-    "aliases": ["theme.set", "goat_theme_set"],
-    "summary": "Publish or clear a sanitized environment theme on this host.",
-    "description": "Set or clear the host environment theme colors and optional custom CSS. Requires enableAgentThemeWrites to be enabled and enforces CSS sanitization and contrast rules. Requires clientRequestId; reconcile with appearance.theme_read.",
-    "guide": "Publish or clear an environment theme on this host. Requires enableAgentThemeWrites (returns AGENT_THEME_DISABLED when off) and validates color contrast, selectors, resource URLs, protected UI rules, and CSS size before persisting. Pass clear: true to remove the environment theme. Reconcile with appearance.theme_read.",
+    "aliases": [
+      "theme.set",
+      "goat_theme_set"
+    ],
+    "summary": "Restyle this host's GOAT in one call: colors, light/dark variants, optional CSS and layout slots.",
+    "description": "Set or clear the host theme (colors, light/dark variants, sanitized CSS) and layout slots (composer, toolbar, corners, sidebar, chat width, typography, accessories). Requires enableAgentThemeWrites and clientRequestId. Each change opens a 15 second review on every GOAT window and paired phone; unless the person presses Keep, the previous look returns. Reconcile with appearance.theme_read.",
+    "guide": "One call restyles the app from a description or screenshot: colors, layout and typography. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout values are the schema enums; font families must be installed on the device (never a URL). toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to keep the current colors; layout {} restores the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots. Returns AGENT_THEME_DISABLED until the person allows agent theme changes (Settings > Appearance > Customize with a prompt). Tell the person to press Keep within 15 seconds or it reverts.",
     "effect": "write",
     "capability": "settings.write",
     "idempotency": "key",
@@ -58,12 +61,17 @@
         },
         "appearance": {
           "type": "string",
-          "enum": ["light", "dark"],
+          "enum": [
+            "light",
+            "dark"
+          ],
           "description": "Base appearance polarity of the theme."
         },
         "colors": {
           "type": "object",
-          "additionalProperties": { "type": "string" },
+          "additionalProperties": {
+            "type": "string"
+          },
           "description": "Semantic theme color role map."
         },
         "variants": {
@@ -71,22 +79,150 @@
           "properties": {
             "light": {
               "type": "object",
-              "additionalProperties": { "type": "string" }
+              "additionalProperties": {
+                "type": "string"
+              }
             },
             "dark": {
               "type": "object",
-              "additionalProperties": { "type": "string" }
+              "additionalProperties": {
+                "type": "string"
+              }
             }
           },
           "description": "Optional light and dark color role variants."
         },
         "css": {
           "type": "string",
-          "description": "Optional custom CSS (sanitized and bounded to 20,000 bytes)."
+          "description": "Custom CSS, sanitized, at most 20,000 bytes."
+        },
+        "layout": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Replaces the current layout ({} = default structure); absent keeps it. Layout alone keeps the colors.",
+          "properties": {
+            "composerStyle": {
+              "type": "string",
+              "enum": [
+                "floating",
+                "docked",
+                "minimal"
+              ],
+              "description": "floating: today's card; docked: flush to the bottom edge; minimal: no rim or elevation."
+            },
+            "toolbarDensity": {
+              "type": "string",
+              "enum": [
+                "compact",
+                "default",
+                "comfortable"
+              ]
+            },
+            "cornerRadius": {
+              "type": "string",
+              "enum": [
+                "sharp",
+                "default",
+                "soft"
+              ]
+            },
+            "sidebarStyle": {
+              "type": "string",
+              "enum": [
+                "default",
+                "compact"
+              ]
+            },
+            "chatWidth": {
+              "type": "string",
+              "enum": [
+                "narrow",
+                "standard",
+                "wide"
+              ],
+              "description": "Reading width; the person's own setting wins."
+            },
+            "sidebarRowLayout": {
+              "type": "string",
+              "enum": [
+                "slim",
+                "compact",
+                "card"
+              ],
+              "description": "slim 1 line, compact mixed, card 3-line cards. The person's own setting wins."
+            },
+            "composerLayout": {
+              "type": "string",
+              "enum": [
+                "stacked",
+                "inline",
+                "compact-bar"
+              ],
+              "description": "Input above controls, on one row, or controls gathered right. Send/Stop stay."
+            },
+            "typography": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Installed fonts (never downloaded) and a size scale; the person's own fonts win.",
+              "properties": {
+                "uiFont": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "pretendard",
+                    "inter",
+                    "serif",
+                    "mono"
+                  ]
+                },
+                "monoFont": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "jetbrains",
+                    "sf-mono",
+                    "geist-mono"
+                  ]
+                },
+                "uiFontFamily": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "description": "Installed font by name, wins over uiFont. Letters, digits, spaces, - _ . only."
+                },
+                "monoFontFamily": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "description": "Installed code font by name, wins over monoFont. Same rules."
+                },
+                "fontScale": {
+                  "type": "number",
+                  "description": "Clamped to 0.90..1.15."
+                }
+              }
+            },
+            "toolbarVisibility": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Composer accessories to show (true) or hide (false); only these three can be hidden.",
+              "properties": {
+                "attach": {
+                  "type": "boolean"
+                },
+                "voice": {
+                  "type": "boolean"
+                },
+                "contextStrip": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
         },
         "clear": {
           "type": "boolean",
-          "description": "When true, clears the active environment theme."
+          "description": "True clears the theme and the layout (the default look)."
         },
         "clientRequestId": {
           "type": "string",
@@ -94,20 +230,79 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["clientRequestId"]
+      "required": [
+        "clientRequestId"
+      ]
     },
     "examples": [
       {
-        "title": "Publish a dark environment theme",
+        "title": "Warm paper colors with a docked, compact composer",
         "args": {
-          "themeId": "studio-night",
-          "label": "Studio Night",
+          "themeId": "warm-paper",
+          "label": "Warm Paper",
+          "appearance": "light",
+          "colors": {
+            "canvas": "#f7f1e3",
+            "surface": "#fbf7ee",
+            "text": "#2b2620",
+            "accent": "#9a4f1c",
+            "accentForeground": "#ffffff"
+          },
+          "layout": {
+            "composerStyle": "docked",
+            "toolbarDensity": "compact",
+            "cornerRadius": "soft",
+            "toolbarVisibility": {
+              "voice": false
+            }
+          },
+          "clientRequestId": "theme-set-2"
+        }
+      },
+      {
+        "title": "Colors, one-line sidebar, inline docked composer and local fonts",
+        "args": {
+          "label": "Night Console",
           "appearance": "dark",
           "colors": {
-            "canvas": "#16181d",
-            "text": "#eceff4"
+            "canvas": "#0f1417",
+            "surface": "#151c20",
+            "text": "#e3ece8",
+            "accent": "#5fd3a5",
+            "accentForeground": "#08120d"
           },
-          "clientRequestId": "theme-set-1"
+          "variants": {
+            "light": {
+              "canvas": "#eef3f1",
+              "text": "#14201b",
+              "accent": "#11704d"
+            }
+          },
+          "layout": {
+            "composerStyle": "docked",
+            "composerLayout": "inline",
+            "toolbarDensity": "compact",
+            "cornerRadius": "sharp",
+            "sidebarRowLayout": "slim",
+            "chatWidth": "wide",
+            "typography": {
+              "uiFont": "inter",
+              "monoFontFamily": "D2Coding",
+              "monoFont": "jetbrains",
+              "fontScale": 0.95
+            }
+          },
+          "clientRequestId": "theme-set-4"
+        }
+      },
+      {
+        "title": "Change only the layout and keep the current colors",
+        "args": {
+          "layout": {
+            "chatWidth": "wide",
+            "sidebarStyle": "compact"
+          },
+          "clientRequestId": "theme-set-3"
         }
       }
     ],
@@ -154,7 +349,9 @@
           "description": "Caller-generated idempotency key."
         }
       },
-      "required": ["clientRequestId"]
+      "required": [
+        "clientRequestId"
+      ]
     },
     "examples": [
       {

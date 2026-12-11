@@ -9,6 +9,7 @@ import {
   syncWindowsStartMenuShortcutAumid,
 } from "./notifications/desktopPlatformIdentity.ts";
 import { MENU_ACTION_CHANNEL } from "./preview/channels.ts";
+import { resetAppearanceFromMenu } from "./window/appearanceSafeMode.ts";
 import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
 
 export function configurePreReadyDesktopIdentity(runtimeAppName: string, identity: DesktopChannelIdentity): void {
@@ -147,6 +148,8 @@ export function desktopMenuActions(input: {
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
   readonly activateTrayWindow: () => void;
   readonly mainWindow: () => BrowserWindow | undefined;
+  /** Loaded in safe mode when the main window's page has crashed and has no URL of its own. */
+  readonly applicationUrl: string;
 }) {
   const { DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost, zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow } = input;
   const applicationMenuActions = {
@@ -180,6 +183,10 @@ export function desktopMenuActions(input: {
       activateTrayWindow();
       const contents = mainWindow()?.webContents;
       if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "open-shortcuts-help");
+    },
+    resetAppearance: () => {
+      activateTrayWindow();
+      resetAppearanceFromMenu(mainWindow()?.webContents, MENU_ACTION_CHANNEL, input.applicationUrl);
     },
   };
   return applicationMenuActions;

@@ -220,7 +220,7 @@ export function MobileComputerUseEmergencyStop(props: MobileComputerUseEmergency
           accessibilityLabel={gt("Stop computer use")}
           disabled={stopping}
           onPress={() => void handleStop()}
-          className="min-h-[36px] flex-row items-center gap-1.5 rounded-full bg-composer-stop px-3.5 py-1.5 active:opacity-80"
+          className="min-h-[44px] android:min-h-[48px] min-w-[64px] flex-row items-center justify-center gap-1.5 rounded-full bg-composer-stop px-3.5 py-1.5 active:opacity-80"
         >
           {stopping ? (
             <AppActivityIndicator size="small" />

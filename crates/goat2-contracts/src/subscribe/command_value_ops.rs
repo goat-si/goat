@@ -47,6 +47,10 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub memory_rebuild_index: Option<crate::MemoryRebuildIndexResult>,
+            /// Result of every `memory_external_source*` command: all registered external folders.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub memory_external_sources: Option<Box<crate::MemoryExternalSourcesResult>>,
             /// Result of `memory_dream_now`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

@@ -7,11 +7,12 @@ const ORIENTATION_METHODS = `
   // withAndroidTabletOrientation.
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    applyTabletOrientation()
+    applyTabletOrientation(newConfig)
   }
 
-  private fun applyTabletOrientation() {
-    requestedOrientation = if (resources.configuration.smallestScreenWidthDp >= 600) {
+  private fun applyTabletOrientation(config: Configuration = resources.configuration) {
+    val multiWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
+    requestedOrientation = if (multiWindow || config.smallestScreenWidthDp >= 600) {
       ActivityInfo.SCREEN_ORIENTATION_FULL_USER
     } else {
       ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -49,6 +50,14 @@ module.exports = function withAndroidTabletOrientation(config) {
       "\nimport android.content.pm.ActivityInfo\nimport android.content.res.Configuration",
       "the android.os.Bundle import",
     );
+    if (!contents.includes("import android.os.Build")) {
+      contents = insertAfter(
+        contents,
+        "import android.os.Bundle",
+        "\nimport android.os.Build",
+        "the android.os.Bundle import",
+      );
+    }
     contents = insertAfter(
       contents,
       "class MainActivity : ReactActivity() {",

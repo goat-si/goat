@@ -3,7 +3,7 @@
 // latest humanized step, a live elapsed time), a Stop that says what stays, the result first once it ends, and the
 // activity anchored to the bottom-most latest work with tool batches collapsed by default, plus "Open in Threads" for the
 // full log. Loading, out of reach, a missing task and a failed load each say so (UX-STATE-01).
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import * as P from "../paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
@@ -12,6 +12,7 @@ import type { TranscriptEntry } from "../host/deriveThread.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import type { LogLine, ThreadCard, TurnItem } from "../host/wire.ts";
 import { duration } from "../lib/format.ts";
+import { secondTick } from "../runtime-overrides/client-runtime/clock.ts";
 import { V1BotMarkdown } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
@@ -199,6 +200,14 @@ function Section({ label, children, ...data }: { label: string; children: ReactN
 
 type StopState = { readonly pending: boolean; readonly error: string | null };
 
+const NO_CLOCK_SUBSCRIBE = () => () => {};
+const STATIC_CLOCK_SNAPSHOT = () => 0;
+/** The host clock as ISO text; second only keys the read (see WorkerPanel). */
+function clockAt(now: () => Date, second: number): string {
+  void second;
+  return now().toISOString();
+}
+
 /** threadId is the store key (threadKey: machine-scoped for a remote card); commands take card.id plus card.machine. */
 export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; onBack: () => void; onOpen: () => void }) {
   const client = useClient();
@@ -213,20 +222,13 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   const t = useThread(threadId);
   const stopNoteId = useId();
   const isRunning = card?.status === "running";
-  const [, setTick] = useState(0);
   // Per task: a stop that settles after the person moved to another task updates only its own task (terra r1 P2).
   const [stops, setStops] = useState<Readonly<Record<string, StopState>>>({});
-  useEffect(() => {
-    if (!isRunning) return;
-    const id = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        setTick((n) => n + 1);
-      }
-    }, 1000);
-    return () => clearInterval(id);
-  }, [isRunning]);
-
-  const nowIso = now().toISOString();
+  // A running task's elapsed time follows the shared second clock (paused while the window is hidden). The second is an
+  // argument of the clock read, so React Compiler reads the clock again each second; a private interval only re-rendered
+  // the panel, and the compiled panel kept the cached time.
+  const second = useSyncExternalStore(isRunning ? secondTick.subscribe : NO_CLOCK_SUBSCRIBE, isRunning ? secondTick.getSnapshot : STATIC_CLOCK_SNAPSHOT, STATIC_CLOCK_SNAPSHOT);
+  const nowIso = clockAt(now, second);
   const run = t.lastRun;
   const activeStartedAt = isRunning ? (t.activeRunStartedAt ?? card?.activeRunStartedAt ?? null) : null;
   const state = isRunning ? "Working" : card?.status === "failed" ? "Failed" : card?.status === "needs_you" ? "Needs you" : "Done";

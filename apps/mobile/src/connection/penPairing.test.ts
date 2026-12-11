@@ -235,6 +235,33 @@ describe("Pen mobile pairing", () => {
     expect(readIdentity).toHaveBeenCalledTimes(3);
   });
 
+  it("discards a late identity answer when a re-pairing replaced the key it was read with", async () => {
+    for (const answer of ["success", "unlisted"] as const) {
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => (finish = resolve));
+      const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => {
+        await gate;
+        if (answer === "unlisted") {
+          throw refused("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: the node refused this phone (4401): GOAT there no longer lists this phone (it was removed or replaced there)");
+        }
+        return { environmentId: "env-1", label: "Mac", phoneId: "phone-1" };
+      });
+      const s = setup([new Error("network")], undefined, { readIdentity });
+      expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+      await vi.waitFor(() => expect(readIdentity).toHaveBeenCalledTimes(1));
+      // A new pairing replaced the machine's key while the read through the old key was out.
+      const recordKey = `goat.pen.machine.${nodeId}`;
+      const record = JSON.parse(s.values.get(recordKey)!);
+      s.values.set(recordKey, JSON.stringify({ ...record, phoneKeyRef: "goat.pen.key.replacement" }));
+      finish();
+      expect(await s.client.identified()).toBe("pending");
+      const machine = await s.client.machines.load(nodeId);
+      expect(machine).not.toHaveProperty("environmentId");
+      expect(machine).not.toHaveProperty("refusedAt");
+      expect(s.targets).toHaveLength(0);
+    }
+  });
+
   it("records the node's unlisted answer on the machine and stops dialling it until a new pairing", async () => {
     const unlisted = refused("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: the node refused this phone (4401): GOAT there no longer lists this phone (it was removed or replaced there)");
     const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw unlisted; });

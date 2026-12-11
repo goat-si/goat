@@ -1,0 +1,232 @@
+//! SchemaBinary frames on a host WebSocket connection (Part 9 P9-1).
+//!
+//! Inbound: a binary frame on a connection without a binary grant closes it with 1003. With a grant
+//! the frame is decoded under the 8 MiB cap (checked from the header, before any zstd decoding) and
+//! its JSON text goes down the same path as a text frame. Acknowledgements of S2 frames free credit.
+//!
+//! Outbound: with a grant, terminal output goes as S2 (VT delta) frames under the 256 KiB credit
+//! window; the connection stops taking terminal frames while the window is full, so the terminal
+//! streams wait and catch up from their buffers. Control frames stay on the text path and are never
+//! held by the window.
+
+use super::transport_negotiation::ConnTransport;
+use axum::extract::ws::{CloseFrame, Message};
+use goat2_mobile_transport::flow::MAX_VT_FRAME_BYTES;
+use goat2_mobile_transport::frame::{self, DecodeLimits, Frame, FrameError, FrameKind, StreamId};
+
+/// WebSocket close codes this module uses.
+pub(super) const CLOSE_PROTOCOL_ERROR: u16 = 1002;
+pub(super) const CLOSE_UNSUPPORTED_DATA: u16 = 1003;
+pub(super) const CLOSE_INVALID_PAYLOAD: u16 = 1007;
+pub(super) const CLOSE_TOO_BIG: u16 = 1009;
+
+/// What became of one inbound binary frame.
+#[derive(Debug)]
+pub(super) enum Inbound {
+    /// A data frame: its JSON text, and an acknowledgement to send first when one is due.
+    Text { text: String, ack: Option<Vec<u8>> },
+    /// An acknowledgement, applied.
+    Handled,
+    /// The connection closes with this frame.
+    Close(CloseFrame),
+}
+
+fn close(code: u16, reason: &'static str) -> Inbound {
+    Inbound::Close(CloseFrame {
+        code,
+        reason: reason.into(),
+    })
+}
+
+impl ConnTransport {
+    /// Takes one binary frame from the client.
+    pub(super) fn inbound_binary(&mut self, bytes: &[u8]) -> Inbound {
+        if !self.binary() {
+            return close(
+                CLOSE_UNSUPPORTED_DATA,
+                "binary frames need transport negotiation",
+            );
+        }
+        let frame = match frame::decode(bytes, DecodeLimits::new(self.zstd())) {
+            Ok(frame) => frame,
+            Err(FrameError::TooLarge(_)) => {
+                return close(CLOSE_TOO_BIG, "frame over the 8 MiB cap");
+            }
+            Err(FrameError::CompressionNotNegotiated) => {
+                return close(CLOSE_UNSUPPORTED_DATA, "zstd was not negotiated");
+            }
+            Err(FrameError::NotUtf8 | FrameError::BadCompression) => {
+                return close(CLOSE_INVALID_PAYLOAD, "bad schema-binary payload");
+            }
+            Err(_) => return close(CLOSE_PROTOCOL_ERROR, "bad schema-binary frame"),
+        };
+        match frame.kind {
+            FrameKind::Ack if frame.stream == StreamId::VtDelta => {
+                match self.vt_out.on_ack(frame.seq) {
+                    Ok(()) => Inbound::Handled,
+                    Err(_) => close(CLOSE_PROTOCOL_ERROR, "acknowledgement of an unsent frame"),
+                }
+            }
+            FrameKind::Ack => close(
+                CLOSE_PROTOCOL_ERROR,
+                "acknowledgement on a stream without credit",
+            ),
+            FrameKind::Data(text) => {
+                let mut ack = None;
+                if frame.stream == StreamId::VtDelta {
+                    match self.vt_in.on_frame(frame.seq, text.len()) {
+                        Ok(due) => {
+                            ack = due.and_then(|through| {
+                                frame::encode(&Frame::ack(StreamId::VtDelta, through), false).ok()
+                            });
+                        }
+                        Err(_) => {
+                            return close(
+                                CLOSE_PROTOCOL_ERROR,
+                                "S2 frame out of order or too large",
+                            );
+                        }
+                    }
+                }
+                Inbound::Text { text, ack }
+            }
+        }
+    }
+
+    /// Whether the connection may take the next terminal frame now: always on the text path, and
+    /// with a grant while the credit window has room for a whole S2 frame.
+    pub(super) fn vt_ready(&self) -> bool {
+        !self.binary() || self.vt_out.has_room_for_any()
+    }
+
+    /// The message for one terminal frame (already within the frame cap). With a grant it is an S2
+    /// frame that takes credit; a frame larger than an S2 frame may be goes on the text path, in order.
+    pub(super) fn outbound_vt(&mut self, text: String) -> Message {
+        if !self.binary() || text.len() > MAX_VT_FRAME_BYTES || !self.vt_out.can_send(text.len()) {
+            return Message::Text(text.into());
+        }
+        let len = text.len();
+        let frame = Frame::data(StreamId::VtDelta, self.vt_out.next_seq(), text);
+        // Encoded before the credit is taken: a frame that cannot be encoded goes on the text path
+        // and leaves no gap in the S2 sequence.
+        match frame::encode(&frame, self.zstd()) {
+            Ok(bytes) if self.vt_out.on_send(len).is_ok() => Message::Binary(bytes.into()),
+            _ => Message::Text(frame.text().unwrap_or_default().to_owned().into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_mobile_transport::flow::CREDIT_WINDOW_BYTES;
+    use serde_json::json;
+
+    fn granted(zstd: bool) -> ConnTransport {
+        let mut t = ConnTransport::new(true);
+        let mut offer = vec!["codec/schema-binary-v1", "flow/credit-window-v1"];
+        if zstd {
+            offer.push("codec/zstd-v1");
+        }
+        t.negotiate(&json!({"type": "transport_negotiate", "offer": offer}));
+        t
+    }
+
+    fn code(inbound: Inbound) -> u16 {
+        match inbound {
+            Inbound::Close(frame) => frame.code,
+            other => panic!("expected a close, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unnegotiated_binary_closes_with_1003() {
+        let mut t = ConnTransport::new(true);
+        let bytes = frame::encode(&Frame::data(StreamId::Control, 0, "{}"), false).unwrap();
+        assert_eq!(code(t.inbound_binary(&bytes)), CLOSE_UNSUPPORTED_DATA);
+        assert_eq!(
+            code(t.inbound_binary(b"not a frame")),
+            CLOSE_UNSUPPORTED_DATA
+        );
+        // A codec-only grant is no grant.
+        t.negotiate(&json!({"type": "transport_negotiate", "offer": ["codec/schema-binary-v1"]}));
+        assert_eq!(code(t.inbound_binary(&bytes)), CLOSE_UNSUPPORTED_DATA);
+    }
+
+    #[test]
+    fn negotiated_frames_decode_and_bad_ones_close() {
+        let mut t = granted(false);
+        let bytes =
+            frame::encode(&Frame::data(StreamId::Control, 0, r#"{"type":"x"}"#), false).unwrap();
+        assert!(
+            matches!(t.inbound_binary(&bytes), Inbound::Text { ref text, ack: None } if text == r#"{"type":"x"}"#)
+        );
+        let packed =
+            frame::encode(&Frame::data(StreamId::Bulk, 0, "y".repeat(4096)), true).unwrap();
+        assert_eq!(
+            code(t.inbound_binary(&packed)),
+            CLOSE_UNSUPPORTED_DATA,
+            "zstd not granted"
+        );
+        assert_eq!(code(t.inbound_binary(b"GSB1")), CLOSE_PROTOCOL_ERROR);
+        let mut zstd = granted(true);
+        assert!(matches!(zstd.inbound_binary(&packed), Inbound::Text { .. }));
+        // A header that declares more than the cap is refused before decoding.
+        let mut huge = packed.clone();
+        huge[12..16].copy_from_slice(&(64u32 * 1024 * 1024).to_be_bytes());
+        assert_eq!(code(zstd.inbound_binary(&huge)), CLOSE_TOO_BIG);
+        // A bomb that lies about its size stops at the declared size.
+        let bomb = zstd::bulk::compress(&vec![b'a'; 32 * 1024 * 1024], 19).unwrap();
+        let mut lying = packed[..frame::HEADER_LEN].to_vec();
+        lying[12..16].copy_from_slice(&4096u32.to_be_bytes());
+        lying[16..20].copy_from_slice(&(bomb.len() as u32).to_be_bytes());
+        lying.extend_from_slice(&bomb);
+        assert_eq!(code(zstd.inbound_binary(&lying)), CLOSE_INVALID_PAYLOAD);
+    }
+
+    #[test]
+    fn s2_output_takes_credit_and_acks_free_it() {
+        let mut t = granted(false);
+        let delta = "v".repeat(64 * 1024);
+        let mut sent = 0;
+        while t.vt_ready() {
+            assert!(matches!(t.outbound_vt(delta.clone()), Message::Binary(_)));
+            sent += 1;
+        }
+        // The writer stops once a whole S2 frame (half the window) might not fit.
+        assert_eq!(sent, 3);
+        assert!(t.vt_out.in_flight_bytes() > CREDIT_WINDOW_BYTES / 2);
+        let ack = frame::encode(&Frame::ack(StreamId::VtDelta, 1), false).unwrap();
+        assert!(matches!(t.inbound_binary(&ack), Inbound::Handled));
+        assert!(t.vt_ready());
+        let beyond = frame::encode(&Frame::ack(StreamId::VtDelta, 99), false).unwrap();
+        assert_eq!(code(t.inbound_binary(&beyond)), CLOSE_PROTOCOL_ERROR);
+        // Without a grant terminal output stays text.
+        let mut plain = ConnTransport::new(true);
+        assert!(plain.vt_ready());
+        assert!(matches!(plain.outbound_vt("{}".into()), Message::Text(_)));
+    }
+
+    #[test]
+    fn inbound_s2_is_acknowledged_every_four_frames() {
+        let mut t = granted(false);
+        let mut acks = 0;
+        for seq in 0..8 {
+            let bytes = frame::encode(&Frame::data(StreamId::VtDelta, seq, "{}"), false).unwrap();
+            match t.inbound_binary(&bytes) {
+                Inbound::Text { ack: Some(ack), .. } => {
+                    acks += 1;
+                    assert_eq!(
+                        frame::decode(&ack, DecodeLimits::new(false)).unwrap(),
+                        Frame::ack(StreamId::VtDelta, seq)
+                    );
+                }
+                Inbound::Text { ack: None, .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(acks, 2);
+        let skipped = frame::encode(&Frame::data(StreamId::VtDelta, 42, "{}"), false).unwrap();
+        assert_eq!(code(t.inbound_binary(&skipped)), CLOSE_PROTOCOL_ERROR);
+    }
+}
