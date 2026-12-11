@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   defaultLauncherMachineId,
   homeRelativeCd,
+  isAbsoluteFolder,
   isHomeRelative,
   machineChips,
   RECENT_MACHINE_LIMIT,
@@ -61,6 +62,12 @@ describe("unified + sheet", () => {
     expect(homeRelativeCd("/srv")).toBeNull();
     expect(isHomeRelative("~/a")).toBe(true);
     expect(isHomeRelative("/a")).toBe(false);
+    expect(isAbsoluteFolder("/srv/app")).toBe(true);
+    expect(isAbsoluteFolder("C:\\work")).toBe(true);
+    expect(isAbsoluteFolder("\\\\server\\share")).toBe(true);
+    expect(isAbsoluteFolder("~")).toBe(false);
+    expect(isAbsoluteFolder("~/code")).toBe(false);
+    expect(isAbsoluteFolder("code/app")).toBe(false);
   });
 });
 

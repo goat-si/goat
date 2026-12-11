@@ -91,6 +91,11 @@ export function isHomeRelative(path: string): boolean {
   return path === HOME_FOLDER || path.startsWith("~/");
 }
 
+/** A folder the host can open a terminal in as given: POSIX, drive-letter or UNC absolute. "~" and relative paths are not. */
+export function isAbsoluteFolder(path: string): boolean {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
 // The phone's terminal launcher (New terminal sheet) for people with many machines: a searchable machine list with
 // recent machines pinned on top, each row carrying its platform and whether it can open a terminal now.
 

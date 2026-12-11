@@ -203,6 +203,19 @@ it("a typed home path keeps spaces and runs one quoted cd", async () => {
   );
 });
 
+it("home opens in the newest chat that has a real folder, never in one whose folder is ~ (a GOAT Bot chat)", async () => {
+  mocks.shells = [studioChat, { ...studioChat, id: "bot-chat", worktreePath: "~", projectId: "bot", updatedAt: "2026-12-10T12:00:00Z" }];
+  await render();
+  expect(byTestId("terminal-launcher-folder-~")).not.toBeNull();
+  expect(container.querySelectorAll('[data-testid="terminal-launcher-folder-~"]')).toHaveLength(1);
+  await act(() => byTestId("terminal-launcher-folder-~")?.click());
+  await act(() => openButton()?.click());
+  expect(mocks.openTerminalInThread).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ threadId: "thread-1", cwd: "/work/app", initialInput: "cd ~\r" }),
+  );
+});
+
 it("a relative path is refused with a reason, never opened", async () => {
   await type("terminal-launcher-custom-folder", "code/app");
   expect(openButton()?.disabled).toBe(true);

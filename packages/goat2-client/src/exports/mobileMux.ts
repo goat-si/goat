@@ -74,6 +74,7 @@ export {
   defaultLauncherMachineId,
   HOME_FOLDER,
   homeRelativeCd,
+  isAbsoluteFolder,
   isHomeRelative,
   machineChips,
   RECENT_MACHINE_LIMIT,

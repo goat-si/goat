@@ -55,6 +55,10 @@ owner's screenshot.
   now belongs to the machine it was picked on (an offline machine's typed path does not carry over to the default),
   a backing chat that finishes after the launcher closed no longer navigates, and the Hermes guard scans whole files
   with comments blanked, so split calls and `x["toSorted"](` are caught. Each fix has a test that fails without it.
+- Release simulator run found one more bug, now fixed red-first: the seeded GOAT Bot chat reports its folder as `~`,
+  so the `~` chip joined that chat and the host refused `cwd: "~"` ("Terminal folder does not exist: ~"). The
+  launcher now only joins chats whose folder is absolute (`isAbsoluteFolder` in @goat2/client); home opens in the
+  newest such chat and runs one `cd ~`.
 - Simulator, after the fix: Terminals empty card with the button, dock "+ New terminal", "+" sheet with both rows, the
   launcher in place, Open terminal → live zsh prompt in the seeded project folder, no error boundary.
 

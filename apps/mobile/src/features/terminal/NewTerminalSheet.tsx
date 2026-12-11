@@ -1,6 +1,7 @@
 import {
   defaultLauncherMachineId,
   homeRelativeCd,
+  isAbsoluteFolder,
   isHomeRelative,
   recentFolderChips,
   resolveTerminalSheetFolder,
@@ -98,16 +99,21 @@ export function NewTerminalLauncher(props: { readonly onClose: () => void }) {
   }, []);
   const [creationError, setCreationError] = useState<string | null>(null);
 
-  const folderOf = (shell: (typeof shells)[number]) =>
-    shell.worktreePath ??
-    projects.find((project) => project.environmentId === shell.environmentId && project.id === shell.projectId)
-      ?.workspaceRoot ??
-    null;
+  const folderOf = (shell: (typeof shells)[number]) => {
+    const path =
+      shell.worktreePath ??
+      projects.find((project) => project.environmentId === shell.environmentId && project.id === shell.projectId)
+        ?.workspaceRoot ??
+      null;
+    // Only a folder the host can open as given: a GOAT Bot chat reports "~", which the host refuses as a cwd.
+    return path !== null && isAbsoluteFolder(path) ? path : null;
+  };
   const usedAt = (shell: (typeof shells)[number]) => Date.parse(shell.updatedAt) || 0;
-  // Newest first. Array.prototype.toSorted does not exist on Hermes; sort a copy instead.
+  // The chats a terminal can join on a machine, newest first: those with a folder the host can open. Array.prototype
+  // .toSorted does not exist on Hermes; sort the filtered copy instead.
   const chatsOn = (machineId: string) =>
     shells
-      .filter((shell) => !shell.sideChatOf && threadMachineKey(shell) === machineId)
+      .filter((shell) => !shell.sideChatOf && threadMachineKey(shell) === machineId && folderOf(shell) !== null)
       .sort((a, b) => usedAt(b) - usedAt(a));
 
   const machines = fleet.map((machine) => {
