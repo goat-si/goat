@@ -601,10 +601,19 @@ impl ExternalIndex {
                 source_id TEXT PRIMARY KEY
              );",
         )?;
-        conn.execute(
-            "INSERT INTO files_fts(files_fts, rank) VALUES('secure-delete', 1)",
+        // Written once: an open for search or read must not take the writer lock (a running index
+        // pass holds it, and recall would wait on it past its deadline).
+        let secure_delete: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM files_fts_config WHERE k = 'secure-delete' AND v = 1)",
             [],
+            |r| r.get(0),
         )?;
+        if !secure_delete {
+            conn.execute(
+                "INSERT INTO files_fts(files_fts, rank) VALUES('secure-delete', 1)",
+                [],
+            )?;
+        }
         Ok(Self { conn })
     }
 
