@@ -643,7 +643,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled || !diffSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
-      const key = JSON.stringify([scope, input.cwd, input.cursor ?? null, input.commit ?? null, input.path ?? null, input.revision?.baseSha ?? null, input.revision?.headSha ?? null]);
+      const key = JSON.stringify([scope, input.cwd, input.cursor ?? null, input.commit ?? null, input.path ?? null, input.mergeProof ?? false, input.revision?.baseSha ?? null, input.revision?.headSha ?? null]);
       if (!input.refresh) {
         const cached = readFreshLru(diffCache, key);
         if (cached !== undefined) return cached;
