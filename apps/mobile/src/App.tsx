@@ -34,6 +34,7 @@ import {
 } from "./state/use-composer-drafts";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { environmentShell, installHotShellPersistence } from "./state/shell";
+import "./connection/cache-persistence-flush";
 import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import {

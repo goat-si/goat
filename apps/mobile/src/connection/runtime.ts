@@ -2,6 +2,7 @@ import {
   Connection,
   EnvironmentRegistry,
   EnvironmentSupervisor,
+  flushGoat2PendingPersistence,
   setDefaultGoat2ShellCursorPersistence,
   setDefaultGoat2ThreadCursorPersistence,
   type Goat2ShellCursorPersistence,
@@ -43,6 +44,7 @@ import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
 import {
   defaultCoalescedCursorKvStore,
+  registerAppBackgroundFlushHook,
   flushGoat2CursorPersistenceAsync,
   flushGoat2CursorPersistenceSync,
 } from "./cursor-persistence";
@@ -586,6 +588,7 @@ export const {
   thread: mobileGoat2ThreadCursorPersistence,
 } = createMobileGoat2CursorPersistence(defaultCoalescedCursorKvStore);
 
+registerAppBackgroundFlushHook(flushGoat2PendingPersistence);
 setDefaultGoat2ShellCursorPersistence(mobileGoat2ShellCursorPersistence);
 setDefaultGoat2ThreadCursorPersistence(mobileGoat2ThreadCursorPersistence);
 
@@ -679,6 +682,12 @@ const layerOneHopDemand = Layer.effectDiscard(
   runMobileOneHopDemand(mobileOneHopDemand, {
     governor: mobileSocketGovernor,
     state: demandState,
+    subscribeBackground: (listener) => {
+      const subscription = AppState.addEventListener("change", (nextState) => {
+        if (nextState === "background" || nextState === "active") listener(nextState);
+      });
+      return () => subscription.remove();
+    },
     subscribeForeground: (listener) => {
       const subscription = AppState.addEventListener("change", (nextState) => {
         if (nextState === "active") listener();

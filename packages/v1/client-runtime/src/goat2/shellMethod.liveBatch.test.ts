@@ -151,7 +151,7 @@ describe("subscribeGoat2Shell live card batches", () => {
     }
   });
 
-  it("writes the persisted baseline at once, then at most every 2 s while the cursor moves, and the last one on close", async () => {
+  it("writes the persisted baseline at once, then at most every 15 s while the cursor moves, and the last one on close", async () => {
     const h = host("env-persist", [card("a", 1)], { epoch: "ep", cardSeq: 1 });
     const baselines: Array<Goat2ShellBaseline | null> = [];
     const cursors: Array<CardCursor | null> = [];
@@ -186,11 +186,11 @@ describe("subscribeGoat2Shell live card batches", () => {
           h.push({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "ep", cardSeq: 12 } });
           yield* Effect.sleep("40 millis");
         }),
-      ).pipe(Effect.timeout("15 seconds")),
+      ).pipe(Effect.timeout("25 seconds")),
     );
     // Closing the shell writes the waiting one; the cursor is always written with its baseline.
     expect(baselines.map((b) => b?.cursor.cardSeq)).toEqual([1, 11, 12]);
     expect(cursors.map((c) => c?.cardSeq)).toEqual([1, 11, 12]);
     expect(baselines[2]?.cards).toEqual([card("a", 12)]);
-  });
+  }, 30_000);
 });
