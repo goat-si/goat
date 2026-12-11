@@ -114,9 +114,9 @@ function resolveExport(pkg: WorkspacePackage, subpath: string): string | null {
   return null;
 }
 
-function resolveFile(base: string): string | null {
+function resolveFile(base: string, platform: "ios" | "android"): string | null {
   const candidates = [base, base.replace(/\.[cm]?js$/, ".ts"), base.replace(/\.[cm]?js$/, ".tsx")];
-  for (const extension of IOS_EXTENSIONS)
+  for (const extension of (platform === "ios" ? IOS_EXTENSIONS : IOS_EXTENSIONS.map((ext) => ext.replace(".ios.", ".android."))))
     candidates.push(base + extension, NodePath.join(base, "index" + extension));
   return (
     candidates.find((candidate) =>
@@ -194,7 +194,7 @@ function packageName(specifier: string): string {
  * Workspace files (apps and packages) reached from the entries, plus the npm packages those files
  * import while they initialize; node_modules itself is not walked.
  */
-function startupGraph(entries: ReadonlyArray<string>): {
+function startupGraph(entries: ReadonlyArray<string>, platform: "ios" | "android" = "ios"): {
   readonly files: ReadonlySet<string>;
   readonly packages: ReadonlySet<string>;
   /** The import chain from an entry to a reached file or package, for failure messages. */
@@ -220,7 +220,7 @@ function startupGraph(entries: ReadonlyArray<string>): {
     for (const specifier of startupSpecifiers(file)) {
       let target: string | null = null;
       if (specifier.startsWith("."))
-        target = resolveFile(NodePath.resolve(NodePath.dirname(file), specifier));
+        target = resolveFile(NodePath.resolve(NodePath.dirname(file), specifier), platform);
       else {
         const pkg = packages.find(
           (candidate) => specifier === candidate.name || specifier.startsWith(candidate.name + "/"),
@@ -231,7 +231,7 @@ function startupGraph(entries: ReadonlyArray<string>): {
             pkg,
             specifier === pkg.name ? "." : "./" + specifier.slice(pkg.name.length + 1),
           );
-        if (pkg && exported) target = resolveFile(NodePath.resolve(pkg.dir, exported));
+        if (pkg && exported) target = resolveFile(NodePath.resolve(pkg.dir, exported), platform);
         if (pkg === undefined) addImporter(packageName(specifier), file);
         if (pkg === undefined && !external.has(packageName(specifier)))
           external.set(packageName(specifier), file);
@@ -392,5 +392,15 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
     expect(startupSpecifiers(NodePath.join(MOBILE_ROOT, "src/Stack.tsx"))).toContain(
       "./deferred-route-screens",
     );
+  });
+});
+
+describe("Android startup module graph", { timeout: 120_000 }, () => {
+  it("defers workspace extra tabs and the terminal sheet", () => {
+    const graph = startupGraph(["apps/mobile/index.ts", "apps/mobile/src/App.tsx"], "android");
+    expect(graph.files.has("apps/mobile/src/features/workspace/WorkspaceRootScreen.android.tsx")).toBe(true);
+    for (const file of ["apps/mobile/src/features/workspace/WorkspaceExtraTab.tsx", "apps/mobile/src/features/terminal/NewTerminalSheet.tsx"]) {
+      expect(graph.files.has(file), graph.chain(file)).toBe(false);
+    }
   });
 });

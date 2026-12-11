@@ -62,6 +62,16 @@ class GoatPenModule : Module() {
   private val readers = Executors.newCachedThreadPool()
   private val ioExecutor = Executors.newCachedThreadPool()
   private val batchScheduler = Executors.newSingleThreadScheduledExecutor()
+  // React Native pauses JS timers when the host pauses, so the JS background releases (10 s peer release, 30 s direct
+  // socket close) cannot fire while the app is in the background: these native marks run them (onBackgroundQuiesce).
+  private val backgroundQuiesce = BackgroundQuiesce(
+    schedule = { delay, work ->
+      val future = batchScheduler.schedule({ work() }, delay, TimeUnit.MILLISECONDS)
+      val cancel: () -> Unit = { future.cancel(false) }
+      cancel
+    },
+    emit = { elapsed -> emitAccountRoomEvent("onBackgroundQuiesce", mapOf("elapsedMs" to elapsed)) },
+  )
   // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); accessed exclusively on `batchScheduler`.
   private val batcher = InboundBatcher<String, String>(
     schedule = { delayNs, work ->
@@ -71,8 +81,17 @@ class GoatPenModule : Module() {
     },
     deliver = { id, texts -> if (!isDestroyed()) emitBatch(id, texts) },
   )
-  // LAN discovery of direct candidates (PenLanDiscovery); null without an Android context.
-  private val lanDiscovery: PenLanDiscovery? by lazy { appContext.reactContext?.let { PenLanDiscovery(it) } }
+  // LAN discovery of direct candidates (PenLanDiscovery); null without an Android context. A new direct address for a
+  // node makes JS run that machine's upgrade probe (debounced in LanDiscoveryCore).
+  private val lanDiscovery: PenLanDiscovery? by lazy {
+    appContext.reactContext?.let { context ->
+      PenLanDiscovery(context) { nodeId -> emitAccountRoomEvent("onLanCandidateResolved", mapOf("nodeId" to nodeId)) }
+    }
+  }
+  // Module startup (Go runtime load, the direct-address cache path, LAN discovery, the network monitor) runs here,
+  // off the thread that creates the module during app start; OnDestroy's stop runs here too, so it always follows
+  // startup and nothing starts behind it. A dial needs no wait: target() sets the cache path and starts discovery.
+  private val lifecycleExecutor = Executors.newSingleThreadExecutor()
   // Network and VPN changes for the direct-versus-relay re-race (PenNetworkPath); null without an Android context.
   private val networkPath: PenNetworkPath? by lazy { appContext.reactContext?.let { PenNetworkPath(it) } }
   private var destroyed = false
@@ -182,15 +201,36 @@ class GoatPenModule : Module() {
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onLanCandidateResolved", "onBackgroundQuiesce")
+    // Host pause and resume: the same moments React Native's AppState turns "background" and "active" on Android.
+    // mDNS browsing keeps the Wi-Fi radio busy with multicast: never in the background; a return opens a window again.
+    OnActivityEntersBackground {
+      backgroundQuiesce.background()
+      lanDiscovery?.pause()
+    }
+    OnActivityEntersForeground {
+      backgroundQuiesce.foreground()
+      lanDiscovery?.resume()
+    }
     OnCreate {
-      useDirectAddrCacheFile()
-      lanDiscovery?.startIfUsedBefore()
-      networkPath?.start { summary, satisfied ->
-        emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
+      lifecycleExecutor.execute {
+        if (!isDestroyed()) {
+          useDirectAddrCacheFile()
+          lanDiscovery?.startIfUsedBefore()
+          // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
+          // LAN discovery drops the old network's addresses and browses the new one.
+          networkPath?.start { summary, satisfied ->
+            lanDiscovery?.networkChanged(summary)
+            emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
+          }
+        }
       }
     }
     AsyncFunction("networkPathSummary") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { networkPath?.current() } }
+    // What LAN discovery knows of a node (browse, resolution) for the Direct connection view.
+    AsyncFunction("lanDiscoveryStatus") { nodeId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { lanDiscovery?.status(nodeId) ?: emptyMap<String, Any>() }
+    }
     AsyncFunction("localTailnet") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.localTailnet() } }
     AsyncFunction("forgetRelayWinners") { promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.forgetRelayWinners(); null }
@@ -757,8 +797,13 @@ class GoatPenModule : Module() {
     }
 
     OnDestroy {
-      lanDiscovery?.stop()
-      networkPath?.stop()
+      backgroundQuiesce.destroy()
+      // Queued behind startup on the same thread (a shut-down executor still runs what it queued).
+      lifecycleExecutor.execute {
+        lanDiscovery?.stop()
+        networkPath?.stop()
+      }
+      lifecycleExecutor.shutdown()
       val all = synchronized(lock) {
         destroyed = true
         val pending = opens.values.toList()

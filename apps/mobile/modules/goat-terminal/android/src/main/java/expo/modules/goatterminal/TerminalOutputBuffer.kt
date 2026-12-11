@@ -46,6 +46,12 @@ internal class TerminalOutputBuffer {
     while (size > 0 && chunks.first[firstOffset].toInt() and 0xC0 == 0x80) discardPrefix(1)
   }
 
+  /** Keeps only the newest limit bytes (memory pressure), starting on a UTF-8 character boundary. */
+  fun trimTo(limit: Int) {
+    discardPrefix(maxOf(0, size - limit))
+    while (size > 0 && chunks.first[firstOffset].toInt() and 0xC0 == 0x80) discardPrefix(1)
+  }
+
   private fun discardPrefix(count: Int) {
     var remaining = count
     while (remaining > 0) {

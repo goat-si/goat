@@ -15,7 +15,11 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { mobileSocketGovernor } from "./governor-instance";
 import type { HubCandidate } from "./hubFailover";
-import type { MobileSocketGovernor, MobileSocketRole } from "./mobile-socket-governor";
+import {
+  NATIVE_BACKGROUND_MARK_TOLERANCE_MS,
+  type MobileSocketGovernor,
+  type MobileSocketRole,
+} from "./mobile-socket-governor";
 import type { MobileOneHopDemand, MobilePeerRef } from "./one-hop-demand";
 
 export const MOBILE_BACKGROUND_PEER_RELEASE_MS = 10_000;
@@ -200,6 +204,13 @@ export function runMobileOneHopDemand(
     /** Calls the listener each time the app returns to the foreground; returns unsubscribe. */
     readonly subscribeForeground?: (listener: () => void) => () => void;
     readonly subscribeBackground?: (listener: (state: "background" | "active") => void) => () => void;
+    /**
+     * Native background marks (Android pauses JS timers with the host, so the release timer below cannot fire
+     * there); each mark runs the release once its deadline passed. Returns unsubscribe.
+     */
+    readonly subscribeBackgroundQuiesce?: (listener: () => void) => () => void;
+    /** Wall clock for the background release deadline (tests). */
+    readonly now?: () => number;
   } = {},
 ): Effect.Effect<never, never, EnvironmentRegistry.EnvironmentRegistry | Scope.Scope> {
   return Effect.gen(function* () {
@@ -221,6 +232,14 @@ export function runMobileOneHopDemand(
       );
     }
     let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+    let backgroundReleaseAtMs = 0;
+    const now = options.now ?? Date.now;
+    const releaseInBackground = () => {
+      if (backgroundTimer !== null) clearTimeout(backgroundTimer);
+      backgroundTimer = null;
+      const peer = demand.activePeer();
+      if (peer !== null) demand.releasePeer(peer);
+    };
     const subscribeBackground = options.subscribeBackground;
     if (subscribeBackground !== undefined) {
       yield* Effect.acquireRelease(
@@ -231,16 +250,28 @@ export function runMobileOneHopDemand(
             demand.resumeForeground();
             return;
           }
-          backgroundTimer = setTimeout(() => {
-            backgroundTimer = null;
-            const peer = demand.activePeer();
-            if (peer !== null) demand.releasePeer(peer);
-          }, MOBILE_BACKGROUND_PEER_RELEASE_MS);
+          backgroundReleaseAtMs = now() + MOBILE_BACKGROUND_PEER_RELEASE_MS;
+          backgroundTimer = setTimeout(releaseInBackground, MOBILE_BACKGROUND_PEER_RELEASE_MS);
         })),
         (unsubscribe) => Effect.sync(() => {
           if (backgroundTimer !== null) clearTimeout(backgroundTimer);
           unsubscribe();
         }),
+      );
+    }
+    const subscribeBackgroundQuiesce = options.subscribeBackgroundQuiesce;
+    if (subscribeBackgroundQuiesce !== undefined) {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => subscribeBackgroundQuiesce(() => {
+          // A pending timer means the app is in the background and the peer is not released yet.
+          if (
+            backgroundTimer !== null &&
+            now() + NATIVE_BACKGROUND_MARK_TOLERANCE_MS >= backgroundReleaseAtMs
+          ) {
+            releaseInBackground();
+          }
+        })),
+        (unsubscribe) => Effect.sync(unsubscribe),
       );
     }
     yield* SubscriptionRef.changes(registry.entries).pipe(

@@ -135,7 +135,7 @@ const appServiceDisposers = [
   installCloudAccountService(),
   followKeptPerComputerCatalog(appAtomRegistry),
   installHotShellPersistence(appAtomRegistry),
-  installComposerDraftBackgroundFlush(AppState),
+  installComposerDraftBackgroundFlush(AppState, Platform.OS),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
   for (const dispose of appServiceDisposers) dispose();

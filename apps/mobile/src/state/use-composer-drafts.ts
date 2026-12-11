@@ -992,7 +992,8 @@ export function schedulePersistComposerState(): void {
 }
 
 interface AppLifecycleEvents {
-  addEventListener(type: "change", listener: (state: string) => void): { remove(): void };
+  // "blur" calls its listener without a state.
+  addEventListener(type: "change" | "blur", listener: (state?: string) => void): { remove(): void };
 }
 
 /**
@@ -1000,9 +1001,11 @@ interface AppLifecycleEvents {
  * write fires: write it now, and retry a write already in flight if it fails. Drafts never loaded
  * and nothing pending means nothing to do, so leaving never reads drafts on its own.
  */
-export function installComposerDraftBackgroundFlush(appState: AppLifecycleEvents): () => void {
-  const subscription = appState.addEventListener("change", (state) => {
-    if (state !== "background" && state !== "inactive") return;
+export function installComposerDraftBackgroundFlush(
+  appState: AppLifecycleEvents,
+  platformOS?: string,
+): () => void {
+  const flush = () => {
     if (loadPromise === null && persistTimer === null && !persistRetryNeeded) return;
     // A failed write keeps persistRetryNeeded, so the next debounce or flush retries it.
     void flushComposerDrafts().catch((error) => {
@@ -1011,8 +1014,18 @@ export function installComposerDraftBackgroundFlush(appState: AppLifecycleEvents
         error,
       );
     });
-  });
-  return () => subscription.remove();
+  };
+  const subscriptions = [
+    appState.addEventListener("change", (state) => {
+      if (state === "background" || state === "inactive") flush();
+    }),
+  ];
+  // Android has no "inactive": Recents and the notification shade send "blur", the last moment before a swipe
+  // from Recents can end the process.
+  if (platformOS === "android") subscriptions.push(appState.addEventListener("blur", flush));
+  return () => {
+    for (const subscription of subscriptions) subscription.remove();
+  };
 }
 
 export function ensureComposerDraftsLoaded(): void {

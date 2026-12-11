@@ -1,9 +1,12 @@
 package expo.modules.goatterminal
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.text.InputType
+import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -17,6 +20,11 @@ import expo.modules.kotlin.views.ExpoView
 import kotlin.math.max
 
 class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
+  private companion object {
+    /** Replay history kept under memory pressure (TerminalOutputBuffer keeps up to 512 KiB otherwise). */
+    const val TRIMMED_REPLAY_BYTES = 64 * 1024
+  }
+
   private val container = FrameLayout(context)
   private val terminalCanvas = TerminalCanvasView(context)
 
@@ -46,10 +54,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       val text = frame?.let { snapshot ->
         (0 until snapshot.rows).joinToString("\n") { row ->
           (0 until snapshot.cols).joinToString("") { col ->
-            snapshot.cellText[
-              row * snapshot.cols +
-                col
-            ]
+            snapshot.cellText(row * snapshot.cols + col)
           }.trimEnd()
         }
       } ?: ""
@@ -70,6 +75,23 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var mutedForegroundColorValue = Color.parseColor("#959DA5")
   private var cursorColorValue = Color.parseColor("#009FFF")
   private var paletteColors = IntArray(0)
+
+  // Output renders at most once per display frame and never while the view is hidden (TerminalRenderScheduler).
+  private val frameCallback: Choreographer.FrameCallback = Choreographer.FrameCallback {
+    if (renderScheduler.onFrame()) drawSnapshot()
+  }
+  private val renderScheduler: TerminalRenderScheduler = TerminalRenderScheduler(
+    requestFrame = { Choreographer.getInstance().postFrameCallback(frameCallback) },
+    cancelFrame = { Choreographer.getInstance().removeFrameCallback(frameCallback) },
+  )
+  private var attached = false
+  private var shownToUser = false
+  private val memoryCallbacks = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) = trimMemory(level)
+    override fun onConfigurationChanged(newConfig: Configuration) {}
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() = trimMemory(TerminalTrimLevel.COMPLETE)
+  }
 
   var terminalKey: String = ""
     set(value) {
@@ -239,9 +261,52 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (changed) emitResize()
   }
 
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    attached = true
+    // Seeded here too: onVisibilityAggregated only reports changes from now on.
+    shownToUser = isShown && windowVisibility == View.VISIBLE
+    context.applicationContext.registerComponentCallbacks(memoryCallbacks)
+    updateRenderingVisibility()
+  }
+
+  override fun onDetachedFromWindow() {
+    attached = false
+    updateRenderingVisibility()
+    context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
+    super.onDetachedFromWindow()
+  }
+
+  // Covers this view, its ancestors (a hidden tab) and the window (the activity stopped, the app in the background).
+  override fun onVisibilityAggregated(isVisible: Boolean) {
+    super.onVisibilityAggregated(isVisible)
+    shownToUser = isVisible
+    updateRenderingVisibility()
+  }
+
+  private fun updateRenderingVisibility() {
+    val visible = attached && shownToUser && !isCleanedUp
+    renderScheduler.setVisible(visible)
+    terminalCanvas.setRenderingActive(visible)
+    // A grid dropped by a memory trim is rebuilt before the first draw, so the view never shows empty.
+    if (visible && !terminalCanvas.hasFrame()) renderSnapshot()
+  }
+
+  private fun trimMemory(level: Int) {
+    val action = terminalTrimAction(level)
+    if (action == TerminalTrimAction.NONE) return
+    if (!renderScheduler.visible && !terminalCanvas.hasActiveSelection() && terminalCanvas.hasFrame()) {
+      terminalCanvas.dropFrame()
+      renderScheduler.invalidate()
+    }
+    if (action == TerminalTrimAction.RETAINED_OUTPUT) streamedOutput?.trimTo(TRIMMED_REPLAY_BYTES)
+  }
+
   fun cleanup() {
     if (isCleanedUp) return
     isCleanedUp = true
+    updateRenderingVisibility()
+    context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
     inputView.setOnEditorActionListener(null)
     terminalCanvas.onScrollRows = null
     terminalCanvas.onRequestKeyboard = null
@@ -407,8 +472,9 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (reset) {
       recreateTerminal()
     } else if (terminalHandle != 0L) {
+      // Fed at once (replies to device queries keep their timing); drawn once per frame.
       feedOutput(bytes)
-      renderSnapshot()
+      renderScheduler.invalidate()
     }
   }
 
@@ -422,7 +488,17 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     }
   }
 
+  // Renders now when visible (gestures and selection read the new grid at once), else when the view shows again.
   private fun renderSnapshot() {
+    if (renderScheduler.visible) {
+      drawSnapshot()
+      renderScheduler.rendered()
+    } else {
+      renderScheduler.invalidate()
+    }
+  }
+
+  private fun drawSnapshot() {
     if (terminalHandle == 0L) return
     TerminalFrame.decode(
       GhosttyBridge.nativeSnapshot(terminalHandle)
