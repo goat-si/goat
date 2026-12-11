@@ -5,6 +5,8 @@ import { act, Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferredSurface } from "./deferredSurface.ts";
+import { DeferredLoadFailedToast } from "./DeferredLoadFailed.tsx";
+import { toastManager } from "./components/ui/toast";
 
 class Boundary extends Component<{ readonly children: ReactNode }, { readonly error: Error | null }> {
   override state = { error: null as Error | null };
@@ -62,5 +64,48 @@ it("a preloaded surface renders in its first render", async () => {
   const root = createRoot(node);
   act(() => root.render(<Deferred label="ready" />));
   expect(node.querySelector("[data-panel]")?.textContent).toBe("panel:ready");
+  act(() => root.unmount());
+});
+
+it("a pending view holds the surface's place until the chunk arrives, with no blank frame in between", async () => {
+  let arrive: (panel: typeof Panel) => void = () => {};
+  const Deferred = deferredSurface(() => new Promise<typeof Panel>((resolve) => { arrive = resolve; }), {
+    pending: ({ label }: { readonly label: string }) => <p data-skeleton="">skeleton:{label}</p>,
+  });
+  const root = createRoot(node);
+  const seen: string[] = [];
+  const observer = new MutationObserver(() => { seen.push(node.innerHTML); });
+  observer.observe(node, { childList: true, subtree: true, characterData: true });
+  act(() => root.render(<Deferred label="bot" />));
+  await flush();
+  expect(node.querySelector("[data-skeleton]")?.textContent).toBe("skeleton:bot");
+  arrive(Panel);
+  await flush();
+  observer.disconnect();
+  expect(node.querySelector("[data-panel]")?.textContent).toBe("panel:bot");
+  expect(node.querySelector("[data-skeleton]")).toBeNull();
+  expect(seen.filter((html) => html === "")).toEqual([]);
+  act(() => root.unmount());
+});
+
+it("an on-demand dialog whose chunk fails raises one error toast; its action retries and the toast closes", async () => {
+  const add = vi.spyOn(toastManager, "add").mockReturnValue("toast-1" as ReturnType<typeof toastManager.add>);
+  const close = vi.spyOn(toastManager, "close").mockImplementation(() => {});
+  const load = vi.fn<() => Promise<typeof Panel>>().mockRejectedValueOnce(chunkError()).mockResolvedValueOnce(Panel);
+  const Dialog = deferredSurface(load, { failed: DeferredLoadFailedToast });
+  const root = createRoot(node);
+  act(() => root.render(<Dialog label="snooze" />));
+  await flush();
+  expect(add).toHaveBeenCalledTimes(1);
+  const toast = add.mock.calls[0]![0] as { type: string; actionProps: { onClick: () => void } };
+  expect(toast.type).toBe("error");
+  expect(node.querySelector("[data-panel]")).toBeNull();
+
+  act(() => toast.actionProps.onClick());
+  await flush();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledWith("toast-1");
+  expect(node.querySelector("[data-panel]")?.textContent).toBe("panel:snooze");
+  expect(add).toHaveBeenCalledTimes(1);
   act(() => root.unmount());
 });

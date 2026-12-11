@@ -7,7 +7,7 @@
 // (apps/server/src/cli/pair.ts:110 @ 916b5ccc1b2).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, beforeAll } from "vitest";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -16,8 +16,10 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { loadWebLocale, setWebLocaleForTest, useWebT } from "../i18n/index.ts";
 import ko from "../i18n/translations/ko.ts";
-import { useAddMachine } from "./useAddMachine.tsx";
+import { useAddMachine, preloadAddMachineDialog } from "./useAddMachine.tsx";
 import { useFleetFeed } from "./useFleetFeed.ts";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => preloadAddMachineDialog(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

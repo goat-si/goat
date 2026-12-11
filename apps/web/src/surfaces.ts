@@ -2,6 +2,7 @@ export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./comp
 import { lazy } from "react";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
+import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 // The surfaces barrel: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there), whose
@@ -166,7 +167,8 @@ const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").th
 const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection));
 const WorktreeTableSection = deferredSurface(() => import("./WorktreeTableSection").then((m) => m.V1WorktreeTableSection));
 const WorktreeSettingsSection = deferredSurface(() => import("./WorktreeSettingsSection").then((m) => m.V1WorktreeSettingsSection));
-const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection];
+// Perf-R6: the open command palette's body (components/CommandPalette.tsx) joins the idle preload so Cmd+K finds it loaded.
+const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };

@@ -1,8 +1,8 @@
 // Resolves lifted v1 router navigations (setV1Navigator) onto GOAT 2's UiState patches.
 import type { Project } from "@goat2/contracts-rs";
 import type { UiState } from "./uiState.ts";
-import { SETTINGS_FLEET_PATH, SETTINGS_GENERAL_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
-import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
+// SettingsMode's copy of the Machines path: MachinesSettingsPage itself is Settings-route code the entry must not load.
+import { SETTINGS_FLEET_PATH, SETTINGS_GENERAL_PATH, SETTINGS_MACHINES_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 
 const GOAT2_LOCAL_ENVIRONMENT_ID = "goat2-local";

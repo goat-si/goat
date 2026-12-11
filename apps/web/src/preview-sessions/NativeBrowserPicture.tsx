@@ -8,7 +8,7 @@ import { BrowserSurfaceSlot } from "../browser/BrowserSurfaceSlot";
 import { useBrowserSurfaceStore } from "../browser/browserSurfaceStore";
 import { v1SheetPortalRoot } from "../popup/base-ui/portalRoot";
 import { BrowserAgentCursorOverlay } from "../browser/BrowserAgentCursorOverlay";
-import type { Goat2HostedBrowserTab } from "../browser/Goat2BrowserHost";
+import type { Goat2HostedBrowserTab } from "../browser/hostedBrowserTabs";
 import { FittedScreen } from "./PreviewSessionPicture";
 
 /**

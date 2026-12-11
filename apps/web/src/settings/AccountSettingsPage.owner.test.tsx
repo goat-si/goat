@@ -3,15 +3,17 @@
 // the same editor as first run (no pretend sign-in).
 import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, beforeAll } from "vitest";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { FirstRunIdentityGate } from "../onboarding/FirstRunIdentityGate.tsx";
+import { FirstRunIdentityGate, preloadFirstRunIdentityViews } from "../onboarding/FirstRunIdentityGate.tsx";
 import { AccountSettingsMain } from "./AccountSettingsPage.tsx";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => preloadFirstRunIdentityViews(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

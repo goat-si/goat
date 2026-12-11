@@ -16,6 +16,8 @@ export interface DeferredSurface {
 }
 
 export interface DeferredSurfaceOptions<P> {
+  /** Rendered in place of the surface while its chunk loads (default: nothing), e.g. the skeleton the surface replaces. */
+  readonly pending?: ComponentType<P>;
   /** Rendered in place of the surface while its chunk failed to load; `retry` fetches it again. */
   readonly failed?: ComponentType<P & { readonly retry: () => void }>;
 }
@@ -43,6 +45,7 @@ export function deferredSurface<P extends object>(
     return pending;
   };
   const Failed = options.failed;
+  const Pending = options.pending;
   function Deferred(props: P) {
     const [view, setView] = useState<DeferredView<P>>(() => ({ component: loaded, error: null, attempt: 0 }));
     // ratchet-allow react-effect-hooks -- fetches the deferred chunk after mount and again on retry; the result is component state.
@@ -60,7 +63,7 @@ export function deferredSurface<P extends object>(
       if (!Failed) throw view.error;
       return createElement(Failed, { ...props, retry: () => setView((v) => ({ component: null, error: null, attempt: v.attempt + 1 })) });
     }
-    return null;
+    return Pending ? createElement(Pending, props) : null;
   }
   return Object.assign(Deferred, { preload });
 }

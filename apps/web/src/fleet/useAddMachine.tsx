@@ -6,13 +6,24 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { tailscaleOffKey } from "../identity/tailscaleReach.ts";
-import {
-  AddMachineDialog,
-  type AddMachineFleet,
-  type AddMachineIdentityInfo,
-  type AddMachinePort,
+import type {
+  AddMachineDialog as AddMachineDialogComponent,
+  AddMachineFleet,
+  AddMachineIdentityInfo,
+  AddMachinePort,
 } from "./AddMachineDialog.tsx";
 import { machineOnline } from "./machineState.ts";
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
+
+// Perf-R6 entry split: the Add a machine dialog (SSH, Pen invite, Tailscale and code join tabs) is its own chunk, fetched
+// when an entry point opens it. Each open mounts it afresh, so an open after a failed load fetches the chunk again.
+const AddMachineDialog = deferredSurface<Parameters<typeof AddMachineDialogComponent>[0]>(
+  () => import("./AddMachineDialog.tsx").then((m) => m.AddMachineDialog),
+  { failed: DeferredLoadFailedToast },
+);
+/** Fetch the dialog ahead of use (tests that render it synchronously); opening it fetches it too. */
+export const preloadAddMachineDialog = (): Promise<void> => AddMachineDialog.preload();
 
 type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
 type Capability = "sshConnect" | "tailnetPeers" | "codeJoin" | "machineInvite";
@@ -105,6 +116,7 @@ export function useAddMachine(options?: { readonly onJoined?: () => void; readon
   const available = sshConnect || machineInvite || codeJoin;
   // null while closed; the host field's first value while open.
   const [openTarget, setOpenTarget] = useState<string | null>(null);
+  const [openCount, setOpenCount] = useState(0);
   // Tailscale may have been turned on or off since the host last answered: read it again when the dialog opens.
   const identity = useMachineIdentity();
   const tailscaleOff = tailscaleOffKey(identity.state);
@@ -119,6 +131,7 @@ export function useAddMachine(options?: { readonly onJoined?: () => void; readon
   const dialog =
     openTarget !== null && client ? (
       <AddMachineDialog
+        key={openCount}
         port={hostAddMachinePort(client, { tailnetPeers, codeJoin, machineInvite })}
         tailscaleOff={tailscaleOff}
         initialTarget={openTarget}
@@ -133,6 +146,9 @@ export function useAddMachine(options?: { readonly onJoined?: () => void; readon
       />
     ) : null;
   const openWithTarget = (target: string) => {
+    AddMachineDialog.preload().catch(() => undefined);
+    // A new open (not a new target for the open dialog) mounts the dialog afresh.
+    if (openTarget === null) setOpenCount((count) => count + 1);
     setOpenTarget(target);
     // A read already under way may predate the change: a new read supersedes it (the store keeps the latest).
     if (identity.state.status !== "unsupported") void identity.refresh();
