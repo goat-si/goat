@@ -760,3 +760,43 @@ async fn with_a_relay_the_phone_feed_says_whether_every_device_got_the_push() {
     assert!(!missed.pushed);
     task.abort();
 }
+
+#[tokio::test]
+async fn with_a_relay_the_phone_feed_gets_the_alert_when_the_host_admits_it_not_after_the_relay_answers()
+ {
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    // The relay holds its answer until released: a slow or failing relay must not delay the phone.
+    let (url, mut relay_rx, task) = relay(vec![format!("wait:{}", accepted(ALL_ACCEPTED))]).await;
+    let d = Doorbell::spawn_routes(
+        Some(Relay {
+            cfg: PushRelayConfig {
+                base_url: url,
+                account_override: None,
+                suppress_window: Duration::from_secs(60),
+            },
+            creds: Arc::new(Credentials),
+        }),
+        Arc::new(Gate::allow(true)),
+        Arc::new(FixedProbe(None)),
+        Timeouts {
+            connect: Duration::from_millis(500),
+            total: Duration::from_secs(30),
+            backoff_base: Duration::from_millis(1),
+        },
+        Some(hub.clone()),
+    );
+    let mut ask = event(PushKind::NeedsYou);
+    ask.request_id = Some("req_1".into());
+    d.ring(ask);
+    let alert = next_alert(&mut rx).await;
+    let (_, body) = receive(&mut relay_rx).await;
+    // The relay still has not answered, and the phone already has the alert, under the push's event id.
+    assert_eq!(d.stats().sent, 0);
+    assert_eq!(alert.request_id.as_deref(), Some("req_1"));
+    assert_eq!(body["eventId"].as_str(), Some(alert.event_id.as_str()));
+    RELAY_RELEASE.notify_one();
+    wait_for(&d, |s| s.sent == 1).await;
+    assert!(rx.try_recv().is_err(), "one alert per event");
+    task.abort();
+}
