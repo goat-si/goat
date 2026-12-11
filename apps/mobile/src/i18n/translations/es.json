@@ -3407,5 +3407,6 @@
   "850f9c1a82913e2a": "No se pudo leer el uso de {machine}. Inténtalo de nuevo.",
   "d496733032e640dd": "{machine} usa una versión anterior que no comparte su uso. Actualiza GOAT allí para verlo.",
   "9f41fd4c8831978c": "{machine} no respondió. Puede estar sin conexión o en reposo.",
-  "2f37f0ba5988c4f8": "El host conectado"
+  "2f37f0ba5988c4f8": "El host conectado",
+  "ffeec34a98d4eac1": "La solicitud de aprobación caducó. Toca Conectar para volver a intentarlo."
 }

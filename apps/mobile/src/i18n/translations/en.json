@@ -3407,5 +3407,6 @@
   "850f9c1a82913e2a": "Couldn't read {machine}'s usage. Try again.",
   "d496733032e640dd": "{machine} runs an older build that doesn't share its usage. Update GOAT there to see it.",
   "9f41fd4c8831978c": "{machine} didn't answer. It may be offline or asleep.",
-  "2f37f0ba5988c4f8": "The connected host"
+  "2f37f0ba5988c4f8": "The connected host",
+  "ffeec34a98d4eac1": "The approval request expired. Tap Connect to try again."
 }

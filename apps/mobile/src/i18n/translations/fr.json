@@ -3407,5 +3407,6 @@
   "850f9c1a82913e2a": "Impossible de lire l’utilisation de {machine}. Réessayez.",
   "d496733032e640dd": "{machine} exécute une version plus ancienne qui ne partage pas son utilisation. Mettez GOAT à jour sur cette machine pour la voir.",
   "9f41fd4c8831978c": "{machine} n’a pas répondu. La machine est peut-être hors ligne ou en veille.",
-  "2f37f0ba5988c4f8": "L’hôte connecté"
+  "2f37f0ba5988c4f8": "L’hôte connecté",
+  "ffeec34a98d4eac1": "La demande d’approbation a expiré. Touchez Connecter pour réessayer."
 }
