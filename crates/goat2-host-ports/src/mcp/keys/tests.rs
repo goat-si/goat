@@ -617,12 +617,32 @@ fn a_poisoned_connection_lock_keeps_keyed_calls_working() {
     let store = std::sync::Arc::new(KeyStore::open(dir.path(), 0).unwrap());
     let holder = store.clone();
     let poisoned = std::thread::spawn(move || {
-        let _guard = holder.db.lock();
-        panic!("poison the keys connection");
+        let _ = holder.with_db(|db| -> rusqlite::Result<()> {
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO meta (name, value) VALUES ('poison-probe', x'01')",
+                [],
+            )?;
+            panic!("poison the keys connection mid-transaction");
+        });
     })
     .join();
     assert!(poisoned.is_err());
     assert!(store.db.is_poisoned());
+
+    // The write the panicking holder never committed is gone, and no transaction is left open.
+    let (probe_rows, autocommit) = store
+        .with_db(|db| {
+            let rows: i64 = db.query_row(
+                "SELECT COUNT(*) FROM meta WHERE name = 'poison-probe'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((rows, db.is_autocommit()))
+        })
+        .unwrap();
+    assert_eq!(probe_rows, 0);
+    assert!(autocommit);
 
     let args = json!({"title": "after a poisoned lock"});
     assert!(matches!(
