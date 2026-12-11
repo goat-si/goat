@@ -19,7 +19,7 @@ export function MobileMediaProvidersSheet({
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const providers = controller.capabilities.data?.providers ?? [];
-  const localProviders = providers.filter((p) => p.routeKind === "byos_cli" || p.routeKind === "opencodex");
+  const localProviders = providers.filter((p) => p.routeKind === "byos_cli");
   const byokProviders = providers.filter((p) => p.routeKind === "byok");
 
   async function onToggle(p: MediaProviderStatus) {
@@ -67,7 +67,6 @@ export function MobileMediaProvidersSheet({
       if (p.detected) return gt("From environment");
       return gt("Not set");
     }
-    if (p.routeKind === "opencodex") return p.detected ? gt("Running") : gt("Not detected");
     return p.detected ? gt("Signed in") : gt("Not signed in");
   }
 

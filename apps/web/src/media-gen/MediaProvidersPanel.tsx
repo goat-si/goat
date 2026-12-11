@@ -1,4 +1,4 @@
-// Media Studio right-side providers panel: toggle subscription CLIs / OpenCodex ON or OFF and
+// Media Studio right-side providers panel: toggle subscription CLIs ON or OFF and
 // save or remove BYOK API keys directly into the host secrets vault (never localStorage, never
 // echoing stored plaintext). Monochrome neutral controls obeying DESIGN.md.
 import { useState } from "react";
@@ -20,9 +20,7 @@ export function MediaProvidersPanel({
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const localProviders = studio.providers.filter(
-    (p) => p.routeKind === "byos_cli" || p.routeKind === "opencodex",
-  );
+  const localProviders = studio.providers.filter((p) => p.routeKind === "byos_cli");
   const byokProviders = studio.providers.filter((p) => p.routeKind === "byok");
 
   async function onToggle(p: MediaProviderStatus) {
@@ -66,9 +64,6 @@ export function MediaProvidersPanel({
       if (p.hasStoredKey) return t("mediaGen.providers.keySaved");
       if (p.detected) return t("mediaGen.providers.keyFromEnv");
       return t("mediaGen.providers.keyNotSet");
-    }
-    if (p.routeKind === "opencodex") {
-      return p.detected ? t("mediaGen.providers.running") : t("mediaGen.providers.notDetected");
     }
     return p.detected ? t("mediaGen.providers.signedIn") : t("mediaGen.providers.notSignedIn");
   }

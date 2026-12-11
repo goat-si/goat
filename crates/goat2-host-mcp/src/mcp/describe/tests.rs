@@ -605,10 +605,10 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
     assert_eq!(entry["availableModels"][0]["routeKind"], "byos_cli");
 
     // Verify `tools/list` schema narrowing (`filter_listed_schema`) restricts provider/model enums
-    // AND preserves exact `(provider, modelId)` pairing via `x-availableModels` on colliding IDs.
-    let colliding_gate = MediaToolGate {
+    // AND preserves exact `(provider, modelId)` pairing via `x-availableModels`.
+    let paired_gate = MediaToolGate {
         generate_image: MediaOpGate {
-            providers: vec!["openai".into(), "opencodex".into()],
+            providers: vec!["openai".into(), "grok_cli".into()],
             models: vec![
                 MediaGateModel {
                     provider: "openai".into(),
@@ -620,12 +620,12 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
                     supports_mask: true,
                 },
                 MediaGateModel {
-                    provider: "opencodex".into(),
-                    model_id: "gpt-image-2.6-sunburst".into(),
-                    display_name: "gpt-image-2.6-sunburst".into(),
-                    route_kind: Some("opencodex".into()),
-                    route_detail: Some("127.0.0.1:10100".into()),
-                    supports_transparent_background: true,
+                    provider: "grok_cli".into(),
+                    model_id: "grok-cli-image".into(),
+                    display_name: "Grok CLI Image".into(),
+                    route_kind: Some("byos_cli".into()),
+                    route_detail: Some("grok CLI".into()),
+                    supports_transparent_background: false,
                     supports_mask: false,
                 },
             ],
@@ -636,27 +636,27 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
     let mut listed = json!({
         "type": "object",
         "properties": {
-            "provider": { "type": "string", "enum": ["auto", "openai", "google", "codex_cli"] },
+            "provider": { "type": "string", "enum": ["auto", "openai", "google", "codex_cli", "grok_cli"] },
             "model": { "type": "string", "description": "Model id." }
         }
     });
-    colliding_gate.filter_listed_schema("media.generate_image", listed.as_object_mut().unwrap());
+    paired_gate.filter_listed_schema("media.generate_image", listed.as_object_mut().unwrap());
     assert_eq!(
         listed["properties"]["provider"]["enum"],
-        json!(["auto", "openai", "opencodex"])
+        json!(["auto", "openai", "grok_cli"])
     );
     assert_eq!(
         listed["properties"]["model"]["enum"],
-        json!(["gpt-image-2.6-sunburst"])
+        json!(["gpt-image-2.6-sunburst", "grok-cli-image"])
     );
     assert_eq!(listed["x-availableModels"].as_array().unwrap().len(), 2);
     assert_eq!(listed["x-availableModels"][0]["provider"], "openai");
-    assert_eq!(listed["x-availableModels"][1]["provider"], "opencodex");
+    assert_eq!(listed["x-availableModels"][1]["provider"], "grok_cli");
     assert!(
         listed["properties"]["model"]["description"]
             .as_str()
             .unwrap()
-            .contains("openai:gpt-image-2.6-sunburst, opencodex:gpt-image-2.6-sunburst")
+            .contains("openai:gpt-image-2.6-sunburst, grok_cli:grok-cli-image")
     );
 
     // Video stays hidden when only image models are configured.

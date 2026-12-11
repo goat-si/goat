@@ -227,12 +227,12 @@ describe("Media Studio page", () => {
       models: [
         model({ provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6", routeKind: "byok", configured: openaiHasKey }),
         model({ provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: codexEnabled }),
-        model({ provider: "antigravity_cli", modelId: "antigravity-cli-image", displayName: "Antigravity CLI Image", routeKind: "byos_cli", configured: false }),
-        model({ provider: "opencodex", modelId: "cursor/gemini-3-pro-image-preview", displayName: "gemini-3-pro-image-preview", routeKind: "opencodex", configured: true }),
+        model({ provider: "antigravity_cli", modelId: "antigravity-cli-image", displayName: "Nano Banana (Antigravity)", routeKind: "byos_cli", configured: false }),
+        model({ provider: "grok_cli", modelId: "grok-cli-image", displayName: "Grok CLI Image", routeKind: "byos_cli", configured: true }),
       ],
       providers: [
         { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: codexEnabled, ready: codexEnabled, hasStoredKey: false, routeDetail: "codex CLI" },
-        { provider: "opencodex", displayName: "OpenCodex", routeKind: "opencodex", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "127.0.0.1:10100" },
+        { provider: "grok_cli", displayName: "Grok", routeKind: "byos_cli", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "grok CLI" },
         { provider: "openai", displayName: "OpenAI", routeKind: "byok", detected: openaiHasKey, enabled: true, ready: openaiHasKey, secretName: "OPENAI_API_KEY", hasStoredKey: openaiHasKey, routeDetail: "OPENAI_API_KEY" },
         { provider: "google", displayName: "Google Gemini", routeKind: "byok", detected: true, enabled: true, ready: true, secretName: "GEMINI_API_KEY", hasStoredKey: false, routeDetail: "GEMINI_API_KEY" },
       ],
@@ -265,13 +265,12 @@ describe("Media Studio page", () => {
     const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey }));
     await settle();
 
-    // Unconfigured models (antigravity_cli, openai) are hidden from picker; BYOS + OpenCodex are visible and grouped.
+    // Unconfigured models (antigravity_cli, openai) are hidden from picker; configured BYOS CLIs are visible.
     expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-media-model="cursor/gemini-3-pro-image-preview"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-model="grok-cli-image"]')).not.toBeNull();
     expect(view.container.querySelector('[data-media-model="antigravity-cli-image"]')).toBeNull();
     expect(view.container.querySelector('[data-media-model="gpt-image-2.6-sunburst"]')).toBeNull();
     expect(view.container.querySelector('[data-media-route-group="byos_cli"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-media-route-group="opencodex"]')).not.toBeNull();
     expect(view.container.querySelector("[data-media-connect-key]")).toBeNull();
 
     // Open right-side Providers panel BEFORE clicking any model (implicit default = Codex CLI).
@@ -315,7 +314,7 @@ describe("Media Studio page", () => {
     expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Codex CLI Image");
     expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).not.toContain("GPT Image 2.6");
 
-    // Now toggle Codex CLI OFF -> must NOT silently switch to paid OpenAI or OpenCodex: demands explicit Choose model.
+    // Now toggle Codex CLI OFF -> must NOT silently switch to paid OpenAI or Grok CLI: demands explicit Choose model.
     await act(async () => {
       (view.container.querySelector('[data-media-provider-toggle="codex_cli"]') as HTMLElement).click();
     });
@@ -326,7 +325,7 @@ describe("Media Studio page", () => {
 
     // Explicitly selecting a remaining model restores Generate.
     await act(async () => {
-      (view.container.querySelector('[data-media-model="cursor/gemini-3-pro-image-preview"]') as HTMLElement).click();
+      (view.container.querySelector('[data-media-model="grok-cli-image"]') as HTMLElement).click();
     });
     expect(view.container.querySelector("[data-media-choose-model]")).toBeNull();
     expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);

@@ -8,6 +8,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useWorkspaceState } from "../../state/workspace";
+import { openMobileMediaStudio } from "../media-gen/events";
 import { useMobilePreviewDemoState, setMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
@@ -112,6 +113,11 @@ export function AccountMenuPopover(props: {
   const onlineCount = demo.enabled
     ? demo.onlineMachineCount
     : workspace.environments.filter((env) => env.connectionState === "connected").length;
+  const mediaEnvironmentId = demo.enabled
+    ? null
+    : (workspace.environments.find((env) => env.connectionState === "connected")?.environmentId ??
+      workspace.environments[0]?.environmentId ??
+      null);
   const displayName = demo.enabled ? demo.accountName : gt("GOAT");
   const machineStatus =
     machineCount === 0
@@ -219,6 +225,15 @@ export function AccountMenuPopover(props: {
                   badge={prBadge > 0 ? prBadge : null}
                   onPress={() => runAction(() => navigation.navigate("PullRequests"))}
                 />
+                {mediaEnvironmentId !== null ? (
+                  <AccountMenuRow
+                    icon="photo.on.rectangle"
+                    label={gt("Media Studio")}
+                    onPress={() =>
+                      runAction(() => openMobileMediaStudio({ environmentId: mediaEnvironmentId }))
+                    }
+                  />
+                ) : null}
                 <AccountMenuRow
                   icon="chart.bar.xaxis"
                   label={gt("Usage")}

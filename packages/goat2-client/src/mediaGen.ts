@@ -334,7 +334,7 @@ export function extractMediaGenCardData(item: MediaGenDynamicToolLike): MediaGen
   };
 }
 
-export const MEDIA_ROUTE_ORDER: ReadonlyArray<MediaRouteKind> = ["byos_cli", "opencodex", "byok"];
+export const MEDIA_ROUTE_ORDER: ReadonlyArray<MediaRouteKind> = ["byos_cli", "byok"];
 
 export interface MediaModelRouteGroup {
   readonly routeKind: MediaRouteKind;
@@ -347,11 +347,16 @@ export function mediaModelKey(model: Pick<MediaModelCapability, "provider" | "mo
 }
 
 export function mediaModelRouteKind(model: Pick<MediaModelCapability, "provider" | "routeKind">): MediaRouteKind {
-  if (model.routeKind === "byos_cli" || model.routeKind === "opencodex" || model.routeKind === "byok") {
+  if (model.routeKind === "byos_cli" || model.routeKind === "byok") {
     return model.routeKind;
   }
-  if (model.provider === "codex_cli" || model.provider === "antigravity_cli") return "byos_cli";
-  if (model.provider === "opencodex") return "opencodex";
+  if (
+    model.provider === "codex_cli" ||
+    model.provider === "antigravity_cli" ||
+    model.provider === "grok_cli"
+  ) {
+    return "byos_cli";
+  }
   return "byok";
 }
 
@@ -371,7 +376,7 @@ export function filterConfiguredMediaModels(
   return filterMediaModels(capabilities, operation).filter((model) => model.configured);
 }
 
-/** Group models by execution route (`byos_cli` -> `opencodex` -> `byok`), omitting empty groups. */
+/** Group models by execution route (`byos_cli` -> `byok`), omitting empty groups. */
 export function groupMediaModelsByRoute(
   models: ReadonlyArray<MediaModelCapability>,
 ): ReadonlyArray<MediaModelRouteGroup> {

@@ -46,7 +46,6 @@ crate::open_enum! {
     pub enum MediaRouteKind {
         Byok => "byok",
         ByosCli => "byos_cli",
-        OpenCodex => "opencodex",
     }
 }
 
@@ -59,7 +58,7 @@ crate::open_enum! {
         Xai => "xai",
         CodexCli => "codex_cli",
         AntigravityCli => "antigravity_cli",
-        OpenCodex => "opencodex",
+        GrokCli => "grok_cli",
         LocalCli => "local_cli",
     }
 }

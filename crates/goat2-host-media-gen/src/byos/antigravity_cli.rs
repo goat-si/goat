@@ -32,7 +32,7 @@ use crate::validate::ValidatedImageRequest;
 
 pub const ANTIGRAVITY_CLI_PROVIDER: &str = "antigravity_cli";
 pub const ANTIGRAVITY_CLI_MODEL_ID: &str = "antigravity-cli-image";
-pub const ANTIGRAVITY_CLI_DISPLAY_NAME: &str = "Antigravity CLI Image";
+pub const ANTIGRAVITY_CLI_DISPLAY_NAME: &str = "Nano Banana (Antigravity)";
 pub const ANTIGRAVITY_CLI_MAX_REFS: u8 = 3;
 
 const AGY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);

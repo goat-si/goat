@@ -140,7 +140,7 @@ function providerChoice(provider: string | undefined): MediaProviderChoice | und
     provider === "xai" ||
     provider === "codex_cli" ||
     provider === "antigravity_cli" ||
-    provider === "opencodex"
+    provider === "grok_cli"
   ) {
     return provider;
   }

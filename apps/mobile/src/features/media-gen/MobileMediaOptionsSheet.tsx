@@ -23,13 +23,11 @@ export type MobileMediaOption = "mode" | "model" | "ratio" | "resolution" | "cou
 
 function routeGroupTitle(gt: ReturnType<typeof useSafeGT>, kind: MediaRouteKind): string {
   if (kind === "byos_cli") return gt("Subscription CLI");
-  if (kind === "opencodex") return gt("OpenCodex");
   return gt("API key");
 }
 
 function routeShortLabel(gt: ReturnType<typeof useSafeGT>, kind: MediaRouteKind): string {
   if (kind === "byos_cli") return gt("CLI");
-  if (kind === "opencodex") return gt("Local");
   return gt("API");
 }
 

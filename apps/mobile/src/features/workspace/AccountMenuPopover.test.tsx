@@ -9,9 +9,14 @@ const mocks = vi.hoisted(() => ({
   navigation: { navigate: vi.fn() },
   selectTab: vi.fn(),
   openSettings: vi.fn(),
+  openMobileMediaStudio: vi.fn(),
   setMobilePreviewDemoState: vi.fn(),
   workspace: {
-    environments: [] as Array<{ readonly id: string; readonly connectionState: string }>,
+    environments: [] as Array<{
+      readonly id?: string;
+      readonly environmentId: string;
+      readonly connectionState: string;
+    }>,
   },
   demo: {
     enabled: false,
@@ -131,6 +136,10 @@ vi.mock("../showcase/mobilePreviewDemo", () => ({
   setMobilePreviewDemoState: mocks.setMobilePreviewDemoState,
 }));
 
+vi.mock("../media-gen/events", () => ({
+  openMobileMediaStudio: mocks.openMobileMediaStudio,
+}));
+
 vi.mock("../settings/settings-navigation", () => ({
   openSettings: mocks.openSettings,
 }));
@@ -179,6 +188,7 @@ describe("AccountMenuPopover", () => {
     mocks.navigation.navigate.mockReset();
     mocks.selectTab.mockReset();
     mocks.openSettings.mockReset();
+    mocks.openMobileMediaStudio.mockReset();
     mocks.setMobilePreviewDemoState.mockReset();
     mocks.workspace.environments = [];
     mocks.demo = {
@@ -208,8 +218,8 @@ describe("AccountMenuPopover", () => {
 
   it("renders clean workspace header and live machine counts without Unavailable stubs", () => {
     mocks.workspace.environments = [
-      { id: "env-1", connectionState: "connected" },
-      { id: "env-2", connectionState: "disconnected" },
+      { id: "env-1", environmentId: "env-1", connectionState: "connected" },
+      { id: "env-2", environmentId: "env-2", connectionState: "disconnected" },
     ];
     const onClose = vi.fn();
     const { host, unmount } = renderPopover({ open: true, onClose, openPrCount: 2 });
@@ -232,6 +242,7 @@ describe("AccountMenuPopover", () => {
     const text = host.textContent ?? "";
     expect(text).toContain("No machines paired");
     expect(text).not.toContain("Unavailable");
+    expect(findButtonByLabelPrefix(host, "Media Studio")).toBeNull();
 
     unmount();
   });
@@ -267,17 +278,18 @@ describe("AccountMenuPopover", () => {
   });
 
   it("keeps all working rows enabled and navigates cleanly on click (iOS)", () => {
-    mocks.workspace.environments = [{ id: "env-1", connectionState: "connected" }];
+    mocks.workspace.environments = [{ id: "env-1", environmentId: "env-1", connectionState: "connected" }];
     const onClose = vi.fn();
     const { host, unmount } = renderPopover({ open: true, onClose, openPrCount: 5 });
 
     const machinesButton = findButtonByLabelPrefix(host, "Machines & Pairing");
     const prsButton = findButtonByLabelPrefix(host, "Pull requests");
+    const mediaButton = findButtonByLabelPrefix(host, "Media Studio");
     const usageButton = findButtonByLabelPrefix(host, "Usage");
     const settingsButton = findButtonByLabelPrefix(host, "Settings");
     const pairButton = findButtonByLabelPrefix(host, "Pair a machine");
 
-    for (const button of [machinesButton, prsButton, usageButton, settingsButton, pairButton]) {
+    for (const button of [machinesButton, prsButton, mediaButton, usageButton, settingsButton, pairButton]) {
       expect(button).not.toBeNull();
       expect(button?.disabled).toBe(false);
       expect(button?.getAttribute("aria-disabled")).toBeNull();
@@ -299,22 +311,28 @@ describe("AccountMenuPopover", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
 
     act(() => {
+      mediaButton?.click();
+    });
+    expect(mocks.openMobileMediaStudio).toHaveBeenCalledWith({ environmentId: "env-1" });
+    expect(onClose).toHaveBeenCalledTimes(3);
+
+    act(() => {
       usageButton?.click();
     });
     expect(mocks.openSettings).toHaveBeenCalledWith(mocks.navigation, "SettingsUsage");
-    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(onClose).toHaveBeenCalledTimes(4);
 
     act(() => {
       settingsButton?.click();
     });
     expect(mocks.selectTab).toHaveBeenCalledWith("settings");
-    expect(onClose).toHaveBeenCalledTimes(4);
+    expect(onClose).toHaveBeenCalledTimes(5);
 
     act(() => {
       pairButton?.click();
     });
     expect(mocks.openSettings).toHaveBeenCalledWith(mocks.navigation, "SettingsEnvironmentNew");
-    expect(onClose).toHaveBeenCalledTimes(5);
+    expect(onClose).toHaveBeenCalledTimes(6);
 
     unmount();
   });

@@ -18,13 +18,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::byos::antigravity_cli::ANTIGRAVITY_CLI_PROVIDER;
 use crate::byos::codex_cli::CODEX_CLI_PROVIDER;
+use crate::byos::grok_cli::GROK_CLI_PROVIDER;
 use crate::error::MediaGenError;
-use crate::providers::opencodex::OPENCODEX_PROVIDER;
 
 pub const ALLOWLISTED_PROVIDERS: &[&str] = &[
     CODEX_CLI_PROVIDER,
     ANTIGRAVITY_CLI_PROVIDER,
-    OPENCODEX_PROVIDER,
+    GROK_CLI_PROVIDER,
     "openai",
     "google",
     "xai",

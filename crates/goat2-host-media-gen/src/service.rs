@@ -18,7 +18,8 @@ use tokio::sync::Semaphore;
 
 use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_PROVIDER};
-use crate::byos::probe::{ByosRuntime, LiveProbeCache, LiveRoutesSnapshot, merge_capabilities};
+use crate::byos::grok_cli::{self, GROK_CLI_PROVIDER};
+use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
@@ -28,7 +29,6 @@ use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input, read_video_input};
 use crate::provider_prefs::{load_prefs, update_prefs};
-use crate::providers::opencodex::{self, OPENCODEX_PROVIDER};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
 use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
 use crate::validate::{
@@ -95,7 +95,7 @@ pub struct MediaExecutionContext {
     pub is_phone_caller: bool,
 }
 
-/// Layer 2 host service for official BYOK, OpenCodex loopback, and BYOS CLI media generation.
+/// Layer 2 host service for official BYOK and BYOS CLI media generation.
 pub struct MediaGenService {
     assets: Arc<AssetService>,
     data_dir: PathBuf,
@@ -140,7 +140,7 @@ impl MediaGenService {
         )
     }
 
-    /// Construct with injected [ByosRuntime] (mock CLI runner, peer verifier, and isolated homes).
+    /// Construct with injected [ByosRuntime] (mock CLI runner and isolated homes).
     pub fn with_byos_runtime(
         assets: Arc<AssetService>,
         data_dir: PathBuf,
@@ -167,8 +167,8 @@ impl MediaGenService {
         build_capabilities(|name| self.has_allowlisted_secret(name))
     }
 
-    /// Return the live capability catalog across BYOK Vault, verified OpenCodex loopback, and
-    /// signed-in BYOS CLIs, filtered by persisted ON/OFF provider preferences (15s single-flight cache).
+    /// Return the live capability catalog across BYOK Vault and signed-in BYOS CLIs,
+    /// filtered by persisted ON/OFF provider preferences (15s single-flight cache).
     pub async fn capabilities_live(&self) -> MediaCapabilitiesResponse {
         let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
         let prefs = load_prefs(&self.data_dir);
@@ -283,7 +283,7 @@ impl MediaGenService {
         Ok(())
     }
 
-    /// Generate an image via official BYOK, verified OpenCodex, or BYOS CLI routes and persist it.
+    /// Generate an image via official BYOK or BYOS CLI routes and persist it.
     pub async fn generate_image(
         &self,
         ctx: &MediaExecutionContext,
@@ -303,7 +303,6 @@ impl MediaGenService {
         self.execute_image(
             ctx,
             validated,
-            &live,
             MediaOperation::GenerateImage,
             args.client_request_id.as_deref(),
             &json!(args),
@@ -311,7 +310,7 @@ impl MediaGenService {
         .await
     }
 
-    /// Edit an image via official BYOK, verified OpenCodex, or BYOS CLI routes and persist it.
+    /// Edit an image via official BYOK or BYOS CLI routes and persist it.
     pub async fn edit_image(
         &self,
         ctx: &MediaExecutionContext,
@@ -331,7 +330,6 @@ impl MediaGenService {
         self.execute_image(
             ctx,
             validated,
-            &live,
             MediaOperation::EditImage,
             args.client_request_id.as_deref(),
             &json!(args),
@@ -554,7 +552,6 @@ impl MediaGenService {
         &self,
         ctx: &MediaExecutionContext,
         validated: ValidatedImageRequest,
-        live: &LiveRoutesSnapshot,
         operation: MediaOperation,
         client_request_id: Option<&str>,
         raw_payload: &serde_json::Value,
@@ -638,21 +635,6 @@ impl MediaGenService {
                     let key = self.require_secret(SECRET_XAI_API_KEY)?;
                     xai::run_image(&validated, &references, &key, &self.endpoints).await
                 }
-                OPENCODEX_PROVIDER => {
-                    let Some(info) = live.opencodex.as_ref() else {
-                        self.invalidate_live_capabilities_cache().await;
-                        return Err(MediaGenError::AuthMissing(
-                            "Local OpenCodex router is not available.".into(),
-                        ));
-                    };
-                    opencodex::run_image(
-                        &validated,
-                        &references,
-                        info,
-                        self.byos_runtime.peer_verifier.as_ref(),
-                    )
-                    .await
-                }
                 CODEX_CLI_PROVIDER => {
                     codex_cli::run_image(
                         &validated,
@@ -671,6 +653,14 @@ impl MediaGenService {
                     )
                     .await
                 }
+                GROK_CLI_PROVIDER => {
+                    grok_cli::run_image(
+                        &validated,
+                        &references,
+                        self.byos_runtime.cli_runner.as_ref(),
+                    )
+                    .await
+                }
                 other => Err(MediaGenError::UnsupportedCapability(format!(
                     "Unsupported image provider '{other}'."
                 ))),
@@ -679,10 +669,10 @@ impl MediaGenService {
                 Ok(out) => out,
                 Err(err) => {
                     // Execution-time revalidation: invalidate cached live probes immediately if
-                    // a live CLI or OpenCodex route fails auth or availability.
+                    // a live CLI route fails auth or availability.
                     if matches!(
                         validated.provider.as_str(),
-                        OPENCODEX_PROVIDER | CODEX_CLI_PROVIDER | ANTIGRAVITY_CLI_PROVIDER
+                        CODEX_CLI_PROVIDER | ANTIGRAVITY_CLI_PROVIDER | GROK_CLI_PROVIDER
                     ) && matches!(
                         err,
                         MediaGenError::AuthMissing(_) | MediaGenError::Provider(_)

@@ -15,6 +15,7 @@ use goat2_contracts::{
 
 use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_MODEL_ID, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_MODEL_ID, CODEX_CLI_PROVIDER};
+use crate::byos::grok_cli::{self, GROK_CLI_MODEL_ID, GROK_CLI_PROVIDER};
 use crate::byos::probe::LiveRoutesSnapshot;
 use crate::capabilities::{
     MODEL_PROFILES, MediaKindSpec, ModelProfile, SECRET_VERTEX_ACCESS_TOKEN, SECRET_VERTEX_PROJECT,
@@ -22,10 +23,9 @@ use crate::capabilities::{
 };
 use crate::error::MediaGenError;
 use crate::provider_prefs::MediaProviderPrefs;
-use crate::providers::opencodex::{self, OPENCODEX_PROVIDER};
 use crate::save_path::{SavePathPolicy, validate_output_path};
 
-/// Validated image request ready for execution across BYOK, OpenCodex, or BYOS CLI routes.
+/// Validated image request ready for execution across BYOK or BYOS CLI routes.
 #[derive(Debug, Clone)]
 pub struct ValidatedImageRequest {
     pub provider: String,
@@ -160,7 +160,7 @@ fn resolve_image_candidate(
 ) -> Result<ResolvedImageCandidate, MediaGenError> {
     if let Some(MediaProviderChoice::LocalCli) = provider {
         return Err(MediaGenError::UnsupportedCapability(
-            "provider='local_cli' is deprecated. Choose 'codex_cli', 'antigravity_cli', 'opencodex', 'auto', 'google', 'openai', or 'xai'.".into(),
+            "provider='local_cli' is deprecated. Choose 'codex_cli', 'antigravity_cli', 'grok_cli', 'auto', 'google', 'openai', or 'xai'.".into(),
         ));
     }
     if let Some(MediaProviderChoice::Unknown(other)) = provider {
@@ -218,36 +218,25 @@ fn resolve_image_candidate(
                 antigravity_cli::capability(true),
             ));
         }
-        Some(MediaProviderChoice::OpenCodex) => {
-            if !prefs.is_enabled(OPENCODEX_PROVIDER) {
+        Some(MediaProviderChoice::GrokCli) => {
+            if let Some(m) = model_id
+                && !m.eq_ignore_ascii_case(GROK_CLI_MODEL_ID)
+            {
+                return Err(MediaGenError::ParamConflict(format!(
+                    "Model '{m}' does not belong to provider '{GROK_CLI_PROVIDER}'."
+                )));
+            }
+            if !prefs.is_enabled(GROK_CLI_PROVIDER) {
                 return Err(MediaGenError::AuthMissing(
-                    "OpenCodex is turned off in Media Studio settings.".into(),
+                    "Grok CLI is turned off in Media Studio settings.".into(),
                 ));
             }
-            let ocx = live.opencodex.as_ref().ok_or_else(|| {
-                MediaGenError::AuthMissing(
-                    "Local OpenCodex router is not running or could not be verified.".into(),
-                )
-            })?;
-            let chosen = match model_id {
-                Some(m) => ocx
-                    .image_models
-                    .iter()
-                    .find(|id| id.eq_ignore_ascii_case(m))
-                    .ok_or_else(|| {
-                        MediaGenError::UnsupportedCapability(format!(
-                            "Model '{m}' is not exposed by the active local OpenCodex router."
-                        ))
-                    })?,
-                None => ocx.image_models.first().ok_or_else(|| {
-                    MediaGenError::AuthMissing(
-                        "Local OpenCodex router exposes no image-capable models.".into(),
-                    )
-                })?,
-            };
-            return Ok(ResolvedImageCandidate::from_cap(opencodex::to_capability(
-                chosen, ocx.addr,
-            )));
+            if !live.grok_cli_logged_in {
+                return Err(MediaGenError::AuthMissing(
+                    "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
+                ));
+            }
+            return Ok(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
         }
         Some(
             p @ (MediaProviderChoice::OpenAi
@@ -316,17 +305,6 @@ fn resolve_image_candidate(
                 static_match = Some(cand);
             }
         }
-        if let Some(ocx) = &live.opencodex
-            && prefs.is_enabled(OPENCODEX_PROVIDER)
-            && let Some(found) = ocx
-                .image_models
-                .iter()
-                .find(|id| id.eq_ignore_ascii_case(m))
-        {
-            ready_matches.push(ResolvedImageCandidate::from_cap(opencodex::to_capability(
-                found, ocx.addr,
-            )));
-        }
         if m.eq_ignore_ascii_case(CODEX_CLI_MODEL_ID) {
             let ready = live.codex_cli_logged_in && prefs.is_enabled(CODEX_CLI_PROVIDER);
             if ready {
@@ -350,6 +328,16 @@ fn resolve_image_candidate(
                 return Err(MediaGenError::AuthMissing(
                     "Antigravity CLI is not signed in or is turned off in Media Studio settings."
                         .into(),
+                ));
+            }
+        }
+        if m.eq_ignore_ascii_case(GROK_CLI_MODEL_ID) {
+            let ready = live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER);
+            if ready {
+                ready_matches.push(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
+            } else {
+                return Err(MediaGenError::AuthMissing(
+                    "Grok CLI is not signed in or is turned off in Media Studio settings.".into(),
                 ));
             }
         }
@@ -383,7 +371,7 @@ fn resolve_image_candidate(
         )));
     }
 
-    // 3. `auto` with no explicit model: priority BYOK -> OpenCodex -> BYOS CLI matching constraints.
+    // 3. `auto` with no explicit model: priority BYOK -> BYOS CLI matching constraints.
     let mut ready_candidates: Vec<ResolvedImageCandidate> = Vec::new();
     for prov in ["google", "openai", "xai"] {
         if !prefs.is_enabled(prov) {
@@ -398,15 +386,6 @@ fn resolve_image_candidate(
             }
         }
     }
-    if let Some(ocx) = &live.opencodex
-        && prefs.is_enabled(OPENCODEX_PROVIDER)
-    {
-        for id in &ocx.image_models {
-            ready_candidates.push(ResolvedImageCandidate::from_cap(opencodex::to_capability(
-                id, ocx.addr,
-            )));
-        }
-    }
     if live.codex_cli_logged_in && prefs.is_enabled(CODEX_CLI_PROVIDER) {
         ready_candidates.push(ResolvedImageCandidate::from_cap(codex_cli::capability(
             true,
@@ -417,10 +396,13 @@ fn resolve_image_candidate(
             antigravity_cli::capability(true),
         ));
     }
+    if live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER) {
+        ready_candidates.push(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
+    }
 
     if ready_candidates.is_empty() {
         return Err(MediaGenError::AuthMissing(
-            "No enabled media image provider is ready. Sign in to Codex or Antigravity CLI, start OpenCodex, or add an API key in Media Studio."
+            "No enabled media image provider is ready. Sign in to Codex, Antigravity, or Grok CLI, or add an API key in Media Studio."
                 .into(),
         ));
     }
@@ -457,7 +439,7 @@ fn resolve_video_profile(
             MediaProviderChoice::LocalCli
                 | MediaProviderChoice::CodexCli
                 | MediaProviderChoice::AntigravityCli
-                | MediaProviderChoice::OpenCodex
+                | MediaProviderChoice::GrokCli
         )
     ) {
         return Err(MediaGenError::UnsupportedCapability(

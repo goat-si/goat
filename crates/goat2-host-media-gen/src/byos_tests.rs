@@ -1,36 +1,27 @@
-//! Deterministic offline tests for BYOS CLIs (`codex_cli`, `antigravity_cli`), verified
-//! OpenCodex loopback routing, composite `(provider, model)` collision guards, pre-spawn
-//! security boundaries, inline Vault key CRUD, and provider ON/OFF preferences.
+//! Deterministic offline tests for BYOS CLIs (`codex_cli`, `antigravity_cli`, `grok_cli`),
+//! pre-spawn security boundaries, inline Vault key CRUD, and provider ON/OFF preferences.
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::routing::{get, post};
-use axum::{Json, Router};
-use base64::Engine as _;
 use goat2_contracts::{
-    MediaEditImageArgs, MediaGenerateImageArgs, MediaProviderChoice, MediaRouteKind, RuntimeMode,
-    ThreadId,
+    MediaGenerateImageArgs, MediaProviderChoice, MediaRouteKind, RuntimeMode, ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::byos::antigravity_cli::AGY_STRIPPED_ENV_VARS;
+use crate::byos::grok_cli::{GROK_STRIPPED_ENV_PREFIXES, GROK_STRIPPED_ENV_VARS};
 use crate::byos::probe::ByosRuntime;
 use crate::byos::{ByosCliRunner, CliCommandOutput, CliCommandSpec};
 use crate::error::MediaGenError;
 use crate::providers::ProviderEndpoints;
-use crate::providers::opencodex::{LoopbackPeerVerifier, SystemLoopbackPeerVerifier};
 use crate::service::{MediaExecutionContext, MediaGenService};
 
 fn sample_png(transparent: bool) -> Vec<u8> {
@@ -56,10 +47,13 @@ struct MockCliState {
     specs: Vec<CliCommandSpec>,
     codex_logged_in: bool,
     agy_logged_in: bool,
+    grok_logged_in: bool,
     codex_exec_output: Option<CliCommandOutput>,
     codex_write_file: Option<(PathBuf, Vec<u8>)>,
     agy_exec_output: Option<CliCommandOutput>,
     agy_write_file: Option<(PathBuf, Vec<u8>)>,
+    grok_exec_output: Option<CliCommandOutput>,
+    grok_write_rel_file: Option<(String, Vec<u8>)>,
 }
 
 struct MockCliRunner {
@@ -122,6 +116,22 @@ impl ByosCliRunner for MockCliRunner {
                 }
             });
         }
+        if spec.program == "grok" && spec.args.first().map(String::as_str) == Some("whoami") {
+            self.probe_calls.fetch_add(1, Ordering::SeqCst);
+            return Ok(if st.grok_logged_in {
+                CliCommandOutput {
+                    exit_code: Some(0),
+                    stdout: "✓ Logged in as private@example.com\n".into(),
+                    stderr: String::new(),
+                }
+            } else {
+                CliCommandOutput {
+                    exit_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "Not logged in".into(),
+                }
+            });
+        }
         self.exec_calls.fetch_add(1, Ordering::SeqCst);
         if spec.program == "codex" {
             if let Some((path, bytes)) = st.codex_write_file.clone() {
@@ -149,43 +159,23 @@ impl ByosCliRunner for MockCliRunner {
                 stderr: String::new(),
             }));
         }
-        Err(MediaGenError::Provider("unexpected mock program".into()))
-    }
-}
-
-struct MockPeerVerifier {
-    expected: Mutex<Option<(u32, SocketAddr)>>,
-}
-
-impl MockPeerVerifier {
-    fn none() -> Arc<Self> {
-        Arc::new(Self {
-            expected: Mutex::new(None),
-        })
-    }
-
-    fn v4(pid: u32, port: u16) -> Arc<Self> {
-        Arc::new(Self {
-            expected: Mutex::new(Some((
-                pid,
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-            ))),
-        })
-    }
-}
-
-#[async_trait]
-impl LoopbackPeerVerifier for MockPeerVerifier {
-    async fn verify_connected_peer(
-        &self,
-        pid: u32,
-        client_local: SocketAddr,
-        server_peer: SocketAddr,
-    ) -> bool {
-        if client_local.is_ipv4() != server_peer.is_ipv4() {
-            return false;
+        if spec.program == "grok" {
+            if let (Some(cwd), Some((rel, bytes))) =
+                (spec.cwd.as_deref(), st.grok_write_rel_file.clone())
+            {
+                let dest = cwd.join(rel);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::write(&dest, bytes).unwrap();
+            }
+            return Ok(st.grok_exec_output.clone().unwrap_or(CliCommandOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
         }
-        *self.expected.lock().await == Some((pid, server_peer))
+        Err(MediaGenError::Provider("unexpected mock program".into()))
     }
 }
 
@@ -244,99 +234,6 @@ fn thread_ctx(data_dir: &Path, is_plan_mode: bool, is_phone_caller: bool) -> Med
     }
 }
 
-fn write_runtime_port(home: &Path, json_val: &Value) {
-    std::fs::create_dir_all(home).unwrap();
-    let path = home.join("runtime-port.json");
-    std::fs::write(&path, serde_json::to_vec(json_val).unwrap()).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-}
-
-#[derive(Clone, Default)]
-struct MockHttpState {
-    gen_calls: Arc<AtomicUsize>,
-    edit_calls: Arc<AtomicUsize>,
-    last_gen_body: Arc<Mutex<Option<Value>>>,
-    last_edit_body: Arc<Mutex<Option<Value>>>,
-}
-
-async fn spawn_mock_opencodex(
-    models: Vec<String>,
-    html_health: bool,
-) -> (u16, MockHttpState, tokio::task::JoinHandle<()>) {
-    let st = MockHttpState::default();
-    let png_b64 = base64::engine::general_purpose::STANDARD.encode(sample_png(true));
-    let models_json = json!({
-        "object": "list",
-        "data": models.into_iter().map(|id| json!({"id": id, "object": "model"})).collect::<Vec<_>>()
-    });
-    let app = Router::new()
-        .route(
-            "/healthz",
-            get({
-                move || async move {
-                    if html_health {
-                        (StatusCode::OK, "<html>not opencodex</html>").into_response()
-                    } else {
-                        (StatusCode::OK, Json(json!({"ok": true}))).into_response()
-                    }
-                }
-            }),
-        )
-        .route(
-            "/v1/models",
-            get({
-                let models_json = models_json.clone();
-                move || async move { (StatusCode::OK, Json(models_json.clone())) }
-            }),
-        )
-        .route(
-            "/v1/images/generations",
-            post({
-                let png_b64 = png_b64.clone();
-                move |State(st): State<MockHttpState>, Json(body): Json<Value>| {
-                    let png_b64 = png_b64.clone();
-                    async move {
-                        st.gen_calls.fetch_add(1, Ordering::SeqCst);
-                        *st.last_gen_body.lock().await = Some(body);
-                        (
-                            StatusCode::OK,
-                            Json(json!({"data": [{"b64_json": png_b64}]})),
-                        )
-                    }
-                }
-            }),
-        )
-        .route(
-            "/v1/images/edits",
-            post({
-                let png_b64 = png_b64.clone();
-                move |State(st): State<MockHttpState>, Json(body): Json<Value>| {
-                    let png_b64 = png_b64.clone();
-                    async move {
-                        st.edit_calls.fetch_add(1, Ordering::SeqCst);
-                        *st.last_edit_body.lock().await = Some(body);
-                        (
-                            StatusCode::OK,
-                            Json(json!({"data": [{"b64_json": png_b64}]})),
-                        )
-                    }
-                }
-            }),
-        )
-        .with_state(st.clone());
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (port, st, handle)
-}
-
 #[tokio::test]
 async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_paths() {
     let (_tmp, assets, data_dir) = make_assets_and_dir();
@@ -362,8 +259,6 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
     });
     let runtime = ByosRuntime {
         cli_runner: runner.clone(),
-        peer_verifier: MockPeerVerifier::none(),
-        opencodex_home: Some(data_dir.join("missing_ocx")),
         codex_home: Some(codex_home.clone()),
         agy_brain_dir: Some(data_dir.join("agy_brain")),
         enable_live_probes: true,
@@ -464,8 +359,6 @@ async fn antigravity_cli_strips_acp_env_uses_plan_sandbox_and_never_falls_back_t
     });
     let runtime = ByosRuntime {
         cli_runner: runner.clone(),
-        peer_verifier: MockPeerVerifier::none(),
-        opencodex_home: Some(data_dir.join("missing_ocx")),
         codex_home: Some(data_dir.join("codex_home")),
         agy_brain_dir: Some(brain_dir),
         enable_live_probes: true,
@@ -591,183 +484,225 @@ async fn antigravity_cli_strips_acp_env_uses_plan_sandbox_and_never_falls_back_t
 }
 
 #[tokio::test]
-async fn opencodex_peer_verification_blocks_spoof_stale_nonloopback_and_enforces_collision_guard() {
+async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_blocks_byok_fallback() {
     let (_tmp, assets, data_dir) = make_assets_and_dir();
-    let ocx_home = data_dir.join("ocx_home");
-    let (port, mock_http, server) = spawn_mock_opencodex(
-        vec![
-            "gpt-image-2.6-sunburst".into(),
-            "cursor/gemini-3-pro-image-preview".into(),
-            "sora-2-video".into(),
-        ],
-        false,
-    )
-    .await;
-
-    // Case A: Non-loopback hostname -> rejected (0 HTTP calls).
-    write_runtime_port(
-        &ocx_home,
-        &json!({"hostname": "192.168.1.50", "port": port, "pid": 4242}),
+    let mut installed = HashMap::new();
+    installed.insert("grok".to_owned(), PathBuf::from("/usr/local/bin/grok"));
+    let stream_ok = format!(
+        "{}\n{}\n",
+        json!({
+            "type": "tool_call",
+            "subtype": "completed",
+            "tool_call": {
+                "function": {
+                    "name": "image_gen",
+                    "result": { "success": { "path": "output.png" } }
+                }
+            }
+        }),
+        json!({"type": "result", "subtype": "success", "is_error": false})
     );
-    let svc_non_loopback = MediaGenService::with_byos_runtime(
-        assets.clone(),
+    let runner = MockCliRunner::new(MockCliState {
+        installed,
+        grok_logged_in: true,
+        grok_write_rel_file: Some(("output.png".to_owned(), sample_png(false))),
+        grok_exec_output: Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: stream_ok,
+            stderr: String::new(),
+        }),
+        ..Default::default()
+    });
+    let svc = MediaGenService::with_byos_runtime(
+        assets,
         data_dir.clone(),
         ProviderEndpoints::default(),
         false,
         ByosRuntime {
-            cli_runner: MockCliRunner::new(MockCliState::default()),
-            peer_verifier: MockPeerVerifier::v4(4242, port),
-            opencodex_home: Some(ocx_home.clone()),
+            cli_runner: runner.clone(),
             codex_home: None,
             agy_brain_dir: None,
             enable_live_probes: true,
         },
     );
-    svc_non_loopback.invalidate_live_capabilities_cache().await;
-    let caps_bad_host = svc_non_loopback.capabilities_live().await;
-    assert!(
-        !caps_bad_host
-            .models
-            .iter()
-            .any(|m| m.provider == "opencodex")
-    );
-
-    // Case B: Live PID does NOT own listening socket on `port` (PID reuse / wrong listener) -> refused.
-    write_runtime_port(
-        &ocx_home,
-        &json!({"hostname": "127.0.0.1", "port": port, "pid": 9999}),
-    );
-    svc_non_loopback.invalidate_live_capabilities_cache().await;
-    let caps_wrong_pid = svc_non_loopback.capabilities_live().await;
-    assert!(
-        !caps_wrong_pid
-            .models
-            .iter()
-            .any(|m| m.provider == "opencodex")
-    );
-
-    // Case C: Verified socket-bound PID -> discovers image models (excludes sora video), executes JSON images[].
-    write_runtime_port(
-        &ocx_home,
-        &json!({"hostname": "127.0.0.1", "port": port, "pid": 4242}),
-    );
-    svc_non_loopback.invalidate_live_capabilities_cache().await;
-    let caps_ok = svc_non_loopback.capabilities_live().await;
-    assert!(caps_ok.models.iter().any(|m| m.provider == "opencodex"
-        && m.model_id == "cursor/gemini-3-pro-image-preview"
-        && m.route_kind == Some(MediaRouteKind::OpenCodex)));
-    assert!(!caps_ok.models.iter().any(|m| m.model_id == "sora-2-video"));
-
-    // Collision guard: store OPENAI_API_KEY so `gpt-image-2.6-sunburst` is active on BOTH BYOK & OpenCodex.
-    svc_non_loopback
-        .set_provider_api_key("openai", "sk-collision-test")
+    // Even with a paid xAI BYOK key stored in Vault, explicit grok_cli MUST NOT silently bill xAI BYOK.
+    svc.set_provider_api_key("xai", "xai-never-bill-this")
         .await
         .unwrap();
-    let collision_err = svc_non_loopback
+
+    // 1. Live capabilities expose grok_cli as ready BYOS CLI (and no opencodex route exists).
+    let caps = svc.capabilities_live().await;
+    assert!(caps.models.iter().any(|m| {
+        m.provider == "grok_cli"
+            && m.model_id == "grok-cli-image"
+            && m.configured
+            && m.route_kind == Some(MediaRouteKind::ByosCli)
+    }));
+    assert!(
+        caps.providers
+            .iter()
+            .any(|p| { p.provider == "grok_cli" && p.detected && p.enabled && p.ready })
+    );
+
+    // 2. Explicit grok_cli generation executes with OS sandbox, denied shell/exec tools, and scrubbed proxy env.
+    let res = svc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                prompt: "minimal watch".into(),
-                provider: None,
-                model: Some("gpt-image-2.6-sunburst".into()),
+                prompt: "Minimal studio product photo of a matte ceramic mug".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: Some("1:1".into()),
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("grok-gen-1".into()),
+            },
+        )
+        .await
+        .expect("grok_cli generation succeeds");
+    assert_eq!(res.provider, "grok_cli");
+    assert_eq!(res.model, "grok-cli-image");
+    assert_eq!(res.mime_type, "image/png");
+
+    {
+        let st = runner.state.lock().await;
+        let exec_spec = st
+            .specs
+            .iter()
+            .find(|s| s.program == "grok" && s.args.contains(&"-p".to_owned()))
+            .expect("grok -p spec recorded");
+        assert!(exec_spec.args.windows(2).any(|w| w == ["-m", "auto"]));
+        assert!(
+            exec_spec
+                .args
+                .windows(2)
+                .any(|w| w == ["--sandbox", "enabled"])
+        );
+        assert!(exec_spec.args.contains(&"--disable-web-search".to_owned()));
+        assert!(exec_spec.args.contains(&"--no-subagents".to_owned()));
+        assert!(exec_spec.args.contains(&"--no-memory".to_owned()));
+        assert!(
+            exec_spec
+                .args
+                .windows(2)
+                .any(|w| w == ["--deny", "Shell(*)"])
+        );
+        assert!(
+            exec_spec
+                .args
+                .windows(2)
+                .any(|w| w == ["--disallowed-tools", "Shell,Execute,Delete,Task"])
+        );
+        for var in GROK_STRIPPED_ENV_VARS {
+            assert!(
+                exec_spec.env_remove.iter().any(|k| k == var),
+                "grok must scrub {var}"
+            );
+        }
+        for prefix in GROK_STRIPPED_ENV_PREFIXES {
+            assert!(
+                exec_spec.env_remove_prefixes.iter().any(|p| p == prefix),
+                "grok must scrub prefix {prefix}"
+            );
+        }
+    }
+
+    // 3. Upfront rejection of transparentBackground / mask / svg (0 extra exec calls).
+    let before = runner.exec_calls.load(Ordering::SeqCst);
+    let err_alpha = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "transparent emblem".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: None,
+                resolution: None,
+                transparent_background: Some(true),
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("grok-alpha-reject".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_alpha.code(), "capability_unsupported");
+    assert_eq!(runner.exec_calls.load(Ordering::SeqCst), before);
+
+    // 4. Structured GenerateImage error returns clean provider error (zero silent xAI BYOK fallback, zero email PII).
+    {
+        let mut st = runner.state.lock().await;
+        st.grok_write_rel_file = None;
+        st.grok_exec_output = Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: json!({
+                "type": "tool_call",
+                "subtype": "completed",
+                "tool_call": {
+                    "function": {
+                        "name": "image_gen",
+                        "result": {
+                            "error": [{"type": "content", "content": {"type": "text", "text": "Error"}}]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            stderr: String::new(),
+        });
+    }
+    let tool_err = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "minimal ceramic vase on stone pedestal".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
                 reference_images: Vec::new(),
                 aspect_ratio: None,
                 resolution: None,
                 transparent_background: None,
                 output_format: None,
                 output_path: None,
-                client_request_id: Some("ocx-collision-1".into()),
+                client_request_id: Some("grok-tool-err".into()),
             },
         )
         .await
         .unwrap_err();
-    assert_eq!(collision_err.code(), "param_conflict");
-    assert_eq!(mock_http.gen_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(tool_err.code(), "provider_error");
+    assert!(!tool_err.to_string().contains("private@example.com"));
 
-    // Explicit provider=opencodex disambiguates cleanly and sends JSON images[] + aspect_ratio on edit.
-    let ref_path = data_dir.join("ws").join("ref.png");
-    std::fs::write(&ref_path, sample_png(false)).unwrap();
-    let edit_res = svc_non_loopback
-        .edit_image(
-            &thread_ctx(&data_dir, false, false),
-            &MediaEditImageArgs {
-                prompt: "warmer lighting".into(),
-                provider: Some(MediaProviderChoice::OpenCodex),
-                model: Some("gpt-image-2.6-sunburst".into()),
-                reference_images: vec!["ref.png".into()],
-                mask_path: None,
-                aspect_ratio: Some("16:9".into()),
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
-                client_request_id: Some("ocx-edit-1".into()),
-            },
-        )
-        .await
-        .expect("explicit opencodex edit succeeds");
-    assert_eq!(edit_res.provider, "opencodex");
-    assert_eq!(mock_http.edit_calls.load(Ordering::SeqCst), 1);
-    let sent = mock_http.last_edit_body.lock().await.clone().unwrap();
+    // 5. Disabling grok_cli prevents execution even when logged in and paid xAI BYOK exists.
+    let caps_off = svc.set_provider_enabled("grok_cli", false).await.unwrap();
     assert!(
-        sent["images"][0]["image_url"]
-            .as_str()
-            .is_some_and(|u| u.starts_with("data:image/png;base64,")),
-        "OpenCodex edit must send JSON images[{{image_url}}], got: {sent}"
+        !caps_off
+            .models
+            .iter()
+            .any(|m| m.provider == "grok_cli" && m.configured)
     );
-    assert_eq!(sent["aspect_ratio"], json!("16:9"));
-    assert_eq!(sent["size"], json!("1536x1024"));
-
-    // Explicit provider=opencodex generation also forwards aspect_ratio and mapped size.
-    let gen_res = svc_non_loopback
+    let disabled_err = svc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                prompt: "minimal desk".into(),
-                provider: Some(MediaProviderChoice::OpenCodex),
-                model: Some("cursor/gemini-3-pro-image-preview".into()),
+                prompt: "minimal ceramic bowl".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
                 reference_images: Vec::new(),
-                aspect_ratio: Some("9:16".into()),
+                aspect_ratio: None,
                 resolution: None,
                 transparent_background: None,
                 output_format: None,
                 output_path: None,
-                client_request_id: Some("ocx-gen-ar-1".into()),
+                client_request_id: Some("grok-disabled".into()),
             },
         )
         .await
-        .expect("explicit opencodex generate succeeds");
-    assert_eq!(gen_res.provider, "opencodex");
-    let gen_sent = mock_http.last_gen_body.lock().await.clone().unwrap();
-    assert_eq!(gen_sent["aspect_ratio"], json!("9:16"));
-    assert_eq!(gen_sent["size"], json!("1024x1536"));
-    server.abort();
-
-    // Case D: Spoofed HTML /healthz listener -> rejected even if PID matches.
-    let (spoof_port, _, spoof_server) =
-        spawn_mock_opencodex(vec!["gpt-image-1".into()], true).await;
-    write_runtime_port(
-        &ocx_home,
-        &json!({"hostname": "127.0.0.1", "port": spoof_port, "pid": 5555}),
-    );
-    let svc_spoof = MediaGenService::with_byos_runtime(
-        assets,
-        data_dir.clone(),
-        ProviderEndpoints::default(),
-        false,
-        ByosRuntime {
-            cli_runner: MockCliRunner::new(MockCliState::default()),
-            peer_verifier: MockPeerVerifier::v4(5555, spoof_port),
-            opencodex_home: Some(ocx_home),
-            codex_home: None,
-            agy_brain_dir: None,
-            enable_live_probes: true,
-        },
-    );
-    svc_spoof.invalidate_live_capabilities_cache().await;
-    let caps_spoof = svc_spoof.capabilities_live().await;
-    assert!(!caps_spoof.models.iter().any(|m| m.provider == "opencodex"));
-    spoof_server.abort();
+        .unwrap_err();
+    assert_eq!(disabled_err.code(), "auth_missing");
 }
 
 #[tokio::test]
@@ -787,8 +722,6 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         false,
         ByosRuntime {
             cli_runner: runner.clone(),
-            peer_verifier: MockPeerVerifier::none(),
-            opencodex_home: Some(data_dir.join("missing_ocx")),
             codex_home: Some(data_dir.join("codex_home")),
             agy_brain_dir: None,
             enable_live_probes: true,
@@ -912,122 +845,6 @@ async fn anchored_cli_output_reader_refuses_intermediate_symlink_escape() {
     let err =
         crate::byos::find_and_read_generated_image(&root, &["tid_link".into()], None).unwrap_err();
     assert_eq!(err.code(), "path_denied");
-}
-
-#[tokio::test]
-async fn opencodex_blocks_listener_swap_after_discovery_and_address_family_mismatch() {
-    let (_tmp, assets, data_dir) = make_assets_and_dir();
-    let ocx_home = data_dir.join("ocx_swap");
-    let (port, mock_http, server) =
-        spawn_mock_opencodex(vec!["cursor/gemini-3-pro-image-preview".into()], false).await;
-
-    let verifier = MockPeerVerifier::v4(7001, port);
-    write_runtime_port(
-        &ocx_home,
-        &json!({"hostname": "127.0.0.1", "port": port, "pid": 7001}),
-    );
-    let svc = MediaGenService::with_byos_runtime(
-        assets,
-        data_dir.clone(),
-        ProviderEndpoints::default(),
-        false,
-        ByosRuntime {
-            cli_runner: MockCliRunner::new(MockCliState::default()),
-            peer_verifier: verifier.clone(),
-            opencodex_home: Some(ocx_home.clone()),
-            codex_home: None,
-            agy_brain_dir: None,
-            enable_live_probes: true,
-        },
-    );
-    svc.invalidate_live_capabilities_cache().await;
-    let caps = svc.capabilities_live().await;
-    assert!(caps.models.iter().any(|m| m.provider == "opencodex"));
-
-    // Simulate listener replacement (different PID owns the port now) while cache is still warm.
-    *verifier.expected.lock().await =
-        Some((9999, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)));
-    let err = svc
-        .generate_image(
-            &thread_ctx(&data_dir, false, false),
-            &MediaGenerateImageArgs {
-                prompt: "sensitive prompt that must never leave".into(),
-                provider: Some(MediaProviderChoice::OpenCodex),
-                model: Some("cursor/gemini-3-pro-image-preview".into()),
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
-                client_request_id: Some("ocx-swap-1".into()),
-            },
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "provider_error");
-    assert_eq!(
-        mock_http.gen_calls.load(Ordering::SeqCst),
-        0,
-        "replacement listener must receive 0 POST requests"
-    );
-
-    // Address family mismatch: expected is IPv6 [::1]:port while runtime-port.json points to 127.0.0.1:port.
-    *verifier.expected.lock().await =
-        Some((7001, SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)));
-    svc.invalidate_live_capabilities_cache().await;
-    let caps_mismatch = svc.capabilities_live().await;
-    assert!(
-        !caps_mismatch
-            .models
-            .iter()
-            .any(|m| m.provider == "opencodex")
-    );
-    server.abort();
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[tokio::test]
-async fn system_loopback_peer_verifier_binds_exact_established_socket_and_family() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server_addr = listener.local_addr().unwrap();
-    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let accept_task = tokio::spawn(async move {
-        let (_accepted, _peer) = listener.accept().await.unwrap();
-        let _ = accepted_tx.send(());
-        let _ = shutdown_rx.await;
-    });
-
-    let client = tokio::net::TcpStream::connect(server_addr).await.unwrap();
-    let client_local = client.local_addr().unwrap();
-    let server_peer = client.peer_addr().unwrap();
-    accepted_rx.await.unwrap();
-
-    let verifier = SystemLoopbackPeerVerifier;
-    let my_pid = std::process::id();
-    assert!(
-        verifier
-            .verify_connected_peer(my_pid, client_local, server_peer)
-            .await,
-        "current process owns the accepted loopback TCP socket"
-    );
-    assert!(
-        !verifier
-            .verify_connected_peer(my_pid.saturating_add(999_999), client_local, server_peer)
-            .await,
-        "unrelated PID must be rejected"
-    );
-    let wrong_family_server = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), server_peer.port());
-    assert!(
-        !verifier
-            .verify_connected_peer(my_pid, client_local, wrong_family_server)
-            .await,
-        "mismatched address family must be rejected"
-    );
-    let _ = shutdown_tx.send(());
-    drop(client);
-    let _ = accept_task.await;
 }
 
 #[tokio::test]

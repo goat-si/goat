@@ -2,8 +2,8 @@
   {
     "path": "media.generate_image",
     "name": "goat_media_generate_image",
-    "summary": "Generate an image with a configured BYOK, OpenCodex, or BYOS CLI media model",
-    "description": "Generate an image via an enabled configured media route (BYOK API, verified local OpenCodex, or signed-in Codex/Antigravity CLI), store it as a thread media blob, and optionally copy it to outputPath. Returns compact metadata and attachmentId.",
+    "summary": "Generate an image with a configured BYOK or BYOS CLI media model",
+    "description": "Generate an image via an enabled configured media route (BYOK API or signed-in Codex/Antigravity/Grok CLI), store it as a thread media blob, and optionally copy it to outputPath. Returns compact metadata and attachmentId.",
     "guide": "Use only when the user explicitly asks for an image; never use for charts, diagrams, or tables (use html.render or mermaid). Do not duplicate the generated image in Markdown when GOAT already renders the card inline. Pass a unique clientRequestId so retries never double-bill. Use only providers and models listed in availableModels.",
     "effect": "write",
     "capability": "none",
@@ -29,7 +29,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "opencodex", "local_cli"],
+          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli", "local_cli"],
           "description": "Provider route. Defaults to auto (first enabled configured route matching options)."
         },
         "model": {
@@ -122,7 +122,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "opencodex", "local_cli"],
+          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli", "local_cli"],
           "description": "Provider route. Defaults to auto."
         },
         "model": {

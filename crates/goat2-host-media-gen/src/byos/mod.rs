@@ -13,6 +13,7 @@
 
 pub mod antigravity_cli;
 pub mod codex_cli;
+pub mod grok_cli;
 pub mod probe;
 
 use std::collections::BTreeMap;

@@ -15,32 +15,33 @@ import {
   type MediaStudioReference,
 } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
-import { CloseSmallIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph, SparkleIcon } from "./icons.tsx";
+import { CloseSmallIcon, GeminiBrandIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph, SparkleIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
 import { useMediaFileSrc } from "./useMediaFileSrc.ts";
 
 const PROVIDER_DRIVER: Record<string, string> = {
   openai: "codex",
   codex_cli: "codex",
-  opencodex: "codex",
   antigravity_cli: "antigravity",
+  grok_cli: "grok",
   xai: "grok",
 };
 
 export function MediaProviderMark({ provider, size = 13 }: { readonly provider: string; readonly size?: number }) {
+  if (provider === "google") {
+    return <GeminiBrandIcon size={size} />;
+  }
   const driver = PROVIDER_DRIVER[provider];
   return driver ? <ProviderGlyph driver={driver} size={size} /> : <SparkleIcon className="size-3.5" />;
 }
 
 export function routeGroupLabelKey(routeKind: MediaRouteKind) {
   if (routeKind === "byos_cli") return "mediaGen.route.byosCli" as const;
-  if (routeKind === "opencodex") return "mediaGen.route.opencodex" as const;
   return "mediaGen.route.byok" as const;
 }
 
 export function routeShortLabelKey(routeKind: MediaRouteKind) {
   if (routeKind === "byos_cli") return "mediaGen.route.shortCli" as const;
-  if (routeKind === "opencodex") return "mediaGen.route.shortLocal" as const;
   return "mediaGen.route.shortApi" as const;
 }
 

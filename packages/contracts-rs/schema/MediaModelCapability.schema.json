@@ -36,8 +36,7 @@
         {
           "enum": [
             "byok",
-            "byos_cli",
-            "opencodex"
+            "byos_cli"
           ],
           "type": "string"
         },

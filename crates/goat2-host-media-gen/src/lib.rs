@@ -33,5 +33,4 @@ pub use capabilities::{
 };
 pub use error::MediaGenError;
 pub use providers::ProviderEndpoints;
-pub use providers::opencodex::{LoopbackPeerVerifier, OpenCodexLiveInfo};
 pub use service::{MediaExecutionContext, MediaGenService, validate_thread_id};

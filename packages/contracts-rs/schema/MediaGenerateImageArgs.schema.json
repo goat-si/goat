@@ -10,7 +10,7 @@
             "xai",
             "codex_cli",
             "antigravity_cli",
-            "opencodex",
+            "grok_cli",
             "local_cli"
           ],
           "type": "string"
