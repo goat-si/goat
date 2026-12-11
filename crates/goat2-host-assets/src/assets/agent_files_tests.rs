@@ -77,6 +77,52 @@ fn workspace_save_rejects_escape_links_git_and_unapproved_overwrite() {
 }
 
 #[test]
+fn workspace_save_refuses_names_another_system_reads_as_git_or_a_stream() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let roots = hold(&[(&workspace, RootKind::Workspace)]);
+    // Windows reads each of these as `.git`, as another name, or as an NTFS stream; a project
+    // folder synced to or opened from Windows would see the write land there.
+    for path in [
+        ".git./config",
+        ".git /config",
+        "GIT~1/config",
+        "git~2/hooks/pre-commit",
+        "notes./plan.md",
+        "plan.md ",
+        "plan.md:stream",
+    ] {
+        assert!(
+            roots.save_workspace_text(path, "x", false).is_err(),
+            "{path}"
+        );
+        assert!(!workspace.join(path).exists(), "{path}");
+    }
+    // Ordinary names with dots, spaces and tildes inside them still save.
+    for path in ["v1.2/notes.md", "my notes/plan v2.md", "~drafts/a~1b.md"] {
+        assert!(
+            !roots.save_workspace_text(path, "x", false).unwrap(),
+            "{path}"
+        );
+    }
+}
+
+#[cfg(not(unix))]
+#[test]
+fn workspace_save_is_refused_where_no_anchored_write_exists() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let roots = hold(&[(&workspace, RootKind::Workspace)]);
+    let refused = roots
+        .save_workspace_text("plan.md", "x", false)
+        .unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+    assert!(!workspace.join("plan.md").exists());
+}
+
+#[test]
 fn strip_verbatim_drops_prefixes_only() {
     assert_eq!(strip_verbatim(r"\\?\C:\work\a.png"), r"C:\work\a.png");
     assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\a"), r"\\srv\share\a");

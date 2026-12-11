@@ -742,23 +742,7 @@ pub(crate) async fn ui_command(
                 let roots = crate::mcp::agent_attachments::hold_roots(&owned, &candidates);
                 let overwritten = roots
                     .save_workspace_text(&path, &content.text, overwrite)
-                    .map_err(|error| {
-                        if error.kind() == std::io::ErrorKind::AlreadyExists {
-                            refusal(
-                                ErrorCode::Conflict,
-                                "file_exists",
-                                "The file already exists.",
-                                false,
-                            )
-                        } else {
-                            refusal(
-                                ErrorCode::InvalidRequest,
-                                "invalid_path",
-                                "The workspace path could not be written.",
-                                false,
-                            )
-                        }
-                    })?;
+                    .map_err(save_refusal)?;
                 Ok(goat2_contracts::ArtifactSavedValue {
                     artifact_id,
                     version: content.version.version,
@@ -837,6 +821,43 @@ pub(crate) async fn ui_command(
         _ => unreachable!(),
     };
     Ok(value)
+}
+
+/// An `artifact_save_to_workspace` write refusal: a stable reason per cause, never the path.
+fn save_refusal(error: std::io::Error) -> SurfaceResult {
+    use std::io::ErrorKind as K;
+    match error.kind() {
+        K::AlreadyExists => refusal(
+            ErrorCode::Conflict,
+            "file_exists",
+            "The file already exists.",
+            false,
+        ),
+        K::InvalidInput => refusal(
+            ErrorCode::InvalidRequest,
+            "invalid_path",
+            "Choose a path inside the workspace, not through a link or into .git.",
+            false,
+        ),
+        K::NotFound => refusal(
+            ErrorCode::NotFound,
+            "no_workspace",
+            "This thread has no workspace folder to save into.",
+            false,
+        ),
+        K::Unsupported => refusal(
+            ErrorCode::Unavailable,
+            "unsupported_platform",
+            "Saving an artifact into a workspace is not available on this machine yet.",
+            false,
+        ),
+        _ => refusal(
+            ErrorCode::Unavailable,
+            "write_failed",
+            "The file could not be written.",
+            false,
+        ),
+    }
 }
 
 /// The kind a promoted file gets when the caller names none.
