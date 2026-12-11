@@ -20,7 +20,7 @@ import {
   type MachineActions,
 } from "../fleet/machineActions.tsx";
 import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
-import { addMachineFleet, useAddMachine } from "../fleet/useAddMachine.tsx";
+import { addMachineFleet, prefetchAddMachineDialog, useAddMachine } from "../fleet/useAddMachine.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "./SettingsListDetail.tsx";
@@ -728,6 +728,8 @@ function MachineList(props: {
           type="button"
           data-machines-add=""
           onClick={props.onAddMachine}
+          onPointerEnter={() => void prefetchAddMachineDialog()}
+          onFocus={() => void prefetchAddMachineDialog()}
           style={{
             all: "unset",
             alignItems: "center",

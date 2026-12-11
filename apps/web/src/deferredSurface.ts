@@ -16,6 +16,8 @@ export interface DeferredSurface {
 }
 
 export interface DeferredSurfaceOptions<P> {
+  /** Rendered in place of the surface while its chunk loads (default: nothing), e.g. the skeleton the surface replaces. */
+  readonly pending?: ComponentType<P>;
   /** Rendered in place of the surface while its chunk failed to load; `retry` fetches it again. */
   readonly failed?: ComponentType<P & { readonly retry: () => void }>;
 }
@@ -32,9 +34,15 @@ export function deferredSurface<P extends object>(
 ): ComponentType<P> & DeferredSurface {
   let loaded: ComponentType<P> | null = null;
   let pending: Promise<void> | null = null;
+  // Mounted surfaces still waiting for the chunk, or showing `failed`: a later successful preload (a retry, an open, a
+  // prefetch on intent) shows the surface in all of them.
+  const waiting = new Set<() => void>();
   const preload = (): Promise<void> => {
     pending ??= load().then(
-      (component) => { loaded = component; },
+      (component) => {
+        loaded = component;
+        for (const show of waiting) show();
+      },
       (error: unknown) => {
         pending = null;
         throw error;
@@ -43,24 +51,30 @@ export function deferredSurface<P extends object>(
     return pending;
   };
   const Failed = options.failed;
+  const Pending = options.pending;
   function Deferred(props: P) {
     const [view, setView] = useState<DeferredView<P>>(() => ({ component: loaded, error: null, attempt: 0 }));
     // ratchet-allow react-effect-hooks -- fetches the deferred chunk after mount and again on retry; the result is component state.
     useEffect(() => {
-      if (view.component !== null || view.error !== null) return;
+      if (view.component !== null) return;
       let live = true;
-      preload().then(
-        () => { if (live) setView((v) => ({ ...v, component: loaded })); },
-        (error: unknown) => { if (live) setView((v) => ({ ...v, error })); },
-      );
-      return () => { live = false; };
+      const show = () => { if (live && loaded !== null) setView((v) => ({ ...v, component: loaded, error: null })); };
+      waiting.add(show);
+      if (loaded !== null) show();
+      else if (view.error === null) {
+        preload().then(show, (error: unknown) => { if (live) setView((v) => ({ ...v, error })); });
+      }
+      return () => {
+        live = false;
+        waiting.delete(show);
+      };
     }, [view.component, view.error, view.attempt]);
     if (view.component !== null) return createElement(view.component, props);
     if (view.error !== null) {
       if (!Failed) throw view.error;
       return createElement(Failed, { ...props, retry: () => setView((v) => ({ component: null, error: null, attempt: v.attempt + 1 })) });
     }
-    return null;
+    return Pending ? createElement(Pending, props) : null;
   }
   return Object.assign(Deferred, { preload });
 }

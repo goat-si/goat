@@ -6,7 +6,7 @@
 // same code; Allow answers it. The host is the FakeHost scene behind a real HostClient.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, beforeAll } from "vitest";
 import type { CodeJoinOutcome, MachineIdentity } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -15,6 +15,9 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { CODE_JOIN_DISMISSED_KEY, CodeJoinGate } from "./CodeJoinGate.tsx";
 import { CodeJoinDock } from "./CodeJoinDock.tsx";
+import { prefetchAddMachineDialog } from "../fleet/useAddMachine";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => prefetchAddMachineDialog(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
