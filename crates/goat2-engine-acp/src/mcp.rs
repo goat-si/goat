@@ -165,13 +165,15 @@ fn external_http_servers(
                 .iter()
                 .map(|(k, v)| HttpHeader::new(k.clone(), v.clone()))
                 .collect();
-            if init.mcp_http {
-                Some(McpServer::Http(
-                    McpServerHttp::new(server.provider_name.clone(), url.clone()).headers(headers),
-                ))
-            } else if init.mcp_sse && parsed.path().ends_with("/sse") {
+            // A legacy `/sse` endpoint goes as SSE whenever the agent speaks it, also when it
+            // speaks streamable HTTP too; every other endpoint needs HTTP.
+            if init.mcp_sse && parsed.path().ends_with("/sse") {
                 Some(McpServer::Sse(
                     McpServerSse::new(server.provider_name.clone(), url.clone()).headers(headers),
+                ))
+            } else if init.mcp_http {
+                Some(McpServer::Http(
+                    McpServerHttp::new(server.provider_name.clone(), url.clone()).headers(headers),
                 ))
             } else {
                 None
@@ -536,6 +538,20 @@ mod tests {
             )
             .is_empty()
         );
+        // An agent that speaks both: a legacy /sse endpoint goes as SSE, anything else as HTTP.
+        let both = InitializeInfo {
+            mcp_http: true,
+            mcp_sse: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            &external_http_servers(&[server("https://example.org/sse", ("x", "v"))], &both)[0],
+            McpServer::Sse(_)
+        ));
+        assert!(matches!(
+            &external_http_servers(&[server("https://example.org/mcp", ("x", "v"))], &both)[0],
+            McpServer::Http(_)
+        ));
     }
 
     struct PrivateInferenceFlavor;

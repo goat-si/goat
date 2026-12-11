@@ -220,13 +220,19 @@ impl MediaLibrary {
             removed.push(index.items.remove(pos));
         }
         self.write_index(&index)?;
+        // From here on the index is written, so an Err means exactly "the new item is not in the
+        // index" (the caller may then delete its file): an evicted file that cannot be removed now
+        // is logged instead of failing a record that already succeeded.
+        let mut evicted_new = false;
         for old in &removed {
             if old.id == item.id {
-                return Err(storage(
-                    "The library is full of saved items; the generated file was retained.",
-                ));
+                evicted_new = true;
+            } else if let Err(err) = self.remove_files(old) {
+                tracing::warn!(error = %err, "Failed to remove an evicted media library file");
             }
-            self.remove_files(old)?;
+        }
+        if evicted_new {
+            return Err(storage("The library is full of saved items."));
         }
         Ok(item)
     }
@@ -348,7 +354,12 @@ impl MediaLibrary {
         self.remove_files(&item)?;
         Ok(true)
     }
-    pub fn read_item(&self, item: &MediaLibraryItem) -> Result<Vec<u8>, MediaGenError> {
+    /// The roots an item's file is read under: a studio blob in studio scope, a thread blob in its
+    /// own thread's scope. Refuses an item whose recorded path is not directly in that folder.
+    fn item_roots(
+        &self,
+        item: &MediaLibraryItem,
+    ) -> Result<crate::inputs::InputRoots, MediaGenError> {
         let expected_root = if item.origin == MediaLibraryOrigin::Studio {
             self.root.join("blobs")
         } else {
@@ -368,11 +379,14 @@ impl MediaLibrary {
         }
         // The host itself serves the file: a studio blob reads in studio scope, a thread blob in its
         // own thread's scope (the parent check above already pins the folder).
-        let roots = crate::inputs::InputRoots {
+        Ok(crate::inputs::InputRoots {
             workspace_root: None,
             thread_blobs_dir: (item.origin != MediaLibraryOrigin::Studio).then_some(expected_root),
             data_dir: Some(self.data_dir.clone()),
-        };
+        })
+    }
+    pub fn read_item(&self, item: &MediaLibraryItem) -> Result<Vec<u8>, MediaGenError> {
+        let roots = self.item_roots(item)?;
         if item.kind == MediaKind::Image {
             Ok(crate::inputs::read_image_input(
                 &item.input_path,
@@ -390,6 +404,35 @@ impl MediaLibrary {
         } else {
             Err(MediaGenError::InvalidRequest("Unknown media kind.".into()))
         }
+    }
+    /// Opens an item's file for streaming (HTTP ranges) with the same confinement, size bound and
+    /// type check as `read_item`, without reading it into memory. Returns the file at offset 0 and
+    /// its length.
+    pub fn open_item(&self, item: &MediaLibraryItem) -> Result<(fs::File, u64), MediaGenError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let roots = self.item_roots(item)?;
+        type Sniff = fn(&[u8]) -> Option<&'static str>;
+        let (max, sniff): (usize, Sniff) = match item.kind {
+            MediaKind::Image => (MEDIA_GENERATED_IMAGE_MAX_BYTES, sniff_image_mime),
+            MediaKind::Video => (
+                goat2_contracts::MEDIA_GENERATED_VIDEO_MAX_BYTES,
+                crate::inputs::sniff_video_mime,
+            ),
+            _ => return Err(MediaGenError::InvalidRequest("Unknown media kind.".into())),
+        };
+        let (_, mut file, len) = crate::inputs::open_bounded_file(&item.input_path, &roots, max)?;
+        let mut head = Vec::with_capacity(16);
+        Read::by_ref(&mut file)
+            .take(16)
+            .read_to_end(&mut head)
+            .map_err(storage)?;
+        if sniff(&head).is_none() {
+            return Err(MediaGenError::InvalidRequest(
+                "Library file does not match its media kind.".into(),
+            ));
+        }
+        file.seek(SeekFrom::Start(0)).map_err(storage)?;
+        Ok((file, len))
     }
     pub fn thumbnail(
         &self,
