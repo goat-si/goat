@@ -70,7 +70,6 @@ function UpdateReleaseNotes({
   const t = useWebT();
   return (
     <div
-      id="update-release-notes"
       role="region"
       aria-label={t("settings.about.releaseNotes.label")}
       className="max-h-80 overflow-y-auto border-t border-border px-4 py-3 sm:px-5"
@@ -196,9 +195,22 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
             description={updatesDescription}
             {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
-          {updateStatus?.versionDelta ? <p className="px-4 py-2 text-xs text-muted-foreground sm:px-5">{updateStatus.versionDelta}</p> : null}
-          {updateStatus?.downloadPercent !== undefined ? <div className="px-4 py-2 sm:px-5"><progress className="w-full" max={100} value={updateStatus.downloadPercent} aria-label={t("desktop.updates.downloadingAction")} /> <span className="text-xs text-muted-foreground">{Math.round(updateStatus.downloadPercent)}%</span></div> : null}
-          {updateStatus?.releaseNotes?.length ? <a className="block px-4 py-2 text-xs text-muted-foreground underline sm:px-5" href="#update-release-notes">{t("desktop.updates.releaseNotesAction")}</a> : null}
+          {updateStatus?.versionDelta ? <p className="px-4 pb-2 text-xs tabular-nums text-muted-foreground sm:px-5">{updateStatus.versionDelta}</p> : null}
+          {updateStatus?.downloadPercent !== undefined ? (
+            <div className="flex items-center gap-3 px-4 pb-3 sm:px-5">
+              <div
+                role="progressbar"
+                aria-label={t("desktop.updates.downloadingAction")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(updateStatus.downloadPercent)}
+                className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
+              >
+                <div className="h-full rounded-full bg-foreground transition-[width] duration-200" style={{ width: `${updateStatus.downloadPercent}%` }} />
+              </div>
+              <span className="w-9 text-right text-xs tabular-nums text-muted-foreground">{Math.round(updateStatus.downloadPercent)}%</span>
+            </div>
+          ) : null}
           {updateStatus?.failureNotice ? (
             <p
               role="alert"

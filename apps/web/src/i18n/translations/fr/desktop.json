@@ -409,7 +409,6 @@
   "desktop.updates.quitAndReopen": "Quitter et rouvrir",
   "desktop.updates.readyInstallerDescription": "La mise à jour{version} est téléchargée. Le programme d'installation se lancera après la fermeture de GOAT.",
   "desktop.updates.readyInstantDescription": "La mise à jour{version} est vérifiée et prête. Le redémarrage ne prendra qu'un instant.",
-  "desktop.updates.releaseNotesAction": "Notes de version",
   "desktop.updates.restartAfterRuns": "Redémarrer après les tâches",
   "desktop.updates.restartStepFlushing": "Enregistrement de l'état des fils…",
   "desktop.updates.restartStepHelpers": "Fermeture des services d'arrière-plan…",

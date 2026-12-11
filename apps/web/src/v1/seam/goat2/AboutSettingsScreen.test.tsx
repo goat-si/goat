@@ -50,8 +50,9 @@ describe("AboutSettingsScreen", () => {
     const later = vi.fn();
     const el = mountScreen({ description: "Update ready", actionLabel: "Restart to update", busy: false, onAction: vi.fn(), onLater: later, versionDelta: "1.0.0 → 1.1.0", downloadPercent: 45, releaseNotes: [{ version: "1.1.0", items: ["Fix"], totalItems: 1 }] });
     expect(el.textContent).toContain("1.0.0 → 1.1.0");
-    expect(el.querySelector("progress")?.value).toBe(45);
-    expect(el.querySelector('a[href="#update-release-notes"]')?.textContent).toBe("Release notes");
+    expect(el.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("45");
+    expect(el.textContent).toContain("45%");
+    expect(el.querySelector('[role="region"]')?.textContent).toContain("Fix");
     const button = [...el.querySelectorAll("button")].find((item) => item.textContent === "Later");
     expect(button).toBeDefined();
     act(() => button?.click());

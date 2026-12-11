@@ -409,7 +409,6 @@
   "desktop.updates.quitAndReopen": "Закрыть и открыть снова",
   "desktop.updates.readyInstallerDescription": "Обновление{version} загружено. Установщик запустится после закрытия GOAT.",
   "desktop.updates.readyInstantDescription": "Обновление{version} проверено и готово. Перезапуск займёт мгновение.",
-  "desktop.updates.releaseNotesAction": "Примечания к выпуску",
   "desktop.updates.restartAfterRuns": "Перезапустить после завершения",
   "desktop.updates.restartStepFlushing": "Сохранение состояния веток…",
   "desktop.updates.restartStepHelpers": "Завершение фоновых служб…",

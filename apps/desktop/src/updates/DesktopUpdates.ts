@@ -472,10 +472,15 @@ export class DesktopUpdates {
       return { checked: false, state: this.state };
     }
     this.action = "check";
+    // A check asked for while this one runs joins it and gets its answer (single flight). The join covers the feed check
+    // only: the automatic download that may follow belongs to the caller that started the check, so a joined "Check for
+    // Updates" answers as soon as the feed did instead of waiting for the whole download.
     const flight = Promise.resolve().then(() => this.runCheck(reason));
     this.checkInFlight = flight;
-    try { return await flight; }
+    try { await flight; }
     finally { if (this.checkInFlight === flight) this.checkInFlight = null; }
+    if (this.wantsAutomaticDownload()) await this.automaticDownload();
+    return { checked: true, state: this.state };
   }
   private async runCheck(reason: "startup" | "poll" | "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
     this.options.log?.(`updates: checking for updates (${reason})`);
@@ -484,7 +489,6 @@ export class DesktopUpdates {
     catch (error) {
       this.set({ ...checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null });
     } finally { this.action = null; }
-    if (this.wantsAutomaticDownload()) await this.automaticDownload();
     return { checked: true, state: this.state };
   }
 

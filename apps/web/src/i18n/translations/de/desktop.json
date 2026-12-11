@@ -409,7 +409,6 @@
   "desktop.updates.quitAndReopen": "Beenden & neu öffnen",
   "desktop.updates.readyInstallerDescription": "Update{version} wurde heruntergeladen. Das Installationsprogramm startet nach dem Beenden von GOAT.",
   "desktop.updates.readyInstantDescription": "Update{version} ist geprüft und bereit. Der Neustart dauert nur einen Moment.",
-  "desktop.updates.releaseNotesAction": "Versionshinweise",
   "desktop.updates.restartAfterRuns": "Nach Abschluss neu starten",
   "desktop.updates.restartStepFlushing": "Thread-Status wird gespeichert…",
   "desktop.updates.restartStepHelpers": "Hintergrunddienste werden beendet…",

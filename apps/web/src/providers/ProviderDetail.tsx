@@ -326,7 +326,14 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   const canAuth = e.setup?.canAuthenticate !== false;
   let body;
   if (flow?.phase === "verifying" || (flow?.phase === "succeeded" && a.status !== "authenticated")) {
-    body = <div role="status" aria-live="polite" style={text(15, INK, 600)}>{tr("providers.auth.confirming")}</div>;
+    // Checking the account the browser step signed in: a running check can still be cancelled (the way back out).
+    const cancellable = flow.phase === "verifying" && flow.flowId;
+    body = (
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div role="status" aria-live="polite" style={text(15, INK, 600)}>{tr(flow.phase === "verifying" ? "providers.auth.checking" : "providers.auth.confirming")}</div>
+        {cancellable ? <div style={{ alignItems: "center", display: "flex", gap: 8 }}><Button disabled={act.busy !== null} onClick={() => void act.run("cancel", () => call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId ?? "" }))}>{tr("providers.action.cancel")}</Button></div> : null}
+      </div>
+    );
   } else if (waiting) {
     const methods = flow.methods ?? [];
     const step = flow.interaction ?? null;
@@ -431,7 +438,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
         ) : null}
       </div>
     );
-  } else if (flow?.phase === "failed" || flow?.phase === "cancelled") {
+  } else if ((flow?.phase === "failed" || flow?.phase === "cancelled") && a.status !== "authenticated") {
     const failed = flow.phase === "failed";
     body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr(failed ? "providers.auth.tryAgain" : "providers.auth.signIn")}</Button> : null}><span role="status" aria-live="polite">{tr(failed ? "providers.auth.didNotFinish" : "providers.auth.cancelled")}</span>{failed ? <div>{flow.message ?? tr("providers.auth.failed")}</div> : null}</Row>;
   } else if (a.status === "authenticated") {

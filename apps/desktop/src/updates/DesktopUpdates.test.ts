@@ -40,6 +40,30 @@ for (const offer of [false, true]) {
   });
 }
 
+test("a joined manual check answers when the feed did, not after the automatic download it starts", async (t) => {
+  const { feed, updates } = setup("now", true); t.after(() => updates.dispose());
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let downloadStarted = false;
+  feed.check = async () => { await pending; feed.emit("update-available", { version: "1.1.0" }); };
+  feed.download = async () => { downloadStarted = true; await held; feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" }); };
+  const poll = updates.check("poll");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const manual = updates.check();
+  finish();
+  // The download is held open: a join that waited for it would lose this race.
+  const joined = await Promise.race([manual, new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_000))]);
+  assert.ok(joined, "the joined check waited for the automatic download");
+  assert.equal(joined.checked, true);
+  assert.equal(joined.state.availableVersion, "1.1.0");
+  release();
+  await poll;
+  assert.equal(downloadStarted, true, "the poll that started the check went on to download");
+  assert.equal(feed.calls.filter((call) => call === "check").length, 1);
+});
+
 test("menu check during a poll reports the completed result", async (t) => {
   const { feed, updates } = setup(); t.after(() => updates.dispose());
   let finish!: () => void;

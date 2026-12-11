@@ -409,7 +409,6 @@
   "desktop.updates.quitAndReopen": "Quit & reopen",
   "desktop.updates.readyInstallerDescription": "Update{version} is downloaded. The installer will run after GOAT closes.",
   "desktop.updates.readyInstantDescription": "Update{version} is verified and ready. Restart takes a moment.",
-  "desktop.updates.releaseNotesAction": "Release notes",
   "desktop.updates.restartAfterRuns": "Restart after runs finish",
   "desktop.updates.restartStepFlushing": "Saving thread state…",
   "desktop.updates.restartStepHelpers": "Closing background services…",

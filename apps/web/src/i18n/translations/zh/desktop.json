@@ -409,7 +409,6 @@
   "desktop.updates.quitAndReopen": "退出并重新打开",
   "desktop.updates.readyInstallerDescription": "更新{version}已下载完成，关闭 GOAT 后将运行安装程序。",
   "desktop.updates.readyInstantDescription": "更新{version}已验证就绪，重启只需片刻。",
-  "desktop.updates.releaseNotesAction": "发行说明",
   "desktop.updates.restartAfterRuns": "运行结束后重启",
   "desktop.updates.restartStepFlushing": "正在保存线程状态…",
   "desktop.updates.restartStepHelpers": "正在关闭后台服务…",

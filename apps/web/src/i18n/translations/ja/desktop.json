@@ -409,7 +409,6 @@
   "desktop.updates.quitAndReopen": "終了して開き直す",
   "desktop.updates.readyInstallerDescription": "アップデート{version}をダウンロードしました。GOAT の終了後にインストーラーが起動します。",
   "desktop.updates.readyInstantDescription": "アップデート{version}の検証が完了し、すぐに再起動できます。",
-  "desktop.updates.releaseNotesAction": "リリースノート",
   "desktop.updates.restartAfterRuns": "実行完了後に再起動",
   "desktop.updates.restartStepFlushing": "スレッドの状態を保存しています…",
   "desktop.updates.restartStepHelpers": "バックグラウンドサービスを終了しています…",

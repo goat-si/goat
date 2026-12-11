@@ -409,7 +409,6 @@
   "desktop.updates.quitAndReopen": "Encerrar e reabrir",
   "desktop.updates.readyInstallerDescription": "A atualização{version} foi baixada. O instalador será executado depois que o GOAT fechar.",
   "desktop.updates.readyInstantDescription": "A atualização{version} foi verificada e está pronta. A reinicialização leva apenas um instante.",
-  "desktop.updates.releaseNotesAction": "Notas da versão",
   "desktop.updates.restartAfterRuns": "Reiniciar ao terminar",
   "desktop.updates.restartStepFlushing": "Salvando estado das conversas…",
   "desktop.updates.restartStepHelpers": "Encerrando serviços em segundo plano…",
