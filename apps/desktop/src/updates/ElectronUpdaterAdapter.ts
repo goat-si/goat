@@ -7,18 +7,19 @@ import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
 import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache, renameWithTransientRetry } from "./updateCache.ts";
 import { admitAdapterFeedSerial, type AdmitFeedSerialParams } from "./feedSerial.ts";
-import { detectCurrentOsVersion, isOsVersionCompatible, resolveOfferMinOs } from "./minOs.ts";
+import { detectCurrentOsVersion, isOsVersionCompatible } from "./minOs.ts";
 import {
-  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES, assertManifestArtifactVersionConsistency, assertManifestChannelConsistency,
-  assertSignedFeedFields, captureBundleSnapshot, createCanonicalManifestPayload, digestHexEqual, hashFileOnDisk,
+  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES, assertSignedFeedFields, captureBundleSnapshot, createCanonicalManifestPayload,
+  digestHexEqual, hashFileOnDisk,
   isArtifactFingerprintSwapped, isBundleSnapshotSwapped, isLoopbackHost, keysRequireInMemoryEd25519,
-  normalizeUpdateChannelName, parseContentRange, parseSha512Hex, parseSignatureBytes, readBoundedJsonResponse,
-  resolveArtifactFileName, resolveContainedPath, validateFeedUrl, validateSafeFileName,
+  normalizeUpdateChannelName, parseContentRange, parseSignatureBytes, readBoundedJsonResponse,
+  resolveContainedPath, validateFeedUrl, validateSafeFileName,
   verifyDetachedSignatureBytes, verifyDetachedSignatureFile,
   type ArtifactFingerprint, type BundleSnapshot, type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
 export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
-import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
+import { buildManifestUrl, isRecord, parseOfferFromManifest, type PendingOffer } from "./updateFeedOffer.ts";
+import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
 export interface NativeAutoUpdaterLike {
   quitAndInstall(): void | Promise<void>;
@@ -112,22 +113,6 @@ export interface ElectronUpdaterAdapterOptions {
   readonly requireFeedSerial?: boolean;
 }
 
-interface PendingOffer {
-  readonly version: string;
-  readonly channel: string;
-  readonly downgradeAuthorized: boolean;
-  readonly urlPolicy: ValidateFeedUrlOptions;
-  readonly artifactUrl: string;
-  readonly sha256: string | null;
-  readonly sha512Hex: string | null;
-  readonly signature: Buffer | null;
-  readonly signatureAlgorithm: string | null;
-  readonly expectedSize: number;
-  readonly targetFileName: string;
-  readonly minOs: string | null;
-  readonly info: UpdateInfo;
-}
-
 interface PartialMeta {
   readonly url: string;
   readonly expectedSize: number;
@@ -141,146 +126,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const MAX_REDIRECT_HOPS = 3;
-const SAFE_CHANNEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/iu;
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function resolvePlatformArtifact(
-  manifest: Record<string, unknown>,
-  platform: NodeJS.Platform,
-  arch: string,
-): Record<string, unknown> {
-  const platforms = manifest["platforms"];
-  if (platforms !== undefined) {
-    if (!isRecord(platforms)) {
-      throw new UpdateDiagnostic("updateDiagnostic07");
-    }
-    const exact = platforms[`${platform}-${arch}`];
-    if (isRecord(exact)) return exact;
-    const byPlatform = platforms[platform];
-    if (isRecord(byPlatform)) return byPlatform;
-    if (manifest["url"] === undefined) {
-      throw new UpdateDiagnostic("updateDiagnostic08", { v1: String(platform), v2: String(arch) });
-    }
-  }
-  return manifest;
-}
-
-function parseOfferFromManifest(
-  rawManifest: unknown,
-  manifestUrl: URL,
-  platform: NodeJS.Platform,
-  arch: string,
-  urlPolicy: ValidateFeedUrlOptions,
-  activeChannel: string,
-  allowPrerelease: boolean,
-): PendingOffer {
-  if (!isRecord(rawManifest)) {
-    throw new UpdateDiagnostic("updateDiagnostic09");
-  }
-  const version = rawManifest["version"];
-  if (
-    typeof version !== "string" ||
-    version.trim().length === 0 ||
-    version.includes("/") ||
-    version.includes("\\") ||
-    version.includes("..") ||
-    version.includes("\0") ||
-    parseSemver(version) === null
-  ) {
-    throw new UpdateDiagnostic("updateDiagnostic10");
-  }
-
-  const artifact = resolvePlatformArtifact(rawManifest, platform, arch);
-  const rawArtifactUrl = artifact["url"];
-  if (typeof rawArtifactUrl !== "string" || rawArtifactUrl.trim().length === 0) {
-    throw new UpdateDiagnostic("updateDiagnostic11");
-  }
-  let resolvedArtifactUrl: URL;
-  try {
-    resolvedArtifactUrl = validateFeedUrl(new URL(rawArtifactUrl, manifestUrl).toString(), urlPolicy);
-  } catch (error) {
-    if (error instanceof Error) throw error;
-    throw new UpdateDiagnostic("updateArtifactUrlInvalid");
-  }
-
-  const rawSha256 = artifact["sha256"];
-  let sha256: string | null = null;
-  if (rawSha256 !== undefined) {
-    if (typeof rawSha256 !== "string" || !SHA256_HEX_RE.test(rawSha256)) {
-      throw new UpdateDiagnostic("updateDiagnostic12");
-    }
-    sha256 = rawSha256.toLowerCase();
-  }
-  const sha512Hex = parseSha512Hex(artifact["sha512"]);
-  if (sha256 === null && sha512Hex === null) {
-    throw new UpdateDiagnostic("updateDiagnostic13");
-  }
-
-  const signature = parseSignatureBytes(artifact["signature"] ?? rawManifest["signature"]);
-  const rawSigAlg = artifact["signatureAlgorithm"] ?? rawManifest["signatureAlgorithm"];
-  const signatureAlgorithm = typeof rawSigAlg === "string" && rawSigAlg.trim().length > 0 ? rawSigAlg.trim() : null;
-
-  const rawSize = artifact["size"];
-  if (typeof rawSize !== "number" || !Number.isSafeInteger(rawSize) || rawSize <= 0) {
-    throw new UpdateDiagnostic("updateDiagnostic14");
-  }
-  const expectedSize = rawSize;
-
-  const targetFileName = resolveArtifactFileName(artifact["fileName"], resolvedArtifactUrl, version);
-  assertManifestChannelConsistency({
-    activeChannel,
-    offerVersion: version,
-    allowPrerelease,
-    manifestChannel: rawManifest["channel"],
-    artifactChannel: artifact !== rawManifest ? artifact["channel"] : undefined,
-    targetFileName,
-    artifactUrl: resolvedArtifactUrl,
-  });
-  assertManifestArtifactVersionConsistency(version, targetFileName, resolvedArtifactUrl);
-
-  const minOs = resolveOfferMinOs(rawManifest, artifact);
-  const info: UpdateInfo = {
-    version,
-    ...(rawManifest["releaseNotes"] !== undefined ? { releaseNotes: rawManifest["releaseNotes"] } : {}),
-    ...(typeof rawManifest["releaseName"] === "string" || rawManifest["releaseName"] === null
-      ? { releaseName: rawManifest["releaseName"] }
-      : {}),
-    ...(typeof rawManifest["releaseDate"] === "string" ? { releaseDate: rawManifest["releaseDate"] } : {}),
-  };
-
-  return {
-    version,
-    channel: activeChannel,
-    downgradeAuthorized: false,
-    urlPolicy,
-    artifactUrl: resolvedArtifactUrl.toString(),
-    sha256,
-    sha512Hex,
-    signature,
-    signatureAlgorithm,
-    expectedSize,
-    targetFileName,
-    minOs,
-    info,
-  };
-}
-
-function buildManifestUrl(feedBaseUrl: string, channel: string, urlOptions: ValidateFeedUrlOptions): URL {
-  if (!SAFE_CHANNEL_RE.test(channel) || channel.includes("..")) {
-    throw new UpdateDiagnostic("updateDiagnostic15");
-  }
-  const base = validateFeedUrl(feedBaseUrl, urlOptions);
-  if (base.pathname.endsWith(".json")) {
-    return base;
-  }
-  const normalizedBase = base.toString().endsWith("/") ? base.toString() : `${base.toString()}/`;
-  return validateFeedUrl(new URL(`${encodeURIComponent(channel)}.json`, normalizedBase).toString(), urlOptions);
-}
 
 function parseContentLength(header: string | null): number | null {
   if (header === null || header.trim() === "") return null;

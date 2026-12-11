@@ -453,7 +453,7 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
     const result = await handoffPreparedUpdate({
       version: "2", downloadedFile: stagedPath, method: "linux-appimage", targetPath,
       targetDevIno: targetStat, stagedPath, stagedDevIno: stagedStat, stagingDir,
-      backupPath: join(root, "backup"), keepBackup: false, relaunchKind: "exec", relaunchPath: targetPath,
+      backupPath: join(root, "backup"), keepBackup: false, relaunchKind: "exec", relaunchPath: targetPath, oldRelaunchPath: targetPath,
       expectedSealSha256: manifest, expectedTreeManifestSha256: manifest, preStaged: true,
       preparedAtMs: Date.now(), releaseStagingClaim: () => {},
     }, {
