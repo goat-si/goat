@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
+import { analyzeMobileSource, rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
@@ -26,6 +27,110 @@ test('use-render-phase-calls counts useRenderPhase calls in production web code 
   assert.deepEqual(lines('apps/web/src/a/useA.ts', source), [2, 3]);
   assert.deepEqual(lines('apps/web/src/a/useA.test.ts', source), []);
   assert.deepEqual(lines('apps/web/src/lib/renderPhase.ts', 'export function useRenderPhase<T>(run: () => T): T {\n  return run();\n}\n'), []);
+});
+
+test('mobile-file-lines-over-1000 counts production apps/mobile/src files over 1000 lines, never tests or generated files', () => {
+  const check = (file: string, lines: number) => analyzeMobileSource(file, 'export const a = 1;\n'.repeat(lines)).map(x => [x.ratchet, x.line]);
+  assert.deepEqual(check('apps/mobile/src/foo.ts', 1001), [['mobile-file-lines-over-1000', 1001]]);
+  assert.deepEqual(check('apps/mobile/src/foo.ts', 1000), []);
+  for (const file of ['apps/mobile/src/a/B.tsx', 'apps/mobile/src/c.js', 'apps/mobile/src/d.jsx']) {
+    assert.equal(check(file, 1001).length, 1, file);
+  }
+  for (const file of [
+    'apps/mobile/src/foo.test.ts', 'apps/mobile/src/foo.spec.tsx', 'apps/mobile/src/__tests__/foo.ts',
+    'apps/mobile/src/generated/foo.ts', 'apps/mobile/src/foo.gen.ts', 'apps/mobile/src/foo.d.ts',
+    'apps/mobile/modules/goat-pen/index.ts', 'apps/web/src/foo.ts', 'apps/mobile/src/foo.json',
+  ]) {
+    assert.deepEqual(check(file, 1001), [], file);
+  }
+});
+
+test('rust-production-unwrap-expect counts unwrap and expect calls in production code only', () => {
+  const lines = (file: string, source: string) => analyzeRustSource(file, source).filter(x => x.ratchet === 'rust-production-unwrap-expect').map(x => x.line);
+  const source = [
+    'fn a(x: Option<u8>) -> u8 { x.unwrap() }',
+    'fn b(x: Result<u8, E>) -> u8 { x.expect("msg") }',
+    'fn c(x: Option<u8>) -> u8 {',
+    '    x',
+    '        .unwrap ()',
+    '}',
+    'fn d(x: Option<u8>) -> u8 { x.unwrap_or(1) + x.unwrap_or_else(|| 2) + x.unwrap_or_default() }',
+    'fn e(r: Result<u8, E>) -> E { r.expect_err("e") }',
+    '// x.unwrap() in a line comment',
+    '/* x.expect("a") /* nested */ x.unwrap() */',
+    'const S: &str = "foo.unwrap()";',
+    'const R: &str = r#"bar.expect("x")"#;',
+    "const C: char = '.'; fn f(x: Option<u8>) { let _ = x.unwrap(); }",
+    '#[cfg(test)]',
+    'mod tests {',
+    '    #[test] fn t() { Some(1).unwrap(); Ok::<u8, ()>(1).expect("t"); }',
+    '}',
+    '#[cfg(test)]',
+    'impl Foo { fn helper(&self) { self.x.unwrap(); } }',
+    'fn g(v: Vec<u8>) {',
+    '    #[cfg(test)]',
+    '    { v.first().unwrap(); }',
+    '    #[cfg(test)]',
+    '    let _ = v.last().expect("t");',
+    '    v.get(0).expect("prod");',
+    '}',
+    '#[cfg(not(test))]',
+    'fn h(x: Option<u8>) { x.unwrap(); }',
+    '#[cfg(test)]',
+    'static T: HashMap<u8, u8> = build().unwrap();',
+    'fn i(x: Option<u8>) { x.unwrap(); }',
+    'fn j(x: u8, y: Option<u8>) -> u8 {',
+    '    match x {',
+    '        #[cfg(test)]',
+    '        0 if x<y.unwrap_or(0) => 1,',
+    '        _ => y.unwrap(),',
+    '    }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(lines('crates/a/src/lib.rs', source), [1, 2, 5, 13, 25, 28, 31, 36]);
+  assert.deepEqual(lines('crates/a/src/bin/tool.rs', 'fn main() { run().unwrap(); }'), [1]);
+  for (const file of ['crates/a/src/foo_tests.rs', 'crates/a/src/tests.rs', 'crates/a/src/tests/it.rs', 'crates/a/tests/it.rs', 'crates/a/build.rs', 'crates/a/benches/b.rs']) {
+    assert.deepEqual(lines(file, 'fn main() { run().unwrap(); }'), [], file);
+  }
+});
+
+test('rust-production-unwrap-expect leaves out files loaded only by a #[cfg(test)] mod declaration', () => {
+  const modules = new Map([
+    ['crates/a/src/lib.rs', [
+      '#[cfg(test)]',
+      'mod test_support;',
+      '#[cfg(test)]',
+      '#[path = "fakes/fake.rs"]',
+      'mod fake;',
+      'mod prod;',
+      '// #[cfg(test)] mod commented;',
+      'const S: &str = "#[cfg(test)] mod quoted;";',
+      '#[cfg(test)]',
+      'mod tests {',
+      '    mod inline_child;',
+      '}',
+    ].join('\n')],
+    ['crates/a/src/test_support.rs', 'mod nested;\n'],
+    ['crates/a/src/engine.rs', '#[cfg(test)] pub(crate) mod kit;\npub mod live;\n'],
+    ['crates/a/src/net/mod.rs', '#[cfg(all(test, unix))]\nmod harness;\n#[cfg(not(test))]\nmod real;\n'],
+    ['crates/a/src/forge_tests.rs', '#[path = "forge_regressions.rs"]\nmod regressions;\n#[path = "shared.rs"]\nmod shared;\n'],
+    ['crates/a/src/prod.rs', '#[path = "shared.rs"]\npub mod shared;\n#[cfg(all(any(test, feature = "test-support"), unix))]\npub mod fake_core;\n'],
+    // Loaded by an inline module of a production file, so it stays production although a test declaration names it too.
+    ['crates/a/src/lib2.rs', '#[cfg(test)]\n#[path = "shared2.rs"]\nmod shared2;\n'],
+    ['crates/a/src/prod2.rs', 'mod inner {\n    #[path = "../shared2.rs"]\n    mod shared2;\n}\n'],
+    // A src/bin file is a crate root: its modules sit beside it.
+    ['crates/a/src/bin/tool.rs', '#[cfg(test)]\nmod helper;\n'],
+  ]);
+  const declarations = new Map([...modules].map(([file, text]) => [file, rustModuleDeclarations(file, text)]));
+  assert.deepEqual([...rustTestOnlyFiles(declarations)].sort(), [
+    'crates/a/src/bin/helper.rs', 'crates/a/src/bin/helper/mod.rs',
+    'crates/a/src/engine/kit.rs', 'crates/a/src/engine/kit/mod.rs',
+    'crates/a/src/fakes/fake.rs',
+    'crates/a/src/forge_regressions.rs',
+    'crates/a/src/net/harness.rs', 'crates/a/src/net/harness/mod.rs',
+    'crates/a/src/test_support.rs', 'crates/a/src/test_support/mod.rs',
+    'crates/a/src/test_support/nested.rs', 'crates/a/src/test_support/nested/mod.rs',
+  ]);
 });
 
 test('Windows split_paths ratchet sends PATH splits through path_env', () => {

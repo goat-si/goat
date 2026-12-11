@@ -1,4 +1,5 @@
 import ts from "typescript";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
@@ -195,6 +196,145 @@ export function rustProductionMask(text: string, keepStrings = false): string {
   return out.join("");
 }
 
+const CFG_TEST = String.raw`#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\([^()]*\btest\b[^()]*\))\s*\)\s*\]`;
+// rustTestItemSpans covers #[cfg(test)] mod and fn items; the attribute also gates impls, statics, uses, blocks,
+// statements, fields and match arms. Each runs to its first top-level ; or , (outside generics), to the close of its
+// last top-level {} block, or to the bracket that closes around it. A < opens generics only after :: or a type name
+// (HashMap<u8, u8>), so a comparison (a<b) never hides the comma that ends a match arm or field.
+function rustCfgTestRegionEnd(code: string, start: number): number {
+  let depth = 0;
+  let angles = 0;
+  for (let i = start; i < code.length; i++) {
+    const c = code[i];
+    if (c === "<" && depth === 0 && /(?:::|\b[A-Z]\w*)$/u.test(code.slice(Math.max(0, i - 64), i)) && !/[\s=]/u.test(code[i + 1] ?? "")) angles++;
+    else if (c === ">" && angles > 0 && !/[-=]/u.test(code[i - 1] ?? "")) angles--;
+    else if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) return i;
+      depth--;
+      if (depth === 0 && c === "}" && !/^(?:else\b|[.?;,])/u.test(code.slice(i + 1).trimStart())) return i + 1;
+    } else if (depth === 0 && (c === ";" || (c === "," && angles === 0))) return i + 1;
+  }
+  return code.length;
+}
+
+/** Production Rust code with every #[cfg(test)] region blanked as well (rustProductionMask keeps those beside mod and fn). */
+export function rustProductionCode(text: string): string {
+  const code = rustProductionMask(text);
+  const out = code.split("");
+  for (const m of code.matchAll(new RegExp(CFG_TEST + String.raw`(?:\s*#\s*\[[^\]]*\])*`, "gu"))) {
+    for (let i = m.index ?? 0, end = rustCfgTestRegionEnd(code, i + m[0].length); i < end; i++) if (out[i] !== "\n") out[i] = " ";
+  }
+  return out.join("");
+}
+
+/** `.unwrap()` and `.expect(` calls: `unwrap_or`, `unwrap_or_else`, `unwrap_or_default`, `expect_err` are other methods. */
+const UNWRAP_OR_EXPECT = /\.\s*(?:unwrap\s*\(\s*\)|expect\s*\()/gu;
+/** Panic sites in production Rust under crates/<crate>/src; files loaded only by #[cfg(test)] mod are dropped by rustTestOnlyFiles. */
+export function rustUnwrapExpectFindings(file: string, text: string): RatchetFinding[] {
+  if (!isProductionRust(file) || !/^crates\/[^/]+\/src\//u.test(normalizeRepoPath(file))) return [];
+  const findings: RatchetFinding[] = [];
+  addMatches(findings, file, rustProductionCode(text), UNWRAP_OR_EXPECT, "rust-production-unwrap-expect");
+  return findings;
+}
+
+export interface RustModuleDeclaration {
+  /**
+   * The files `mod name;` may load: `#[path]`, or `name.rs` and `name/mod.rs` beside or under the declaring file. For a
+   * declaration inside an inline module or a body, only the file name (`name.rs`, `name/mod.rs` or the #[path] base name).
+   */
+  readonly candidates: readonly string[];
+  /** Gated by #[cfg(test)] or #[cfg(all(.., test, ..))], so the module is built only for tests. */
+  readonly test: boolean;
+  /** Declared inside an inline module or a body: its candidates only keep matching files production (rustTestOnlyFiles). */
+  readonly inline: boolean;
+}
+
+/** The `mod name;` declarations of one file. src/bin/*.rs, lib.rs, main.rs and mod.rs own the folder they sit in. */
+export function rustModuleDeclarations(filePath: string, text: string): RustModuleDeclaration[] {
+  const file = normalizeRepoPath(filePath);
+  const code = maskRust(text);
+  const testSpans = rustTestItemSpans(text);
+  const dir = NodePath.posix.dirname(file);
+  const root = /(?:^|\/)(?:mod|lib|main)\.rs$/u.test(file) || /^crates\/[^/]+\/src\/bin\/[^/]+\.rs$/u.test(file);
+  const own = root ? dir : file.replace(/\.rs$/u, "");
+  const declarations: RustModuleDeclaration[] = [];
+  let depth = 0;
+  let scanned = 0;
+  for (const m of code.matchAll(/((?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/gu)) {
+    for (; scanned < (m.index ?? 0); scanned++) depth += code[scanned] === "{" ? 1 : code[scanned] === "}" ? -1 : 0;
+    const attributes = text.slice(m.index, (m.index ?? 0) + (m[1] ?? "").length);
+    const path = /#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]/u.exec(attributes)?.[1];
+    const inline = depth !== 0;
+    const at = m.index ?? 0;
+    declarations.push({
+      candidates: inline
+        ? (path ? [NodePath.posix.basename(path)] : [`${m[2]}.rs`, `${m[2]}/mod.rs`])
+        : (path ? [NodePath.posix.normalize(`${dir}/${path}`)] : [`${own}/${m[2]}.rs`, `${own}/${m[2]}/mod.rs`]),
+      test: new RegExp(CFG_TEST, "u").test(m[1] ?? "") || testSpans.some(([start, end]) => at >= start && at < end),
+      inline,
+    });
+  }
+  return declarations;
+}
+
+const RUST_SOURCE = /^crates\/[^/]+\/src\/.*\.rs$/u;
+const isRustTestSource = (file: string): boolean => RUST_SOURCE.test(file) && !isProductionRust(file);
+
+/**
+ * Files built only for tests: the targets of #[cfg(test)] `mod name;` declarations and of declarations in test-named
+ * files under crates/<crate>/src, and every module those files declare in turn. A file a production module also loads
+ * with a plain `mod` stays production; a plain `mod` inside an inline module or a body keeps every file of its crate with
+ * that file name production. An integration test under crates/<crate>/tests that #[path]-includes production source is
+ * not read at all.
+ */
+export function rustTestOnlyFiles(modules: ReadonlyMap<string, readonly RustModuleDeclaration[]>): Set<string> {
+  const testOnly = new Set<string>();
+  const pending = [...modules].flatMap(([file, declarations]) =>
+    declarations.filter((d) => !d.inline && (d.test || isRustTestSource(file))).flatMap((d) => d.candidates));
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    if (testOnly.has(file)) continue;
+    testOnly.add(file);
+    for (const child of modules.get(file) ?? []) if (!child.inline) pending.push(...child.candidates);
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [file, declarations] of modules) {
+      if (isRustTestSource(file) || testOnly.has(file)) continue;
+      const crate = /^crates\/[^/]+\/src\//u.exec(file)?.[0] ?? "";
+      for (const d of declarations) {
+        if (d.test) continue;
+        for (const c of d.candidates) {
+          if (!d.inline) changed = testOnly.delete(c) || changed;
+          else for (const t of testOnly) if (t.startsWith(crate) && t.endsWith(`/${c}`)) changed = testOnly.delete(t) || changed;
+        }
+      }
+    }
+  }
+  return testOnly;
+}
+
+/** Module declarations of the test-named Rust files under crates/<crate>/src, which listBudgetedRepoFiles leaves out. */
+export function rustTestSourceModules(repoRoot: string): Map<string, RustModuleDeclaration[]> {
+  const listed = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates"], {
+    cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+  });
+  const modules = new Map<string, RustModuleDeclaration[]>();
+  for (const file of listed.split("\0").filter(isRustTestSource)) {
+    const text = readRepoFile(repoRoot, file);
+    if (text !== undefined && /\bmod\s+\w+\s*;/u.test(text)) modules.set(file, rustModuleDeclarations(file, text));
+  }
+  return modules;
+}
+
+/** Production TS/JS under apps/mobile/src over 1000 lines; tests, .d.ts and generated files are left out (isProductionApp). */
+export function analyzeMobileSource(filePath: string, text: string): RatchetFinding[] {
+  const file = normalizeRepoPath(filePath);
+  if (!file.startsWith("apps/mobile/src/") || !isProductionApp(file)) return [];
+  const lines = countLines(text);
+  return lines > MAX_FILE_LINES ? [{ ratchet: "mobile-file-lines-over-1000", file, line: lines, detail: `${lines} lines (> ${MAX_FILE_LINES})` }] : [];
+}
+
 // "Not available yet" placeholders, contractions included ("Device view ... isn't available yet" in V1DeviceTab.tsx
 // slipped past the first pattern), with a straight or a curly apostrophe.
 export const PLACEHOLDER = /\b(?:(?:not|isn['\u2019]t|aren['\u2019]t) available yet|coming soon)\b/giu;
@@ -319,6 +459,7 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   findings.push(...hooks.slice(PRE_EXEC_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
   findings.push(...forkOnlyCommandOptions(file, rustProductionMask(text)));
   findings.push(...unlockedSpawnSites(file, rustProductionMask(text)).slice(SPAWN_GUARD_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
+  findings.push(...rustUnwrapExpectFindings(file, text));
   return findings;
 }
 
