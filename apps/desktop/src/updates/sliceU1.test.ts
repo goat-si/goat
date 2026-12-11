@@ -464,6 +464,7 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
       keepBackup: false,
       relaunchKind: "exec" as const,
       relaunchPath: targetPath,
+      oldRelaunchPath: targetPath,
       expectedSealSha256: manifest,
       expectedTreeManifestSha256: manifest,
       preStaged: true,

@@ -92,6 +92,7 @@ export interface PreparedUpdateHandle {
   readonly keepBackup: boolean;
   readonly relaunchKind: "open" | "exec";
   readonly relaunchPath: string;
+  readonly oldRelaunchPath: string;
   readonly expectedSealSha256: string;
   readonly expectedTreeManifestSha256: string;
   readonly expectedCdHash?: string;
@@ -800,6 +801,7 @@ async function prepareInPlaceUpdateInner(
         keepBackup: false,
         relaunchKind: "exec",
         relaunchPath: request.execPath,
+        oldRelaunchPath: request.execPath,
         expectedSealSha256: seal,
         expectedTreeManifestSha256: treeManifest,
         preStaged: true,
@@ -826,6 +828,13 @@ async function prepareInPlaceUpdateInner(
     targetPath = linuxTarball.targetDir;
     relaunchKind = "exec";
     relaunchPath = join(targetPath, linuxTarball.exeName);
+  }
+
+  let oldRelaunchPath = relaunchPath;
+  if (linuxTarball !== null) {
+    const oldWrapper = join(targetPath, linuxTarball.exeName + ".sh");
+    const info = await lstat(oldWrapper).catch(() => null);
+    if (info !== null && info.isFile() && !info.isSymbolicLink() && (info.mode & 0o100) !== 0) oldRelaunchPath = oldWrapper;
   }
 
   await sweepSwapSiblings(targetPath, request.updatesDir);
@@ -937,6 +946,7 @@ async function prepareInPlaceUpdateInner(
         keepBackup,
         relaunchKind,
         relaunchPath,
+        oldRelaunchPath,
         expectedSealSha256,
         expectedTreeManifestSha256,
         ...(expectedCdHash !== undefined ? { expectedCdHash } : {}),
