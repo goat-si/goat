@@ -1,8 +1,8 @@
 // Adapted from GOAT 1 PullRequestReviewerPicker.tsx @ 916b5ccc1b2; reads and writes use the GOAT 2 seam.
 import { useContext, useEffect, useState } from "react";
-import { hostReviewerQuery, reviewerCandidateView, type ReviewerTruncation } from "@goat/client-runtime/pull-request-reviewers";
+import { hostReviewerQuery, reviewerCandidateView, type ReviewerTruncation } from "@goat2/client-runtime/pull-request-reviewers";
 import { CheckIcon, UserPlusIcon } from "../solar";
-import type { PullRequestReviewerCandidate } from "@goat/contracts";
+import type { PullRequestReviewerCandidate } from "@goat2/contracts";
 import { PullRequestCandidatePicker } from "./PullRequestCandidatePicker";
 import { PullRequestPeopleContext } from "./PullRequestPeopleContext";
 

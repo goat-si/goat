@@ -1,4 +1,4 @@
-import { VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES } from "@goat/contracts";
+import { VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES } from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("@effect/atom-react", () => ({
@@ -65,7 +65,7 @@ vi.mock("./mobileSpeechRequest", () => ({
   transcribeMobileLocalModel: vi.fn(),
 }));
 
-import { VoiceTranscriptionError } from "@goat/client-runtime/voice-input";
+import { VoiceTranscriptionError } from "@goat2/client-runtime/voice-input";
 import { createDeferredVoiceInputSession } from "./VoiceInputProvider";
 import {
   configureVoiceRecordingAudioSession,

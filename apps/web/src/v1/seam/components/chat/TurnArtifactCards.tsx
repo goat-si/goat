@@ -3,7 +3,7 @@
 // A click opens that artifact at that version in the thread's right panel (the Artifacts page's panel when no thread
 // view holds the timeline). An artifact lives on the machine that runs the thread: this host's own store, or the other
 // machine's through the connected host's Pen 2 forwarding (P1-D), whose text the host checks against its SHA-256.
-import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
+import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
 import { use, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 
@@ -12,6 +12,8 @@ import type { HostClient } from "../../../../host/client.ts";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { ArtifactKindIcon } from "../../../../artifacts/ArtifactIcons.tsx";
+import { ArtifactQuickActions } from "../../../../artifacts/ArtifactQuickActions.tsx";
+import { confirmWithDialogFallback } from "../../goat2/confirmDialog.ts";
 import { findArtifact } from "../../../../artifacts/artifactGroups.ts";
 import { internMachine, useArtifactMachineOffline } from "../../../../artifacts/artifactMachines.ts";
 import { openInArtifacts } from "../../../../artifacts/navigation.ts";
@@ -214,6 +216,7 @@ export function ArtifactChip(props: {
   }
   const open = () => openArtifactWhereThePersonIs({ artifactId, machine, title, version }, props.threadId);
   return (
+    <div className="artifact-list-select-row">
     <button
       type="button"
       data-artifact-chip={artifactId}
@@ -225,6 +228,8 @@ export function ArtifactChip(props: {
     >
       {content}
     </button>
+    {client && record ? <ArtifactQuickActions client={client} artifact={record} machine={machine} confirmDelete={confirmWithDialogFallback} /> : null}
+    </div>
   );
 }
 

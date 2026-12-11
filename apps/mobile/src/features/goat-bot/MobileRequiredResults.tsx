@@ -1,4 +1,4 @@
-import { currentRequiredResults } from "@goat/client-runtime/goatBot";
+import { currentRequiredResults } from "@goat2/client-runtime/goatBot";
 import { Text, View } from "react-native";
 import { useGT } from "../../i18n/I18nProvider";
 

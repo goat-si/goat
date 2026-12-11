@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import type { StorageCleanupSettings, WorktreeCleanupRules } from "@goat/contracts";
+import type { StorageCleanupSettings, WorktreeCleanupRules } from "@goat2/contracts";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./settingsLayout";
 import { RetentionControl } from "./RetentionControl";

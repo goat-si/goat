@@ -1,4 +1,4 @@
-import type { BranchNamingMode } from "@goat/contracts";
+import type { BranchNamingMode } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";

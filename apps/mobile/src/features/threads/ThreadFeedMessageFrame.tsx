@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import type { ColorValue } from "react-native";
 import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thread-feed";

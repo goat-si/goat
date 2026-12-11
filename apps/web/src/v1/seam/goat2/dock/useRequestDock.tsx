@@ -25,7 +25,7 @@ import {
   ThreadId,
   type ProviderApprovalDecision,
   type RuntimeRequestId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
 import {
   buildPendingUserInputAnswers,

@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import type {
   HomeListFilterMenuEnvironment,
   HomeListFilterMenuProject,

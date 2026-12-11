@@ -2,7 +2,7 @@
 // scope table and its key type, copied verbatim (:24-30); the review atoms are GOAT 2's (seam state/review.ts).
 // GOAT 2 adds `pr` (C-3b): the thread's linked pull request, a commit range like the branch one (host DiffScope::Pr).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ReviewDiffPreviewSourceKind } from "@goat/contracts";
+import type { ReviewDiffPreviewSourceKind } from "@goat2/contracts";
 
 export const GIT_REVIEW_SCOPES = {
   branch: { sourceKind: "branch-range", title: "Changes" },

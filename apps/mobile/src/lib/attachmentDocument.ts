@@ -1,8 +1,8 @@
 import { AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import * as Dialog from "../components/ui/Dialog";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@goat2/client/delimited-preview";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { readFilePreviewResponse } from "@goat2/client/workspace-file-read";
 import { filePreviewKind, FILE_TEXT_PREVIEW_MAX_BYTES } from "@goat2/client/file-preview";
 import { fetch } from "expo/fetch";

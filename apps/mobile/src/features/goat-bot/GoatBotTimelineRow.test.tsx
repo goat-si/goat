@@ -5,8 +5,8 @@ import {
   type GoatBotPendingInput,
   type GoatBotRow,
   type GoatBotTaskCard,
-} from "@goat/client-runtime/goatBot";
-import { EnvironmentId, MessageId, type OrchestrationV2TurnItem, ThreadId, TurnItemId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import { EnvironmentId, MessageId, type OrchestrationV2TurnItem, ThreadId, TurnItemId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {

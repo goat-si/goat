@@ -1,4 +1,4 @@
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 import { acpRegistryClient as acpRegistryClientMeta } from "@goat2/client/provider-meta";
 import { defineProviderClient } from "@goat/provider-core/client";
 import { AcpRegistrySettings } from "./settings.ts";

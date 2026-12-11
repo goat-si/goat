@@ -1,7 +1,7 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { isTestChangedFile } from "@goat/shared/changedFileKind";
+import { isTestChangedFile } from "@goat2/shared/changedFileKind";
 import { findPatchFile, resolveFileDiffPath } from "../lib/diffRendering";
-import type { RunId } from "@goat/contracts";
+import type { RunId } from "@goat2/contracts";
 
 /**
  * Which checkpoint a turn selection shows. A run's checkpoint is captured when it ends, so a file

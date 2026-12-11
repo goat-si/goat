@@ -62,7 +62,7 @@ test("the gate covers GOAT 2 UI code and skips lifted GOAT 1 files, bots, catalo
   assert.equal(isHardcodedUiScope("apps/web/src/bot-home/BotHome.tsx"), false);
   assert.equal(isHardcodedUiScope("apps/web/src/i18n/index.ts"), false);
   assert.equal(isHardcodedUiScope("apps/web/src/threads/ThreadMode.test.tsx"), false);
-  assert.equal(isHardcodedUiScope("packages/v1/client-runtime/src/x.tsx"), false);
+  assert.equal(isHardcodedUiScope("packages/client-runtime/src/x.tsx"), false);
 });
 
 test("the baseline only shrinks: new text and stale entries both fail", () => {

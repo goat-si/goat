@@ -4,7 +4,7 @@ import {
   SourceControlProviderKind,
   type ThreadPullRequestLink,
   type VcsStatusResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

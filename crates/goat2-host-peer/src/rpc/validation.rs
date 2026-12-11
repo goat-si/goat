@@ -54,6 +54,35 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "version",
             "expectedVersion",
         ],
+        Some("artifact_delete") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "artifactId",
+            "expectedVersion",
+        ],
+        Some("artifact_rename") => &["type", "reqId", "clientRequestId", "artifactId", "title"],
+        Some("artifact_update") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "artifactId",
+            "expectedVersion",
+            "text",
+        ],
+        Some("artifact_set_starred") => {
+            &["type", "reqId", "clientRequestId", "artifactId", "starred"]
+        }
+        Some("artifact_save_to_workspace") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "artifactId",
+            "version",
+            "threadId",
+            "path",
+            "overwrite",
+        ],
         Some("artifact_set_pinned") => &[
             "type",
             "reqId",

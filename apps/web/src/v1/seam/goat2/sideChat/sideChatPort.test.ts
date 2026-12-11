@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { CommandResult } from "../../../../host/wire.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client-runtime/environment";
 import { useSideChatStore } from "../../../components/sideChat/sideChatStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";

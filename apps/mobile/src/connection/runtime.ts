@@ -7,14 +7,14 @@ import {
   setDefaultGoat2ThreadCursorPersistence,
   type Goat2ShellCursorPersistence,
   type Goat2ThreadCursorPersistence,
-} from "@goat/client-runtime/connection";
-import { ShellSnapshotLoader } from "@goat/client-runtime/state/shell";
-import { PullRequestDiffLoader } from "@goat/client-runtime/state/pull-requests";
+} from "@goat2/client-runtime/connection";
+import { ShellSnapshotLoader } from "@goat2/client-runtime/state/shell";
+import { PullRequestDiffLoader } from "@goat2/client-runtime/state/pull-requests";
 import {
   BoundedThreadSnapshotLoader,
   ThreadHistoryController,
-} from "@goat/client-runtime/state/threads";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/threads";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

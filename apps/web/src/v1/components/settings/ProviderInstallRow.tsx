@@ -2,8 +2,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, ProviderInstanceId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, ProviderInstanceId } from "@goat2/contracts";
 import { useRef, useState } from "react";
 
 import { useEnvironmentQuery } from "../../state/query";

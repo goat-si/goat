@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { FleetThread } from "@goat/client-runtime/state/fleet";
+import type { FleetThread } from "@goat2/client-runtime/state/fleet";
 import {
   fleetMachineSubtitle,
   fleetMachineWork,
   isFleetMachineBusy,
 } from "@goat2/client/fleet-machine-description";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { use, useState } from "react";
 import { useWindowDimensions, View } from "react-native";

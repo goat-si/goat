@@ -5,7 +5,7 @@ import {
   noteThreadStreamEvents,
   noteThreadStreamOpened,
   resetThreadStreamDiagnosticsForTest,
-} from "@goat/client-runtime/state/thread-stream-diagnostics";
+} from "@goat2/client-runtime/state/thread-stream-diagnostics";
 
 const navigation = vi.hoisted(() => ({ focused: true }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => navigation.focused }));

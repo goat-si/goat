@@ -1,4 +1,4 @@
-import type { PreviewViewportSetting, PreviewViewportSize } from "@goat/contracts";
+import type { PreviewViewportSetting, PreviewViewportSize } from "@goat2/contracts";
 import {
   useEffect,
   useRef,

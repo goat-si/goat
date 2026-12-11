@@ -11,12 +11,12 @@ import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { threadContextsOutsideEnvironment } from "@goat/shared/composerContextReferences";
+import { threadContextsOutsideEnvironment } from "@goat2/shared/composerContextReferences";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { useAtomValue } from "@effect/atom-react";
-import { clampFileAttachmentUploadBytes } from "@goat/client-runtime/state/attachments";
+import { clampFileAttachmentUploadBytes } from "@goat2/client-runtime/state/attachments";
 import {
   classifyComposerPaste,
   replaceComposerTextSelection,
@@ -25,10 +25,10 @@ import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   RunId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { collectProviderUsageLimits, hasProviderUsageLimits } from "@goat/shared/usageLimits";
+import { collectProviderUsageLimits, hasProviderUsageLimits } from "@goat2/shared/usageLimits";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useModelMentionOptions } from "./useModelMentionOptions";
 import { useEffect, useRef, useState } from "react";
@@ -59,7 +59,7 @@ import {
 import { appAtomRegistry } from "../../state/atom-registry";
 import type { ComposerDocumentAttachment } from "../../lib/composerContext";
 import { readThreadContextUsage, useProject, useQuietThreadShells } from "../../state/entities";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat2/client-runtime/environment";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { openMobileMediaStudio } from "../media-gen/events";
@@ -92,7 +92,7 @@ import {
 } from "../../lib/modelOptions";
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
-import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
+import type { ActiveTurnComposerAction } from "@goat2/client-runtime/state/composer-dispatch";
 import { resolveComposerSendPresentation } from "./composerSendPresentation";
 import { FOLLOW_UP_ACTION_LABEL, SendActionButton } from "./SendActionButton";
 import { ComposerCommandPopover, shouldShowComposerMenu } from "./ComposerCommandPopover";

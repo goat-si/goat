@@ -1,4 +1,4 @@
-import { EnvironmentId, type ExecutionEnvironmentCapabilities } from "@goat/contracts";
+import { EnvironmentId, type ExecutionEnvironmentCapabilities } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { isMemoryReachable, memoryPaletteAvailable } from "./memoryReachability.logic";

@@ -25,6 +25,9 @@ use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUplo
 use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
 use sha2::{Digest, Sha256};
 
+#[path = "agent_workspace_save.rs"]
+mod workspace_save;
+
 /// Most paths one call may attach (as `thread.send_attachments`).
 pub const AGENT_ATTACHMENTS_MAX: usize = 8;
 
@@ -68,6 +71,7 @@ struct HeldRoot {
     real: PathBuf,
     /// A thread folder root: its first segment must not name host state.
     thread_folder: bool,
+    workspace: bool,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
 }
@@ -326,6 +330,7 @@ impl Roots {
                 continue;
             }
             let thread_folder = matches!(candidate.kind, RootKind::ThreadFolder { .. });
+            let workspace = matches!(candidate.kind, RootKind::Workspace);
             #[cfg(unix)]
             {
                 // Walks the checked real path from `/` without following any link: a root (or an
@@ -337,6 +342,7 @@ impl Roots {
                     lexical: candidate.path.clone(),
                     real,
                     thread_folder,
+                    workspace,
                     fd,
                 });
             }
@@ -345,6 +351,7 @@ impl Roots {
                 lexical: candidate.path.clone(),
                 real,
                 thread_folder,
+                workspace,
             });
         }
         Self { held }

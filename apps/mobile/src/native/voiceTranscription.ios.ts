@@ -8,7 +8,7 @@ import {
   type PreparedVoiceTranscription,
   type VoiceTranscriber,
   type VoiceTranscriptionOptions,
-} from "@goat/client-runtime/voice-input";
+} from "@goat2/client-runtime/voice-input";
 
 function getPreferredLocales(): string[] {
   const languages: unknown = Settings.get("AppleLanguages");

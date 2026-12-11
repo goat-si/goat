@@ -1,5 +1,5 @@
-import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+import { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("../../connection/environment-owned-data-cleanup", () => ({

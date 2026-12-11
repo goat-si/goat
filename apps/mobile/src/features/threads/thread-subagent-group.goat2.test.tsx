@@ -2,7 +2,7 @@ import {
   applyThreadEvents,
   emptyThreadState,
   projectGoat2Thread,
-} from "../../../../../packages/v1/client-runtime/src/goat2/threadProjection";
+} from "../../../../../packages/client-runtime/src/goat2/threadProjection";
 import { act } from "react";
 
 type LogLine = Parameters<typeof applyThreadEvents>[2][number];
@@ -18,7 +18,7 @@ import {
 } from "../../testing/memoryNativeHarness";
 
 import { Atom } from "effect/reactivity";
-import type { OrchestrationV2ThreadProjection } from "@goat/contracts";
+import type { OrchestrationV2ThreadProjection } from "@goat2/contracts";
 
 const { openInspectorCalls, interruptTurnMarker, interruptTurnRun } = vi.hoisted(() => ({
   openInspectorCalls: [] as Array<{ parent: unknown; target: unknown }>,

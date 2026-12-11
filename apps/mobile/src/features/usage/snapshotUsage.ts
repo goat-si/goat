@@ -1,4 +1,4 @@
-import type { EnvironmentId, UsageSummary } from "@goat/contracts";
+import type { EnvironmentId, UsageSummary } from "@goat2/contracts";
 
 export const GOAT2_SNAPSHOT_PRICING_SOURCE = "goat2:thread-snapshots";
 

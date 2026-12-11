@@ -2,9 +2,9 @@ import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // P3-T project script terminals, run side: v1's ProjectScriptsControl and script shortcuts for the open thread's
 // project, over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
 // "P3-T project scripts".
-import type { EnvironmentId, ProjectScript } from "@goat/contracts";
+import type { EnvironmentId, ProjectScript } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import type { MachineProjectsFeed, ProjectsFeed } from "../../../../host/client.ts";
 import { useClient, useHostSelector, useOptionalHostClient } from "../../../../host/HostProvider.tsx";

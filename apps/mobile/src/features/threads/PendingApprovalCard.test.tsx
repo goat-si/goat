@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { RuntimeRequestId } from "@goat/contracts";
+import { RuntimeRequestId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";

@@ -1,7 +1,7 @@
 // Turns one host status sample into the CPU, memory and load numbers the Fleet hosts list shows. Same arithmetic as
-// GOAT 1's cpuPercent, memoryPercent and loadPerCore in packages/v1/client-runtime/src/state/host-metrics.ts, kept
-// local so the seam does not call into packages/v1 (the metrics type is a type-only import, erased at build time).
-import type { HostStatusMetrics } from "@goat/contracts";
+// GOAT 1's cpuPercent, memoryPercent and loadPerCore in packages/client-runtime/src/state/host-metrics.ts, kept
+// local so the seam does not call into the lifted v1 packages (the metrics type is a type-only import, erased at build time).
+import type { HostStatusMetrics } from "@goat2/contracts";
 
 const clampPercent = (value: number) => Math.min(100, Math.max(0, Math.round(value)));
 

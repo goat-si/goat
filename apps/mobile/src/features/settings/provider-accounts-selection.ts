@@ -3,7 +3,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   type EnvironmentId,
   type ProviderInstanceId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 /** Route params for a `provider.setup` handoff. Omitted fields leave the screen unfiltered. */
 export type ProviderAccountsRouteParams = {

@@ -1,6 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
+import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat2/shared/pullRequestAnchor";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { type PullRequestSection } from "./pullRequestLinkNavigation";
 import type { PullRequestParams } from "./usePullRequestDiff";

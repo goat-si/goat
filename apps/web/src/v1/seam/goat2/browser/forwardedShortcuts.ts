@@ -8,7 +8,7 @@ import type {
   KeybindingShortcut,
   PreviewForwardedShortcut,
   ResolvedKeybindingsConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { isMacPlatform } from "../../../../ui-state/shortcuts";
 import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../../../keybindings";

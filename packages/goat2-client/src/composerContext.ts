@@ -1,7 +1,7 @@
 // Field rules for the composer context records a client sends with a message (`@tab`, `@app`, `@window`,
 // `@thread`; the `ComposerContextRecord` wire contract in @goat2/contracts-rs). Shared by the web composer
 // (apps/web/src/v1/seam/goat2/composer/composerContextRecords.ts) and the phone's send path
-// (packages/v1/client-runtime/src/goat2/commandMethod.ts), so a record the host gets has the same limits from
+// (packages/client-runtime/src/goat2/commandMethod.ts), so a record the host gets has the same limits from
 // either client.
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 

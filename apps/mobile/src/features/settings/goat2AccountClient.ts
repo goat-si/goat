@@ -1,8 +1,8 @@
 // Owner-paired GOAT 2 mobile account management & deletion client (`/api/account/*` over Pen HTTP tunnel).
 // Hermes-safe: zero top-level Intl.PluralRules, structuredClone, URL.canParse, or WebCrypto calls.
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
-import { Persistence } from "@goat/client-runtime/platform";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
+import { Persistence } from "@goat2/client-runtime/platform";
 import * as Effect from "effect/Effect";
 import { useSyncExternalStore } from "react";
 

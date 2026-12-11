@@ -14,14 +14,14 @@ import { GuestBubbleTint, GuestMessageName } from "../guestMessageStyle";
 import {
   IDLE_COMPACTING_LABELS,
   resolveUserMessagePresentation,
-} from "@goat/client-runtime/user-message";
-import { assistantReplyStatusBadge } from "@goat/client-runtime/state/thread-workflows";
-import { idleCompactionOf } from "@goat/contracts";
-import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";
+} from "@goat2/client-runtime/user-message";
+import { assistantReplyStatusBadge } from "@goat2/client-runtime/state/thread-workflows";
+import { idleCompactionOf } from "@goat2/contracts";
+import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import {
   collectComposerContextReferences,
   replaceComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
@@ -36,6 +36,7 @@ import { UserMessageCopyButton } from "../UserMessageCopyButton";
 import { PendingMessageWaitReason } from "../PendingMessageWaitReason";
 import { cn } from "../../../lib/cn";
 import { TurnThreadCards } from "../TurnThreadCards";
+import { TurnArtifactCards } from "../turnArtifactCards";
 import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "../pending-thread-feed";
 import { MessageAttachmentImage } from "../MessageAttachmentImage";
 import { MessageImageCollage } from "../MessageImageCollage";
@@ -622,6 +623,7 @@ export function renderMessageEntry(
           threadId={props.threadId}
         />
       ) : null}
+      {showAssistantMeta ? <TurnArtifactCards runId={message.runId} environmentId={props.environmentId} threadId={props.threadId} /> : null}
     </Animated.View>
   );
 }

@@ -2,7 +2,7 @@
 // Renders one card per deduplicated (provider, account) with unified freshest quota bars and a
 // clickable distributed-machines strip so 4 accounts across 20 machines stay calm, scannable, and honest.
 import { Fragment, useState } from "react";
-import type { TimestampFormat } from "@goat/contracts";
+import type { TimestampFormat } from "@goat2/contracts";
 import { formatCount } from "./usageNumberFormat";
 import { useWebT } from "../../../../i18n/index.ts";
 import type {

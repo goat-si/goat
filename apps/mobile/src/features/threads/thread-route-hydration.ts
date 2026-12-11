@@ -1,6 +1,6 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
-import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import type { EnvironmentShellStatus } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentThreadStatus } from "@goat2/client-runtime/state/threads";
 import * as Option from "effect/Option";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 

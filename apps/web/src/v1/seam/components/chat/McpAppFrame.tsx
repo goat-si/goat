@@ -4,7 +4,7 @@ import { useLatestRef } from "../../../../lib/useLatest";
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { isKnownTurnItem, type JsonValue, type McpAppRequestBody } from "@goat2/contracts-rs";
 import {
   clampMcpAppHeight,

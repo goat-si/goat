@@ -6,7 +6,7 @@ import {
   ProjectId,
   type ProjectEntry,
   type ProjectSearchEntriesResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ProjectSearchEntriesInput } from "@goat2/contracts-rs";
 
 import type { HostClient } from "../../../host/client.ts";

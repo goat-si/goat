@@ -2,11 +2,11 @@
 // The v1 buffer has its own render cursor, whose offsets are UTF-16 code units.
 import type {
   EnvironmentId, TerminalAttachInput, TerminalResizeInput, TerminalSummary, TerminalWriteInput,
-} from "@goat/contracts";
-import type { AtomCommand } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import type { AtomCommand } from "@goat2/client-runtime/state/runtime";
 import {
   applyTerminalAttachStreamEvent, nextTerminalAttachSeedState, type TerminalBufferState,
-} from "../../../../../../packages/v1/client-runtime/src/state/terminalSession";
+} from "../../../../../../packages/client-runtime/src/state/terminalSession";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";

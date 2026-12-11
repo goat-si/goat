@@ -6,8 +6,8 @@
       "apps/web/src/",
       "apps/desktop/src/",
       "apps/mobile/src/",
-      "packages/v1/client-runtime/src/",
-      "packages/v1/shared/src/"
+      "packages/client-runtime/src/",
+      "packages/shared/src/"
     ],
     "entries": [
       {
@@ -145,7 +145,7 @@
       },
       {
         "entry": "utf8-byte-length",
-        "file": "packages/v1/client-runtime/src/device/stream.ts",
+        "file": "packages/client-runtime/src/device/stream.ts",
         "symbol": "utf8ByteLength",
         "note": "same name, different helper: bytes of one code point"
       },
@@ -157,7 +157,7 @@
       },
       {
         "entry": "large-paste-threshold",
-        "file": "packages/v1/client-runtime/src/textPaste.ts",
+        "file": "packages/client-runtime/src/textPaste.ts",
         "symbol": "PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES",
         "note": "phone runtime copy of the 32 KiB threshold"
       },
@@ -169,7 +169,7 @@
       },
       {
         "entry": "asset-url-resolution",
-        "file": "packages/v1/client-runtime/src/state/assets.ts",
+        "file": "packages/client-runtime/src/state/assets.ts",
         "symbol": "resolveAssetUrl",
         "note": "phone runtime: adds the environment route prefix to /api/ paths"
       }
@@ -205,7 +205,7 @@
       ],
       "mobile": [
         "apps/mobile/src/",
-        "packages/v1/client-runtime/src/"
+        "packages/client-runtime/src/"
       ]
     },
     "exclude": [
@@ -223,16 +223,16 @@
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): approving a setup script or Git hook runs repository code on this computer, so the person reviews the file there"
       },
       "client:artifact_create": {
-        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): creating an artifact from scratch or from a project file stays with the local UI; a phone views, renames, stars, edits, restores, pins and deletes artifacts"
       },
       "client:artifact_promote": {
-        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): creating an artifact from scratch or from a project file stays with the local UI; a phone views, renames, stars, edits, restores, pins and deletes artifacts"
       },
       "client:artifact_render_open": {
         "mobile": "tracked:baseline"
       },
-      "client:artifact_restore": {
-        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+      "client:artifact_save_to_workspace": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): writing a file into a project folder happens at that computer; a phone renames, stars, edits, restores and deletes artifacts"
       },
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
@@ -527,7 +527,7 @@
           "surface": "mobile",
           "paths": [
             "apps/mobile/src/",
-            "packages/v1/client-runtime/src/"
+            "packages/client-runtime/src/"
           ],
           "trigger": false
         }
@@ -674,7 +674,7 @@
         {
           "surface": "mobile",
           "paths": [
-            "packages/v1/client-runtime/src/textPaste.ts"
+            "packages/client-runtime/src/textPaste.ts"
           ],
           "scopes": [
             "PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES",
@@ -711,7 +711,7 @@
         {
           "surface": "mobile",
           "paths": [
-            "packages/v1/client-runtime/src/state/assets.ts"
+            "packages/client-runtime/src/state/assets.ts"
           ],
           "scopes": [
             "resolveAssetUrl",
@@ -759,22 +759,22 @@
       "pen/protocol/vectors/http1-malformed.json": {
         "consumers": {
           "ts": [
-            "packages/v1/pen-protocol/src/client/corpus.test.ts",
-            "packages/v1/pen-protocol/src/client/fuzz.test.ts"
+            "packages/pen-protocol/src/client/corpus.test.ts",
+            "packages/pen-protocol/src/client/fuzz.test.ts"
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/http1-malformed.json": "identical"
+          "packages/pen-protocol/vectors/http1-malformed.json": "identical"
         }
       },
       "pen/protocol/vectors/http1-rules.json": {
         "consumers": {
           "ts": [
-            "packages/v1/pen-protocol/src/client/corpus.test.ts"
+            "packages/pen-protocol/src/client/corpus.test.ts"
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/http1-rules.json": "identical"
+          "packages/pen-protocol/vectors/http1-rules.json": "identical"
         }
       },
       "pen/protocol/vectors/identity.json": {
@@ -811,11 +811,11 @@
             "pen/internal/wire/wire_test.go"
           ],
           "ts": [
-            "packages/v1/pen-protocol/src/wire.test.ts"
+            "packages/pen-protocol/src/wire.test.ts"
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/relay.json": "identical"
+          "packages/pen-protocol/vectors/relay.json": "identical"
         }
       },
       "pen/protocol/vectors/service.json": {
@@ -828,7 +828,7 @@
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/service.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+          "packages/pen-protocol/vectors/service.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
         }
       },
       "pen/protocol/vectors/servicepair.json": {
@@ -841,7 +841,7 @@
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/servicepair.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+          "packages/pen-protocol/vectors/servicepair.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
         }
       },
       "pen/protocol/vectors/session.json": {
@@ -850,11 +850,11 @@
             "pen/internal/session/vectors_test.go"
           ],
           "ts": [
-            "packages/v1/pen-protocol/src/client/noise.test.ts"
+            "packages/pen-protocol/src/client/noise.test.ts"
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/session.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
+          "packages/pen-protocol/vectors/session.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
         }
       },
       "pen/protocol/vectors/stream.json": {
@@ -863,11 +863,11 @@
             "pen/internal/stream/stream_vectors_test.go"
           ],
           "ts": [
-            "packages/v1/pen-protocol/src/client/stream.test.ts"
+            "packages/pen-protocol/src/client/stream.test.ts"
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/stream.json": "identical"
+          "packages/pen-protocol/vectors/stream.json": "identical"
         }
       },
       "pen/protocol/vectors/token.json": {
@@ -880,22 +880,22 @@
       "pen/protocol/vectors/websocket-malformed.json": {
         "consumers": {
           "ts": [
-            "packages/v1/pen-protocol/src/client/corpus.test.ts",
-            "packages/v1/pen-protocol/src/client/fuzz.test.ts"
+            "packages/pen-protocol/src/client/corpus.test.ts",
+            "packages/pen-protocol/src/client/fuzz.test.ts"
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/websocket-malformed.json": "identical"
+          "packages/pen-protocol/vectors/websocket-malformed.json": "identical"
         }
       },
       "pen/protocol/vectors/websocket-rules.json": {
         "consumers": {
           "ts": [
-            "packages/v1/pen-protocol/src/client/corpus.test.ts"
+            "packages/pen-protocol/src/client/corpus.test.ts"
           ]
         },
         "copies": {
-          "packages/v1/pen-protocol/vectors/websocket-rules.json": "identical"
+          "packages/pen-protocol/vectors/websocket-rules.json": "identical"
         }
       }
     },
@@ -907,7 +907,7 @@
       "apps/web/src/",
       "apps/desktop/src/",
       "apps/mobile/src/",
-      "packages/v1/client-runtime/src/"
+      "packages/client-runtime/src/"
     ],
     "sites": [
       {

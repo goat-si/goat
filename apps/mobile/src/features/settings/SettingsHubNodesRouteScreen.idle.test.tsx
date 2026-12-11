@@ -6,7 +6,7 @@ import {
   type HubNode,
   type OpenCodexChildSetup,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useSyncExternalStore, act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";

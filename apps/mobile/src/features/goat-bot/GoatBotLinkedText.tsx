@@ -1,4 +1,4 @@
-import { type GoatBotReplyRepository, splitGoatBotTextLinks } from "@goat/client-runtime/goatBot";
+import { type GoatBotReplyRepository, splitGoatBotTextLinks } from "@goat2/client-runtime/goatBot";
 import { useMemo } from "react";
 import { Text } from "react-native";
 

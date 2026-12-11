@@ -1,6 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { BotId, EnvironmentId, ThreadId } from "@goat/contracts";
+import { BotId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 // Bot chat tabs on mobile (#4246): the switcher over the screen's chat, wired to channel.botChatTab.
@@ -25,7 +25,7 @@ vi.mock("react-native", () => ({
   Alert: { alert: (title: string, _message?: string, buttons?: Array<{ text: string; onPress?: () => void }>) => alerts.calls.push({ title, ...(buttons ? { buttons } : {}) }) },
 }));
 const host = vi.hoisted(() => ({ run: vi.fn(), capable: true, titles: {} as Record<string, string> }));
-vi.mock("@goat/client-runtime/environment", () => ({ scopeThreadRef: (environmentId: string, threadId: string) => ({ environmentId, threadId }) }));
+vi.mock("@goat2/client-runtime/environment", () => ({ scopeThreadRef: (environmentId: string, threadId: string) => ({ environmentId, threadId }) }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => text }));
 vi.mock("../../state/entities", () => ({
   useThreadShell: (ref: { threadId: string }) => (host.titles[ref.threadId] ? { title: host.titles[ref.threadId] } : null),

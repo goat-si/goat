@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
-import type { RunId } from "@goat/contracts";
-import type { ToolCallVisibility } from "@goat/contracts/settings";
+import type { RunId } from "@goat2/contracts";
+import type { ToolCallVisibility } from "@goat2/contracts/settings";
 import type { TimelineEntry } from "../../session-logic";
 import {
   timelineTurnFoldRunIdsByEntryId,

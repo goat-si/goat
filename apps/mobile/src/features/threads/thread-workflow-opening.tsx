@@ -1,14 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   resolveWorkflowOpening,
   workflowMemberModelSelection,
   workflowOpeningHeadline,
   workflowOpeningParentThreadId,
   type RuntimeSubagent,
-} from "@goat/client-runtime/state/subagentRuntime";
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat/contracts";
-import type { EnvironmentThreadStructure } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/subagentRuntime";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat2/contracts";
+import type { EnvironmentThreadStructure } from "@goat2/client-runtime/state/shell";
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

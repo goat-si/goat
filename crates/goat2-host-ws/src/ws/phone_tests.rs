@@ -339,12 +339,47 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
     for sample in [
         json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
         json!({"type":"artifact_promote","threadId":"t","path":"a"}),
-        json!({"type":"artifact_restore","artifactId":id,"version":1,"expectedVersion":1}),
+        json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a"}),
     ] {
         assert_eq!(
             phone_frame_policy(&frame(sample.clone())),
             PhoneFramePolicy::LocalUiOnly,
             "{sample}"
+        );
+    }
+    let remote_save = frame(
+        json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a","machine":{"nodeId":"peer","name":"Peer"}}),
+    );
+    assert_eq!(
+        phone_frame_policy(&remote_save),
+        PhoneFramePolicy::LocalUiOnly
+    );
+    for sample in [
+        json!({"type":"artifact_delete","artifactId":id,"expectedVersion":1}),
+        json!({"type":"artifact_rename","artifactId":id,"title":"new"}),
+        json!({"type":"artifact_restore","artifactId":id,"version":1,"expectedVersion":1}),
+        json!({"type":"artifact_update","artifactId":id,"expectedVersion":1,"text":"new"}),
+        json!({"type":"artifact_set_starred","artifactId":id,"starred":true}),
+    ] {
+        let local = frame(sample.clone());
+        assert_eq!(
+            phone_frame_policy(&local),
+            PhoneFramePolicy::Scope("orchestration:operate"),
+            "{sample}"
+        );
+        assert!(phone_frame_allowed_for_scopes(
+            &local,
+            &["orchestration:operate"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes(
+            &local,
+            &["orchestration:read"]
+        ));
+        let mut remote = sample;
+        remote["machine"] = json!({"nodeId":"peer","name":"Peer"});
+        assert_eq!(
+            phone_frame_policy(&frame(remote)),
+            PhoneFramePolicy::LocalUiOnly
         );
     }
     let feed: ClientFrame =

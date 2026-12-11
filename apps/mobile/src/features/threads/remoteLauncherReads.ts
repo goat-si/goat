@@ -1,4 +1,4 @@
-import { createRemoteLauncherFamilies } from "@goat/client-runtime/state/remote-launcher-families";
+import { createRemoteLauncherFamilies } from "@goat2/client-runtime/state/remote-launcher-families";
 import { Atom } from "effect/reactivity";
 import { useEffect } from "react";
 

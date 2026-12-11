@@ -1,4 +1,4 @@
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 
 import type { FileBackedComposerAttachment } from "../lib/composerImages";
 import type { MediaActionsSource } from "../lib/mediaActionsSource";

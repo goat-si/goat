@@ -1,7 +1,7 @@
-import { botTaskSnoozeInput } from "@goat/client-runtime/goatBot";
-import { runAtomCommand } from "@goat/client-runtime/state/runtime";
+import { botTaskSnoozeInput } from "@goat2/client-runtime/goatBot";
+import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import type { SessionStreamUpdate } from "@goat/client-runtime/rpc";
+import type { SessionStreamUpdate } from "@goat2/client-runtime/rpc";
 import type {
   BotId,
   ChannelChildWorkGroup,
@@ -11,7 +11,7 @@ import type {
   ChannelUpdateTaskViewInput,
   EnvironmentId,
   ExecutionEnvironmentCapabilities,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useLayoutEffect, useRef } from "react";

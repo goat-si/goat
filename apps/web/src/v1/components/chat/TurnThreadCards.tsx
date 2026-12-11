@@ -1,7 +1,7 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
-import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat/contracts";
-import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
+import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat2/contracts";
+import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { RocketIcon, SendIcon } from "~/components/solar";
 import { use, useId, useState } from "react";
 

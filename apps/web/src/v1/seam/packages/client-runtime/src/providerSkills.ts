@@ -1,8 +1,9 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/providerSkills.ts,
 // moved unchanged from the former web copy apps/web/src/v1/packages/client-runtime/src/providerSkills.ts except its relative imports,
-// which now name packages/v1/client-runtime (the web uses that package in place) or a sibling seam module.
+// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
 // Web only until the phone takes it: app/plugin skill scopes read as apps, and a provider refresh can retry without a catalog digest.
-// A bridge: line in scripts/v1-lift.d answers every import of the module with this file (workspace-bridges.json).
+// src/v1/aliases.json answers the module's specifier with this file for the v1 tree; files inside packages/client-runtime keep
+// the package's own module (Stage 3 PR-5 retired the package bridges).
 import {
   BUILTIN_SKILL_PROVIDER_DRIVERS,
   BUILTIN_SKILL_SCOPE,
@@ -23,11 +24,11 @@ import {
   type ServerSettings,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
-import { deadlineStore } from "../../../../../../../../packages/v1/client-runtime/src/clock.ts";
-import { providerWorkspaceRefreshKey } from "../../../../../../../../packages/v1/client-runtime/src/providerWorkspaceRefreshKey.ts";
+import { deadlineStore } from "../../../../../../../../packages/client-runtime/src/clock.ts";
+import { providerWorkspaceRefreshKey } from "../../../../../../../../packages/client-runtime/src/providerWorkspaceRefreshKey.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
 
 export type ProviderSkillSourceKind =

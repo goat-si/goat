@@ -1,10 +1,10 @@
-import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
+import { resolveFilesystemReadAccess } from "@goat2/client-runtime/state/filesystem";
 import { useEnvironmentPresentation } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 import { resolveMobileMarkdownMediaSource } from "../lib/markdownMediaSource";
 import { loopbackRouteKey, mobileMediaConnection } from "../lib/environmentMediaUri";
-import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { resolveAssetUrl } from "@goat2/client-runtime/state/assets";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { MarkdownImageSourceResolver } from "./SelectableMarkdownText.types";
 import { normalizeNativeMarkdownUrl } from "../lib/markdownLinks";
 import { useCallback, useMemo } from "react";

@@ -32,7 +32,7 @@ ZERO_SHA = "0" * 40
 # `crates/goat2-parity/README.md` are intentionally NOT matched because Rust tests
 # embed them via `include_str!`.
 RUST_FREE_RE = re.compile(
-    r"^(apps/web/|apps/mobile/|apps/desktop/src/|packages/v1/|packages/goat2-client/|docs/|assets/|LICENSES/|"
+    r"^(apps/web/|apps/mobile/|apps/desktop/src/|packages/(?:contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
     r"\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)"
 )
 

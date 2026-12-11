@@ -1,4 +1,4 @@
-import type { UsageModelPriceOverride } from "@goat/contracts";
+import type { UsageModelPriceOverride } from "@goat2/contracts";
 
 const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
   "__proto__",

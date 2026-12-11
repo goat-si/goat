@@ -32,7 +32,7 @@ vi.mock("./GoatBotMessageActions", () => ({
   GoatBotMessageCopyButton: () => null,
 }));
 
-import { hasGoatBotMarkdown } from "@goat/client-runtime/goatBot";
+import { hasGoatBotMarkdown } from "@goat2/client-runtime/goatBot";
 
 import { shouldCollapseGoatBotBubble } from "./GoatBotCollapsibleBubble";
 import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";

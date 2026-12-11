@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadProjection } from "@goat/contracts";
+import type { OrchestrationV2ThreadProjection } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";

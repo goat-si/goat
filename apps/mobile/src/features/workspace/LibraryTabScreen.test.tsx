@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -170,7 +170,7 @@ vi.mock("../../i18n/I18nProvider", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
-  useNavigation: () => ({ navigate: mocks.navigate }),
+  useNavigation: () => ({ navigate: mocks.navigate, addListener: () => () => undefined }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),

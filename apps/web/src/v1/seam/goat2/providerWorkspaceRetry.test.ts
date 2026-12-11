@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { EnvironmentId, ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat/contracts";
+import { EnvironmentId, ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { createProviderWorkspaceSnapshotRefreshAtomFamily } from "../packages/client-runtime/src/providerSkills.ts";

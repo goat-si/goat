@@ -1,4 +1,4 @@
-import type { MessageId } from "@goat/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";

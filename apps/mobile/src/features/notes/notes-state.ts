@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { runAtomCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
@@ -9,7 +9,7 @@ import { AppState } from "react-native";
 import { workspaceConnections } from "../../state/workspace";
 import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironmentsWithScope } from "../../state/session";
-import { AuthOrchestrationOperateScope } from "@goat/contracts";
+import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { canEditNoteDraft } from "./notes-model";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";

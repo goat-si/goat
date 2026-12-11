@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { foldSearchQuery, scoreThreadSearch } from "@goat/shared/paletteSearch";
-import { threadSearchSubject } from "@goat/client-runtime/state/thread-search";
+import { foldSearchQuery, scoreThreadSearch } from "@goat2/shared/paletteSearch";
+import { threadSearchSubject } from "@goat2/client-runtime/state/thread-search";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { cardShell, type Goat2SidebarCard } from "../goat2/sidebar/cardShell.ts";

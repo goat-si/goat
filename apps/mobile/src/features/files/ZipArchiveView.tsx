@@ -1,10 +1,10 @@
-import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
+import { formatAttachmentSize } from "@goat2/client-runtime/state/attachments";
 import {
   ARCHIVE_ENTRY_MAX_BYTES,
   ARCHIVE_MAX_BYTES,
   boundedZip,
-} from "@goat/client-runtime/zip/bounded-zip";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/zip/bounded-zip";
+import type { EnvironmentId } from "@goat2/contracts";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@goat2/client/delimited-preview";
 import {
   decodeFilePreviewText,

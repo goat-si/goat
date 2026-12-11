@@ -1,7 +1,7 @@
 import {
   type GoatBotGroupPosition,
   type GoatBotReplyRepository,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { memo, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 

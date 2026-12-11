@@ -1,5 +1,5 @@
-import { ManagedRelay } from "@goat/client-runtime/relay";
-import { LEGACY_RELAY_CLIENT_IDS } from "@goat/contracts/legacyT3Names";
+import { ManagedRelay } from "@goat2/client-runtime/relay";
+import { LEGACY_RELAY_CLIENT_IDS } from "@goat2/contracts/legacyT3Names";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { secureStore } from "../../persistence/namespaced-secure-store";

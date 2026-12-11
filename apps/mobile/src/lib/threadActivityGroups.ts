@@ -1,8 +1,8 @@
-import { workEntryDisplayIndicatesToolFailure } from "@goat/client-runtime/work-log/presentation";
-import type { RunId } from "@goat/contracts";
-import { goatCallTarget } from "@goat/contracts/agentSurface/callArguments";
-import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "@goat/shared/goatMcpToolPresentation";
-import { compactDynamicToolOutput } from "@goat/shared/toolOutput";
+import { workEntryDisplayIndicatesToolFailure } from "@goat2/client-runtime/work-log/presentation";
+import type { RunId } from "@goat2/contracts";
+import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
+import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "@goat2/shared/goatMcpToolPresentation";
+import { compactDynamicToolOutput } from "@goat2/shared/toolOutput";
 
 import type {
   RawThreadFeedEntry,

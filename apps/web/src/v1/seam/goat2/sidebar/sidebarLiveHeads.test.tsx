@@ -5,7 +5,7 @@
 import { applyFleetSummaryFrame, createFleetSummaryState, threadKey, type FleetLiveHeadRow } from "@goat2/client";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER } from "@goat2/client/testing/fleetLiveHeads";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";

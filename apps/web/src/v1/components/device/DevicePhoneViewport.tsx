@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { DeviceFrameSink } from "@goat/client-runtime/device/frame";
-import type { PhoneViewer } from "@goat/client-runtime/device/phone-viewer";
-import type { DeviceAccessorySource, DeviceModelSource } from "@goat/client-runtime/device/model";
-import type { DeviceShapeProfile } from "@goat/client-runtime/device/shape-profile";
-import type { createPhoneInteraction } from "@goat/client-runtime/device/phone-interaction";
-import type { DeviceScreenSize, DeviceStreamClient } from "@goat/client-runtime/device/stream";
+import type { DeviceFrameSink } from "@goat2/client-runtime/device/frame";
+import type { PhoneViewer } from "@goat2/client-runtime/device/phone-viewer";
+import type { DeviceAccessorySource, DeviceModelSource } from "@goat2/client-runtime/device/model";
+import type { DeviceShapeProfile } from "@goat2/client-runtime/device/shape-profile";
+import type { createPhoneInteraction } from "@goat2/client-runtime/device/phone-interaction";
+import type { DeviceScreenSize, DeviceStreamClient } from "@goat2/client-runtime/device/stream";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
-const loadPhoneViewer = () => import("@goat/client-runtime/device/phone-viewer");
+const loadPhoneViewer = () => import("@goat2/client-runtime/device/phone-viewer");
 const sourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();
 let nextSourceCanvasKey = 1;
 function canvasKeyForSource(source: HTMLCanvasElement): number {

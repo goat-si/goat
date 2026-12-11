@@ -1,5 +1,5 @@
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { beforeEach, expect, it } from "vite-plus/test";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";

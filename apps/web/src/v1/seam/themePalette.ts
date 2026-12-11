@@ -6,8 +6,8 @@
 // they guard always parse). v1's storage, preview and DOM application parts are not carried.
 import "culori/css";
 import { converter, parse } from "culori/fn";
-import { THEME_CSS_MAX_LENGTH } from "@goat/contracts";
-import { RESERVED_THEME_IDS, normalizeThemeId } from "@goat/shared/themePalettes";
+import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
+import { RESERVED_THEME_IDS, normalizeThemeId } from "@goat2/shared/themePalettes";
 import {
   BUILT_IN_THEMES,
   GOAT_CHAT_THEME,

@@ -1,4 +1,4 @@
-import type { EnvironmentId, ModelSelection, RuntimeMode } from "@goat/contracts";
+import type { EnvironmentId, ModelSelection, RuntimeMode } from "@goat2/contracts";
 
 import { groupByProvider, type ModelOption } from "../../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";

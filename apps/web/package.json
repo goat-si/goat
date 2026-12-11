@@ -27,7 +27,7 @@
     "@dnd-kit/sortable": "10.0.0",
     "@dnd-kit/utilities": "3.2.2",
     "@effect/atom-react": "4.1.2",
-    "@goat/pen-protocol": "workspace:*",
+    "@goat2/pen-protocol": "workspace:*",
     "@goat2/agent-cursor": "workspace:*",
     "@goat2/bot-face": "workspace:*",
     "@goat2/client": "workspace:*",
@@ -92,6 +92,7 @@
   "devDependencies": {
     "@playwright/test": "catalog:",
     "@tailwindcss/postcss": "4.3.3",
+    "@types/css-tree": "3.2.0",
     "@types/culori": "4.0.1",
     "@types/hast": "3.0.5",
     "@types/node": "catalog:",

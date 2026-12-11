@@ -6,8 +6,8 @@ import {
   ThreadId,
   TurnItemId,
   type AuthSessionState,
-} from "@goat/contracts";
-import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+} from "@goat2/contracts";
+import { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -95,8 +95,8 @@ vi.mock("../connection/runtime", () => ({
     }),
   },
 }));
-vi.mock("@goat/client-runtime/state/assets", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@goat/client-runtime/state/assets")>()),
+vi.mock("@goat2/client-runtime/state/assets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@goat2/client-runtime/state/assets")>()),
   createAssetEnvironmentAtoms: () => ({ createUrl: state.assetQuery }),
 }));
 vi.mock("./use-atom-query-runner", () => ({ useAtomQueryRunner: () => state.mint }));

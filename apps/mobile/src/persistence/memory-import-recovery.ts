@@ -1,4 +1,4 @@
-import { createMemoryImportRecoveryStore } from "@goat/client-runtime/memory-import-recovery";
+import { createMemoryImportRecoveryStore } from "@goat2/client-runtime/memory-import-recovery";
 import * as Effect from "effect/Effect";
 import { make, type MobileSecureStorage } from "./mobile-secure-storage";
 

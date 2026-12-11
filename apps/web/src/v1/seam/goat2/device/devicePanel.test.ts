@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { resolveDeviceModelId } from "@goat/client-runtime/device/model";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { resolveDeviceModelId } from "@goat2/client-runtime/device/model";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   DeviceHostId,
   DeviceId,
@@ -9,7 +9,7 @@ import {
   type DeviceDetail,
   type DeviceServiceState,
   type DeviceSession,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

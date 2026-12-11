@@ -1,4 +1,4 @@
-import type { ExecutionEnvironmentPlatformOs, FileManagerRevealKind } from "@goat/contracts";
+import type { ExecutionEnvironmentPlatformOs, FileManagerRevealKind } from "@goat2/contracts";
 
 export function revealInFileExplorerLabel(platform: string): string {
   const normalized = platform.toLowerCase();

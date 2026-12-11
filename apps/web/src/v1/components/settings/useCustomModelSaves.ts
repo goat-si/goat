@@ -3,7 +3,7 @@ import {
   readCustomModelEntries,
   toCustomModelSetting,
   type CustomModelDefinition,
-} from "@goat/shared/model";
+} from "@goat2/shared/model";
 import * as Equal from "effect/Equal";
 import { useStableCallback } from "../../hooks/useStableCallback";
 

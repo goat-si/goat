@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetMachine } from "@goat2/contracts-rs";
-import { generateEd25519, generateX25519 } from "@goat/pen-protocol/client/crypto";
+import { generateEd25519, generateX25519 } from "@goat2/pen-protocol/client/crypto";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { fetchCodeCellScript } from "../requests/CodeCellApprovalContext.tsx";
 import { AboutSettingsMain } from "../settings/AboutSettingsPage.tsx";

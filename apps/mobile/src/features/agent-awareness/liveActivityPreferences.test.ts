@@ -1,8 +1,8 @@
 import { beforeEach, vi } from "vite-plus/test";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import type { EnvironmentId } from "@goat/contracts";
-import { ManagedRelay } from "@goat/client-runtime/relay";
+import type { EnvironmentId } from "@goat2/contracts";
+import { ManagedRelay } from "@goat2/client-runtime/relay";
 import * as Layer from "effect/Layer";
 import { HttpClient } from "effect/http";
 

@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
 import { appendPendingThreadMessages } from "./pending-thread-feed";
 import { createPendingTurnAppender } from "./pending-turn-feed";
 

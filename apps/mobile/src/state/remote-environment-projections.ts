@@ -1,6 +1,6 @@
-import type { EnvironmentPresentation, PreparedConnection } from "@goat/client-runtime/connection";
-import { connectionCatalogDisplayUrl } from "@goat/client-runtime/connection";
-import type { EnvironmentId, ServerConfig } from "@goat/contracts";
+import type { EnvironmentPresentation, PreparedConnection } from "@goat2/client-runtime/connection";
+import { connectionCatalogDisplayUrl } from "@goat2/client-runtime/connection";
+import type { EnvironmentId, ServerConfig } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 

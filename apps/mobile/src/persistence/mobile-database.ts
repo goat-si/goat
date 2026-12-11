@@ -1,5 +1,5 @@
 import { openMigratedMobileDatabase } from "./mobile-database-migration";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

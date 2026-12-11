@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 import { buildThreadFeed, deriveThreadFeedPresentation } from "./threadActivity";
 import { base, projected, userMessage } from "./threadActivity.testkit";
 
-import type { WorkLogPresentationEntry } from "@goat/client-runtime/work-log/presentation";
+import type { WorkLogPresentationEntry } from "@goat2/client-runtime/work-log/presentation";
 
 import { workEntryRowLabel } from "./workEntryRowLabel";
 

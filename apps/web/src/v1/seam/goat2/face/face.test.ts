@@ -1,7 +1,7 @@
 // One face engine for every bot (owner FACE FINAL, PRD goat2-design b794ff3): a member's eyes are v1's eye drawing, and
 // the face state comes from the activity alone, never from the shape.
 import { describe, expect, it } from "vitest";
-import { goatBotFace, goatBotHeadArt, type GoatBotFaceState } from "@goat/client-runtime/goatBot";
+import { goatBotFace, goatBotHeadArt, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
 import { COLORS, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";

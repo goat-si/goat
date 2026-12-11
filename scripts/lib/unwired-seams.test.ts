@@ -165,16 +165,16 @@ test("device-action-and-frame-parity reports variants no production Rust or ship
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(wired)), []);
 });
 
-test("the GOAT 2 runtime under packages/v1/client-runtime/src/goat2 counts as shipped client code, its testing doubles do not", () => {
-  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/goat2/fleetFeed.ts"), true);
-  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/goat2/testing/hostDouble.ts"), false);
-  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/goat2/fleetFeed.test.ts"), false);
-  assert.equal(isShippedClientCode("packages/v1/client-runtime/src/state/launchFold.ts"), false);
+test("the GOAT 2 runtime under packages/client-runtime/src/goat2 counts as shipped client code, its testing doubles do not", () => {
+  assert.equal(isShippedClientCode("packages/client-runtime/src/goat2/fleetFeed.ts"), true);
+  assert.equal(isShippedClientCode("packages/client-runtime/src/goat2/testing/hostDouble.ts"), false);
+  assert.equal(isShippedClientCode("packages/client-runtime/src/goat2/fleetFeed.test.ts"), false);
+  assert.equal(isShippedClientCode("packages/client-runtime/src/state/launchFold.ts"), false);
   const files = frameFiles(" fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }", " act({ type: \"shake\" });");
-  files["packages/v1/client-runtime/src/goat2/session.ts"] = "wire.subscribe({ type: \"hello_there\" });";
+  files["packages/client-runtime/src/goat2/session.ts"] = "wire.subscribe({ type: \"hello_there\" });";
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), []);
-  delete files["packages/v1/client-runtime/src/goat2/session.ts"];
-  files["packages/v1/client-runtime/src/goat2/testing/hostDouble.ts"] = "send({ type: \"hello_there\" });";
+  delete files["packages/client-runtime/src/goat2/session.ts"];
+  files["packages/client-runtime/src/goat2/testing/hostDouble.ts"] = "send({ type: \"hello_there\" });";
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["ts:client_frame:hello_there"]);
 });
 

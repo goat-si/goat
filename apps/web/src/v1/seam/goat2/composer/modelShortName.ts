@@ -1,6 +1,6 @@
 // Short model labels for the composer's @-mention and model trigger rows. Same rules and output as GOAT 1's
-// resolveModelShortName in packages/v1/client-runtime/src/modelShortName.ts, kept local so the seam does not reach
-// into packages/v1. Only resolveModelShortName is exported; stripModelQualifier, which the seam does not call, is
+// resolveModelShortName in packages/client-runtime/src/modelShortName.ts, kept local so the seam does not reach
+// into the lifted v1 packages. Only resolveModelShortName is exported; stripModelQualifier, which the seam does not call, is
 // left out.
 
 const FAMILY_PREFIXES = ["Claude ", "GPT-", "GPT ", "Gemini ", "Muse ", "Grok "] as const;

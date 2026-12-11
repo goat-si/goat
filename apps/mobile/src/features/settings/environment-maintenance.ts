@@ -4,7 +4,7 @@ import {
   type AuthSessionState,
   type ExecutionEnvironmentCapabilities,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 export function canMaintainEnvironment(session: AuthSessionState | null, connected: boolean) {
   return (

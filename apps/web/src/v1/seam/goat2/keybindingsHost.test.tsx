@@ -5,7 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import type { ClientFrame } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";

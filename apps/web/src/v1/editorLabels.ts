@@ -1,4 +1,4 @@
-import { EDITORS, type EditorId } from "@goat/contracts";
+import { EDITORS, type EditorId } from "@goat2/contracts";
 
 import { getLocalFileManagerName } from "~/lib/utils";
 

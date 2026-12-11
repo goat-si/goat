@@ -1,4 +1,4 @@
-import type { ChannelTaskId, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { MobileBotApprovalProps, MobileBotApprovalSlot } from "./MobileBotApprovals";
 import type { MobileTaskApprovalObservation } from "./useMobileBotTaskLookup";
 

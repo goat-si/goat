@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { dismissContextMenu, isContextMenuOpen, showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry.ts";
 import { activeTimelineThreadAtom, installTimelineThreadScope } from "../../goat2/timeline/hostItems.ts";

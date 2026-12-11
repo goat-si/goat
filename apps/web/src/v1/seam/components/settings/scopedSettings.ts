@@ -1,7 +1,7 @@
 // Seam for v1 apps/web/src/components/settings/scopedSettings.ts (goat 916b5ccc1b2): GOAT 2 has no project-scoped
 // settings, so no key is project scoped, nothing is mixed and every value comes from the environment. Types keep
 // v1's shapes (scopedSettings.ts:33-43, 84-91, 166, 382-385).
-import type { EnvironmentId, ProjectId, ServerSettings } from "@goat/contracts";
+import type { EnvironmentId, ProjectId, ServerSettings } from "@goat2/contracts";
 import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";

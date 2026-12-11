@@ -1,4 +1,4 @@
-import type { ExecutionEnvironmentPlatformOs } from "@goat/contracts";
+import type { ExecutionEnvironmentPlatformOs } from "@goat2/contracts";
 
 export type PendingModifier = "ctrl" | "meta";
 export type HostPlatform = "mac" | "linux" | "windows" | "unknown";

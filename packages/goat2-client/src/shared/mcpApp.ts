@@ -1,5 +1,5 @@
 // Moved from packages/v1 shared (Cut 2B): MCP App references, their sandbox policy and frame helpers, shared by the
-// web and the phone. The tool-output key stays in packages/v1 with the contract table that names it.
+// web and the phone. The tool-output key stays in @goat2/shared with the contract table that names it.
 
 /** A non-null, non-array object, read key by key (effect's Predicate.isObject). */
 function isObject(value: unknown): value is { [key: PropertyKey]: unknown } {

@@ -1,4 +1,4 @@
-import type { EnvironmentId, TerminalCloseInput, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, TerminalCloseInput, ThreadId } from "@goat2/contracts";
 import * as Dialog from "../../components/ui/Dialog";
 
 export interface TerminalToClose {

@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { WS_METHODS, type ServerSettings } from "@goat/contracts";
+import { WS_METHODS, type ServerSettings } from "@goat2/contracts";
 import {
   createNativeMemoryHarness,
   nativeEnv,

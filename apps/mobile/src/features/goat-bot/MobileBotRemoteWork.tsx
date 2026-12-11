@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { goatBotRowPullRequests, resolveRemoteBotWork } from "@goat/client-runtime/goatBot";
-import type { BotRemoteWork, EnvironmentId, ThreadId } from "@goat/contracts";
+import { goatBotRowPullRequests, resolveRemoteBotWork } from "@goat2/client-runtime/goatBot";
+import type { BotRemoteWork, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { Text, View } from "react-native";
 

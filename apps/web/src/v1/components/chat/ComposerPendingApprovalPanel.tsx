@@ -1,7 +1,7 @@
 import {
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
-} from "@goat/client-runtime/state/thread-requests";
+} from "@goat2/client-runtime/state/thread-requests";
 import { memo } from "react";
 import { type PendingApproval } from "../../session-logic";
 import { InlineButton } from "../ui/button";

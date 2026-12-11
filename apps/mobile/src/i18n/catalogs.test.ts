@@ -10,7 +10,7 @@ import {
   fleetMachineSubtitle,
   fleetMachineWork,
 } from "@goat2/client/fleet-machine-description";
-import type { EnvironmentMachineKind, ExecutionEnvironmentPlatformOs } from "@goat/contracts";
+import type { EnvironmentMachineKind, ExecutionEnvironmentPlatformOs } from "@goat2/contracts";
 import { hashSource } from "generaltranslation/id";
 import { describe, expect, it } from "vite-plus/test";
 

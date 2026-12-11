@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
@@ -100,7 +100,7 @@ function makeFakeHost(cards: Record<string, ThreadCard>) {
   } as unknown as HostClient;
 }
 
-describe("conversation://<uuid> parser seam (@goat/shared/threadLinks)", () => {
+describe("conversation://<uuid> parser seam (@goat2/shared/threadLinks)", () => {
   it("parses lowercase and uppercase conversation UUIDs and normalizes to lowercase", () => {
     expect(parseConversationLinkHref(`conversation://${UUID_LOWER}`)).toBe(UUID_LOWER);
     expect(parseConversationLinkHref(`conversation://${UUID_UPPER}`)).toBe(UUID_LOWER);

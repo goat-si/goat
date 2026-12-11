@@ -1,4 +1,4 @@
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
@@ -8,7 +8,7 @@ import {
   shownLaunchChildren,
   type LaunchFold,
   type LaunchFoldThread,
-} from "@goat/client-runtime/state/launch-fold";
+} from "@goat2/client-runtime/state/launch-fold";
 
 const EXPANDED_KEY = "goat:sidebar:launch-groups-expanded";
 const ExpandedRecord = Schema.Record(Schema.String, Schema.Boolean);

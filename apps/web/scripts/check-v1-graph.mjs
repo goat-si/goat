@@ -1,21 +1,25 @@
 #!/usr/bin/env node
-// Structural check of the GOAT 1 tree GOAT 2 now owns (apps/web/src/v1, plus the packages/v1 packages its alias map
+// Structural check of the GOAT 1 tree GOAT 2 now owns (apps/web/src/v1, plus the relocated GOAT 1 packages its alias map
 // targets). It replaced scripts/v1-lift.py --check when Stage 3 graduated the lift lock (docs/PROVENANCE.md "Lift lock
-// graduated"): the lifted files are ordinary GOAT 2 code, and the alias and bridge files are hand-maintained config.
+// graduated"): the lifted files are ordinary GOAT 2 code, and the alias files are hand-maintained config.
 // What still matters, each rule mutation-tested in check-v1-graph.test.mjs:
 //   1. apps/web/tsconfig.v1.paths.json equals the TypeScript paths src/v1/aliases.json + src/v1/seam/npm-aliases.json
 //      produce (tsc and vite-plugin-v1.ts must see one map);
-//   2. every alias target and every src/v1/workspace-bridges.json entry exists (and a bridge sits in an in-place package);
-//   3. every import in the v1 tree, and in the package files it reaches, resolves under vite-plugin-v1.ts's rules,
-//      side-effect imports and CSS @import / url() included (tsc does not see those); the other files of those package
-//      roots, which the web never loads, resolve as Node resolves them from their own package; an npm subpath is
-//      checked against the package's exports wherever node_modules is installed (local runs, lane-merge, the release
-//      gate, Fast TypeScript checks), and against the declared dependencies alone without it (Repo Hygiene);
+//   2. every alias target exists, and the retired src/v1/workspace-bridges.json stays gone (Stage 3 PR-5);
+//   3. every import in the v1 tree resolves under vite-plugin-v1.ts's rules, side-effect imports and CSS @import / url()
+//      included (tsc does not see those); every source file of the GOAT 1 workspace packages the alias map targets
+//      resolves as Node resolves it from its own package, which is how Vite, the phone and the package tests load it;
+//      an npm subpath is checked against the package's exports wherever node_modules is installed (local runs,
+//      lane-merge, the release gate, Fast TypeScript checks), and against the declared dependencies alone without it
+//      (Repo Hygiene);
 //   4. no file there imports a Base UI part that renders a Portal unless the alias map answers it with its
 //      seam/base-ui shim (which mounts portals into the [data-v1][data-v1-portal] root);
 //   5. every bridge re-export file ("// Bridge: v1 ...") is well-formed and some file of the v1 graph imports it.
 //   6. the @v1/* entries vite-plugin-v1.ts answers itself (@v1/surfaces, V1_NARROW_ENTRIES) exist, and npm-aliases.json
 //      gives each narrow entry the same target, so tsc sees what Vite loads.
+//   7. no hidden bridge: a package source file that imports a specifier the alias map answers gets the file Node gives
+//      it (tsconfig.v1.paths.json applies to package files in tsc, Vite resolves them without the map); package test
+//      support (testing/, *.bench.ts) is exempt, so no v1 source and no shipped package source may import it.
 // Node built-ins only: CI Repo Hygiene runs it without pnpm install.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
@@ -52,6 +56,10 @@ const TYPE_ONLY_RE = /^\s*(?:import|export)\s+type\s/u;
 // vitest.config.ts resolve.alias for the lifted Ghostty tests: v1's repo-root native/ folder lives under src/v1/native/.
 const VITEST_ALIASES = [[/^(?:\.\.\/){5}native\/libghostty-vt\//u, "apps/web/src/v1/native/libghostty-vt/"]];
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+// Package test support (fixtures and setup under testing/, benchmarks): run by the package's own runner. Rule 7 leaves it
+// alone because Rule 3 keeps it out of the shipped web graph: no v1 source and no package source outside test support may
+// import it (tests may).
+const PACKAGE_TEST_SUPPORT = /(?:^|\/)testing\/|\.bench\.[cm]?[jt]sx?$/u;
 const GLOB_RE = /import\.meta\.glob(?:Eager)?\s*(?:<[^>]*>)?\s*\(\s*(\[[^\]]*\]|["'][^"']+["'])/gu;
 
 const posix = (file) => file.split(path.sep).join("/");
@@ -185,8 +193,13 @@ function exportsTarget(value, conditions) {
  * conditions with a file that exists, patterns included; null when they do, else the reason.
  */
 function exportsResolution(json, sub, name, dir, conditions) {
+  return exportsFile(json, sub, name, dir, conditions).reason;
+}
+
+/** The file package.json exports answer subpath sub with ({ file, reason: null }), or why they do not ({ reason }). */
+function exportsFile(json, sub, name, dir, conditions) {
   const exportsField = json.exports;
-  if (exportsField === undefined || exportsField === null) return name + " has no exports for ." + sub;
+  if (exportsField === undefined || exportsField === null) return { reason: name + " has no exports for ." + sub };
   const map = typeof exportsField === "object" && !Array.isArray(exportsField) && Object.keys(exportsField).some((key) => key.startsWith("."))
     ? exportsField
     : { ".": exportsField };
@@ -206,13 +219,13 @@ function exportsResolution(json, sub, name, dir, conditions) {
         star = key.slice(head.length, key.length - tail.length);
       }
     }
-    if (best === "") return name + " does not export " + key;
+    if (best === "") return { reason: name + " does not export " + key };
     value = map[best];
   }
   const target = exportsTarget(value, conditions);
-  if (target === null) return name + " exports " + key + " under none of " + [...conditions].join(", ");
+  if (target === null) return { reason: name + " exports " + key + " under none of " + [...conditions].join(", ") };
   const file = path.join(dir, target.replaceAll("*", star));
-  return isFile(file) ? null : name + " exports " + key + " as " + target.replaceAll("*", star) + ", which does not exist";
+  return isFile(file) ? { file, reason: null } : { reason: name + " exports " + key + " as " + target.replaceAll("*", star) + ", which does not exist" };
 }
 
 // Export conditions a production web build resolves with (Vite: import, module, browser, production, default; style for a
@@ -251,7 +264,6 @@ export function checkV1Graph(repoRoot) {
   // Rule 1: the TypeScript paths equal the alias maps.
   const aliases = readJson(path.join(v1Dir, "aliases.json"), problems, "apps/web/src/v1/aliases.json");
   const npmAliases = readJson(path.join(seamDir, "npm-aliases.json"), problems, "apps/web/src/v1/seam/npm-aliases.json");
-  const bridgesJson = readJson(path.join(v1Dir, "workspace-bridges.json"), problems, "apps/web/src/v1/workspace-bridges.json");
   const pathsFile = path.join(webRoot, "tsconfig.v1.paths.json");
   const expectedPaths = expectedPathsJson(aliases, npmAliases);
   if (!isFile(pathsFile) || readFileSync(pathsFile, "utf8") !== expectedPaths) {
@@ -259,7 +271,7 @@ export function checkV1Graph(repoRoot) {
       "they produce (expectedPathsJson in apps/web/scripts/check-v1-graph.mjs)");
   }
 
-  // Rule 2: alias and bridge targets exist. Same map and package roots as vite-plugin-v1.ts load().
+  // Rule 2: alias targets exist (same map as vite-plugin-v1.ts load()), and the package bridges stay retired.
   const lifted = withoutNote(aliases);
   const map = { ...lifted, ...withoutNote(npmAliases) };
   if (lifted["~"] !== "apps/web/src/v1") problems.push('apps/web/src/v1/aliases.json must map "~" to apps/web/src/v1');
@@ -269,19 +281,13 @@ export function checkV1Graph(repoRoot) {
       if (!isFile(path.join(repoRoot, target))) problems.push("alias target missing: " + spec + " -> " + target + " (" + label + ")");
     }
   }
-  const packageRoots = [...new Set(Object.values(lifted).map((t) => /^packages\/v1\/[^/]+\//u.exec(t)?.[0]).filter(Boolean))]
-    .map((root) => path.join(repoRoot, root));
-  const inPackage = (file) => packageRoots.some((root) => file.startsWith(root));
-  const workspaceBridges = new Map();
-  for (const [file, seam] of Object.entries(withoutNote(bridgesJson))) {
-    const from = path.join(repoRoot, file);
-    const to = path.join(repoRoot, seam);
-    if (!isFile(from)) problems.push("workspace bridge names a missing package file: " + file);
-    else if (!inPackage(from)) problems.push("workspace bridge outside the in-place packages (it never applies): " + file);
-    if (!isFile(to)) problems.push("workspace bridge seam module missing: " + seam + " (for " + file + ")");
-    else if (!to.startsWith(seamDir + path.sep)) problems.push("workspace bridge answer is not under apps/web/src/v1/seam/: " + seam);
-    workspaceBridges.set(from, to);
+  if (existsSync(path.join(v1Dir, "workspace-bridges.json"))) {
+    problems.push("apps/web/src/v1/workspace-bridges.json is retired (Stage 3 PR-5): packages resolve their own imports, " +
+      "so move a web-only module into apps/web or pass what differs as a parameter");
   }
+  // The GOAT 1 workspace packages the alias map targets; Rule 3 checks their files with Node's rules.
+  const packageRoots = [...new Set(Object.values(lifted).map((t) => /^packages\/(?:contracts|shared|client-runtime|pen-protocol)\//u.exec(t)?.[0]).filter(Boolean))]
+    .map((root) => path.join(repoRoot, root));
 
   // Rule 4 inputs: the portal parts, pinned to the lockfile and to node_modules when installed.
   const lockFile = path.join(repoRoot, "pnpm-lock.yaml");
@@ -329,7 +335,7 @@ export function checkV1Graph(repoRoot) {
     if (!importers.has(target)) importers.set(target, new Set());
     importers.get(target).add(importer);
     if (!scanned.has(target) && isFile(target) && SCANNED_EXT.test(target) && !target.includes(path.sep + "node_modules" + path.sep)) {
-      if (target.startsWith(v1Dir + path.sep) || inPackage(target)) queue.push(target);
+      if (target.startsWith(v1Dir + path.sep)) queue.push(target);
     }
   };
   const checkNodeModulesPath = (importer, spec, file) => {
@@ -349,9 +355,7 @@ export function checkV1Graph(repoRoot) {
     if (scanned.has(importer)) continue;
     scanned.add(importer);
     const text = readFileSync(importer, "utf8");
-    const fromPackage = inPackage(importer);
-    const inTree = importer.startsWith(v1Dir + path.sep);
-    if (!fromPackage && !inTree) continue;
+    if (!importer.startsWith(v1Dir + path.sep)) continue;
     const isCss = importer.endsWith(".css");
     for (const { rawSpec, typeOnly } of importsOf(text, isCss)) {
       imports++;
@@ -384,10 +388,6 @@ export function checkV1Graph(repoRoot) {
         if (candidate.includes(path.sep + "node_modules" + path.sep)) { checkNodeModulesPath(importer, rawSpec, candidate); continue; }
         target = resolveFile(candidate);
         if (target === null) { problems.push("unresolved " + rawSpec + " in " + repo(importer)); continue; }
-        if (fromPackage && workspaceBridges.has(target)) {
-          target = workspaceBridges.get(target);
-          if (!isFile(target)) { problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (its workspace bridge " + repo(target) + " is missing)"); continue; }
-        }
         edge(importer, target);
         continue;
       }
@@ -420,26 +420,59 @@ export function checkV1Graph(repoRoot) {
     }
   }
 
-  // Rule 3, rest of the package roots: source files the web never loads resolve as Node resolves them from their own
-  // package (its dependencies, or itself by name through its exports). Their tests run under the package's own runner,
-  // which resolves them.
+  // Rule 3, the package roots: every source file resolves as Node resolves it from its own package (its dependencies,
+  // or itself by name through its exports), whether the web loads it or not. Their tests run under the package's own
+  // runner, which resolves them. Rule 7 rides along: an import the alias map answers must land where Node lands it.
+  const workspacePackages = new Map();
+  for (const entry of existsSync(path.join(repoRoot, "packages")) ? readdirSync(path.join(repoRoot, "packages")) : []) {
+    const manifest = path.join(repoRoot, "packages", entry, "package.json");
+    if (!isFile(manifest)) continue;
+    const json = JSON.parse(readFileSync(manifest, "utf8"));
+    if (typeof json.name === "string") workspacePackages.set(json.name, { json, dir: path.dirname(manifest) });
+  }
+  const hiddenBridge = (importer, rawSpec, spec) => {
+    const aliased = map[spec];
+    if (aliased === undefined || PACKAGE_TEST_SUPPORT.test(posix(importer))) return;
+    const name = packageName(spec);
+    const workspace = workspacePackages.get(name);
+    const nodeFile = workspace ? exportsFile(workspace.json, spec.slice(name.length), name, workspace.dir, PACKAGE_CONDITIONS).file : undefined;
+    const aliasFile = resolveFile(path.join(repoRoot, aliased));
+    if (nodeFile !== undefined && aliasFile !== null && path.resolve(nodeFile) === path.resolve(aliasFile)) return;
+    problems.push("hidden bridge: " + repo(importer) + " imports " + rawSpec + ", which the v1 alias map answers with " + aliased +
+      " while Vite loads " + (nodeFile !== undefined ? repo(nodeFile) : "the package's own resolution") + " (tsc applies the map to package files)");
+  };
   const packageScanned = new Set();
+  const isTestSupport = (file) => packageRoots.some((root) => file.startsWith(root)) && PACKAGE_TEST_SUPPORT.test(posix(file));
+  // Package test support stays out of the shipped web graph, which is what lets Rule 7 skip it.
+  for (const [target, users] of importers) {
+    if (!isTestSupport(target)) continue;
+    for (const user of users) if (!TEST_FILE.test(user)) problems.push("web file " + repo(user) + " imports package test support " + repo(target));
+  }
+  const supportImport = (importer, rawSpec, file) => {
+    if (file && isTestSupport(file) && !PACKAGE_TEST_SUPPORT.test(posix(importer))) {
+      problems.push("package source " + repo(importer) + " imports test support " + rawSpec + " (" + repo(file) + "): keep test support out of shipped code");
+    }
+  };
   for (const root of packageRoots) {
     const deps = new Set([...manifestDeps(path.join(root, "package.json")), ...rootDeps]);
     const self = isFile(path.join(root, "package.json")) ? JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) : {};
     const nodeModules = [path.join(root, "node_modules"), path.join(repoRoot, "node_modules")];
     for (const importer of walk(root).filter((file) => SCANNED_EXT.test(file) && !TEST_FILE.test(file))) {
-      if (scanned.has(importer)) continue;
       packageScanned.add(importer);
       for (const { rawSpec, typeOnly } of importsOf(readFileSync(importer, "utf8"), importer.endsWith(".css"))) {
         imports++;
         const spec = rawSpec.split("?")[0];
         if (spec === "" || spec.startsWith("/") || spec.startsWith("#") || /^[a-z][a-z0-9+.-]*:/iu.test(spec) || builtins.has(spec)) continue;
         if (spec.startsWith(".")) {
-          if (resolveFile(path.resolve(path.dirname(importer), spec)) === null) problems.push("unresolved " + rawSpec + " in " + repo(importer));
+          const file = resolveFile(path.resolve(path.dirname(importer), spec));
+          if (file === null) problems.push("unresolved " + rawSpec + " in " + repo(importer));
+          else supportImport(importer, rawSpec, file);
           continue;
         }
         const name = packageName(spec);
+        hiddenBridge(importer, rawSpec, spec);
+        const workspace = workspacePackages.get(name);
+        if (workspace) supportImport(importer, rawSpec, exportsFile(workspace.json, spec.slice(name.length), name, workspace.dir, PACKAGE_CONDITIONS).file);
         if (name === self.name) {
           const reason = exportsResolution(self, spec.slice(name.length), name, root, PACKAGE_CONDITIONS);
           if (reason !== null) problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + reason + ")");

@@ -3,14 +3,14 @@ import {
   type BotHomeWork,
   type BotSnoozeFoldContinuation,
   type GoatBotTaskCard,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import type {
   BotThreadRow,
   ChannelTaskId,
   ChannelUpdateTaskViewInput,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { Pressable, Text } from "react-native";
 

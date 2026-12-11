@@ -1,6 +1,6 @@
 // The sidebar list's row callbacks that read its row refs (ThreadSidebarList.tsx), made once per list.
 import { useRef, useState } from "react";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { SnoozePreset } from "@goat2/client/snooze-presets";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";

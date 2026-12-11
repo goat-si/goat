@@ -1,4 +1,4 @@
-import type { ChannelListBotThreadsResult } from "@goat/contracts";
+import type { ChannelListBotThreadsResult } from "@goat2/contracts";
 import { useMemo, useState } from "react";
 
 /**

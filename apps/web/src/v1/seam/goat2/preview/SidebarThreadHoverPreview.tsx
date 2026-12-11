@@ -6,7 +6,7 @@
 // the sidebar's one hover surface (components/sidebar/sidebarHoverSurface.ts): the row's details tooltip stays closed,
 // a control in the row with its own tooltip takes over (the card closes), and back on the row body the card returns.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   cloneElement,
   isValidElement,

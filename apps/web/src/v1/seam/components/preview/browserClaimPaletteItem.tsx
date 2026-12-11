@@ -3,7 +3,7 @@
 // is active, or when a web window is connected to its GOAT 2 host over WS (Track 6A-3: the Browser panel then shows
 // the host's live browser view, V1BrowserTab). Disabled with no bridge and no connected host.
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { MonitorIcon } from "../../../components/solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../../../components/CommandPalette.logic";
 import { webT } from "../../../../i18n/index.ts";

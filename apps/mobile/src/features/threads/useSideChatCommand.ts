@@ -1,16 +1,16 @@
 import { remoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   MessageId,
   ThreadId,
   type EnvironmentId,
-} from "@goat/contracts";
-import type { EnvironmentShellState } from "@goat/client-runtime/state/shell";
+} from "@goat2/contracts";
+import type { EnvironmentShellState } from "@goat2/client-runtime/state/shell";
 import * as Option from "effect/Option";
 import { useRef } from "react";
 import * as Dialog from "../../components/ui/Dialog";

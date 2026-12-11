@@ -1,6 +1,6 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@goat/contracts";
-import { percentDecodedThreadLinkId } from "@goat/shared/threadLinks";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@goat2/contracts";
+import { percentDecodedThreadLinkId } from "@goat2/shared/threadLinks";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
 
 /** Where a `goat-thread://v1/<id>` link opens; `ambiguous` when two other machines hold the id (fail closed). */
@@ -40,7 +40,7 @@ const target = (ref: ScopedThreadRef, held: boolean): MobileThreadLinkTarget => 
 
 /**
  * Agents write a thread's own id in a link, but the phone holds a thread another machine relays under a machine-scoped
- * id (remoteThreadIdentity.ts), so GOAT 1's resolveThreadLinkRef (packages/v1/shared/src/threadLinks.ts) never finds
+ * id (remoteThreadIdentity.ts), so GOAT 1's resolveThreadLinkRef (packages/shared/src/threadLinks.ts) never finds
  * it. A link that already names a machine-scoped id opens that id. Otherwise, seen from the thread that holds the link
  * (`contextThreadId`), in order:
  * 1. the thread on the same other machine, when the link sits in a thread relayed from one (its children run there);

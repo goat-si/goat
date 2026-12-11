@@ -1,5 +1,5 @@
-import { taskAttemptLabel, type BotWorkTask } from "@goat/client-runtime/goatBot";
-import type { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat/contracts";
+import { taskAttemptLabel, type BotWorkTask } from "@goat2/client-runtime/goatBot";
+import type { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import {

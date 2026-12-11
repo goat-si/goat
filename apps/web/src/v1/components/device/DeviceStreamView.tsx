@@ -1,6 +1,6 @@
 // Adapted from v1 apps/web/src/components/device/DeviceStreamView.tsx @ 916b5ccc1b2:
 // Includes Duo and Android fold controls, tablet models, and visibility reclamation.
-import type { DevicePlatform, EnvironmentId } from "@goat/contracts";
+import type { DevicePlatform, EnvironmentId } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -10,7 +10,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { devicePhysicalStopAllStreams, renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { useWebT } from "~/seam/goat2/device/webI18n";
-import { resolveDeviceShape } from "@goat/client-runtime/device/shape-profile";
+import { resolveDeviceShape } from "@goat2/client-runtime/device/shape-profile";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
 import { DevicePhoneViewport, preloadPhoneViewer } from "./DevicePhoneViewport";
@@ -29,7 +29,7 @@ import {
   type DeviceStreamSession,
   IDLE_DEVICE_STREAM_STATE,
 } from "./deviceStreamSession";
-import type { DeviceHardwareButton, DeviceScreenSize } from "@goat/client-runtime/device/stream";
+import type { DeviceHardwareButton, DeviceScreenSize } from "@goat2/client-runtime/device/stream";
 import { observeResize } from "~/lib/observeResize";
 
 const NO_SESSION_ATOM = Atom.make<DeviceStreamSession | null>(null).pipe(

@@ -2,7 +2,7 @@ import {
   supportsMemoryProtocol,
   type EnvironmentId,
   type ExecutionEnvironmentCapabilities,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { Goat2PhoneCapability } from "../../state/goat2PhoneCapabilities";
 
 /** Phone capability a GOAT 2 host advertises in phone_hello when it serves its own memory methods. */

@@ -1,9 +1,9 @@
-import type { SetThreadRuntimeModeInput } from "@goat/client-runtime/operations";
+import type { SetThreadRuntimeModeInput } from "@goat2/client-runtime/operations";
 import {
   type AtomCommandResult,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import { CommandId, type EnvironmentId, type RuntimeMode, type ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import { CommandId, type EnvironmentId, type RuntimeMode, type ThreadId } from "@goat2/contracts";
 
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";

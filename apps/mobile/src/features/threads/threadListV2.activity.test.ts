@@ -1,4 +1,4 @@
-import { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { buildThreadListV2Items, buildThreadListV2ListItems } from "./threadListV2";

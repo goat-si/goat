@@ -2,7 +2,7 @@
 // must read as shapes on the dark canvas, including a pure-black (OLED) one, where a fixed text-on-canvas mix fades
 // to near-black (#010101 bubble, #060606 edge on #000000 before this floor).
 import { describe, expect, it } from "vite-plus/test";
-import { GOAT_LIGHT_THEME_COLORS, MOBILE_THEME_IDS } from "@goat/shared/themePalettes";
+import { GOAT_LIGHT_THEME_COLORS, MOBILE_THEME_IDS } from "@goat2/shared/themePalettes";
 
 import { createMobileThemeVariables, getMobileThemeVariables, themeColorToNativeColor } from "./mobileTheme";
 

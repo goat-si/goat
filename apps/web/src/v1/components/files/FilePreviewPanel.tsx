@@ -13,9 +13,9 @@ import {
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
-} from "@goat/contracts";
-import { filePreviewDelimiter } from "@goat/shared/delimitedPreview";
-import { AuthFilesystemWriteScope } from "@goat/contracts";
+} from "@goat2/contracts";
+import { filePreviewDelimiter } from "@goat2/shared/delimitedPreview";
+import { AuthFilesystemWriteScope } from "@goat2/contracts";
 import {
   isWorkspaceAudioPreviewPath,
   isWorkspaceImagePreviewPath,
@@ -23,7 +23,7 @@ import {
   isWorkspaceVideoPreviewPath,
   officePreviewKind,
   binaryPreviewKind,
-} from "@goat/shared/filePreview";
+} from "@goat2/shared/filePreview";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import {
@@ -48,8 +48,8 @@ import { useFilesystemReadAccess } from "~/state/filesystem";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import { mediaFileReference } from "@goat/client-runtime/media-reference";
+} from "@goat2/client-runtime/state/runtime";
+import { mediaFileReference } from "@goat2/client-runtime/media-reference";
 import {
   FolderTreeIcon as FolderTree,
   GlobeIcon as Globe2,
@@ -73,8 +73,8 @@ import { resolveDiffThemeName } from "~/lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { cn } from "~/lib/utils";
 import type { ChatFileAttachment } from "~/types";
-import { isHostPath } from "@goat/shared/path";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
+import { isHostPath } from "@goat2/shared/path";
+import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";

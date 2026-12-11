@@ -1,11 +1,11 @@
-import { PrimaryConnectionTarget } from "@goat/client-runtime/connection";
-import { createEnvironmentThreadShellAtoms } from "@goat/client-runtime/state/threads";
-import { createEnvironmentSnapshotAtom, EMPTY_SHELL_STATE } from "@goat/client-runtime/state/shell";
+import { PrimaryConnectionTarget } from "@goat2/client-runtime/connection";
+import { createEnvironmentThreadShellAtoms } from "@goat2/client-runtime/state/threads";
+import { createEnvironmentSnapshotAtom, EMPTY_SHELL_STATE } from "@goat2/client-runtime/state/shell";
 import {
   v2ShellSnapshot,
   v2ThreadShell,
-} from "../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -23,7 +23,7 @@ vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "0000" })
 vi.mock("./assets", () => ({ assetEnvironment: {} }));
 vi.mock("./attachments", () => ({ attachmentEnvironment: {} }));
 vi.mock("./session", () => ({ environmentSession: {} }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentRpcCommand: () => Symbol("rpc-command"),
   executeAtomQuery: () => {
     throw new Error("unexpected query");

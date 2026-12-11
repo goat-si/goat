@@ -2,7 +2,7 @@
 // opens in GOAT 2's built-in desktop Browser tab or the system browser based on user preference, modifier keys, URL
 // safety, and live preview availability (window.goat2Desktop.preview).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { BrowserLinkTarget, EnvironmentId } from "@goat/contracts";
+import type { BrowserLinkTarget, EnvironmentId } from "@goat2/contracts";
 import { isWebUrl } from "../../browser/webUrl";
 import { ensureClientSettingsHydrated, getClientSettings } from "../hooks/useSettings";
 import { isPreviewAvailableFor } from "./previewRuntime";

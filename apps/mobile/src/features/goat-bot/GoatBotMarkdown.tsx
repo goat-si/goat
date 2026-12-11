@@ -1,6 +1,6 @@
-import type { GoatBotReplyRepository } from "@goat/client-runtime/goatBot";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId } from "@goat/contracts";
+import type { GoatBotReplyRepository } from "@goat2/client-runtime/goatBot";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId } from "@goat2/contracts";
 import { lazy, memo, Suspense, useCallback, useMemo } from "react";
 import { Platform, View } from "react-native";
 

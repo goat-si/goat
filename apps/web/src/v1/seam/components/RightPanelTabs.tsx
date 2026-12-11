@@ -9,7 +9,7 @@ import type {
   EnvironmentId,
   PreviewSessionSnapshot,
   ResolvedKeybindingsConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   BrowserUseIcon as Globe2,
   PhoneUseIcon as Smartphone,

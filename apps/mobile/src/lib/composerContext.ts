@@ -2,8 +2,8 @@ import { isProviderSkillUserInvocable } from "@goat2/client/provider-skills";
 import { collectComposerModelTokens } from "./composerModelTokens";
 import type { ComposerModelMentionOccurrence } from "@goat2/client/composer-model-mentions";
 export { collectComposerModelTokens } from "./composerModelTokens";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { serializeLegacyContextMessage } from "@goat/shared/composerContextLegacySend";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { serializeLegacyContextMessage } from "@goat2/shared/composerContextLegacySend";
 import { filePreviewKind } from "@goat2/client/file-preview";
 import { videoMimeType } from "@goat2/client/video-mime";
 import {
@@ -17,7 +17,7 @@ import {
   type ScopedThreadRef,
   type ServerProviderSkill,
   type ThreadContextRecord,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
@@ -27,13 +27,13 @@ import {
   replaceComposerContextReferences,
   sanitizeComposerContextLabel,
   toKindScopedComposerContextId,
-} from "@goat/shared/composerContextReferences";
-import { capabilityRecordApp } from "@goat/shared/turnCapabilities";
+} from "@goat2/shared/composerContextReferences";
+import { capabilityRecordApp } from "@goat2/shared/turnCapabilities";
 import {
   collectComposerInlineTokens,
   composerMathRanges,
   type ComposerInlineToken,
-} from "@goat/shared/composerInlineTokens";
+} from "@goat2/shared/composerInlineTokens";
 
 const isMessageContext = Schema.is(OrchestrationMessageContext);
 const decodeMessageContext = Schema.decodeUnknownOption(OrchestrationMessageContext);

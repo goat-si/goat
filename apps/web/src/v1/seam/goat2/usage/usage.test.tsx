@@ -8,7 +8,7 @@ import type {
   ThreadCard,
   ThreadTokenUsageSnapshot,
 } from "@goat2/contracts-rs";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
 import { V1I18n } from "../i18n.tsx";
 import { readUsagePagePreferences } from "../../../components/usage/usagePagePreferences.ts";

@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { BotProfile } from "@goat/contracts";
+import { BotProfile } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
@@ -26,8 +26,8 @@ vi.mock("../../state/channels", () => ({
   },
 }));
 // The RPC boundary: what the server answered to restoreBot.
-vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
-  ...(await original<typeof import("@goat/client-runtime/state/runtime")>()),
+vi.mock("@goat2/client-runtime/state/runtime", async (original) => ({
+  ...(await original<typeof import("@goat2/client-runtime/state/runtime")>()),
   runAtomCommand: async (_registry: unknown, _command: unknown, args: { input: unknown }) => {
     rpc.inputs.push(args.input);
     return rpc.result;

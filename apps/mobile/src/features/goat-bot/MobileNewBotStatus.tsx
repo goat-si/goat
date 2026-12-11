@@ -1,5 +1,5 @@
-import type { NewBotOperation } from "@goat/client-runtime/goatBot";
-import type { BotProfile } from "@goat/contracts";
+import type { NewBotOperation } from "@goat2/client-runtime/goatBot";
+import type { BotProfile } from "@goat2/contracts";
 import { useEffect } from "react";
 import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native";
 

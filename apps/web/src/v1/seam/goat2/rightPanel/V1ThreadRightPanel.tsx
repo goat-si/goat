@@ -2,18 +2,18 @@ import { webT } from "../../../../i18n/index";
 import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
 import { MediaPanelSurface } from "../../../../media-gen/MediaPanelSurface.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
-import { offeredRightPanelSurfaces, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
+import { closeThreadRightPanelTab, offeredRightPanelSurfaces, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
 // The controls moved to rightPanelControls.ts; re-exported for the callers and tests that import them from here.
 export { closeThreadRightPanelTab, offeredRightPanelSurfaces, OFFERED_SURFACES, OFFERED_SURFACES_WITH_FORGE, OFFERED_SURFACES_WITH_LINKED_PR, openThreadPullRequest, openThreadPullRequestsList, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadBrowser, toggleThreadDiffPanel, toggleThreadRightPanel, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
 // Right-panel mount for GOAT 2 threads: connects per-thread surfaces (Browser, Terminal, Files, Changes, Pull Requests, Side
 // Chat, Agents, Artifact) to rightPanelStore, wires per-profile browser tabs, anchors the SpacesChip inside the surface area.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { formatFilePathForClipboard } from "./clipboardPath";
-import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
-import type { PreviewSessionSnapshot } from "@goat/contracts";
+import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { worktreeNotReadyReason } from "../../../../host/threadCwd.ts";
@@ -40,7 +40,7 @@ import {
   SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../../../components/rightPanelSurfaceAvailability";
-import { requestWorkspaceFocus } from "../../../lib/workspaceFocus";
+import { requestWorkspaceFocus, workspaceAreaProps } from "../../../lib/workspaceFocus";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -529,7 +529,7 @@ function PresentRightPanel(
       )
       : null
   ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
-  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} />
+  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||
       activeSurface.kind === "file" ||
@@ -812,6 +812,19 @@ function PresentRightPanel(
     </RightPanelTabs>
   );
   // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
+  // One artifact on the Artifacts page shows without the tab chrome, still as the workspace's panel area so opening it
+  // moves focus into the artifact (workspaceFocus.ts) as it does with tabs.
+  if (props.fullPane && open && state.surfaces.length === 1 && activeSurface?.kind === "artifact") {
+    return (
+      <div
+        {...workspaceAreaProps("panel", 4, "Workspace panel")}
+        data-workspace-focus-key={`panel:${ref.environmentId}:${activeSurface.id}`}
+        className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+      >
+        {content}
+      </div>
+    );
+  }
   if (!sheet) return tabs("inline");
   // The sheet portals to a body-level root as v1's does to <body>, so a Browser tab's webview shows above it (gap G32,
   // seam/base-ui/portalRoot.ts); dialogs opened from the panel still use the v1 portal root.

@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
-import { chooseThreadFollow, threadFollowSupported } from "@goat/client-runtime/goatBot";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@goat/contracts";
+import { chooseThreadFollow, threadFollowSupported } from "@goat2/client-runtime/goatBot";
+import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@goat2/contracts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";

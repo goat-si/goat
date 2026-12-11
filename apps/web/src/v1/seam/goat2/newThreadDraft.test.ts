@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ProjectId } from "@goat/contracts";
+import { ProjectId } from "@goat2/contracts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import {

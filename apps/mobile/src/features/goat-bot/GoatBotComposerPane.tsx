@@ -5,7 +5,7 @@ import type {
   EnvironmentId,
   RuntimeMode,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   memo,
   useCallback,

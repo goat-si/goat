@@ -10,6 +10,7 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
+import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import {
   MAX_DRAG_POINTS,
@@ -200,6 +201,7 @@ async function resolveTargetPoint(
   scrollStepId: string,
   state: StepState,
   preResolvedNode?: { readonly backendNodeId: number; readonly frameId?: string },
+  beforeScroll?: (point: { readonly x: number; readonly y: number; readonly backendNodeId: number; readonly frameId?: string }) => Promise<ScreenTabOutcome | null>,
 ): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string } | ScreenTabOutcome> {
   if (target.kind === "point") return toCssPoint(port, tabRef, target.point);
   const node = preResolvedNode ?? (await resolveTargetNode(port, tabRef, target));
@@ -215,6 +217,11 @@ async function resolveTargetPoint(
     return Array.isArray(quads) && quads.length > 0 ? quadCenter(quads[0]) : null;
   };
   const quadBefore = await readQuadCenter();
+  // A step that can stop the action before anything is dispatched (the click's pre-scroll hit test).
+  if (beforeScroll && quadBefore) {
+    const stop = await beforeScroll({ ...quadBefore, ...nodeTarget });
+    if (stop) return stop;
+  }
   const scrolled = await sendEffectStep(lease, "DOM.scrollIntoViewIfNeeded", nodeTarget, scrollStepId, state);
   if ("kind" in scrolled) return scrolled;
   if (state.now() >= state.deadline) return failStep(state, "expired");
@@ -401,8 +408,14 @@ export async function serveExtendedTabOp(input: {
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode);
+        // A target in view but covered is refused before anything goes out. After the scroll into view, a target
+        // still clipped or covered is refused before any mouse event as scrolled_* (the scroll went out, no click).
+        const coveredInPlace = async (before: { readonly x: number; readonly y: number; readonly backendNodeId: number; readonly frameId?: string }) =>
+          (await clickTargetBlocked(port, lease, tabRef, target, before, deadline, true)) === "occluded" ? refused("occluded") : null;
+        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, coveredInPlace);
         if ("kind" in pt) return pt;
+        const blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline);
+        if (blocked) return refused(`scrolled_${blocked}`);
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
@@ -927,7 +940,11 @@ export async function serveExtendedTabOp(input: {
       const res = await port.evaluate(id, tabRef, expression, { deadlineAt: deadline });
       const base = receiptToOutcome(res.receipt);
       if (base.kind !== "ok") return base;
-      const value = { result: res.result ?? null };
+      // V8's side-effect check proved the expression read only: the call did all it was asked, so it reads confirmed.
+      const value = {
+        result: res.result ?? null,
+        ...(res.readOnly === true ? { _verification: { verdict: "confirmed", evidence: ["observed:side_effect_free"] } } : {}),
+      };
       // Expression already ran on the page: if the serialized reply exceeds maxReplyBytes,
       // withhold it as unknown (possibly landed) and never claim refused / nothingSent.
       return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes

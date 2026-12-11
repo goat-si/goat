@@ -1,9 +1,9 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomRefresh, useAtomSet, useAtomValue } from "@effect/atom-react";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import type { PullRequestDetail, PullRequestMergeMethod } from "@goat/contracts";
-import { resolveProjectSettings } from "@goat/shared/projectSettings";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import type { PullRequestDetail, PullRequestMergeMethod } from "@goat2/contracts";
+import { resolveProjectSettings } from "@goat2/shared/projectSettings";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
 import { View } from "react-native";

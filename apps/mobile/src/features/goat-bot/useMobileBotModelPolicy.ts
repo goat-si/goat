@@ -1,7 +1,7 @@
 // S5c-C2 (PRD v3 §2.4 B1-B3) on the phone: reads and sends the S5c-C1b bot model policy through the session's goat2.*
 // methods (client-runtime goat2/botModelPolicyMethods.ts), the way goat2.phoneCapabilities is read. A session without
 // them (a GOAT 1 server, or a GOAT 2 host before this build) reads as "no policy" and shows nothing.
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import {
   GOAT2_BOT_MODEL_POLICY_METHODS,
   policyThreadFacts,
@@ -11,8 +11,8 @@ import {
   type PolicyApprovedFallback,
   type PolicyThreadFacts,
 } from "@goat2/client/bot-model-policy";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";

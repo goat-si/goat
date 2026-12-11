@@ -1,6 +1,6 @@
 import { startPaletteThreadDrag } from "./CommandPalette.drag";
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { type ResolvedKeybindingsConfig } from "@goat/contracts";
+import { type ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ChevronRightIcon } from "~/components/solar";
 import { type ReactNode, type RefObject, useState } from "react";

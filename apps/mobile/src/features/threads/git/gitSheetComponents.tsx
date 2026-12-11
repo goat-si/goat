@@ -1,4 +1,4 @@
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import type { ComponentProps } from "react";
 import { View } from "react-native";

@@ -1,6 +1,6 @@
-import { EnvironmentId, NoteDocument } from "@goat/contracts";
+import { EnvironmentId, NoteDocument } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import { enqueueNote } from "@goat/client-runtime/notes";
+import { enqueueNote } from "@goat2/client-runtime/notes";
 
 export const hub = EnvironmentId.make("hub");
 const decodeDocument = Schema.decodeSync(NoteDocument);

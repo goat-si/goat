@@ -1,4 +1,4 @@
-import type { UsageModelPriceOverride } from "@goat/contracts";
+import type { UsageModelPriceOverride } from "@goat2/contracts";
 
 export const USAGE_PRICE_FIELDS = [
   { key: "inputCostPerMillionTokens", label: "Input", optional: false },

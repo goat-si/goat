@@ -1,5 +1,5 @@
-import { goatBotAccent } from "@goat/client-runtime/goatBot";
-import { MAIN_BOT_ID, type EnvironmentId } from "@goat/contracts";
+import { goatBotAccent } from "@goat2/client-runtime/goatBot";
+import { MAIN_BOT_ID, type EnvironmentId } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

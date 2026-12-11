@@ -7,7 +7,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstanceConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 export function planClaudeAccount(
   name: string,

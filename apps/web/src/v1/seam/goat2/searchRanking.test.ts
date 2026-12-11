@@ -1,6 +1,6 @@
-// searchRanking.ts: GOAT 1's cases (packages/v1/shared/src/searchRanking.test.ts), explicit scores for each match
+// searchRanking.ts: GOAT 1's cases (packages/shared/src/searchRanking.test.ts), explicit scores for each match
 // tier, and a parity sweep comparing the local copy with the GOAT 1 module over the inputs below.
-import * as v1 from "@goat/shared/searchRanking";
+import * as v1 from "@goat2/shared/searchRanking";
 import { describe, expect, it } from "vitest";
 import { normalizeSearchQuery, scoreQueryMatch } from "./searchRanking";
 

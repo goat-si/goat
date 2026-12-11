@@ -1,5 +1,5 @@
-import { ManagedRelay } from "@goat/client-runtime/relay";
-import { RelayMobileClientId } from "@goat/contracts/relay";
+import { ManagedRelay } from "@goat2/client-runtime/relay";
+import { RelayMobileClientId } from "@goat2/contracts/relay";
 import * as Cache from "effect/Cache";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";

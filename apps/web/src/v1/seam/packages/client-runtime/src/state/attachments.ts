@@ -1,7 +1,7 @@
 // Seam (lane P3-F): replaces v1 packages/client-runtime/src/state/attachments.ts @916b5cc for the one helper the
 // file viewers use, `formatAttachmentSize` (v1 :213-218, verbatim). Attachments themselves are Part 5 (P5-U).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { AttachmentCreateUploadUrlInput, EnvironmentId } from "@goat/contracts";
+import type { AttachmentCreateUploadUrlInput, EnvironmentId } from "@goat2/contracts";
 import type { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import type { ComposerThreadTarget } from "../../../../../composerDraftStore";
 import { executeAtomQuery, squashAtomCommandFailure } from "./runtime";

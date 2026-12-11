@@ -109,6 +109,14 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
         buttons: [t("ok")],
       });
     }
+  } else if (state.status === "unlinked_bundle_restart_required") {
+    await showMessageBox({
+      type: "warning",
+      title: t("updateReady"),
+      message: t("updateInstallFailedMessage"),
+      detail: state.message ?? t("updateArtifactSwap"),
+      buttons: [t("ok")],
+    });
   } else if (
     state.status === "error" ||
     state.status === "error_retryable" ||

@@ -2,8 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@goat2/client/proposed-plan-text";
 import { useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";

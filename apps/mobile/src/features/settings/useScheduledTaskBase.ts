@@ -1,5 +1,5 @@
 import { scheduledTaskWorktreeBaseRef } from "@goat2/client/scheduled-task-worktree";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { usePaginatedBranches } from "../../state/queries";
 import { useProjects } from "../../state/entities";
 import type { ScheduledTaskDraft } from "./scheduledTaskDraft";

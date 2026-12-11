@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
@@ -11,11 +11,15 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   read: vi.fn(),
   pin: vi.fn(),
-  cmds: { list: Symbol("list"), get: Symbol("get"), read: Symbol("read"), pin: Symbol("pin") },
+  rename: vi.fn(), star: vi.fn(), delete: vi.fn(), restore: vi.fn(),
+  share: vi.fn(), copy: vi.fn(), shareFile: vi.fn(), fileWrite: vi.fn(),
+  cmds: { list: Symbol("list"), get: Symbol("get"), read: Symbol("read"), pin: Symbol("pin"), rename: Symbol("rename"), star: Symbol("star"), delete: Symbol("delete"), restore: Symbol("restore") },
   kv: new Map<string, string>(),
 }));
 
 vi.mock("react-native", () => ({
+  Share: { share: mocks.share },
+  ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   View: (props: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
     <div data-testid={props.testID} aria-label={props.accessibilityLabel}>
       {props.children}
@@ -39,18 +43,24 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: mocks.copy }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "share-id" }));
+vi.mock("expo-sharing", () => ({ shareAsync: mocks.shareFile, isAvailableAsync: () => Promise.resolve(true) }));
+vi.mock("expo-file-system", () => ({ Paths: { cache: "cache" }, File: class { uri = "file://artifact"; write = mocks.fileWrite; delete() {} } }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => <span /> }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { children?: ReactNode; testID?: string }) => <span data-testid={props.testID}>{props.children}</span>,
+  AppTextInput: (props: { testID?: string; value?: string; onChangeText?: (value: string) => void }) => <input data-testid={props.testID} value={props.value} onChange={(e) => props.onChangeText?.(e.target.value)} />,
 }));
+vi.mock("../../components/ui/Sheet", () => ({ Sheet: (props: { children?: ReactNode }) => <div>{props.children}</div> }));
 vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
     vars ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k: string) => (vars[k] === undefined ? m : String(vars[k]))) : source,
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: unknown) => spec,
 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
@@ -70,11 +80,15 @@ vi.mock("./artifactsClient", async (importOriginal) => {
     getArtifactCommand: mocks.cmds.get,
     readArtifactTextCommand: mocks.cmds.read,
     setArtifactPinnedCommand: mocks.cmds.pin,
+    renameArtifactCommand: mocks.cmds.rename,
+    setArtifactStarredCommand: mocks.cmds.star,
+    deleteArtifactCommand: mocks.cmds.delete,
+    restoreArtifactCommand: mocks.cmds.restore,
   };
 });
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: symbol) =>
-    cmd === mocks.cmds.list ? mocks.list : cmd === mocks.cmds.get ? mocks.get : cmd === mocks.cmds.read ? mocks.read : mocks.pin,
+    cmd === mocks.cmds.list ? mocks.list : cmd === mocks.cmds.get ? mocks.get : cmd === mocks.cmds.read ? mocks.read : cmd === mocks.cmds.pin ? mocks.pin : cmd === mocks.cmds.rename ? mocks.rename : cmd === mocks.cmds.star ? mocks.star : cmd === mocks.cmds.delete ? mocks.delete : mocks.restore,
 }));
 vi.mock("../goat-bot/GoatBotMarkdown", () => ({
   GoatBotMarkdown: (props: { text: string }) => <p data-testid="artifact-markdown">{props.text}</p>,
@@ -85,6 +99,7 @@ vi.mock("../threads/LiveVisualWebView", () => ({
 vi.mock("../threads/NativeChartCard", () => ({ NativeChartCard: () => <div data-testid="artifact-chart" /> }));
 
 import { ArtifactsBrowser } from "./ArtifactsBrowser";
+import { getArtifactNotice, setArtifactNotice } from "./artifactNoticeStore";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -110,12 +125,12 @@ const v = (n: number, pinned = false, id = "art_a") => ({
   createdAtMs: n,
 });
 
-async function render(connected: boolean) {
+async function render(connected: boolean, searchQuery = "") {
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(async () => {
     root.render(
-      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected={connected} searchQuery="" onSelectThread={() => undefined} />,
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected={connected} searchQuery={searchQuery} onSelectThread={() => undefined} />,
     );
   });
   return { host, unmount: () => act(() => root.unmount()) };
@@ -133,7 +148,178 @@ async function click(el: Element | null) {
 describe("ArtifactsBrowser", () => {
   beforeEach(() => {
     mocks.kv.clear();
-    for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin]) fn.mockReset();
+    setArtifactNotice(null);
+    for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin, mocks.rename, mocks.star, mocks.delete, mocks.restore]) fn.mockReset();
+  });
+
+  it("validates a rename, toggles the star and confirms deletion", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "t" }));
+    mocks.star.mockResolvedValue(AsyncResult.success({ artifact: { ...A, starred: true }, versions: [v(2), v(1)] }));
+    mocks.delete.mockResolvedValue(AsyncResult.success({ artifact: A, replayed: false }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-more"));
+    await click(q(host, "artifact-rename"));
+    const input = q(host, "artifact-rename-input") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(input, " "); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await click(q(host, "artifact-rename-save"));
+    expect(mocks.rename).not.toHaveBeenCalled();
+    expect(q(host, "artifact-rename-error")).not.toBeNull();
+    await click(q(host, "artifact-rename-cancel"));
+    await click(q(host, "artifact-star"));
+    expect(mocks.star).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", starred: true } });
+    await click(q(host, "artifact-delete"));
+    expect(q(host, "artifact-delete-confirm")?.textContent).toContain("Launch plan");
+    expect(q(host, "artifact-delete-confirm")?.textContent).toContain("2");
+    expect(mocks.delete).not.toHaveBeenCalled();
+    await click(q(host, "artifact-delete-confirm-button"));
+    expect(mocks.delete).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", expectedVersion: 2 } });
+    expect(q(host, "artifact-row-art_a")).toBeNull();
+    expect(getArtifactNotice()).toBe("Artifact deleted");
+    unmount();
+  });
+
+  it("offers a calm retry when restore conflicts", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "t" }));
+    mocks.restore.mockResolvedValue(AsyncResult.failure(Cause.fail({ reason: "version_conflict" })));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-versions-button"));
+    await click(q(host, "artifact-restore-1"));
+    expect(mocks.restore).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1, expectedVersion: 2 } });
+    expect(q(host, "artifact-restore-error")?.textContent).toContain("changed");
+    unmount();
+  });
+
+  it("saves a trimmed title and opens the new version after restoring", async () => {
+    const renamed = { ...A, title: "New title" };
+    const restored = { ...renamed, latestVersion: 3, latestVersionId: "artv_3" };
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValueOnce(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }))
+      .mockResolvedValueOnce(AsyncResult.success({ artifact: restored, versions: [v(3), v(2), v(1)] }));
+    mocks.read.mockImplementation(async ({ input }: { input: { version: number } }) => AsyncResult.success({ artifact: restored, version: v(input.version), text: "v" + input.version }));
+    mocks.rename.mockResolvedValue(AsyncResult.success({ artifact: renamed, versions: [v(2), v(1)] }));
+    mocks.restore.mockResolvedValue(AsyncResult.success({ artifact: restored, version: v(3), replayed: false }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a")); await click(q(host, "artifact-more")); await click(q(host, "artifact-rename"));
+    const input = q(host, "artifact-rename-input") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(input, "  New title  "); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await click(q(host, "artifact-rename-save"));
+    expect(mocks.rename).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", title: "New title" } });
+    await click(q(host, "artifact-versions-button")); await click(q(host, "artifact-restore-1"));
+    expect(q(host, "artifact-markdown")?.textContent).toBe("v3");
+    expect(mocks.restore).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1, expectedVersion: 2 } });
+    unmount();
+  });
+
+  it("does not navigate again when deletion finishes after the user already went back", async () => {
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "t" }));
+    let finish: (value: unknown) => void = () => undefined;
+    mocks.delete.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const host = document.createElement("div"); const root = createRoot(host); const onBack = vi.fn();
+    await act(async () => root.render(<ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} initialArtifact={A} onBack={onBack} />));
+    await click(q(host, "artifact-more")); await click(q(host, "artifact-delete")); await click(q(host, "artifact-delete-confirm-button"));
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    expect(onBack).toHaveBeenCalledOnce();
+    await act(async () => { finish(AsyncResult.success({ artifact: A, replayed: false })); });
+    expect(onBack).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
+  it("switches between preview and source and shares or copies the text", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "# source" }));
+    mocks.share.mockResolvedValue({}); mocks.copy.mockResolvedValue(true); mocks.shareFile.mockResolvedValue(undefined);
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    expect(q(host, "artifact-markdown")).not.toBeNull();
+    await click(q(host, "artifact-source-toggle"));
+    expect(q(host, "artifact-source-text")?.textContent).toBe("# source");
+    await click(q(host, "artifact-share"));
+    await click(q(host, "artifact-share-text"));
+    expect(mocks.share).toHaveBeenCalledWith({ message: "# source" });
+    await click(q(host, "artifact-copy"));
+    expect(mocks.copy).toHaveBeenCalledWith("# source");
+    await click(q(host, "artifact-save-file"));
+    expect(mocks.fileWrite).toHaveBeenCalledWith("# source");
+    expect(mocks.shareFile).toHaveBeenCalled();
+    unmount();
+  });
+
+  it("combines kind selection with the library search", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A, B], complete: true }));
+    const { host, unmount } = await render(true, "board");
+    expect(q(host, "artifact-row-art_b")).not.toBeNull();
+    await click(q(host, "artifact-filter-markdown"));
+    expect(q(host, "artifact-row-art_b")).toBeNull();
+    await click(q(host, "artifact-filter-html"));
+    expect(q(host, "artifact-row-art_b")).not.toBeNull();
+    expect(q(host, "artifact-row-art_a")).toBeNull();
+    unmount();
+  });
+
+  it("opens a selected artifact through the enclosing navigation", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    const onOpenArtifact = vi.fn();
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} onOpenArtifact={onOpenArtifact} />,
+    ));
+    await click(q(host, "artifact-row-art_a"));
+    expect(onOpenArtifact).toHaveBeenCalledWith(A);
+    expect(q(host, "artifact-viewer")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("refreshes the list after returning from the viewer", async () => {
+    mocks.list.mockResolvedValueOnce(AsyncResult.success({ records: [A], complete: true }))
+      .mockResolvedValueOnce(AsyncResult.success({ records: [], complete: true }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const renderAt = (refreshKey: number) => <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" refreshKey={refreshKey} onSelectThread={() => undefined} />;
+    await act(async () => root.render(renderAt(0)));
+    expect(q(host, "artifact-row-art_a")).not.toBeNull();
+    await act(async () => root.render(renderAt(1)));
+    expect(q(host, "artifact-row-art_a")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("shows starred rows and opens their actions", async () => {
+    const starred = { ...A, starred: true };
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [starred], complete: true }));
+    const onOpenActions = vi.fn();
+    const host = document.createElement("div"); const root = createRoot(host);
+    await act(async () => root.render(<ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} onOpenActions={onOpenActions} />));
+    expect(q(host, "artifact-starred-art_a")).not.toBeNull();
+    await click(q(host, "artifact-row-actions-art_a"));
+    expect(onOpenActions).toHaveBeenCalledWith(starred);
+    act(() => root.unmount());
+  });
+
+  it("loads the selected artifact directly on its viewer route", async () => {
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(1), text: "route text" }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const onBack = vi.fn();
+    await act(async () => root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} initialArtifact={A} initialVersion={1} onBack={onBack} />,
+    ));
+    expect(q(host, "artifact-markdown")?.textContent).toBe("route text");
+    expect(mocks.read).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1 } });
+    expect(mocks.list).not.toHaveBeenCalled();
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    expect(onBack).toHaveBeenCalledOnce();
+    act(() => root.unmount());
   });
 
   it("lists live artifacts, opens one, switches versions and caches what it read", async () => {
@@ -193,6 +379,21 @@ describe("ArtifactsBrowser", () => {
     await click(q(host, "artifact-pin-toggle"));
     expect(mocks.pin).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 25, pinned: false } });
     expect(q(host, "artifact-pin-error")?.textContent).toContain("already has 25 pinned versions");
+    unmount();
+  });
+
+  it("updates the list when a server-counted pin is removed", async () => {
+    const pinned = { ...A, pinnedCount: 1 };
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [pinned], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: pinned, versions: [v(2, true)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: pinned, version: v(2, true), text: "t" }));
+    mocks.pin.mockResolvedValue(AsyncResult.success({ artifact: { ...pinned, pinnedCount: 0 }, versions: [v(2)] }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-pin-toggle"));
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    expect(q(host, "artifacts-pinned")).toBeNull();
+    expect(q(host, "artifacts-recent")?.textContent).toContain("Launch plan");
     unmount();
   });
 

@@ -1,4 +1,4 @@
-import { settlePromise } from "@goat/client-runtime/state/runtime";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { PlayIcon, RotateCwIcon, TriangleAlertIcon } from "~/components/solar";
 import { useEffect, useRef, useState, type CSSProperties } from "react";

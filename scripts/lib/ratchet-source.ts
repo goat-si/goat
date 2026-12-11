@@ -45,6 +45,14 @@ export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
   "apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts",
   "apps/web/src/v1/seam/packages/client-runtime/src/providerSkills.ts",
   "apps/web/src/v1/seam/packages/client-runtime/src/state/decisionInbox.ts",
+  // Web-only GOAT 1 modules moved unchanged (relative imports aside) out of the lifted packages, which sit outside the
+  // budget, when Stage 3 PR-5 retired the package bridges (devlog 2026-12-11-stage3-pr5-remove-package-bridges).
+  ...[
+    "androidFoldScene", "deviceFraming", "deviceMotion", "deviceViewSnap", "duoScene", "duoSnap", "duoViewer", "model",
+    "modelScene", "phoneInteraction", "phoneScene", "renderScheduler", "screenshot", "shapeProfile",
+  ].map((name) => `apps/web/src/v1/seam/packages/client-runtime/src/device/${name}.ts`),
+  "apps/web/src/v1/seam/packages/shared/src/themeCssErrors.ts",
+  "apps/web/src/v1/seam/packages/shared/src/themeCssSanitizer.ts",
 ]);
 
 /**
@@ -57,6 +65,9 @@ export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
   "apps/web/src/v1/seam/goat2/timeline/messages-timeline/",
 ]);
 
+/** The lifted GOAT 1 workspace packages (formerly packages/v1/<pkg>), outside the code budget like the rest of the lift. */
+const LIFTED_V1_PACKAGE_PATTERN = /^packages\/(?:contracts|shared|client-runtime|pen-protocol)\//;
+
 export function isBudgetedFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
@@ -64,7 +75,7 @@ export function isBudgetedFile(filePath: string): boolean {
   if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
   // The lifted GOAT 1 trees (docs/PROVENANCE.md "Lift lock graduated") stay outside the budget;
   // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
-  if (file.startsWith("packages/v1/")) return false;
+  if (LIFTED_V1_PACKAGE_PATTERN.test(file)) return false;
   if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
     return false;
   }

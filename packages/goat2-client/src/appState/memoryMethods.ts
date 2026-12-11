@@ -1,5 +1,5 @@
 // Memory settings on the phone: the session method names and the status decode the phone and the session share.
-// The session's commands and feed are in @goat/client-runtime (goat2/memoryMethods.ts).
+// The session's commands and feed are in @goat2/client-runtime (goat2/memoryMethods.ts).
 import type { MemoryStatusSnapshot } from "@goat2/contracts-rs";
 import { MEMORY_DEFAULT_SEMANTIC_MODEL_ID } from "../memoryFeed.ts";
 

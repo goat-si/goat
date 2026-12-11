@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { DEFAULT_TERMINAL_ID } from "@goat/contracts";
+import { DEFAULT_TERMINAL_ID } from "@goat2/contracts";
 
 import { getTerminalLabel } from "@goat2/client/terminal-labels";
 

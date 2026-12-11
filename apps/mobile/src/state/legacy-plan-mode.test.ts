@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 
 const planSwitch = vi.hoisted(() => ({ on: false }));
 vi.mock("@goat2/client/plan-mode-switch", () => ({

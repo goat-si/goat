@@ -2,8 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
-} from "@goat/client-runtime/state/thread-sort";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-sort";
+import type { EnvironmentId } from "@goat2/contracts";
 
 import {
   computeThreadMoveAvailability,

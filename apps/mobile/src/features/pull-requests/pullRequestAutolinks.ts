@@ -1,5 +1,5 @@
-import { githubEmojiAliases } from "@goat/client-runtime/pull-request-markdown";
-import type { ReferenceAutolink } from "@goat/client-runtime/source-control-clients";
+import { githubEmojiAliases } from "@goat2/client-runtime/pull-request-markdown";
+import type { ReferenceAutolink } from "@goat2/client-runtime/source-control-clients";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";

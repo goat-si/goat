@@ -4,7 +4,7 @@
 // via v1's SidebarPointerSensor + threadContextDrag protocol (moveThreadContextDrag / dropThreadContext / endThreadContextDrag).
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
-import type { ScopedThreadRef, ThreadId } from "@goat/contracts";
+import type { ScopedThreadRef, ThreadId } from "@goat2/contracts";
 import { parseScopedThreadKey } from "../../goat2/scopedThreadKey.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer";
 import {

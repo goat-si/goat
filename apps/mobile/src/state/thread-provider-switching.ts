@@ -1,6 +1,6 @@
-import type { EnvironmentThreadShell, ThreadStructure } from "@goat/client-runtime/state/shell";
-import { threadSupportsProviderHandoff } from "@goat/client-runtime/state/thread-workflows";
-import type { OrchestrationV2ThreadProjection } from "@goat/contracts";
+import type { EnvironmentThreadShell, ThreadStructure } from "@goat2/client-runtime/state/shell";
+import { threadSupportsProviderHandoff } from "@goat2/client-runtime/state/thread-workflows";
+import type { OrchestrationV2ThreadProjection } from "@goat2/contracts";
 
 type ThreadStartMarkers = Pick<
   EnvironmentThreadShell,

@@ -1,4 +1,4 @@
-import { rewriteAssistantInsights } from "@goat/shared/markdownAssistantInsights";
+import { rewriteAssistantInsights } from "@goat2/shared/markdownAssistantInsights";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";

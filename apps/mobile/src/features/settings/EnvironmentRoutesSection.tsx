@@ -13,12 +13,12 @@ import {
   connectionRoutes,
   isLearned,
   pendingRouteOrder,
-} from "@goat/client-runtime/connection";
-import { type EnvironmentId, sessionGrantsScope } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import { type EnvironmentId, sessionGrantsScope } from "@goat2/contracts";
 import {
   AUTH_SCOPE_OPTIONS,
   sessionPermissionsUnavailableMessage,
-} from "@goat/shared/authScopeOptions";
+} from "@goat2/shared/authScopeOptions";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import { useState } from "react";

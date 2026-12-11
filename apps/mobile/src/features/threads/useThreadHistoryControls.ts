@@ -1,5 +1,5 @@
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
-import { isAtomCommandInterrupted } from "@goat/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { isAtomCommandInterrupted } from "@goat2/client-runtime/state/runtime";
 import { useLayoutEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Platform } from "react-native";
 

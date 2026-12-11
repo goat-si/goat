@@ -1,5 +1,5 @@
-import { BearerConnectionTarget, SshConnectionTarget } from "@goat/client-runtime/connection";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { BearerConnectionTarget, SshConnectionTarget } from "@goat2/client-runtime/connection";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveMarkdownMediaPreview } from "./markdownMedia";

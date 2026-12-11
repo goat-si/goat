@@ -16,7 +16,7 @@ import {
   ThreadId,
   type ProjectContentMatch,
   type ProjectContentMatchRange,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { findThreadCard } from "../../../../host/threadIdentity";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";

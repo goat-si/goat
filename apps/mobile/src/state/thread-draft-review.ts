@@ -1,6 +1,6 @@
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat/contracts";
-import { upgradeLegacyContextMessage } from "@goat/shared/composerContextLegacy";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat2/contracts";
+import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
 
 import * as Dialog from "../components/ui/Dialog";
 import { reidentifyComposerContext } from "../lib/composerContext";

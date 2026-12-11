@@ -1,4 +1,4 @@
-import type { ProviderAuthResponse } from "@goat/contracts";
+import type { ProviderAuthResponse } from "@goat2/contracts";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import ProviderAuthTerminal from "../../components/settings/ProviderAuthTerminal";

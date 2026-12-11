@@ -1,14 +1,14 @@
-import { createCanvasFrameSink, type DeviceFrameSink } from "@goat/client-runtime/device/frame";
-import type { DuoControlState } from "@goat/client-runtime/device/duo-control";
+import { createCanvasFrameSink, type DeviceFrameSink } from "@goat2/client-runtime/device/frame";
+import type { DuoControlState } from "@goat2/client-runtime/device/duo-control";
 import {
   createDeviceStreamClient,
   type DeviceHardwareButton,
   type DeviceScreenSize,
   type DeviceStreamClient,
   type DeviceStreamStatus,
-} from "@goat/client-runtime/device/stream";
-import type { DeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess";
-import type { DevicePlatform, EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/device/stream";
+import type { DeviceHubAccess } from "@goat2/client-runtime/state/deviceHubAccess";
+import type { DevicePlatform, EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { createHevcStreamClient } from "~/seam/goat2/device/hevcStreamClient";

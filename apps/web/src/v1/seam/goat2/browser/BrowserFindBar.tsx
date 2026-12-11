@@ -3,7 +3,7 @@ import { useLatestRef } from "../../../../lib/useLatest";
 // Supports forward/backward stepping (Enter / Shift+Enter), localized match count display,
 // automatic re-search when reopened with a retained query, Escape dismissal from any control,
 // focus return to the <webview> on close, and clean highlight dismissal on close or unmount.
-import type { DesktopPreviewFindResult } from "@goat/contracts";
+import type { DesktopPreviewFindResult } from "@goat2/contracts";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useWebT } from "../../../../i18n";
 import { previewBridge } from "../../../components/preview/previewBridge";

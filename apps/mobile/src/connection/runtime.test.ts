@@ -12,10 +12,10 @@ import {
   type ConnectionRoute,
   type PreparedConnection,
   type SupervisorConnectionState,
-} from "@goat/client-runtime/connection";
-import { ClientCapabilities, Persistence } from "@goat/client-runtime/platform";
-import type { RpcSession } from "@goat/client-runtime/rpc";
-import { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import { ClientCapabilities, Persistence } from "@goat2/client-runtime/platform";
+import type { RpcSession } from "@goat2/client-runtime/rpc";
+import { EnvironmentId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

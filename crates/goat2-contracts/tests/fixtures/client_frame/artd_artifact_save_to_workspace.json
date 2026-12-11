@@ -1,0 +1,14 @@
+{
+  "type": "artifact_save_to_workspace",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "version": 1,
+  "threadId": "thread-1",
+  "path": "docs/plan.md",
+  "overwrite": true,
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

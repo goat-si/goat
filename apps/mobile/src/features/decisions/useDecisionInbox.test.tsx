@@ -2,10 +2,10 @@ import "../../testing/decisionNativeHarness";
 import { Box, InputHost, PressHost, TextHost } from "../../testing/decisionInboxHosts";
 import type { HostProps } from "../../testing/decisionInboxHosts";
 import { RegistryContext } from "@effect/atom-react";
-import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
-import type { ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
+import type { ThreadUserInputQuestion } from "@goat2/client-runtime/state/thread-requests";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   EnvironmentId,
   ProjectId,
@@ -15,7 +15,7 @@ import {
   RuntimeRequestId,
   type Handoff,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";

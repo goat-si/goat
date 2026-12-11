@@ -46,8 +46,8 @@ const net = vi.hoisted(() => ({
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../state/channels", () => ({ channelEnvironment: { searchBotTasks: "search" } }));
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@goat/client-runtime/state/runtime")>();
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>();
   return {
     ...real,
     runAtomCommand: (_registry: unknown, _command: unknown, value: { input: never }) =>

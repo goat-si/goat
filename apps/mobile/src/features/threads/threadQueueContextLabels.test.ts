@@ -1,5 +1,5 @@
-import { ComposerContextId } from "@goat/contracts";
-import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
+import { ComposerContextId } from "@goat2/contracts";
+import { formatComposerContextReference } from "@goat2/shared/composerContextReferences";
 import { expect, it } from "vite-plus/test";
 import { resolveThreadQueueRowControls } from "./threadQueueControlPresentation";
 

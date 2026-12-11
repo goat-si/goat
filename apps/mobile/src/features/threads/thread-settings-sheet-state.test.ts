@@ -3,7 +3,7 @@ import { vi } from "vite-plus/test";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { EnvironmentId, ProviderInstanceId, type ProviderOptionSelection } from "@goat/contracts";
+import { EnvironmentId, ProviderInstanceId, type ProviderOptionSelection } from "@goat2/contracts";
 import { clearRemoteSideChatForkCapability, setRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 
 import type { ModelOption } from "../../lib/modelOptions";

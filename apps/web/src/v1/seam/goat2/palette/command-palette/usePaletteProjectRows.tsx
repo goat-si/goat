@@ -2,7 +2,7 @@
 import { topLevelThreadCandidates } from "../../../../components/sidebar/topLevelThreadCandidates";
 import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { MessageSquareDashedIcon } from "../../../../components/solar";
-import { isScratchProject } from "../../../packages/client-runtime/src/state/projects.ts";
+import { isScratchProject } from "../../../../../../../../packages/client-runtime/src/state/projectPaths.ts";
 import { useOrderWhileOpen } from "../../../../hooks/useOrderWhileOpen";
 import { getLatestThreadForProject, sortThreads } from "../../../../lib/threadSort";
 import { buildThreadRouteParams } from "../../../../threadRoutes";
@@ -19,7 +19,7 @@ import {
   currentProjectPickerKey,
 } from "../../../../components/CommandPaletteProjectItems";
 import { useCommandPaletteThreadItems } from "../../../../components/CommandPaletteThreadItems";
-import { threadRecentUse } from "@goat/shared/paletteSearch";
+import { threadRecentUse } from "@goat2/shared/paletteSearch";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";

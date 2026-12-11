@@ -1,5 +1,5 @@
 import { minuteTick } from "@goat2/client/clock";
-import { goatBotRowTime } from "@goat/client-runtime/goatBot";
+import { goatBotRowTime } from "@goat2/client-runtime/goatBot";
 import { useSyncExternalStore } from "react";
 
 const MINUTE_MS = 60_000;

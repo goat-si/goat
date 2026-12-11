@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, MemorySpaceId, MemoryOperationId } from "@goat/contracts";
+import { EnvironmentId, MemorySpaceId, MemoryOperationId } from "@goat2/contracts";
 import {
   MEMORY_IMPORT_RECOVERY_TTL_MS,
   memoryImportRecoveryKey,
-} from "@goat/client-runtime/memory-import-recovery";
+} from "@goat2/client-runtime/memory-import-recovery";
 import * as Effect from "effect/Effect";
 import { createMobileMemoryImportRecovery, memoryImportSecureKey } from "./memory-import-recovery";
 vi.mock("./namespaced-secure-store", () => ({ secureStore: {} }));

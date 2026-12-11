@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { AsyncResult } from "effect/reactivity";
 
 const { memoryStorage, fakeLocalStorage } = vi.hoisted(() => {

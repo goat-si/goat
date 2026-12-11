@@ -9,8 +9,8 @@ import * as Schema from "effect/Schema";
 import * as ExpoCrypto from "expo-crypto";
 import { secureStore } from "../../persistence/namespaced-secure-store";
 import { p256 } from "@noble/curves/nist";
-import { DpopPublicJwk } from "@goat/shared/dpopCommon";
-import { DpopProof } from "@goat/client-runtime/relay";
+import { DpopPublicJwk } from "@goat2/shared/dpopCommon";
+import { DpopProof } from "@goat2/client-runtime/relay";
 import * as Layer from "effect/Layer";
 
 export class CloudDpopError extends Data.TaggedError("CloudDpopError")<{

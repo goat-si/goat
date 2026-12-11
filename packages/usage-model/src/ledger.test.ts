@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import type { UsageProviderKind } from "@goat/contracts";
+import type { UsageProviderKind } from "@goat2/contracts";
 import {
   aggregateLedgerBucket,
   availableUsageProvidersWithLedger,

@@ -2,7 +2,7 @@
 // The global core (rules that hold anywhere, not only in a feature's focus such as the terminal, file tree,
 // preview, usage page, model picker or composer) is about 35 commands; feature keys stay as feature defaults.
 import { describe, expect, it } from "vitest";
-import { DEFAULT_KEYBINDINGS, DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { DEFAULT_KEYBINDINGS, DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import { buildKeybindingRows } from "../../components/settings/KeybindingsSettings.logic";
 
 const FEATURE_CONTEXTS = [
@@ -93,8 +93,9 @@ describe("GOAT 2 default keybindings", () => {
       ),
     );
     expect(core.size).toBeGreaterThanOrEqual(30);
-    // #4246 added bot.previous, bot.next, thread.rename (41); keyboard shortcuts alignment adds settings.open and shortcuts.help (43).
-    expect(core.size).toBe(43);
+    // #4246 added bot.previous, bot.next, thread.rename (41); keyboard shortcuts alignment adds settings.open and shortcuts.help (43);
+    // Artifacts adds artifacts.open on mod+alt+l (44).
+    expect(core.size).toBe(44);
   });
 
   it("has zero conflicting default chords on macOS, Windows, and Linux", () => {

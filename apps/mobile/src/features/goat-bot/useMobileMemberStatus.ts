@@ -1,6 +1,6 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { accessDenied, type GoatBotRowStatus } from "@goat/client-runtime/goatBot";
-import type { BotProfile, ChannelGetBotStatusResult } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { accessDenied, type GoatBotRowStatus } from "@goat2/client-runtime/goatBot";
+import type { BotProfile, ChannelGetBotStatusResult } from "@goat2/contracts";
 import { useEffect } from "react";
 
 import { channelEnvironment } from "../../state/channels";

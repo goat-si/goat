@@ -1,8 +1,8 @@
 // Seam for v1 apps/web/src/state/device.ts @ 916b5ccc1b2: live GOAT 2 HTTP/SSE client for
 // local iOS Simulator management (/api/device/*, /api/device/events, /api/device-hub/ticket).
 import { useAtomValue } from "@effect/atom-react";
-import type { DeviceHubAccess } from "../../../../../../packages/v1/client-runtime/src/device/hubAccess";
-import { type AtomCommand, runAtomCommand } from "@goat/client-runtime/state/runtime";
+import type { DeviceHubAccess } from "../../../../../../packages/client-runtime/src/device/hubAccess";
+import { type AtomCommand, runAtomCommand } from "@goat2/client-runtime/state/runtime";
 import type {
   DeviceActionInput,
   DeviceCloseInput,
@@ -18,7 +18,7 @@ import type {
   DeviceSession,
   DeviceShutdownInput,
   EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { DeviceSettings } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";

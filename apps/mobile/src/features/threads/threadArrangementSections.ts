@@ -1,8 +1,8 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { sortInboxThreadsByReturn } from "@goat/client-runtime/state/thread-inbox";
-import { effectiveSnoozed } from "@goat/client-runtime/state/thread-settled";
-import { sortSettledThreads } from "@goat/client-runtime/state/thread-sort";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { sortInboxThreadsByReturn } from "@goat2/client-runtime/state/thread-inbox";
+import { effectiveSnoozed } from "@goat2/client-runtime/state/thread-settled";
+import { sortSettledThreads } from "@goat2/client-runtime/state/thread-sort";
+import type { EnvironmentId } from "@goat2/contracts";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { getThreadListV2OrderedSection, threadListInboxReturns } from "./threadListV2";

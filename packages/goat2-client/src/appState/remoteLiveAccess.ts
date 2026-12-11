@@ -1,7 +1,7 @@
 // The paired host's remote live access, read-only on the phone (owner 2026-12-09, opt-out; devlog
 // docs/design/devlog/2026-12-09-live-access-opt-out-s1-s2-s10.md). The method name, the hello capability and the
 // normalization the phone and the session share; the session's feed is subscribeGoat2RemoteLiveAccess in
-// @goat/client-runtime (goat2/remoteLiveAccessMethods.ts).
+// @goat2/client-runtime (goat2/remoteLiveAccessMethods.ts).
 
 export const GOAT2_SUBSCRIBE_REMOTE_LIVE_ACCESS_METHOD = "goat2.subscribeRemoteLiveAccess" as const;
 /** Hello capability of a host that enforces remoteLiveAccess (goat2_contracts::LIVE_ACCESS_CAPABILITY). */

@@ -1,8 +1,8 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { resolveAuthoritativeMachineCounts } from "@goat2/client";
-import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
+import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
 import { selectMobileFleetMachine } from "@goat2/client/fleet-interest";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useSyncExternalStore } from "react";
 import { machineTransportId, parseRemoteMachineKey, threadMachineKey } from "./threadMachine";
 

@@ -1,10 +1,10 @@
-import { createAttachmentEnvironmentAtoms } from "@goat/client-runtime/state/attachments";
-import type { AtomCommand } from "@goat/client-runtime/state/runtime";
+import { createAttachmentEnvironmentAtoms } from "@goat2/client-runtime/state/attachments";
+import type { AtomCommand } from "@goat2/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   EnvironmentAuthorizationError,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 

@@ -6,7 +6,7 @@ import {
   taskChanges,
   WorkWithChip,
 } from "./mobileBotWorkTestHarness";
-import { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat/contracts";
+import { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import React, { act } from "react";

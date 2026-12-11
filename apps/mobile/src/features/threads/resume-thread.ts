@@ -3,8 +3,8 @@ import type {
   SetThreadInteractionModeInput,
   SetThreadRuntimeModeInput,
   StartThreadTurnInput,
-} from "@goat/client-runtime/operations";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/operations";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   MessageId,
@@ -13,7 +13,7 @@ import type {
   RunId,
   RuntimeMode,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { resolveSendInteractionMode } from "../../state/legacy-plan-mode";

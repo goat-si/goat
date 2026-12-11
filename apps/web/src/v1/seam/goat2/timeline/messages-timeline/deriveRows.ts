@@ -7,8 +7,8 @@ import {
   workSummaryPhrase,
   workSummarySentence,
 } from "~/seam/goat2/timeline/webI18n";
-import { waitingOnSubagentsLabel } from "@goat/client-runtime/state/subagentRuntime";
-import { IDLE_COMPACTING_LABELS, IDLE_COMPACTION_TITLES } from "@goat/client-runtime/user-message";
+import { waitingOnSubagentsLabel } from "@goat2/client-runtime/state/subagentRuntime";
+import { IDLE_COMPACTING_LABELS, IDLE_COMPACTION_TITLES } from "@goat2/client-runtime/user-message";
 import { fileChangeGroupLineCounts } from "@goat2/client/line-counts";
 import {
   contextCompactionTokenCounts,
@@ -16,8 +16,8 @@ import {
   summarizeToolGroup,
   toolGroupAction,
   toolGroupSummaryKind,
-} from "@goat/client-runtime/work-log/presentation";
-import { isCompactionCommandMessage, type MessageId, type RunId } from "@goat/contracts";
+} from "@goat2/client-runtime/work-log/presentation";
+import { isCompactionCommandMessage, type MessageId, type RunId } from "@goat2/contracts";
 import { claudeResumeCompactionAge } from "@goat2/client/claude-compaction";
 import {
   deriveRevertTurnCountByUserMessageId,

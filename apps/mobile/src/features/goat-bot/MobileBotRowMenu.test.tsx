@@ -77,7 +77,7 @@ vi.mock("@react-native-menu/menu", async () => {
 });
 vi.mock("../../components/ui/Menu", () => ({ Menu: menu("ios") }));
 
-import { BotThreadRow } from "@goat/contracts";
+import { BotThreadRow } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { MobileBotRowMenu } from "./MobileBotRowMenu";
 import { MobileBotWorkRow } from "./MobileBotWorkRow";

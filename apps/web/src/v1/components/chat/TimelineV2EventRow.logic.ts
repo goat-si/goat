@@ -1,4 +1,4 @@
-import { type OrchestrationV2TurnItem } from "@goat/contracts";
+import { type OrchestrationV2TurnItem } from "@goat2/contracts";
 import { providerErrorPresentation } from "../../session-logic";
 import {
   CheckIcon,

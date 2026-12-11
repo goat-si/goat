@@ -1,7 +1,7 @@
 // Seam (lane P3-F / Wave 3-3): adapted from v1 apps/web/src/components/chat/OpenInPicker.logic.ts @916b5cc.
 // Shows the file viewer's OpenInPicker when live desktop editor discovery reports available editors on the local target.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 
 import { type RemoteOpenState, useRemoteOpenState } from "../../remoteOpen";
 import { useDesktopAvailableEditors } from "../../state/shell";

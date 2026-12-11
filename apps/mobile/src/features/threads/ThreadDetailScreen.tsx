@@ -11,7 +11,7 @@ import {
   isAtomCommandInterrupted,
   settlePromise,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -25,8 +25,8 @@ import {
   threadWokeAt,
   isThreadWokeUnseen,
   snoozeWakeLabel,
-} from "@goat/client-runtime/state/thread-settled";
-import { childThreadInputsTitle } from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/thread-settled";
+import { childThreadInputsTitle } from "@goat2/client-runtime/state/threads";
 import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
 import { useThreadTranscriptSkills } from "./use-thread-transcript-skills";
 import type { LegendListRef } from "@legendapp/list/react-native";
@@ -39,7 +39,7 @@ import {
   type ScopedThreadRef,
   type UsageLimitsReport,
   type RunId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   appendCodexArtifactTemplateUsePrompt,
   type CodexArtifactTemplate,
@@ -50,15 +50,15 @@ import {
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
   limitRecoveryHoldsSnooze,
-} from "@goat/client-runtime/state/thread-execution";
-import { resolveSubagentPillSegment } from "@goat/client-runtime/state/thread-subagents";
-import { formatModelSelectionEffort } from "@goat/client-runtime/state/thread-execution";
-import { formatModelSlugName, resolveSelectableModel } from "@goat/shared/model";
+} from "@goat2/client-runtime/state/thread-execution";
+import { resolveSubagentPillSegment } from "@goat2/client-runtime/state/thread-subagents";
+import { formatModelSelectionEffort } from "@goat2/client-runtime/state/thread-execution";
+import { formatModelSlugName, resolveSelectableModel } from "@goat2/shared/model";
 import {
   AuthOrchestrationOperateScope,
   isProviderNativeSubagentThread,
-} from "@goat/contracts";
-import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
+} from "@goat2/contracts";
+import type { ActiveTurnComposerAction } from "@goat2/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
 import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
@@ -100,7 +100,7 @@ import {
   useNativeLayoutMetrics,
 } from "../../native/native-layout-metrics";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { collectProviderUsageLimits } from "@goat/shared/usageLimits";
+import { collectProviderUsageLimits } from "@goat2/shared/usageLimits";
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import { getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";

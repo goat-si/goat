@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { Profiler, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -245,7 +245,7 @@ vi.mock("../settings/appearance/useAppearanceCodeSurface", () => ({
   }),
 }));
 
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   composerDraftsAtom,

@@ -1,5 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { use, useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -136,6 +136,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [artifactRefreshKey, setArtifactRefreshKey] = useState(0);
+  useEffect(() => navigation.addListener("focus", () => setArtifactRefreshKey((key) => key + 1)), [navigation]);
   const [wordings, setWordings] = useState<MobileNoteWordings>(() => new Map());
   const [lastMachine, setLastMachine] = useState<string | null>(() => {
     try {
@@ -500,6 +502,18 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                 machineLabel={activeEnvironment.environmentLabel}
                 connected={activeConnected}
                 searchQuery={searchQuery}
+                refreshKey={artifactRefreshKey}
+                onOpenArtifact={(artifact) => navigation.navigate("ArtifactViewer", {
+                  environmentId: String(activeEnvironment.environmentId),
+                  machineLabel: activeEnvironment.environmentLabel,
+                  artifact,
+                })}
+                onOpenActions={(artifact) => navigation.navigate("ArtifactViewer", {
+                  environmentId: String(activeEnvironment.environmentId),
+                  machineLabel: activeEnvironment.environmentLabel,
+                  artifact,
+                  showActions: true,
+                })}
                 onSelectThread={(thread) =>
                   navigation.navigate("Thread", submittedThreadParams(thread.environmentId, thread.id))
                 }

@@ -8,7 +8,7 @@ import {
 } from "../../lib/composerImages";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import * as Dialog from "../../components/ui/Dialog";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { releaseUnusedComposerAttachmentFiles } from "../../state/use-composer-drafts";
 import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";

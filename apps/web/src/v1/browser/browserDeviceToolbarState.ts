@@ -1,4 +1,4 @@
-import type { PreviewViewportSetting } from "@goat/contracts";
+import type { PreviewViewportSetting } from "@goat2/contracts";
 
 export async function commitViewportAndAspectRatio(
   setting: PreviewViewportSetting,

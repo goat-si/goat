@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { MarkdownNode } from "../../lib/markdownDocument";
-import { splitPullRequestBody } from "@goat/client-runtime/pull-request-markdown";
+import { splitPullRequestBody } from "@goat2/client-runtime/pull-request-markdown";
 import { pullRequestDescriptionContent } from "./pullRequestDescriptionContent";
 
 describe("PR attachments", () => {

@@ -2,7 +2,7 @@
 // A Bot Home task row reads whether its own machine is connected; another computer connecting or dropping must not
 // render every row again (each row may render a markdown summary).
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { GoatBotTaskCard } from "@goat/client-runtime/goatBot";
+import type { GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

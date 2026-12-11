@@ -1,13 +1,13 @@
 // Read-only adaptation of GOAT 1 PullRequestCodeTab.tsx:363-462,540-580,710-730,925-960,1309-1419.
 import { useContext, useEffect, useRef, useState } from "react";
 import * as Schema from "effect/Schema";
-import { parsePullRequestAnchor, pullRequestDiffPathMatches, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
-import { isTestChangedFile } from "@goat/shared/changedFileKind";
-import { isWorkspaceImagePreviewPath } from "@goat/shared/mediaPreview";
+import { parsePullRequestAnchor, pullRequestDiffPathMatches, pullRequestLinkCommit } from "@goat2/shared/pullRequestAnchor";
+import { isTestChangedFile } from "@goat2/shared/changedFileKind";
+import { isWorkspaceImagePreviewPath } from "@goat2/shared/mediaPreview";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { useHideTestFiles } from "../diffs/useHideTestFiles";
-import { hasCutLines } from "@goat/shared/diffCutLines";
+import { hasCutLines } from "@goat2/shared/diffCutLines";
 import type { PullRequestCommit, PullRequestDiffResult, PullRequestRef } from "@goat2/contracts-rs";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { createDiffFileContentsLoader } from "../../lib/diffFileContents";
@@ -28,7 +28,7 @@ import { isFileDiffCollapsed, flipFileDiffFold, withFileDiffFold, getFileViewedR
 import { PullRequestDiffCommitMenu } from "./PullRequestDiffCommitMenu";
 import { diffModel, type DiffSlice } from "./pullRequestDiffModel";
 import type { ForgePort } from "../../seam/goat2/forge/forgePort";
-import type { PullRequestReviewThread } from "@goat/contracts";
+import type { PullRequestReviewThread } from "@goat2/contracts";
 import { fnv1a32 } from "../../lib/diffRendering";
 import { resolveFileDiffPreviousPath } from "../../lib/diffRendering";
 import { resolveDiffReviewAnchor } from "../../reviewCommentContext";

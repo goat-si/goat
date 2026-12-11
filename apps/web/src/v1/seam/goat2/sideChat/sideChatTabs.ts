@@ -2,7 +2,7 @@
 // shows as tabs, in what order, and what the next one is called. GOAT 2 code beside the verbatim v1 sideChat.logic.ts:
 // listSideChatThreads is v1 findSideChatThread's filter (same environment, sideChatOf the parent, not archived or deleted)
 // returning every live side chat instead of the newest one. Listed in docs/PROVENANCE.md (P3-T side chat).
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
 /**

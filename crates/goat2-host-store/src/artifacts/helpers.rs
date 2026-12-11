@@ -403,6 +403,9 @@ pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Artifa
             capabilities: ArtifactCapabilities::default(),
             origin: serde_json::from_value(serde_json::Value::String(origin))
                 .unwrap_or(ArtifactOrigin::Unknown(String::new())),
+            starred: r.get(12)?,
+            version_count: Some(r.get(13)?),
+            pinned_count: r.get(14)?,
             created_at_ms: to_u64(r.get(9)?),
             updated_at_ms: to_u64(r.get(10)?),
         },
@@ -410,7 +413,7 @@ pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Artifa
     ))
 }
 
-pub(super) const ARTIFACT_COLUMNS: &str = "artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin";
+pub(super) const ARTIFACT_COLUMNS: &str = "artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, starred, (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id), (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id AND v.pinned = 1)";
 
 pub(super) fn with_capabilities(
     (mut record, caps): (ArtifactRecord, String),

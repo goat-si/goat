@@ -9,7 +9,7 @@ import {
   MessageId,
   RunId,
   type OrchestrationV2ProjectedTurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { workspaceRelativeFilePath } from "../workspaceRelativePath";
 import type { TurnCheckpoint } from "../../../../host/wire.ts";
 import type { TurnDiffSummary } from "../../../types.ts";

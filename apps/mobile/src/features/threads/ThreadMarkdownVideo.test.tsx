@@ -1,5 +1,5 @@
-import { BearerConnectionTarget, SshConnectionTarget } from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+import { BearerConnectionTarget, SshConnectionTarget } from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { act } from "react";
 import { createRoot } from "react-dom/client";

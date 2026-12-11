@@ -1,7 +1,7 @@
 // Seam (G20) for v1 apps/web/src/hooks/useThreadRouteTarget.ts (goat 916b5ccc1b2):
 // Reflects the active thread from PaletteHostPort so CommandPalette exposes thread-scoped actions
 // (such as "Toggle right panel") and thread toasts auto-dismiss when viewing that thread.
-import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 
 import type { DraftId } from "../composerDraftStore";

@@ -20,6 +20,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/desktop/src/preview/automation/egressGuard.ts": { maxMatches: 1, rules: "OS-LISTEN", reason: "CIDR table of blocked egress ranges, not a bind" },
   "apps/desktop/src/shell/externalLauncher.ts": { maxMatches: 6, rules: "OS-LAUNCH", reason: "open-in-editor and reveal-in-file-manager, run only from the person's menu or button action" },
   "apps/desktop/src/snapShot/macContext.ts": { maxMatches: 1, rules: "OS-TCC", reason: "osascript/JXA context read for the person's SnapShot shortcut, after the Accessibility check" },
+  "apps/desktop/src/updates/forceQuitRelaunch.ts": { maxMatches: 2, rules: "OS-NOTIFY", reason: "post-exit relaunch recovery alert runs only after the person clicked Quit & reopen or Force quit & relaunch and every launch fallback failed" },
   "apps/desktop/src/window/ContextMenuImage.ts": { maxMatches: 1, rules: "OS-CLIPBOARD", reason: "Copy Image from the person's context-menu click" },
   "apps/desktop/src/window/guestContextMenu.ts": { maxMatches: 2, rules: "OS-CLIPBOARD", reason: "Copy Link / Copy from the person's context-menu click" },
   "apps/web/src/notifications/ThreadNotifications.tsx": { maxMatches: 1, rules: "OS-NOTIFY", reason: "the notification port; the coordinator shows banners only for alerts the person turned on, never for the thread in front of them, silent (GOAT plays its own sound setting)" },

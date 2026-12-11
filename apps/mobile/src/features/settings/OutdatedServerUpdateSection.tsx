@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";

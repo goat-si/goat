@@ -1,4 +1,4 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
 
 import type { FleetMachineStatus } from "../fleet/fleetModel";
 import { parseRemoteMachineKey } from "../fleet/threadMachine";

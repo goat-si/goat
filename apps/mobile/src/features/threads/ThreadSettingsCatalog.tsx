@@ -1,6 +1,6 @@
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
-import { formatProviderUpdateRequiredNotice } from "@goat/client-runtime/providerUpdateRequiredModels";
+import { formatProviderUpdateRequiredNotice } from "@goat2/client-runtime/providerUpdateRequiredModels";
 import { RegistryContext } from "@effect/atom-react";
 import { useContext, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { Platform, Pressable, RefreshControl, TextInput, View } from "react-native";

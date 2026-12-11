@@ -1,6 +1,6 @@
 import type { WorkLogToolLifecycleStatus } from "@goat2/client/work-log";
-import type { WorkLogPresentationEntry } from "@goat/client-runtime/work-log/presentation";
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
+import type { WorkLogPresentationEntry } from "@goat2/client-runtime/work-log/presentation";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 
 export function itemLifecycleStatus(item: OrchestrationV2TurnItem): WorkLogToolLifecycleStatus {
   switch (item.status) {

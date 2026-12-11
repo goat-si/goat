@@ -1,4 +1,4 @@
-import { DEFAULT_SERVER_SETTINGS, ProjectReadFileError, type ProjectScript } from "@goat/contracts";
+import { DEFAULT_SERVER_SETTINGS, ProjectReadFileError, type ProjectScript } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { act } from "react";

@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { appChipIcons } from "@goat/client-runtime/composerCapabilityItems";
-import { assetUrlStateFromResult } from "@goat/client-runtime/state/assets";
-import { AssetResource, EnvironmentId } from "@goat/contracts";
+import { appChipIcons } from "@goat2/client-runtime/composerCapabilityItems";
+import { assetUrlStateFromResult } from "@goat2/client-runtime/state/assets";
+import { AssetResource, EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

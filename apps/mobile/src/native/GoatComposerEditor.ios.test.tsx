@@ -1,8 +1,8 @@
 import { act, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
-import type { ComposerContextId } from "@goat/contracts";
+import { formatComposerContextReference } from "@goat2/shared/composerContextReferences";
+import type { ComposerContextId } from "@goat2/contracts";
 
 interface Selection {
   readonly start: number;
@@ -396,7 +396,7 @@ it.each(CASES)(
 
 it("renders a recovered response whose source is missing as its existing neutral chip", async () => {
   const { EnvironmentId, ThreadId, MessageId, TurnItemId, ComposerContextId } =
-    await import("@goat/contracts");
+    await import("@goat2/contracts");
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const reply = {
     version: 1 as const,

@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat2/contracts";
 import type { Atom } from "effect/reactivity";
 
 export type PendingThreadIdsAtom = (

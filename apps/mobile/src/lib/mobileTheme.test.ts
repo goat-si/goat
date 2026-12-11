@@ -7,7 +7,7 @@ import {
   GOAT_DARK_THEME_COLORS,
   MOBILE_THEME_IDS,
   getThemeColorsForAppearance,
-} from "@goat/shared/themePalettes";
+} from "@goat2/shared/themePalettes";
 import {
   readDefaultMobileThemeVariables,
   readGeneratedMobileThemeVariables,

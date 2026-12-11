@@ -4,7 +4,7 @@ import { HostErrorText } from "../../../../i18n/HostErrorText";
 // offline notices, and keyboard-accessible resolve/dismiss/withdraw controls.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState, type Dispatch, type SetStateAction } from "react";
-import { isHandoffPending, type EnvironmentId, type Handoff, type HandoffKind } from "@goat/contracts";
+import { isHandoffPending, type EnvironmentId, type Handoff, type HandoffKind } from "@goat2/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { useProtectedSecret } from "../../../../lib/useProtectedSecret.ts";

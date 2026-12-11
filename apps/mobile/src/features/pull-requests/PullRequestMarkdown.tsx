@@ -1,8 +1,8 @@
 import {
   splitPullRequestBody,
   type PullRequestBodySegment,
-} from "@goat/client-runtime/pull-request-markdown";
-import { markdownTaskMarkerOffset } from "@goat/shared/markdownTaskList";
+} from "@goat2/client-runtime/pull-request-markdown";
+import { markdownTaskMarkerOffset } from "@goat2/shared/markdownTaskList";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { useProject } from "../../state/entities";
@@ -17,11 +17,11 @@ import { createContext, useContext, useCallback, useMemo, useState } from "react
 import {
   changeRequestReferenceAutolinker,
   resolveChangeRequestMediaUrl,
-} from "@goat/client-runtime/pull-request-markdown";
+} from "@goat2/client-runtime/pull-request-markdown";
 import {
   sourceControlClients,
   type ReferenceAutolink,
-} from "@goat/client-runtime/source-control-clients";
+} from "@goat2/client-runtime/source-control-clients";
 import { nativePullRequestMarkdown } from "./pullRequestAutolinks";
 
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";

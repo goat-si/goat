@@ -8,8 +8,8 @@ import {
   type MemoryOwnerSourceReadPolicyView,
   type ScopedProjectRef,
   type ScopedThreadRef,
-} from "@goat/contracts";
-import { presentMemoryOwnerPolicy } from "@goat/client-runtime/memory-presentation";
+} from "@goat2/contracts";
+import { presentMemoryOwnerPolicy } from "@goat2/client-runtime/memory-presentation";
 
 export type MemoryScreenParams = {
   readonly environmentId?: EnvironmentId;

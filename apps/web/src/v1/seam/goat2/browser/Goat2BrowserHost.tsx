@@ -9,7 +9,7 @@ import {
   FILL_PREVIEW_VIEWPORT,
   type PreviewForwardedShortcut,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 

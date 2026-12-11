@@ -1,8 +1,8 @@
 import {
   createEnvironmentQueryAtomFamily,
   type AtomCommand,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
 import { connectionAtomRuntime } from "../../../connection/runtime";

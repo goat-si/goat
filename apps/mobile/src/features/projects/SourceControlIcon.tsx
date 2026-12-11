@@ -1,4 +1,4 @@
-import type { SourceControlIcon as SourceControlIconArtwork } from "@goat/client-runtime/source-control-clients";
+import type { SourceControlIcon as SourceControlIconArtwork } from "@goat2/client-runtime/source-control-clients";
 import { useId } from "react";
 import Svg, { Defs, LinearGradient, Path, Stop } from "react-native-svg";
 import { withUniwind } from "uniwind";

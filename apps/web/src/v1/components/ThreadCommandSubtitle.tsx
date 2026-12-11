@@ -1,4 +1,4 @@
-import type { ProviderDriverKind } from "@goat/contracts";
+import type { ProviderDriverKind } from "@goat2/contracts";
 import { FolderGitIcon as FolderGit2Icon, FolderIcon, GitBranchIcon } from "~/components/solar";
 import { ProjectFavicon, type ProjectFaviconProject } from "./ProjectFavicon";
 import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";

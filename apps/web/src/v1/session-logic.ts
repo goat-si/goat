@@ -1,5 +1,5 @@
-import type { ThreadStructure, ThreadStructureRuntime } from "@goat/client-runtime/state/shell";
-import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
+import type { ThreadStructure, ThreadStructureRuntime } from "@goat2/client-runtime/state/shell";
+import { resolveThreadWorkingStartedAt } from "@goat2/client-runtime/state/models";
 import {
   type AssetResource,
   type OrchestrationV2ExecutionNode,
@@ -15,27 +15,27 @@ import {
   type ToolActivitySource,
   type ThreadId,
   type TurnItemId,
-} from "@goat/contracts";
-import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
+} from "@goat2/contracts";
+import { providerErrorPresentation } from "@goat2/client-runtime/work-log/provider-error";
 import {
   turnItemCreatedAt,
   turnItemWorkLogEntry,
-} from "@goat/client-runtime/work-log/turn-item-entry";
-import type { HtmlRenderReference } from "@goat/shared/htmlRender";
-import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
-import type { McpAppReference } from "@goat/shared/mcpApp";
+} from "@goat2/client-runtime/work-log/turn-item-entry";
+import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
+import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
+import type { McpAppReference } from "@goat2/shared/mcpApp";
 import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
-} from "@goat/shared/toolOutput";
-import { workEntryIndicatesToolFailure } from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/shared/toolOutput";
+import { workEntryIndicatesToolFailure } from "@goat2/client-runtime/work-log/presentation";
 import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
-} from "@goat/client-runtime/state/thread-requests";
-import type { ThreadRunSummary, ThreadRuntimeSummary } from "@goat/client-runtime/state/shell";
-import { threadRuntimeHasInterruptibleRun } from "@goat/client-runtime/state/thread-execution";
+} from "@goat2/client-runtime/state/thread-requests";
+import type { ThreadRunSummary, ThreadRuntimeSummary } from "@goat2/client-runtime/state/shell";
+import { threadRuntimeHasInterruptibleRun } from "@goat2/client-runtime/state/thread-execution";
 import { hideTimelineItem } from "./sessionTimelineVisibility";
 
 import {
@@ -51,11 +51,11 @@ import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 
 export { deriveRevertTurnCountByUserMessageId, findRevertCheckpoint } from "./sessionRevert";
-export { formatDuration } from "@goat/shared/orchestrationTiming";
+export { formatDuration } from "@goat2/shared/orchestrationTiming";
 export {
   workEntryDisplayIndicatesToolFailure,
   workEntryIndicatesToolFailure,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 
 export type WorkLogToolLifecycleStatus =
   | "idle"
@@ -66,7 +66,7 @@ export type WorkLogToolLifecycleStatus =
   | "stopped";
 
 export interface WorkLogEntry {
-  readonly questionAnswer?: import("@goat/contracts").UserInputAttachmentAnswerPayload;
+  readonly questionAnswer?: import("@goat2/contracts").UserInputAttachmentAnswerPayload;
   readonly id: string;
   readonly createdAt: string;
   readonly runId?: RunId | null;

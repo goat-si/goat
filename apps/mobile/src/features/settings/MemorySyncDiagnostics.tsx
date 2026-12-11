@@ -1,7 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useFocusEffect } from "@react-navigation/native";
-import { presentMemorySync } from "@goat/client-runtime/memory-presentation";
-import type { EnvironmentId, MemoryHubDiagnostics, MemorySyncStatus } from "@goat/contracts";
+import { presentMemorySync } from "@goat2/client-runtime/memory-presentation";
+import type { EnvironmentId, MemoryHubDiagnostics, MemorySyncStatus } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";

@@ -1,6 +1,6 @@
-import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import { GOAT2_SUBSCRIBE_REMOTE_LIVE_ACCESS_METHOD } from "@goat2/client/remote-live-access";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";

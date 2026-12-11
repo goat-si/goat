@@ -6,10 +6,10 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import {
   pickableProjectGroups,
   resolveScratchProjectScopeKey,
-} from "@goat/client-runtime/state/project-grouping";
+} from "@goat2/client-runtime/state/project-grouping";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { threadSearchMatchKey } from "@goat/client-runtime/state/thread-search";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { threadSearchMatchKey } from "@goat2/client-runtime/state/thread-search";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { THREAD_SIDEBAR_ROW_LAYOUT } from "./threadListAnimations";
 import type { MenuAction, NativeActionEvent } from "@react-native-menu/menu";

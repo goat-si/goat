@@ -8,14 +8,14 @@ import type {
   MemoryItem,
   MemorySpaceId,
   ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   memoryForgetRequest,
   memorySelectionPreview,
   memoryMoveCandidate,
   memoryMoveCandidateCurrent,
   type MemoryMoveCandidate,
-} from "@goat/client-runtime/memory-browsing";
+} from "@goat2/client-runtime/memory-browsing";
 import {
   memoryHiddenSelectionLabel,
   MEMORY_FORGET_SELECTION_LIMIT,
@@ -23,13 +23,13 @@ import {
 import {
   forgetMemorySelection,
   type MemoryBatchForgetResult,
-} from "@goat/client-runtime/state/memory";
+} from "@goat2/client-runtime/state/memory";
 import * as Option from "effect/Option";
 import { useContext, useState } from "react";
 import { Menu } from "../../components/ui/Menu";
 import { Pressable, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
-import { presentMemoryItem } from "@goat/client-runtime/memory-presentation";
+import { presentMemoryItem } from "@goat2/client-runtime/memory-presentation";
 import { useThreadShells } from "../../state/entities";
 import { memoryEnvironment as memory } from "../../state/memory";
 import { useAtomCommand } from "../../state/use-atom-command";

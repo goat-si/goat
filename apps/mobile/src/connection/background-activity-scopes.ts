@@ -1,5 +1,5 @@
-import type { EnvironmentRpcSubscriptionObservation } from "@goat/client-runtime/rpc";
-import { type BackgroundScope, type EnvironmentId, WS_METHODS } from "@goat/contracts";
+import type { EnvironmentRpcSubscriptionObservation } from "@goat2/client-runtime/rpc";
+import { type BackgroundScope, type EnvironmentId, WS_METHODS } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 
 interface RetainedScope {

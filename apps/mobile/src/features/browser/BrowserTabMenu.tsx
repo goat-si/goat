@@ -9,7 +9,7 @@ import {
   type PreviewAdjustInput,
   type PreviewSessionSnapshot,
   type PreviewViewportSetting,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { PREVIEW_VIEWPORT_PRESETS } from "@goat2/client/preview-viewport";
 import { Platform } from "react-native";
 

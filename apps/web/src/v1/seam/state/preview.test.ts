@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { readGoat2ThreadBrowser, useGoat2BrowserTabsStore } from "../previewStateStore";

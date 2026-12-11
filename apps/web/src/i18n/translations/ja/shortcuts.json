@@ -1,4 +1,5 @@
 {
+  "shortcuts.command.artifactsOpen": "アーティファクト: Studio を開く",
   "shortcuts.command.settingsOpen": "設定: 開く",
   "shortcuts.command.shortcutsHelp": "ショートカット: 一覧を表示",
   "shortcuts.help.builtin.browserHardReload": "ブラウザページをハードリロード",

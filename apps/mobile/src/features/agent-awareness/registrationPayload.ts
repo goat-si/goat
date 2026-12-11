@@ -1,4 +1,4 @@
-import type { RelayDeviceRegistrationRequest } from "@goat/contracts/relay";
+import type { RelayDeviceRegistrationRequest } from "@goat2/contracts/relay";
 
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { supportsAgentAwarenessPush } from "./capabilities";

@@ -2,7 +2,7 @@ import {
   VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ,
   type EnvironmentId,
   type VoiceTranscriptionInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
@@ -10,7 +10,7 @@ import {
   validateCanonicalVoiceWav,
   type EnvironmentVoiceRequestContext,
   type VoiceTranscriber,
-} from "@goat/client-runtime/voice-input";
+} from "@goat2/client-runtime/voice-input";
 
 export function createEnvironmentWavTranscriber(input: {
   environmentId: EnvironmentId;

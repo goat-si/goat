@@ -1,4 +1,4 @@
-import { AuthTerminalOperateScope, type EnvironmentId, type ThreadId } from "@goat/contracts";
+import { AuthTerminalOperateScope, type EnvironmentId, type ThreadId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 
 import { readEnvironmentScope } from "../../state/session";

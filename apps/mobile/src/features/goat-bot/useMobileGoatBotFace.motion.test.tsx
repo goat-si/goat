@@ -1,6 +1,6 @@
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { FACE_MOTION_RANK, type GoatBotFaceState } from "@goat/client-runtime/goatBot";
+import { FACE_MOTION_RANK, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const env = vi.hoisted(() => ({ active: true, reduced: false, focused: true }));

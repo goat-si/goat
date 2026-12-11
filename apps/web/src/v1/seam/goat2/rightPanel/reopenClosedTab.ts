@@ -11,7 +11,7 @@
 //   waits at the back of the list, v1 `defer`). Returns the thread whose tab came back, so the caller shows that thread
 //   (v1 navigates to it).
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 
 import { type ClosedView, type ClosedViewEntry, useClosedViewStore } from "../../../closedViewStore";
 import { randomUUID } from "../../../lib/utils";

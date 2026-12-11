@@ -1,4 +1,4 @@
-import { ThreadId, type DeviceServiceState } from "@goat/contracts";
+import { ThreadId, type DeviceServiceState } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

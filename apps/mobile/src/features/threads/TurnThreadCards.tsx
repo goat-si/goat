@@ -1,14 +1,14 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   getMobileFleetSnapshots,
   holdMobileMachineInterest,
   subscribeMobileFleetSnapshots,
 } from "@goat2/client/fleet-interest";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
-import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
-import { keptResultPlace } from "@goat/shared/turnThreadTargets";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
+import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
+import { keptResultPlace } from "@goat2/shared/turnThreadTargets";
 import { use, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 

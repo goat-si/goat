@@ -1,4 +1,4 @@
-import { changeRequestReferenceAutolinker } from "@goat/client-runtime/pull-request-markdown";
+import { changeRequestReferenceAutolinker } from "@goat2/client-runtime/pull-request-markdown";
 import { describe, expect, it } from "vite-plus/test";
 
 import { nativePullRequestMarkdown } from "./pullRequestAutolinks";

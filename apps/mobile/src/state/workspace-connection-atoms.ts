@@ -1,7 +1,7 @@
-import type { EnvironmentPresentation, NetworkStatus } from "@goat/client-runtime/connection";
-import type { EnvironmentCatalogState } from "@goat/client-runtime/state/connections";
-import type { EnvironmentId } from "@goat/contracts";
-import { createEnvironmentSummaryAtoms } from "@goat/client-runtime/state/presentation";
+import type { EnvironmentPresentation, NetworkStatus } from "@goat2/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@goat2/client-runtime/state/connections";
+import type { EnvironmentId } from "@goat2/contracts";
+import { createEnvironmentSummaryAtoms } from "@goat2/client-runtime/state/presentation";
 import { Atom } from "effect/reactivity";
 
 import {

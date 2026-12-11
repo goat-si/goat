@@ -1,5 +1,5 @@
 // Exponential retry ladders shared by the Web host transport (apps/web/src/host/transport.ts reconnect, client.ts inbox
-// resync) and the phone runtime (packages/v1/client-runtime connection/reconnectBackoff.ts, loopbackHost.ts and the
+// resync) and the phone runtime (packages/client-runtime connection/reconnectBackoff.ts, loopbackHost.ts and the
 // goat2 thread subscription resync in rpc/client.ts). Each caller keeps its own policy; only the ladder is shared.
 
 /** One ladder: attempt n waits up to min(maxMs, baseMs * 2^n). */

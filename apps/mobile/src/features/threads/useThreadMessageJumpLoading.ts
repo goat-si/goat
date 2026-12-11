@@ -1,4 +1,4 @@
-import type { MessageId } from "@goat/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ThreadFeedHistoryControls } from "./ThreadFeed";

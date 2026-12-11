@@ -4,7 +4,7 @@ import type {
   FleetMachine,
   FleetSnapshot,
   FleetThread,
-} from "@goat/client-runtime/state/fleet";
+} from "@goat2/client-runtime/state/fleet";
 import {
   compactGraphLimits,
   COMPACT_GRAPH_NODES,
@@ -13,7 +13,7 @@ import {
   type FleetAggregate,
 } from "@goat2/client/fleet-layout";
 import { fleetMachineWork } from "@goat2/client/fleet-machine-description";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import Svg, { Ellipse, Path } from "react-native-svg";

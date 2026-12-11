@@ -1,5 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { supportsMemoryProtocol, type EnvironmentId } from "@goat/contracts";
+import { supportsMemoryProtocol, type EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { useContext, useEffect, useRef, useState } from "react";
 import { useGT } from "../../i18n/I18nProvider";

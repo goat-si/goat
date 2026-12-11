@@ -3,7 +3,7 @@
 // recording.startScreencast, the desktop's capture trigger, a real compositor + MediaRecorder on a canvas stream, the
 // recording indicator; click again = stopScreencast + save + "Recording saved". A recording.onPrivate event turns the
 // compositor's frames into the solid private frame (no page pixel) until it ends.
-import { DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER } from "@goat/contracts";
+import { DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER } from "@goat2/contracts";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";

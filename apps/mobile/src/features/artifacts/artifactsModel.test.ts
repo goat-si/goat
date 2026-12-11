@@ -44,6 +44,13 @@ describe("artifact list grouping", () => {
     expect(filtered.pinned).toEqual([]);
     expect(filtered.recent.map((r) => r.artifactId)).toEqual(["a"]);
   });
+
+  it("combines the kind filter with title search and recognizes server pin counts", () => {
+    const list = [record("a", "Alpha plan", 1), { ...record("b", "Alpha chart", 3), kind: "chart_json", pinnedCount: 1 }];
+    const groups = groupArtifacts(list, new Set(), "alpha", "chart_json");
+    expect(groups.pinned.map((r) => r.artifactId)).toEqual(["b"]);
+    expect(groups.recent).toEqual([]);
+  });
 });
 
 describe("version switching", () => {

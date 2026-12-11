@@ -1,9 +1,9 @@
-import type { ComposerContextId, ComposerContextKind } from "@goat/contracts";
+import type { ComposerContextId, ComposerContextKind } from "@goat2/contracts";
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
   replaceComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 export interface ComposerContextReference {
   kind: ComposerContextKind;

@@ -1,7 +1,7 @@
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { v2Projection } from "../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
+import { v2Projection } from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
 import { sideChatMarker } from "../features/threads/sideChatMarker";
 import { threadDetailToShell } from "./thread-detail-shell";
 

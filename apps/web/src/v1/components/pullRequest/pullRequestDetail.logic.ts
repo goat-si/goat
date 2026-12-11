@@ -1,5 +1,5 @@
 // Adapted from GOAT 1 pullRequestDetail.logic.ts:350-716 @ 916b5ccc1b2.
-import type { PullRequestActivity, PullRequestActor as PullRequestActivityActor, PullRequestComment, PullRequestCommit, PullRequestReaction } from "@goat/contracts";
+import type { PullRequestActivity, PullRequestActor as PullRequestActivityActor, PullRequestComment, PullRequestCommit, PullRequestReaction } from "@goat2/contracts";
 export type TimelineSummary = { state: string; author?: PullRequestActivityActor };
 
 export type PullRequestReviewOutcome = "approved" | "changes-requested" | "dismissed";

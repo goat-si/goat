@@ -1,5 +1,5 @@
-import { getCloneDestinationForPickedFolder } from "@goat/client-runtime/operations/projects";
-import type { EnvironmentId } from "@goat/contracts";
+import { getCloneDestinationForPickedFolder } from "@goat2/client-runtime/operations/projects";
+import type { EnvironmentId } from "@goat2/contracts";
 import type { AddProjectCloneFlow } from "./CommandPalette.logic";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 

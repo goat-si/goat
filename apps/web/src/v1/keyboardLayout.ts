@@ -1,4 +1,4 @@
-import type { ShortcutKeyboardLayoutMap } from "@goat/shared/keybindings";
+import type { ShortcutKeyboardLayoutMap } from "@goat2/shared/keybindings";
 
 interface KeyboardLayoutSource extends Partial<
   Pick<EventTarget, "addEventListener" | "removeEventListener">

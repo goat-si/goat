@@ -2,15 +2,15 @@
 // "Copy thread" elsewhere (or an agent's goat-thread:// link) is replaced by the composer's thread reference plus its
 // context record, so the chip shows the thread's title and the agent gets the thread to read when the message is sent.
 // Only text that arrived in one change (a paste, a keyboard suggestion) converts; typing a link by hand stays text.
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { shortThreadIdLabel } from "@goat2/client/remote-reports";
 import { findPastedThreadLinks } from "@goat2/client/thread-link-paste";
-import { ThreadId, type EnvironmentId, type ThreadContextRecord } from "@goat/contracts";
+import { ThreadId, type EnvironmentId, type ThreadContextRecord } from "@goat2/contracts";
 import {
   formatComposerContextReference,
   sanitizeComposerContextLabel,
   toKindScopedComposerContextId,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 import { resolveMobileThreadLink } from "./mobileThreadLinks";
 import { encodeRemoteMachineThreadId } from "@goat2/client";

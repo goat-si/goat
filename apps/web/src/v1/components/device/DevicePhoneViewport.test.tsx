@@ -73,7 +73,7 @@ it("cancels active touch via onInputCancel cleanup callback instead of ending it
   const touch = vi.fn();
   let cancelCallback: (() => void) | null = null;
   const viewerRef: { current: null } = { current: null };
-  const interactionRef: { current: ReturnType<typeof import("@goat/client-runtime/device/phone-interaction").createPhoneInteraction> | null } = {
+  const interactionRef: { current: ReturnType<typeof import("@goat2/client-runtime/device/phone-interaction").createPhoneInteraction> | null } = {
     current: null,
   };
   const viewer = {

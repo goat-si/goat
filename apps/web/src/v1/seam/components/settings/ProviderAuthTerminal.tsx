@@ -1,7 +1,7 @@
 import { HostErrorText } from "../../../../i18n/HostErrorText";
 import { useWebT, webT } from "../../../../i18n/index.ts";
 // Seam for v1 apps/web/src/components/settings/ProviderAuthTerminal.tsx (goat 916b5ccc1b2).
-import type { ProviderAuthResponse } from "@goat/contracts";
+import type { ProviderAuthResponse } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import { GhosttyTerminalSurface } from "../../../terminal/ghostty/surface";
 import { ensureLocalApi } from "../../../localApi";

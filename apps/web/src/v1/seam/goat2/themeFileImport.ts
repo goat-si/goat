@@ -84,7 +84,7 @@ export function importedThemeFromDefinition(theme: ThemeDefinition): ThemeImport
 async function themeCssFailure(css: string | undefined): Promise<ThemeImportFailure | null> {
   if (css === undefined) return null;
   try {
-    const { sanitizeThemeCss } = await import("../../../../../../packages/v1/shared/src/themeCssSanitizer.ts");
+    const { sanitizeThemeCss } = await import("../packages/shared/src/themeCssSanitizer.ts");
     sanitizeThemeCss(css);
     return null;
   } catch (error) {

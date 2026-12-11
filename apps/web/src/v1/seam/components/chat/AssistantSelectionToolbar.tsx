@@ -8,7 +8,7 @@ import {
   MessageId,
   type AssistantCitation,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { QuoteIcon } from "~/components/solar";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";

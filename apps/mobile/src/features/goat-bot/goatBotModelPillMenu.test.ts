@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 
-import { EnvironmentId, ProviderInstanceId } from "@goat/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@goat2/contracts";
 
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 

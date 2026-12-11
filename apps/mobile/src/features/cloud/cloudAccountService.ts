@@ -6,13 +6,13 @@ import {
   readmitConnectKey,
   ManagedRelay,
   setManagedRelaySession,
-} from "@goat/client-runtime/relay";
+} from "@goat2/client-runtime/relay";
 import {
   reportAtomCommandResult,
   runAtomCommand,
   settleAsyncResult,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 
 import { runtime } from "../../lib/runtime";

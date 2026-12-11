@@ -6,7 +6,7 @@ import {
   ProviderInstanceId,
   type Handoff,
   type SshHandoffProgressResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { AtomRegistry, type AsyncResult as AtomAsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";

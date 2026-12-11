@@ -1,9 +1,9 @@
-// Seam (perf.md #7): replaces @goat/client-runtime/clock (lifted verbatim at
+// Seam (perf.md #7): replaces @goat2/client-runtime/clock (lifted verbatim at
 // apps/web/src/v1/packages/client-runtime/src/clock.ts @916b5ccc1b2). Re-exports server-clock and deadline helpers
 // unchanged, and pauses periodic UI tick clocks (secondTick, minuteTick) while document.visibilityState === "hidden",
 // resuming immediately on visibilitychange so hidden windows burn 0 timer CPU.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ClockStore } from "../../../../../../../../packages/v1/client-runtime/src/clock.ts";
+import type { ClockStore } from "../../../../../../../../packages/client-runtime/src/clock.ts";
 
 export {
   beginServerClockSample,
@@ -14,7 +14,7 @@ export {
   toServerClock,
   type ClockStore,
   type DeadlineStore,
-} from "../../../../../../../../packages/v1/client-runtime/src/clock.ts";
+} from "../../../../../../../../packages/client-runtime/src/clock.ts";
 
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";

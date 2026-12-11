@@ -4,7 +4,7 @@
 // and subscriber notifications so Retry updates rendered media immediately without disconnect races.
 // P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { clearHostedAssetBlobs, onClearHostedAssetBlobs } from "../../../hosted/hostedHttp.ts";

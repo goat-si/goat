@@ -7,8 +7,8 @@ import { getMobileThemeVariables } from "../../lib/mobileTheme";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { diffWordsWithSpace } from "diff";
 import { AsyncResult } from "effect/reactivity";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { EnvironmentId, ProjectId, type PullRequestDiffResult } from "@goat/contracts";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { EnvironmentId, ProjectId, type PullRequestDiffResult } from "@goat2/contracts";
 
 import { combinePullRequestDiffPages } from "../pull-requests/pullRequestDiffPages";
 import { createPullRequestDiffHighlightFiles } from "../pull-requests/pullRequestDiffHighlightFiles";

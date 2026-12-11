@@ -1,5 +1,5 @@
 // The provider skill and slash command lists a composer shows, free of the provider contract. Workspace snapshots,
-// built-in skills and the refresh atoms stay in packages/v1/client-runtime/src/providerSkills.ts.
+// built-in skills and the refresh atoms stay in packages/client-runtime/src/providerSkills.ts.
 
 export type ProviderSkillSourceKind =
   | "builtin"

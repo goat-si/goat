@@ -307,7 +307,7 @@ vi.mock("./WorkspaceMuseDock", () => ({
 const { BotsTabScreen } = await import("./BotsTabScreen");
 const { resetFleetUiState, selectFleetMachine } = await import("../fleet/fleetModel");
 const { remoteMachineKey } = await import("../fleet/threadMachine");
-const { EnvironmentId } = await import("@goat/contracts");
+const { EnvironmentId } = await import("@goat2/contracts");
 const { forgetMobileBotPinnedRead, MOBILE_BOT_PINNED_KEY } = await import("../goat-bot/mobileBotPinned");
 const { defaultHotShellKvStore } = await import("../../persistence/hot-shell-store");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

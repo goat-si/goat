@@ -9,7 +9,7 @@ vi.mock("../../lib/appState", async (original) => ({
   ...(await original<typeof import("../../lib/appState")>()),
   useReduceMotionEnabled: () => false,
 }));
-import { BotThreadRow, ChannelTaskId } from "@goat/contracts";
+import { BotThreadRow, ChannelTaskId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -357,8 +357,8 @@ vi.mock("../../components/ui/Button", () => ({
 }));
 // Read acknowledgements and pin changes go to state.run so a test sees what the server would
 // receive; every other command runs as before.
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@goat/client-runtime/state/runtime")>();
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>();
   const runAtomCommand = ((...args: Parameters<typeof real.runAtomCommand>) =>
     ["readThrough", "pinned", "clientRequestId"].some(
       (key) =>
@@ -368,7 +368,7 @@ vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
       : real.runAtomCommand(...args)) as typeof real.runAtomCommand;
   return { ...real, runAtomCommand };
 });
-import { resetTaskReadAcknowledgementsForTests } from "@goat/client-runtime/goatBot";
+import { resetTaskReadAcknowledgementsForTests } from "@goat2/client-runtime/goatBot";
 import { MobileBotWork } from "./MobileBotWork";
 import { goatBotWorkListScope, type GoatBotKeptWork } from "./useKeptWhileOffline";
 

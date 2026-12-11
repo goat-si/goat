@@ -2,8 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { DiffList } from "../../../../host/wire.ts";
 import { useDiffPanelStore } from "../../../diffPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

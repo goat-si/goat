@@ -3,7 +3,7 @@ vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 
-import { BotId, ChannelTaskId, EnvironmentId, ThreadId, type BotProfile } from "@goat/contracts";
+import { BotId, ChannelTaskId, EnvironmentId, ThreadId, type BotProfile } from "@goat2/contracts";
 import { act } from "react";
 import { Platform } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";

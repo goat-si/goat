@@ -9,7 +9,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   type ChatWidth,
   type ClientSettings,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useWebT } from "../../../i18n/index.ts";
 import { useFoldLongBotAnswers, writeFoldLongBotAnswers } from "../../../ui-state/botAnswerFold.ts";
 import { discoverInstalledFonts } from "../../components/settings/FontFamilyPicker";

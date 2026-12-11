@@ -234,7 +234,7 @@ fn a_schema_2_store_upgrades_and_its_unreferenced_blobs_start_the_grace_at_open(
         // Back to schema 2: no stamp column, a zero row left by a P1-B build that died before GC.
         exec(
             &store,
-            "ALTER TABLE blobs DROP COLUMN unreferenced_at_ms; PRAGMA user_version = 2;",
+            "ALTER TABLE artifacts DROP COLUMN starred; ALTER TABLE blobs DROP COLUMN unreferenced_at_ms; PRAGMA user_version = 2;",
         );
     }
     now.store(T0 + 2 * HOUR, Ordering::SeqCst);

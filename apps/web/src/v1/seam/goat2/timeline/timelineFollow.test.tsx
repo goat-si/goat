@@ -8,8 +8,8 @@ import {
   type TimelineViewport,
 } from "../../../components/chat/timelineViewport.ts";
 import { rememberTimelinePosition } from "../../../components/chat/timelineScrollAnchoring.ts";
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { item, line } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";

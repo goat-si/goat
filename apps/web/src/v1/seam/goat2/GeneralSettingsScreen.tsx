@@ -13,7 +13,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   type QuitConfirmationMode,
   type TimestampFormat,
-} from "@goat/contracts/settings";
+} from "@goat2/contracts/settings";
 import { useGT } from "gt-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";

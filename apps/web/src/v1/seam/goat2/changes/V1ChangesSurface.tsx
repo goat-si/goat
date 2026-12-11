@@ -4,7 +4,7 @@
 // file finder strip (path search, status pills, hide generated, synced with DiffPanel's hide-test-files toggle, with
 // click-to-reveal file chips), live mid-turn mutation tracking so DiffPanel refreshes as edits land mid-turn, and
 // one-click checkpoint rollback + undo safety for ready turn checkpoints.
-import { ThreadId, type RunId } from "@goat/contracts";
+import { ThreadId, type RunId } from "@goat2/contracts";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { isTestChangedFile } from "./changedFileKind";

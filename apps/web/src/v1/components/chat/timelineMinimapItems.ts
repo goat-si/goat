@@ -1,9 +1,9 @@
-import type { AssistantCitation } from "@goat/contracts";
-import { collectAssistantCitations } from "@goat/shared/assistantCitations";
+import type { AssistantCitation } from "@goat2/contracts";
+import { collectAssistantCitations } from "@goat2/shared/assistantCitations";
 import {
   collectComposerContextReferences,
   isAttachmentOnlyBootstrapPrompt,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import type { Nodes } from "mdast";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkGfm from "remark-gfm";

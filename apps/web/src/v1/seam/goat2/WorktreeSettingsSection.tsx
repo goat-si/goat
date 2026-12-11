@@ -3,7 +3,7 @@ import { useLatestRef } from "../../../lib/useLatest";
 // Project-scope controls are omitted: GOAT 2 has no per-project cleanup UI yet.
 import { useRef, useState, type ReactNode } from "react";
 import { msg, useGT, useMessages } from "gt-react";
-import { StorageCleanupSettings, type StorageCleanupSettingsPatch } from "@goat/contracts";
+import { StorageCleanupSettings, type StorageCleanupSettingsPatch } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { WorktreeRetentionRows } from "../../components/settings/WorktreeRetentionRows";

@@ -1,10 +1,10 @@
-import { forgetNewBotEnvironment } from "@goat/client-runtime/goatBot";
-import { removedWithRelay } from "@goat/client-runtime/connection";
+import { forgetNewBotEnvironment } from "@goat2/client-runtime/goatBot";
+import { removedWithRelay } from "@goat2/client-runtime/connection";
 import {
   ChannelListBotsResult,
   ChannelListOpenAsksResult,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Equal from "effect/Equal";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";

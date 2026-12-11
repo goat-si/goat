@@ -25,7 +25,7 @@ import {
 import { fatalErrorCrashRecords, readRecordedFatalErrors, redactCrashRecord } from "./fatal-error-log";
 import { appFatalErrorLogFile } from "./fatal-error-log-file";
 import { ThreadStreamsSection, useThreadStreamDiagnostics } from "./ThreadStreamsSection";
-import { formatThreadStreamReport } from "@goat/client-runtime/state/thread-stream-diagnostics";
+import { formatThreadStreamReport } from "@goat2/client-runtime/state/thread-stream-diagnostics";
 
 // expo-updates retains only seven days of logs.
 const LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;

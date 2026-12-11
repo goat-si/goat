@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import type { MediaCapabilitiesResponse } from "@goat2/client";
 import { fetchMobileMediaCapabilities } from "./api";
 

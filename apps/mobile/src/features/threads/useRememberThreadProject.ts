@@ -1,7 +1,7 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useFocusEffect } from "@react-navigation/native";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback } from "react";
 

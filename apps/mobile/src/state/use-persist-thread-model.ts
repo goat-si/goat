@@ -1,5 +1,5 @@
-import { AuthOrchestrationOperateScope, type ModelSelection } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope, type ModelSelection } from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import * as Dialog from "../components/ui/Dialog";
 import { readEnvironmentScope } from "./session";
 import { threadEnvironment } from "./threads";

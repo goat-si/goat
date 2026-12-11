@@ -1,4 +1,4 @@
-import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@goat/contracts";
+import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@goat2/contracts";
 
 export interface CodexSetupSectionProps {
   readonly environmentId: EnvironmentId;

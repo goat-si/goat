@@ -1,6 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import type { GoatBotActivity, GoatBotRow } from "@goat/client-runtime/goatBot";
+import type { GoatBotActivity, GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { vi } from "vite-plus/test";
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";

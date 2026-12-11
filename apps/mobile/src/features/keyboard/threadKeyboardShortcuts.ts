@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import { useCallback } from "react";
 
 import type { ThreadListV2ListItem } from "../threads/threadListV2";

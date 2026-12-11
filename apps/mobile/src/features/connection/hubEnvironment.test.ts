@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   BearerConnectionCredential,
@@ -7,12 +7,12 @@ import {
   BearerConnectionTarget,
   CredentialStore,
   ProfileStore,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import {
   ConnectionCatalogDocument,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   Persistence,
-} from "@goat/client-runtime/platform";
+} from "@goat2/client-runtime/platform";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

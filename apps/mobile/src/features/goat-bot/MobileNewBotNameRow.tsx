@@ -1,5 +1,5 @@
-import { isGeneratedBotName } from "@goat/client-runtime/goatBot";
-import type { BotProfile, EnvironmentId } from "@goat/contracts";
+import { isGeneratedBotName } from "@goat2/client-runtime/goatBot";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { useState, type ReactNode } from "react";
 import { AccessibilityInfo, Platform, Pressable, Text, TextInput, View } from "react-native";
 

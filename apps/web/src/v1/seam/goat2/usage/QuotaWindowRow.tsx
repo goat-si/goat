@@ -1,6 +1,6 @@
 import { useWebLocale, useWebT } from "../../../../i18n/index.ts";
 import { useLayoutEffect, useState } from "react";
-import type { TimestampFormat } from "@goat/contracts";
+import type { TimestampFormat } from "@goat2/contracts";
 import type { QuotaWindowItem } from "@goat2/usage-model";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { barColor, PaceIcon } from "../../../components/usage/UsageLimits";

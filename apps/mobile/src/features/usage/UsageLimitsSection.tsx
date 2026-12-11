@@ -1,4 +1,4 @@
-import { resetCreditFailureText } from "@goat/client-runtime/state/usage";
+import { resetCreditFailureText } from "@goat2/client-runtime/state/usage";
 import * as Dialog from "../../components/ui/Dialog";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -9,7 +9,7 @@ import {
   type ServerProvider,
   type ServerProviderResetCredits,
   type ServerProviderUsageWindow,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   type ResetCreditChoice,
   resetCreditChoices,
@@ -17,7 +17,7 @@ import {
   paceOf,
   paceRemainingPercent,
   remainingPercent,
-} from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
 import { type ReactNode, useContext, useRef, useState } from "react";
 import { Atom } from "effect/reactivity";
 import { Pressable, View } from "react-native";

@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ChildSetup } from "@goat/client-runtime/hub-devices";
+import type { ChildSetup } from "@goat2/client-runtime/hub-devices";
 import {
   CHILD_SETUP_PERMISSION_NOTE,
   CHILD_SETUP_QUOTA_NOTE,
   CHILD_STEP_OUTCOME_LABEL,
 } from "@goat2/client/hub-devices";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useRef, useState } from "react";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

@@ -1,5 +1,5 @@
-import { StoredOrchestrationShellSnapshot } from "@goat/client-runtime/platform";
-import { deferPullRequests, detachPullRequests } from "@goat/client-runtime/state/shell";
+import { StoredOrchestrationShellSnapshot } from "@goat2/client-runtime/platform";
+import { deferPullRequests, detachPullRequests } from "@goat2/client-runtime/state/shell";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";

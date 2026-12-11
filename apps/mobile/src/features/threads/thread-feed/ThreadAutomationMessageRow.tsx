@@ -1,7 +1,7 @@
 import type { MarkdownLinkHandlers, MarkdownStyleSet } from "../AssistantMarkdownBlocks";
 import * as Haptics from "expo-haptics";
-import type { OrchestrationMessageContext, EnvironmentId, ScheduledTaskId } from "@goat/contracts";
-import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";
+import type { OrchestrationMessageContext, EnvironmentId, ScheduledTaskId } from "@goat2/contracts";
+import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useNavigation } from "@react-navigation/native";
 import { Pressable, type ColorValue, View } from "react-native";

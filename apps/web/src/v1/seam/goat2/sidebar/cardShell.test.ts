@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isSideChatThread } from "@goat/contracts";
+import { isSideChatThread } from "@goat2/contracts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
-import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
-import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
+import { foldsUnderLauncherRow } from "@goat2/client-runtime/state/launch-fold";
+import { hasUnseenCompletion, resolveThreadListStatus } from "@goat2/client-runtime/state/thread-list-priority";
 import { cardEnvironmentId, cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
-import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
+import { resolveThreadWorkingStartedAt } from "@goat2/client-runtime/state/models";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
 

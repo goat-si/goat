@@ -4,9 +4,9 @@ import {
   type ModelSelection,
   type OrchestrationV2ThreadProjection,
   type ServerConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
-import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
+import type { PendingThreadRequests } from "@goat2/client-runtime/state/thread-requests";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { Cause } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -67,8 +67,8 @@ vi.mock("react", () => ({
   ],
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
-vi.mock("@goat/client-runtime/state/context-window", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@goat/client-runtime/state/context-window")>()),
+vi.mock("@goat2/client-runtime/state/context-window", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@goat2/client-runtime/state/context-window")>()),
   compactBeforeSendTokens: (input: { readonly selection: ModelSelection; readonly now: string }) =>
     input.selection.model === state.compactModel && input.now >= state.compactDueAt
       ? 248_000

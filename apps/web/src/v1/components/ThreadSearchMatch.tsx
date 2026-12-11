@@ -3,7 +3,7 @@ import {
   splitSearchText,
   type SearchMatchHint,
   type SearchRange,
-} from "@goat/shared/paletteSearch";
+} from "@goat2/shared/paletteSearch";
 
 /** `text` with each range in semibold foreground. */
 function HighlightedSearchText(props: { text: string; ranges: ReadonlyArray<SearchRange> }) {

@@ -1,4 +1,4 @@
-import { QUIET_RESUME_MS, type Wakeups } from "@goat/client-runtime/connection";
+import { QUIET_RESUME_MS, type Wakeups } from "@goat2/client-runtime/connection";
 import { MAX_ACTIVE_MOBILE_SOCKETS } from "./mobile-socket-governor";
 
 export { QUIET_RESUME_MS };

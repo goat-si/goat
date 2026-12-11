@@ -1,7 +1,7 @@
 // @effect-diagnostics globalDate:off - The tracker runs in an atom subscription, outside an Effect runtime.
-import { parseThreadKey, threadKey } from "@goat/client-runtime/state/entities";
-import type { EnvironmentThread } from "@goat/client-runtime/state/shell";
-import type { ScopedThreadRef } from "@goat/contracts";
+import { parseThreadKey, threadKey } from "@goat2/client-runtime/state/entities";
+import type { EnvironmentThread } from "@goat2/client-runtime/state/shell";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 

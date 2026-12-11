@@ -7,7 +7,7 @@ import {
   useEffect,
   useState,
 } from "react";
-import type { AssetResource } from "@goat/contracts";
+import type { AssetResource } from "@goat2/contracts";
 import {
   PREVIEW_FRAME_STALE_MS,
   type LiveViewInputEvent,

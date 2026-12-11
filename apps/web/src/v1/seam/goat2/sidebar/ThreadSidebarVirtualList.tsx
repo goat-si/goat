@@ -3,8 +3,8 @@
 // context menus, unread/snooze/child-state badges, and keyboard navigation (row arrows + global shortcuts).
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 import { useWebT } from "../../../../i18n/index.ts";
 import type { SidebarSection } from "../../../components/Sidebar.logic.ts";

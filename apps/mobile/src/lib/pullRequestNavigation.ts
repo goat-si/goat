@@ -1,10 +1,10 @@
-import { parsePullRequestAnchor } from "@goat/shared/pullRequestAnchor";
+import { parsePullRequestAnchor } from "@goat2/shared/pullRequestAnchor";
 import {
   resolveChangeRequestLinkTarget,
   type ChangeRequestLinkCapabilities,
-} from "@goat/client-runtime/change-request-links";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, ProjectId } from "@goat/contracts";
+} from "@goat2/client-runtime/change-request-links";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 
 /** The PullRequest route for a change request link from a project, or null for the browser. */
 export function nativePullRequestDestination(

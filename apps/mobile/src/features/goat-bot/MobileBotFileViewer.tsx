@@ -1,4 +1,4 @@
-import type { ChannelBotArtifact, EnvironmentId } from "@goat/contracts";
+import type { ChannelBotArtifact, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Modal, Pressable, Text, View } from "react-native";
 

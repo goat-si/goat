@@ -1,6 +1,6 @@
 // Boat machines as every client names them. Pure: no imports, safe for Hermes and the web alike.
 
-/** Boat's machine states, as packages/v1/contracts/src/cloudMachines.ts (CloudMachineState) lists them. */
+/** Boat's machine states, as packages/contracts/src/cloudMachines.ts (CloudMachineState) lists them. */
 export type CloudMachineState =
   | "init"
   | "provisioning"
@@ -26,8 +26,8 @@ export interface CloudMachineStatusInput {
 
 /**
  * Aliases with this prefix are reserved for machines a GOAT server manages. Restated from
- * CLOUD_MACHINE_ALIAS_PREFIX in packages/v1/contracts/src/cloudMachines.ts; a parity test in
- * packages/v1/client-runtime keeps the two equal.
+ * CLOUD_MACHINE_ALIAS_PREFIX in packages/contracts/src/cloudMachines.ts; a parity test in
+ * packages/client-runtime keeps the two equal.
  */
 export const CLOUD_MACHINE_ALIAS_PREFIX = "boat-";
 

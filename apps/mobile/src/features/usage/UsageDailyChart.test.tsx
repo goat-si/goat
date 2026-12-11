@@ -1,5 +1,5 @@
-import type { UsageProviderKind } from "@goat/contracts";
-import type { DailyTotals } from "@goat/shared/usageMerge";
+import type { UsageProviderKind } from "@goat2/contracts";
+import type { DailyTotals } from "@goat2/shared/usageMerge";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

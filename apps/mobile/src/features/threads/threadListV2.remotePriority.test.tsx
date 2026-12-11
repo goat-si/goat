@@ -1,12 +1,12 @@
 import { RegistryContext } from "@effect/atom-react";
-import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@goat/contracts";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@goat2/contracts";
 import * as Exit from "effect/Exit";
 import { AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { projectThreadShell } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection.ts";
+import { projectThreadShell } from "../../../../../packages/client-runtime/src/goat2/shellProjection.ts";
 
 type ThreadCard = Parameters<typeof projectThreadShell>[0];
 

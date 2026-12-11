@@ -1,4 +1,4 @@
-import type { PreviewSessionSnapshot } from "@goat/contracts";
+import type { PreviewSessionSnapshot } from "@goat2/contracts";
 
 export function latestBrowserTab(tabs: ReadonlyArray<PreviewSessionSnapshot>) {
   return tabs.reduce<PreviewSessionSnapshot | null>(

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthProvidersManageScope } from "@goat/contracts";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { AuthProvidersManageScope } from "@goat2/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

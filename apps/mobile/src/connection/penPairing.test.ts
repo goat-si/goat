@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pairing";
-import { toBase64Url } from "../../../../packages/v1/pen-protocol/src/client/bytes";
+import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
+import { toBase64Url } from "../../../../packages/pen-protocol/src/client/bytes";
 import { createPenPairing, pairingDevice, PenPairingBusyError, PenPairingDecodeError, type PenPairingOptions } from "./penPairing";
 
 const relay = "wss://relay.example";

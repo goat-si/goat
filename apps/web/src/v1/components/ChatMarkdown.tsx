@@ -1,37 +1,37 @@
 import { StreamingWordReveal } from "~/seam/goat2/motion/index";
 import { selectInlineCode } from "./chat/selectInlineCode";
 import { isElectronRenderer } from "../env";
-import { resolveWorkspaceFilePath } from "@goat/shared/path";
+import { resolveWorkspaceFilePath } from "@goat2/shared/path";
 import { GITHUB_ALERT_PRESENTATIONS } from "./chat/markdownAlertPresentations";
 import { orderedListGutterStyle } from "./chat/orderedListGutterStyle";
-import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@goat/shared/fileLinks";
+import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@goat2/shared/fileLinks";
 import {
   isWindowsDrivePathHref,
   normalizeMarkdownLinkDestination,
   extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
   inlineCodeFilePathCandidate,
-} from "@goat/shared/markdownLinks";
-import { taskListMarkerOffset } from "@goat/shared/markdownTaskList";
-import { isHostPath, workspaceRelativeFilePath } from "@goat/shared/path";
+} from "@goat2/shared/markdownLinks";
+import { taskListMarkerOffset } from "@goat2/shared/markdownTaskList";
+import { isHostPath, workspaceRelativeFilePath } from "@goat2/shared/path";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   SOURCE_CONTROL_MEDIA_ASSET,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   CHAT_MARKDOWN_REMARK_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
   CHAT_MARKDOWN_REHYPE_PLUGINS,
   decodeMarkdownLinkEscapes,
   remarkAssistantInsights,
-} from "@goat/shared/markdownPipeline";
+} from "@goat2/shared/markdownPipeline";
 import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
-} from "@goat/shared/composerContextClipboard";
+} from "@goat2/shared/composerContextClipboard";
 import {
   AssetWorkspaceAssetNotFoundError,
   AuthPreviewOperateScope,
@@ -39,13 +39,13 @@ import {
   type ScopedThreadRef,
   type ServerProviderSkill,
   type ThreadPullRequestKey,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
-import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
+} from "@goat2/client-runtime/state/runtime";
+import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
+import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat2/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
@@ -71,17 +71,17 @@ import { createIncrementalMarkdownPlugin } from "../markdown-incremental";
 import type { Pluggable, PluggableList } from "unified";
 import { defaultUrlTransform } from "react-markdown";
 import { CodexArtifactTemplateCard } from "./chat/CodexArtifactTemplateCard";
-import { parseAssistantCitationHref } from "@goat/shared/assistantCitations";
-import { parseComposerContextHref } from "@goat/shared/composerContextReferences";
-import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import { parseAssistantCitationHref } from "@goat2/shared/assistantCitations";
+import { parseComposerContextHref } from "@goat2/shared/composerContextReferences";
+import { parseThreadLinkHref } from "@goat2/shared/threadLinks";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
-import { mathKind } from "@goat/shared/markdownMath";
+import { mathKind } from "@goat2/shared/markdownMath";
 import remarkMath from "remark-math";
 import {
   artifactTemplateFromHastProperties,
   renderCodexInlineDirectivesAsMarkdown,
-} from "@goat/shared/codexMarkdownDirectives";
+} from "@goat2/shared/codexMarkdownDirectives";
 import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
 import { MarkdownMath } from "./chat/MarkdownMath";
 import {
@@ -118,7 +118,7 @@ import {
 } from "../markdown-links";
 import { markdownFileEditorTarget, resolveMarkdownFileHostPath } from "../markdownFileHostPath";
 import { normalizeMarkdownLinkHrefKey } from "./chatMarkdownLinkHref";
-import { isMarkdownFileLinkLabel } from "@goat/shared/markdownLinks";
+import { isMarkdownFileLinkLabel } from "@goat2/shared/markdownLinks";
 import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
@@ -140,10 +140,10 @@ import { filesystemEnvironment } from "../state/filesystem";
 import {
   claimWorkspaceBasenameLookup,
   workspaceLinkLookupQuery,
-} from "@goat/client-runtime/workspace-basename-lookup";
+} from "@goat2/client-runtime/workspace-basename-lookup";
 import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
-import { resolvePullRequestPreviewTarget } from "@goat/client-runtime/change-request-links";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { resolvePullRequestPreviewTarget } from "@goat2/client-runtime/change-request-links";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { useOpenLink } from "../browser/useOpenLink";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";

@@ -1,8 +1,8 @@
 // Small Memory entry points that Settings, the environment page and GOAT Bot rows render. They live
 // apart from SettingsMemoryRouteScreen so those surfaces do not load the full Memory screen at startup.
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, MemoryReportReference } from "@goat/contracts";
-import { memoryReportTarget } from "@goat/client-runtime/memory-presentation";
+import type { EnvironmentId, MemoryReportReference } from "@goat2/contracts";
+import { memoryReportTarget } from "@goat2/client-runtime/memory-presentation";
 import { useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo } from "react";
 

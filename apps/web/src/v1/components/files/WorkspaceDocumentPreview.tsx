@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { useState } from "react";
 
 import { useAssetUrlState } from "~/assets/assetUrls";

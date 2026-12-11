@@ -1,10 +1,10 @@
 import {
   createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
-} from "@goat/client-runtime/state/runtime";
-import { WS_METHODS } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import { WS_METHODS } from "@goat2/contracts";
 import { followNotesSessions } from "./subscription";
-import { noteSubscriptionSessions } from "@goat/client-runtime/notes/rpc";
+import { noteSubscriptionSessions } from "@goat2/client-runtime/notes/rpc";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { connectionAtomRuntime } from "../../../connection/runtime";
 
@@ -46,7 +46,7 @@ export const notesRpc = {
       label: "notes:feed",
       subscribe: (_input: {}) => followNotesSessions(noteSubscriptionSessions),
     });
-    const family = Atom.family((environmentId: import("@goat/contracts").EnvironmentId) =>
+    const family = Atom.family((environmentId: import("@goat2/contracts").EnvironmentId) =>
       Atom.make((get) =>
         get(readNotes.permissionAtom(environmentId))
           ? get(stream({ environmentId, input: {} }))
@@ -54,7 +54,7 @@ export const notesRpc = {
       ),
     );
     return (target: {
-      readonly environmentId: import("@goat/contracts").EnvironmentId;
+      readonly environmentId: import("@goat2/contracts").EnvironmentId;
       readonly input: {};
     }) => family(target.environmentId);
   })(),

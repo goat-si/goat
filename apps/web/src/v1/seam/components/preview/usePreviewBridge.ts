@@ -7,7 +7,7 @@
 // (seam/previewStateStore.ts, which also holds the favicon v1 kept in browserFaviconStore). There is no preview server
 // to report to and no agent pointer stream in slice 1 (plan D2: agent pointer = P3-S/P3-K wiring), so (1) and (4) are
 // not carried. docs/PROVENANCE.md bridge table.
-import type { DesktopPreviewTabState, PreviewSessionSnapshot, ScopedThreadRef } from "@goat/contracts";
+import type { DesktopPreviewTabState, PreviewSessionSnapshot, ScopedThreadRef } from "@goat2/contracts";
 import { useEffect, useEffectEvent } from "react";
 
 import { acquireBrowserSurfaceActivity } from "../../../browser/browserSurfaceStore";

@@ -1,4 +1,4 @@
-import { createRelayEnvironmentDiscoveryAtoms } from "@goat/client-runtime/state/relay";
+import { createRelayEnvironmentDiscoveryAtoms } from "@goat2/client-runtime/state/relay";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 

@@ -1,6 +1,6 @@
-// remainingPercent.ts: exact cases and a parity sweep against GOAT 1's packages/v1/shared/src/usageLimits.ts.
-import type { ServerProviderUsageWindow } from "@goat/contracts";
-import { remainingPercent as v1RemainingPercent } from "@goat/shared/usageLimits";
+// remainingPercent.ts: exact cases and a parity sweep against GOAT 1's packages/shared/src/usageLimits.ts.
+import type { ServerProviderUsageWindow } from "@goat2/contracts";
+import { remainingPercent as v1RemainingPercent } from "@goat2/shared/usageLimits";
 import { describe, expect, it } from "vitest";
 import { remainingPercent } from "./remainingPercent";
 

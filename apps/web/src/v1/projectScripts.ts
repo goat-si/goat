@@ -4,9 +4,9 @@ import {
   type KeybindingCommand,
   type ProjectId,
   type ProjectScript,
-} from "@goat/contracts";
-import type { UnifiedSettings } from "@goat/contracts/settings";
-import { resolveProjectScripts } from "@goat/shared/projectScripts";
+} from "@goat2/contracts";
+import type { UnifiedSettings } from "@goat2/contracts/settings";
+import { resolveProjectScripts } from "@goat2/shared/projectScripts";
 import * as Schema from "effect/Schema";
 const isScriptRunCommand = Schema.is(SCRIPT_RUN_COMMAND_PATTERN);
 

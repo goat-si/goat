@@ -1,11 +1,11 @@
-import { fromBase64Url, toBase64Url } from "../../../../packages/v1/pen-protocol/src/client/bytes";
-import { PenError } from "../../../../packages/v1/pen-protocol/src/client/errors";
-import { discardPairing, runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView, type PairResponse } from "../../../../packages/v1/pen-protocol/src/client/pairingFlow";
-import type { Clock, Random } from "../../../../packages/v1/pen-protocol/src/client/runtime";
+import { fromBase64Url, toBase64Url } from "../../../../packages/pen-protocol/src/client/bytes";
+import { PenError } from "../../../../packages/pen-protocol/src/client/errors";
+import { discardPairing, runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView, type PairResponse } from "../../../../packages/pen-protocol/src/client/pairingFlow";
+import type { Clock, Random } from "../../../../packages/pen-protocol/src/client/runtime";
 import { allowedPenRelays, decodeMobilePenPairQr, loadPenRelays } from "./penRelays";
 import { createPenMachines } from "./penMachines";
 import { nodeItems, PEN_KEY_PREFIX, serialized, validNodeId, type SecureItems } from "./penSecureItems";
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
 type NativePen = typeof import("@goat/mobile-pen-native");
 type Identity = { deviceId: string; environmentId: string; label: string };

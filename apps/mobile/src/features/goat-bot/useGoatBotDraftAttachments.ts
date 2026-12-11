@@ -1,4 +1,4 @@
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat/contracts";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat2/contracts";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { retainComposerAttachmentFile } from "../../lib/composerAttachmentFiles";

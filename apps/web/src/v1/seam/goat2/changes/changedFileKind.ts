@@ -1,6 +1,6 @@
 // Changed-file kinds for the GOAT 2 Changes tab and Git totals. Same rules and output as GOAT 1's
-// packages/v1/shared/src/changedFileKind.ts, kept local so the seam does not reach into packages/v1.
-// ChangedFileKinds matches the non-null PullRequestChangeBreakdown shape in @goat/contracts.
+// packages/shared/src/changedFileKind.ts, kept local so the seam does not reach into the lifted v1 packages.
+// ChangedFileKinds matches the non-null PullRequestChangeBreakdown shape in @goat2/contracts.
 
 export type ChangedFileKind = "code" | "tests" | "mocks" | "generated" | "docs";
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Cycle 1 guards for the live device view: one live view per device (UI-01), a locked or protected screen hidden at
 // once (M13), and Escape yielding control even while an IME composition is open (PD-204).
-import { DeviceHostId, DeviceId, EnvironmentId } from "@goat/contracts";
+import { DeviceHostId, DeviceId, EnvironmentId } from "@goat2/contracts";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

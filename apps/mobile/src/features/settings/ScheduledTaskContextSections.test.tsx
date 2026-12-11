@@ -6,7 +6,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type ScheduledTask,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({

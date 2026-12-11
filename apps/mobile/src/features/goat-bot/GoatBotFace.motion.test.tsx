@@ -1,6 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { goatBotFaceMotion } from "@goat/client-runtime/goatBot";
+import { goatBotFaceMotion } from "@goat2/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
 const native = vi.hoisted(() => ({

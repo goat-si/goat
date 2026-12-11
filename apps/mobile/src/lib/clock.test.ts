@@ -1,4 +1,4 @@
-import { canSnooze } from "@goat/client-runtime/state/thread-settled";
+import { canSnooze } from "@goat2/client-runtime/state/thread-settled";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

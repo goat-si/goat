@@ -1,0 +1,42 @@
+{
+  "name": "@goat2/pen-protocol",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./wire": "./src/wire.ts",
+    "./client/errors": "./src/client/errors.ts",
+    "./client/runtime": "./src/client/runtime.ts",
+    "./client/bytes": "./src/client/bytes.ts",
+    "./client/crypto": "./src/client/crypto.ts",
+    "./client/noise": "./src/client/noise.ts",
+    "./client/pairing": "./src/client/pairing.ts",
+    "./client/pairing-flow": "./src/client/pairingFlow.ts",
+    "./client/relay-client": "./src/client/relayClient.ts",
+    "./client/tunnel-client": "./src/client/tunnelClient.ts",
+    "./client/race": "./src/client/race.ts",
+    "./client/stream": "./src/client/stream.ts",
+    "./client/http1": "./src/client/http1.ts",
+    "./client/websocket": "./src/client/websocket.ts",
+    "./client/pen-fetch": "./src/client/penFetch.ts",
+    "./client/pen-websocket": "./src/client/penWebSocket.ts",
+    "./testing/loopback-node": "./src/client/testing/loopbackNode.ts",
+    "./vectors/service.json": "./vectors/service.json"
+  },
+  "scripts": {
+    "test": "vp test run --config ../vite.packages.config.ts --dir .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/ciphers": "catalog:",
+    "@noble/curves": "catalog:",
+    "@noble/hashes": "catalog:"
+  },
+  "devDependencies": {
+    "@goat2/shared": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "typescript": "npm:@tsc-rs/typescript@0.8.0",
+    "vite-plus": "1.4.0",
+    "ws": "catalog:"
+  }
+}

@@ -1,4 +1,4 @@
-import { type OrchestrationV2ThreadShell, RuntimeRequestId, ThreadId } from "@goat/contracts";
+import { type OrchestrationV2ThreadShell, RuntimeRequestId, ThreadId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it, vi } from "vite-plus/test";
 

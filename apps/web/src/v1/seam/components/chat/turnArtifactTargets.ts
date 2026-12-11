@@ -5,9 +5,9 @@
 // live, or, for an update logged before that, by its own arguments. A create or promote logged before that names no
 // artifact until its kept output is read (get_turn_item), as a thread card does. Several writes to one artifact in a
 // turn are one chip with the newest version.
-import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2TurnItem, RunId } from "@goat/contracts";
-import { goatCallTarget } from "@goat/contracts/agentSurface/callArguments";
-import { resolveGoatMcpShippedToolId } from "@goat/shared/goatMcpToolPresentation";
+import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2TurnItem, RunId } from "@goat2/contracts";
+import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
+import { resolveGoatMcpShippedToolId } from "@goat2/shared/goatMcpToolPresentation";
 
 import type { TimelineEntry } from "../../../session-logic";
 import type { MessagesTimelineRow } from "../../goat2/timeline/messages-timeline/types";

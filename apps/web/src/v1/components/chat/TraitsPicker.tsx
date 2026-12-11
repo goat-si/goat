@@ -8,7 +8,7 @@ import {
   replaceDescriptorCurrentValue,
   selectableProviderOptionChoices,
   isReasoningSelect,
-} from "@goat/client-runtime/model-traits";
+} from "@goat2/client-runtime/model-traits";
 import {
   type ModelSelection,
   type ProviderDriverKind,
@@ -17,14 +17,14 @@ import {
   type ProviderOptionSelection,
   type ScopedThreadRef,
   type ServerProviderModel,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
   normalizeModelSlug,
-} from "@goat/shared/model";
+} from "@goat2/shared/model";
 import { memo, useRef } from "react";
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { BrainIcon, ChevronRightIcon, GaugeIcon } from "~/components/solar";

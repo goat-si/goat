@@ -1,6 +1,6 @@
 // The info string after a ```live-html fence's language ("wide", "compact", title=...), read one way by the web's
 // ChatMarkdown (apps/web v1 seam components/chat/liveVisualShell.ts) and the phone's Markdown splitter
-// (apps/mobile features/threads/liveVisualBlocks.ts). The grammar is GOAT 1's (packages/v1/shared/src/htmlRender.ts
+// (apps/mobile features/threads/liveVisualBlocks.ts). The grammar is GOAT 1's (packages/shared/src/htmlRender.ts
 // parseLiveHtmlFenceMeta: wide or mode=wide, a quoted or bare title) with the phone's density=compact flag; a title is
 // trimmed and a blank one is none, as the phone's header already showed it.
 

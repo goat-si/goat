@@ -1,4 +1,4 @@
-import type { ScheduledTask } from "@goat/contracts";
+import type { ScheduledTask } from "@goat2/contracts";
 import type { SafeGTFn } from "../../i18n/safeGT";
 
 const GOAT2_PEN_CONNECTION_TAG = "Goat2PenConnectionTarget";

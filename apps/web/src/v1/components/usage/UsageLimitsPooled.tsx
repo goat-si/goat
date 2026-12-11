@@ -7,13 +7,13 @@ import {
   type LimitPoolWindow,
   type LimitPresentations,
   remainingPercent,
-} from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
 import {
   limitBoard,
   type LimitBoardGroup,
   type LimitBoardRow,
   type LimitBoardSection,
-} from "@goat/shared/usageLimitsBoard";
+} from "@goat2/shared/usageLimitsBoard";
 import { TriangleAlertIcon as AlertTriangleIcon, ExternalLinkIcon } from "~/components/solar";
 import { Fragment, type ReactNode } from "react";
 

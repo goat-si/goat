@@ -2,7 +2,7 @@ import { useRouteFocused } from "../../lib/screenActivity";
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
-import type { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import {
   makeMcpAppHost,
   McpAppHostRefusal,
@@ -11,17 +11,17 @@ import {
   type McpAppCallToolResult,
   type McpAppHost,
   type McpAppHostContext,
-} from "@goat/client-runtime/mcp-apps";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { CommandId, MessageId } from "@goat/contracts";
+} from "@goat2/client-runtime/mcp-apps";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import { CommandId, MessageId } from "@goat2/contracts";
 import {
   mcpAppAllowAttribute,
   mcpAppFileName,
   mcpAppFrameUrl,
   mcpAppReferencesEqual,
   type McpAppReference,
-} from "@goat/shared/mcpApp";
+} from "@goat2/shared/mcpApp";
 import * as Predicate from "effect/Predicate";
 import { AsyncResult } from "effect/reactivity";
 import Constants from "expo-constants";
@@ -57,7 +57,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import {
   GOAT_MCP_APP_RECEIVE_GLOBAL,
   LEGACY_MCP_APP_RECEIVE_GLOBAL,
-} from "@goat/contracts/legacyT3Names";
+} from "@goat2/contracts/legacyT3Names";
 import { MCP_APP_INLINE_MAX_HEIGHT, mcpAppInlineHeight } from "./mcpAppSizing";
 import {
   getCachedWidgetHeight,

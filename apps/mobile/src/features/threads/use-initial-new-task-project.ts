@@ -1,12 +1,12 @@
 import { AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { useNewTaskEnvironmentLoading } from "./use-new-task-environment-loading";
 import { useEffect, useRef } from "react";
 import { CommonActions, useIsFocused, useNavigation } from "@react-navigation/native";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import { pickableProjectGroups } from "@goat/client-runtime/state/project-grouping";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { updateComposerDraftSettings } from "../../state/use-composer-drafts";
 import { useWorkspaceBackNavigation } from "../workspace/useAndroidWorkspaceNavigation";

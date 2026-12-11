@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 
 /**
  * Toggles one connected environment in the Settings scope. `null` means every environment.

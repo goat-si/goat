@@ -1,4 +1,4 @@
-import type { ContextMenuItem, KeybindingCommand, ScopedThreadRef } from "@goat/contracts";
+import type { ContextMenuItem, KeybindingCommand, ScopedThreadRef } from "@goat2/contracts";
 import {
   AlarmClockIcon,
   ArchiveIcon,

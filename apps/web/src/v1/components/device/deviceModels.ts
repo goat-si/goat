@@ -3,8 +3,8 @@ import {
   resolveDeviceModelId,
   type DeviceAccessorySource,
   type DeviceModelSource,
-} from "@goat/client-runtime/device/model";
-import type { DevicePlatform } from "@goat/contracts";
+} from "@goat2/client-runtime/device/model";
+import type { DevicePlatform } from "@goat2/contracts";
 import iphone18Pro from "./models/iphone-18-pro.glb?url";
 import iphone18ProMax from "./models/iphone-18-pro-max.glb?url";
 import iphoneDuo from "./models/iphone-duo.glb?url";

@@ -1,5 +1,5 @@
-// mediaKind.ts: exact cases and a parity sweep against GOAT 1's packages/v1/shared/src/mediaPreview.ts.
-import { mediaKindFromPath as v1MediaKindFromPath } from "@goat/shared/mediaPreview";
+// mediaKind.ts: exact cases and a parity sweep against GOAT 1's packages/shared/src/mediaPreview.ts.
+import { mediaKindFromPath as v1MediaKindFromPath } from "@goat2/shared/mediaPreview";
 import { describe, expect, it } from "vitest";
 import { mediaKindFromPath } from "./mediaKind";
 

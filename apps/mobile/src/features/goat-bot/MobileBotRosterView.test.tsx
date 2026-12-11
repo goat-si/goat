@@ -1,7 +1,7 @@
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { BotProfile } from "@goat/contracts";
+import { BotProfile } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 type Rect = readonly [number, number, number, number];

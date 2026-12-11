@@ -106,20 +106,36 @@ export function parseUpdateInfo(value: unknown): UpdateInfo | null {
   };
 }
 
+export function isRetryableUpdateErrorStatus(status: DesktopUpdateState["status"]): boolean {
+  return (
+    status === "error_disk_space" ||
+    status === "error_permission" ||
+    status === "error_retryable" ||
+    status === "timeout_stalled"
+  );
+}
+
 export function parseDownloadProgress(raw: unknown): {
   percent: number;
   progress: NonNullable<DesktopUpdateState["progress"]>;
 } | null {
   if (!raw || typeof raw !== "object") return null;
-  const payload = raw as { percent?: unknown; transferred?: unknown; total?: unknown; bytesPerSecond?: unknown };
+  const payload = raw as {
+    percent?: unknown;
+    transferred?: unknown;
+    bytesTransferred?: unknown;
+    total?: unknown;
+    bytesPerSecond?: unknown;
+  };
   const percent = payload.percent;
   if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) return null;
+  const transferred = payload.transferred ?? payload.bytesTransferred;
   return {
     percent,
     progress: {
       percent,
-      ...(typeof payload.transferred === "number" && Number.isFinite(payload.transferred) && payload.transferred >= 0
-        ? { transferredBytes: payload.transferred }
+      ...(typeof transferred === "number" && Number.isFinite(transferred) && transferred >= 0
+        ? { transferredBytes: transferred }
         : {}),
       ...(typeof payload.total === "number" && Number.isFinite(payload.total) && payload.total >= 0
         ? { totalBytes: payload.total }

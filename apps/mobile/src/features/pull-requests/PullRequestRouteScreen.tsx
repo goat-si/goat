@@ -6,7 +6,7 @@ import { restorePullRequestTabScroll } from "./pullRequestTabScroll";
 import { guideFocusedRows, type GuideDiffFocus } from "./guide/guideDiffFocus";
 import { PullRequestGuideContent } from "./guide/PullRequestGuideScreen";
 import { useReviewGuidesEnabled } from "./guide/useReviewGuide";
-import { parsePullRequestAnchor } from "@goat/shared/pullRequestAnchor";
+import { parsePullRequestAnchor } from "@goat2/shared/pullRequestAnchor";
 import { usePullRequestActivityFilter } from "./usePullRequestActivityFilter";
 import * as Link from "./pullRequestLinkNavigation";
 import { usePullRequestLinkReveal } from "./usePullRequestLinkReveal";
@@ -48,7 +48,7 @@ import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-na
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { RegistryContext, useAtomRefresh } from "@effect/atom-react";
 import { pullRequestReviewKey, reviewDraftReplacement } from "./pullRequestReviewDrafts";
-import { type PullRequestDetail } from "@goat/contracts";
+import { type PullRequestDetail } from "@goat2/contracts";
 import { PullRequestOverviewLoading } from "./PullRequestOverviewLoading";
 import { copyPullRequestLink, sharePullRequestLink } from "./pullRequestLink";
 import { PullRequestIdentity } from "./PullRequestIdentity";
@@ -111,7 +111,7 @@ import { PullRequestMergeControls } from "./PullRequestMergeControls";
 import { PullRequestStackCard } from "./PullRequestStackCard";
 import { usePullRequestStack, type PullRequestStackState } from "./usePullRequestStack";
 import { usePullRequestEnvironmentFallback } from "./usePullRequestEnvironmentFallback";
-import { capitalizeTerm, sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { capitalizeTerm, sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 
 const EMPTY_IDS: readonly string[] = [];
 const NO_TAB_ROWS: ReadonlyArray<{ readonly key: string; readonly content: ReactNode }> = [];

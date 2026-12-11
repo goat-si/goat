@@ -2,16 +2,16 @@ import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
-} from "@goat/client-runtime/connection";
-import type { EnvironmentCatalogState } from "@goat/client-runtime/state/connections";
-import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@goat2/client-runtime/state/connections";
+import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "@goat2/client-runtime/state/shell";
 import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2ShellSnapshot,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -38,9 +38,9 @@ vi.mock("../connection/runtime", () => ({
   setVisibleMobileMachines: mocks.setVisibleMobileMachines,
 }));
 
-vi.mock("@goat/client-runtime/state/shell", async () => {
-  const actual = await vi.importActual<typeof import("@goat/client-runtime/state/shell")>(
-    "@goat/client-runtime/state/shell",
+vi.mock("@goat2/client-runtime/state/shell", async () => {
+  const actual = await vi.importActual<typeof import("@goat2/client-runtime/state/shell")>(
+    "@goat2/client-runtime/state/shell",
   );
   return {
     ...actual,

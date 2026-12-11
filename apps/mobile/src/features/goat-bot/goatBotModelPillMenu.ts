@@ -1,4 +1,4 @@
-import type { EnvironmentId, ModelSelection, ProviderDriverKind } from "@goat/contracts";
+import type { EnvironmentId, ModelSelection, ProviderDriverKind } from "@goat2/contracts";
 
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 import type { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";

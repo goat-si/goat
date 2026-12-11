@@ -1,8 +1,8 @@
-import { resolveBotAttentionDecision } from "@goat/client-runtime/goatBot";
+import { resolveBotAttentionDecision } from "@goat2/client-runtime/goatBot";
 import { serverEnvironment } from "../../state/server";
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, MAIN_BOT_ID } from "@goat/contracts";
-import { type ChannelAttentionTarget } from "@goat/contracts/channel-bot-attention";
+import { EnvironmentId, MAIN_BOT_ID } from "@goat2/contracts";
+import { type ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 import { channelEnvironment } from "../../state/channels";
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";

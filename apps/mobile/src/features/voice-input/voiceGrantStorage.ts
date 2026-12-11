@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 const Grant = Schema.Struct({

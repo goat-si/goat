@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { PreparedVoiceTranscription } from "@goat/client-runtime/voice-input";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@goat/contracts";
+import type { PreparedVoiceTranscription } from "@goat2/client-runtime/voice-input";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@goat2/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { resetVoiceInputGlobalsForTests } from "../../../../../packages/v1/client-runtime/src/voice-input/controller";
+import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
 import {
   acquireAudioSession,
   activateAudioSession,

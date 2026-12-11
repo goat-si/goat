@@ -2,13 +2,14 @@
 // ArtifactViewer: retention pins on a version (artifact_set_pinned), the same rule as the phone (@goat2/client artifactPins).
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactRecord, ArtifactVersionRecord } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { ArtifactViewer } from "./ArtifactViewer.tsx";
+import { onOpenArtifactSourceThread, onRequestArtifactRevision } from "./navigation.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,6 +27,9 @@ class ArtifactHost implements Transport {
     const reply = (value: Record<string, unknown>) => this.emit({ type: "command_result", reqId: (frame as { reqId: string }).reqId, ok: true, value } as HostFrame);
     if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
     else if (frame.type === "artifact_read_text") reply({ artifactText: { artifact: record, version: this.versions[0], text: "# Plan" } });
+    else if (frame.type === "artifact_delete") reply({ artifactDeleted: { artifact: record, replayed: false } });
+    else if (frame.type === "artifact_set_starred") reply({ artifactDetail: { artifact: { ...record, starred: frame.starred }, versions: this.versions } });
+    else if (frame.type === "artifact_update") this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "conflict", reason: "version_conflict", message: "conflict", retryable: false } } as HostFrame);
     else if (frame.type === "artifact_set_pinned") {
       if (this.refusePin) {
         this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: this.refusePin, reason: this.refusePin, message: "refused", retryable: false } } as HostFrame);
@@ -48,14 +52,14 @@ async function flush() {
   for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
-async function render(host: ArtifactHost) {
+async function render(host: ArtifactHost, deleted = false, viewerRecord = record, confirmDelete: (message: string, options: { variant: "destructive"; initialFocus: "cancel" }) => Promise<boolean> = async () => false) {
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(createElement(ArtifactViewer, {
-      client, artifact: { artifactId: "art_1", machine: null }, record, machineLabel: null, placement: "well",
+      client, artifact: { artifactId: "art_1", machine: null }, record: viewerRecord, machineLabel: null, placement: "well", deleted, confirmDelete,
       renderMarkdown: (text: string) => createElement("pre", null, text),
     }));
   });
@@ -67,6 +71,157 @@ async function render(host: ArtifactHost) {
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
+  it("keeps the view selector and five named actions together in the header", async () => {
+    const container = await render(new ArtifactHost());
+    const header = container.querySelector(".artifact-viewer-title-row");
+    for (const selector of ["[data-artifact-pin]", "[data-artifact-star]", "[data-artifact-copy]", "[data-artifact-download]", ".artifact-actions-menu summary", "[data-artifact-tab=preview]"]) {
+      expect(header?.querySelector(selector), selector).not.toBeNull();
+    }
+  });
+  it("offers copy and download for the displayed version", async () => {
+    const container = await render(new ArtifactHost());
+    expect(container.querySelector("[data-artifact-copy]")).not.toBeNull();
+    expect(container.querySelector("[data-artifact-download]")).not.toBeNull();
+  });
+  it("only offers PNG export for supported visual kinds", async () => {
+    const container = await render(new ArtifactHost());
+    expect(container.querySelector("[data-artifact-export-png]")).toBeNull();
+    cleanup?.(); cleanup = null;
+    const svg = await render(new ArtifactHost(), false, { ...record, kind: "svg" });
+    expect(svg.querySelector("[data-artifact-export-png]")).not.toBeNull();
+  });
+  it("explains why saving to a workspace is unavailable without a thread", async () => {
+    const container = await render(new ArtifactHost());
+    const save = container.querySelector<HTMLButtonElement>("[data-artifact-save-workspace]");
+    expect(save?.disabled).toBe(true);
+    expect(document.getElementById(save?.getAttribute("aria-describedby") ?? "")?.textContent).toContain("source thread");
+  });
+  it("offers to open a source thread when one exists", async () => {
+    const container = await render(new ArtifactHost(), false, { ...record, threadId: "t" });
+    const opened: string[] = [];
+    const stop = onOpenArtifactSourceThread((id) => { if (id) opened.push(id); });
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-source-thread]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    expect(opened).toEqual(["t"]);
+    stop();
+  });
+  it("opens a source thread when asking for a revision", async () => {
+    const container = await render(new ArtifactHost(), false, { ...record, threadId: "t" });
+    const opened: string[] = [];
+    const stop = onRequestArtifactRevision((id, _machine, prompt) => { if (id) opened.push(id + ":" + prompt); });
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-revise]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    expect(opened[0]).toContain('t:');
+    expect(opened[0]).toContain('"artifactId":"art_1"');
+    stop();
+  });
+  it("steps between retained versions with brackets outside text fields", async () => {
+    const container = await render(new ArtifactHost());
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true })); });
+    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("1");
+    expect(container.querySelector("[data-artifact-version-banner]")?.textContent).toContain("v1");
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true })); });
+    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("2");
+    const input = document.createElement("input"); container.appendChild(input);
+    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true })); });
+    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("2");
+  });
+  it("stars the artifact through the host", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-star]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    await flush();
+    expect(host.sent.filter((f) => f.type === "artifact_set_starred")).toMatchObject([{ artifactId: "art_1", starred: true }]);
+  });
+  it("keeps a draft visible when saving a stale version conflicts", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    const code = container.querySelector<HTMLButtonElement>('[data-artifact-tab="code"]');
+    act(() => { code?.click(); });
+    await flush();
+    const edit = container.querySelector<HTMLButtonElement>("[data-artifact-edit]");
+    expect(edit).not.toBeNull();
+    act(() => { edit?.click(); });
+    const draft = container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]");
+    expect(draft?.value).toBe("# Plan");
+    act(() => { if (draft) { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(draft, "my unsaved draft"); draft.dispatchEvent(new Event("input", { bubbles: true })); } });
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    expect(container.querySelector("[data-artifact-conflict]")).not.toBeNull();
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("my unsaved draft");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
+    await flush();
+    expect(container.querySelector("pre")?.textContent).toBe("# Plan");
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("my unsaved draft");
+    // Seeing the latest never re-bases the draft: saving stays blocked until the person chooses.
+    expect(container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.disabled).toBe(true);
+    expect(container.querySelector("[data-artifact-use-latest]")).not.toBeNull();
+    expect(container.querySelector("[data-artifact-keep-draft]")).not.toBeNull();
+  });
+  it("re-bases a conflicting draft only on an explicit choice", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    act(() => { container.querySelector<HTMLButtonElement>('[data-artifact-tab="code"]')?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-edit]")?.click(); });
+    const type = (value: string) => act(() => { const draft = container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]"); if (draft) { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(draft, value); draft.dispatchEvent(new Event("input", { bubbles: true })); } });
+    type("mine");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
+    await flush();
+    const updates = () => host.sent.filter((f) => f.type === "artifact_update");
+    expect(updates()).toHaveLength(1);
+    // Use latest: the draft becomes the latest text and saving is allowed again.
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-use-latest]")?.click(); });
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("# Plan");
+    expect(container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.disabled).toBe(false);
+    // Conflict again, then keep my draft: the save names the latest version as its base, knowingly.
+    type("mine again");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-keep-draft]")?.click(); });
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("mine again");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    expect(updates().at(-1)).toMatchObject({ text: "mine again", expectedVersion: record.latestVersion });
+  });
+  it("opens inline rename on double click and rejects an empty title", async () => {
+    const container = await render(new ArtifactHost());
+    act(() => { container.querySelector("[data-artifact-title]")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    const input = container.querySelector<HTMLInputElement>("[data-artifact-rename-input]");
+    expect(input).not.toBeNull();
+    act(() => { if (input) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set; setter?.call(input, " "); input.dispatchEvent(new Event("input", { bubbles: true })); } });
+    act(() => { input?.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(container.querySelector("[data-artifact-rename-error]")).not.toBeNull();
+  });
+  it("asks for confirmation before deleting the named artifact", async () => {
+    const host = new ArtifactHost();
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const container = await render(host, false, record, confirm);
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-delete]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Plan"), { variant: "destructive", initialFocus: "cancel" });
+    expect(host.sent.some((f) => f.type === "artifact_delete")).toBe(false);
+    await flush();
+    expect(host.sent.some((f) => f.type === "artifact_delete")).toBe(false);
+    act(() => { button?.click(); });
+    await flush();
+    expect(host.sent.filter((f) => f.type === "artifact_delete")).toMatchObject([{ artifactId: "art_1", expectedVersion: 2 }]);
+    expect(container.textContent).toContain("This artifact was deleted");
+  });
+  it("replaces a deleted artifact with a calm status even if the cached record remains", async () => {
+    const container = await render(new ArtifactHost(), true);
+    expect(container.textContent).toContain("This artifact was deleted");
+    expect(container.querySelector("[data-artifact-version-picker]")).toBeNull();
+  });
   it("pins the shown version and then offers to unpin it", async () => {
     const host = new ArtifactHost();
     const container = await render(host);

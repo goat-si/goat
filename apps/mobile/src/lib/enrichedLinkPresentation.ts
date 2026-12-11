@@ -1,5 +1,5 @@
 import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
-import type { ComposerContextRecord, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { ComposerContextRecord, EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   composerChipSizeSuffix,
   contextChipIcon,
@@ -12,9 +12,9 @@ import type { SelectableMarkdownSkill } from "../native/SelectableMarkdownText.t
 import {
   formatComposerContextHref,
   parseComposerContextHref,
-} from "@goat/shared/composerContextReferences";
-import { THREAD_LINK_PROTOCOLS } from "@goat/contracts/legacyT3Names";
-import { hasThreadLinks, parseThreadLinkHref } from "@goat/shared/threadLinks";
+} from "@goat2/shared/composerContextReferences";
+import { THREAD_LINK_PROTOCOLS } from "@goat2/contracts/legacyT3Names";
+import { hasThreadLinks, parseThreadLinkHref } from "@goat2/shared/threadLinks";
 
 const THREAD_LINK_HREF_IN_MARKDOWN = new RegExp(
   String.raw`\]\(<?((?:${THREAD_LINK_PROTOCOLS.join("|")}):\/\/v1\/[^\s>)]+)>?\)`,

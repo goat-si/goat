@@ -1,8 +1,8 @@
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
-import { type EnvironmentId, type ProjectScript } from "@goat/contracts";
+import { type EnvironmentId, type ProjectScript } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
-import { projectScriptMenuLabel } from "@goat/shared/projectScripts";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { projectScriptMenuLabel } from "@goat2/shared/projectScripts";
 import { ChevronDownIcon, PlusIcon, SettingsIcon, WrenchIcon } from "~/components/solar";
 import React, { useState } from "react";
 

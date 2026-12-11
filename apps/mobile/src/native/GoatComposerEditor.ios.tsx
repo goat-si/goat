@@ -2,11 +2,11 @@ import {
   COMPOSER_PASTE_COLLAPSE_MIN_BYTES,
   COMPOSER_PASTE_COLLAPSE_MIN_LINES,
 } from "@goat2/client";
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@goat/contracts";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@goat2/contracts";
 import {
   collectComposerInlineTokens,
   type ComposerInlineToken,
-} from "@goat/shared/composerInlineTokens";
+} from "@goat2/shared/composerInlineTokens";
 import { composerContextEditorTokens, composerSkillLabels } from "../lib/composerContext";
 import { useComposerModelTokens } from "./useComposerModelTokens";
 import { requireNativeView } from "expo";

@@ -1,7 +1,7 @@
-import { formatFilePathForClipboard, type MediaActionId } from "@goat/client-runtime/media-actions";
-import { mediaReferenceFileName, type MediaReference } from "@goat/client-runtime/media-reference";
-import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { formatFilePathForClipboard, type MediaActionId } from "@goat2/client-runtime/media-actions";
+import { mediaReferenceFileName, type MediaReference } from "@goat2/client-runtime/media-reference";
+import { resolveAssetUrl } from "@goat2/client-runtime/state/assets";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
   type AssetResource,
@@ -9,7 +9,7 @@ import {
   type EnvironmentId,
   sessionGrantsScope,
   type SessionGrantInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState, type ReactElement } from "react";

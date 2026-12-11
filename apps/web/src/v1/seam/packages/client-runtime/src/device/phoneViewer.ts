@@ -1,8 +1,8 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/phoneViewer.ts,
 // moved unchanged from the former web copy apps/web/src/v1/packages/client-runtime/src/device/phoneViewer.ts except its relative imports,
-// which now name packages/v1/client-runtime (the web uses that package in place) or a sibling seam module.
-// Web only: GPU snapshot upload through the web frame renderer (presentCanvasRgbaSnapshot), which packages/v1 has no counterpart for.
-// The web answers @goat/client-runtime/device/phone-viewer with this file (src/v1/aliases.json); packages/v1 keeps no copy.
+// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
+// Web only: GPU snapshot upload through the web frame renderer (presentCanvasRgbaSnapshot), which packages/client-runtime has no counterpart for.
+// The web answers @goat2/client-runtime/device/phone-viewer with this file (src/v1/aliases.json); packages/client-runtime keeps no copy.
 import {
   AmbientLight,
   Box3,
@@ -21,22 +21,22 @@ import {
   createDeviceModelSlot,
   type DeviceModelSource,
   type DeviceAccessorySource,
-} from "../../../../../../../../../packages/v1/client-runtime/src/device/model.ts";
-import { createImportedPhoneScene, loadDeviceModel } from "../../../../../../../../../packages/v1/client-runtime/src/device/modelScene.ts";
-export { preloadDeviceModel } from "../../../../../../../../../packages/v1/client-runtime/src/device/modelScene.ts";
-import { createPhoneScene, phoneDisplayLayout } from "../../../../../../../../../packages/v1/client-runtime/src/device/phoneScene.ts";
+} from "./model.ts";
+import { createImportedPhoneScene, loadDeviceModel } from "./modelScene.ts";
+export { preloadDeviceModel } from "./modelScene.ts";
+import { createPhoneScene, phoneDisplayLayout } from "./phoneScene.ts";
 import {
   createAndroidFoldScene,
   DEFAULT_FOLD_INNER_ASPECT,
   isFoldInnerAspect,
-} from "../../../../../../../../../packages/v1/client-runtime/src/device/androidFoldScene.ts";
+} from "./androidFoldScene.ts";
 import { presentCanvasRgbaSnapshot } from "./frame.ts";
-import { createRenderScheduler } from "../../../../../../../../../packages/v1/client-runtime/src/device/renderScheduler.ts";
-import { createDeviceMotion } from "../../../../../../../../../packages/v1/client-runtime/src/device/deviceMotion.ts";
-import { createDeviceFraming } from "../../../../../../../../../packages/v1/client-runtime/src/device/deviceFraming.ts";
-import { nearestDeviceView } from "../../../../../../../../../packages/v1/client-runtime/src/device/deviceViewSnap.ts";
+import { createRenderScheduler } from "./renderScheduler.ts";
+import { createDeviceMotion } from "./deviceMotion.ts";
+import { createDeviceFraming } from "./deviceFraming.ts";
+import { nearestDeviceView } from "./deviceViewSnap.ts";
 import type { DeviceScreenSize } from "./stream.ts";
-import { IOS_PHONE_SHAPE, type DeviceShapeProfile } from "../../../../../../../../../packages/v1/client-runtime/src/device/shapeProfile.ts";
+import { IOS_PHONE_SHAPE, type DeviceShapeProfile } from "./shapeProfile.ts";
 
 export interface PhoneViewer {
   readonly setModel: (source: DeviceModelSource | null) => void;

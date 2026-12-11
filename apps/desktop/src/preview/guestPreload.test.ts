@@ -477,8 +477,18 @@ describe("guestPreload", () => {
     orderB.flushTimers();
     assert.deepEqual(orderB.sent.at(-1), {
       channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-      payload: { kind: "key", key: "Enter", code: "Enter" },
+      payload: { kind: "key", key: "Enter", code: "Enter", sentAt: 10_000 },
     });
+  });
+
+  it("stamps a press report with when the page saw it", () => {
+    const pointer = loadGuestPreload();
+    pointer.dispatchWindow("pointerdown", { isTrusted: true, clientX: 12, clientY: 34, button: 0 });
+    assert.deepEqual(
+      pointer.sent.find((entry) => entry.channel === GuestProtocol.HUMAN_INPUT_CHANNEL)?.payload,
+      { kind: "pointer", x: 12, y: 34, button: 0, sentAt: 10_000 },
+      "a press report carries when the page saw it, so main can match the agent's echo after a busy stretch",
+    );
   });
 
   it("handles Chinese Pinyin (nihao -> 你好) Enter commit and Backspace during composition", () => {
@@ -551,7 +561,7 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "=", code: "Equal" },
+        payload: { kind: "key", key: "=", code: "Equal", sentAt: 10_000 },
       },
       {
         channel: GuestProtocol.PAGE_UNHANDLED_SHORTCUT_CHANNEL,
@@ -577,7 +587,7 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "a", code: "KeyA" },
+        payload: { kind: "key", key: "a", code: "KeyA", sentAt: 10_000 },
       },
     ]);
   });

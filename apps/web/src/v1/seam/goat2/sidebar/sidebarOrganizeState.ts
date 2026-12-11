@@ -6,7 +6,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   type SidebarProjectSortOrder,
   type SidebarThreadSortOrder,
-} from "@goat/contracts/settings";
+} from "@goat2/contracts/settings";
 import { updateClientSettings } from "../../hooks/useSettings.ts";
 
 export type SidebarGroupMode = "goat" | "project" | "status" | "none";

@@ -1,4 +1,4 @@
-import type { BotProposalCard, ChannelResolveBotProposalInput } from "@goat/contracts";
+import type { BotProposalCard, ChannelResolveBotProposalInput } from "@goat2/contracts";
 import { useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 

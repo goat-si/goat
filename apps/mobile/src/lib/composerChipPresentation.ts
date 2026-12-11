@@ -1,4 +1,4 @@
-import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
+import { formatAttachmentSize } from "@goat2/client-runtime/state/attachments";
 import { imageMimeType } from "@goat2/client/image-mime";
 import { videoMimeType } from "@goat2/client/video-mime";
 

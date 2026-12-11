@@ -1,6 +1,6 @@
 # Screen errors and receipts
 
-For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe in a new cell. Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again. `tab.evaluate()` returns `evaluation_failed` when a JS exception is thrown inside the page; a refusal before it runs (`params_not_allowed`, or `redaction_refused` on `document.cookie` / `cookieStore` access) sent nothing (`nothingSent: true`).
+For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe first (on an app, a full `observe()` lifts a halted cell; a query or a page does not). Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again. `tab.evaluate()` returns `evaluation_failed` when a JS exception is thrown inside the page; a refusal before it runs (`params_not_allowed`, or `redaction_refused` on `document.cookie` / `cookieStore` access) sent nothing (`nothingSent: true`).
 
 ## 2-Tier Refusal Policy (`RefusedResult` vs `ScreenError`)
 
@@ -78,6 +78,7 @@ If an element-resolution failure happens after the input already started, the br
   - `wait_auth_timeout` / `wait_auth_unverified` / `wait_auth_expired`: `phone.waitAuth()` ended without seeing the person authenticate (still locked, never locked, or the handoff ended); no input was sent (`effectStarted: true`: GOAT had released its input session) and the handoff is closed. Ask the person again.
   - `incoming_call_active`: incoming call overlay detected; wait until the call ends.
   - `no_secure_target_detected`: no secure field or keypad detected for `phone.fillSecret(...)`; observe a secure target first.
+  - `secure_target_required` / `target_not_secure_field` / `keypad_target_required`: `phone.fillSecret(handle, mode, target)` needs the secure field (text) or the keypad (keypad) as its target; nothing was sent and the session is not tainted. Observe and pass `obs.ref(n)` of the right element.
   - `device_not_found`: device disconnected or missing; check `device.list` and rebind `screen.phone()`.
   - `invalid_argument`: malformed phone argument or arg-order error (remember `phone.type(target, text)` is target-first!).
   - `policy_denied` (fallback `phone_refused`): denied by device policy guard (plus host-policy `computer_use_emergency_stopped`, `device_support_disabled`, `device_agent_access_disabled`, `device_control_unapproved`, `control_disabled`, `phone_access_policy_unconfigured`).

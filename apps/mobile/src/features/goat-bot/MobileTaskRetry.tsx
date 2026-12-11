@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { retryRefusalText } from "@goat/client-runtime/goatBot";
+import { retryRefusalText } from "@goat2/client-runtime/goatBot";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { ChannelTaskId, EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { ChannelTaskId, EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { uuidv4 } from "../../lib/uuid";

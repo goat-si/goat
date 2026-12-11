@@ -10,7 +10,7 @@ import {
   LAUNCH_GROUP_CHILD_LIMIT,
   type LaunchFold,
   type LaunchFoldThread,
-} from "@goat/client-runtime/state/launch-fold";
+} from "@goat2/client-runtime/state/launch-fold";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { launchStateOfLift, ownLaunchLift, type LaunchChildState } from "./launchLift.ts";
 

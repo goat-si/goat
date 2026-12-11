@@ -1,6 +1,6 @@
-import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
+import { resolveFilesystemReadAccess } from "@goat2/client-runtime/state/filesystem";
 import { environmentSession } from "../../state/session";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import {

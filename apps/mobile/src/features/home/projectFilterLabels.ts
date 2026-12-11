@@ -4,7 +4,7 @@
 // spans (apps/web/src/components/ProjectEnvironmentBadge.tsx:12-23, "On <machines>"). On the phone a hub host relays
 // other machines' projects inside its own environment (shellMethod.ts: goat2-folder:remote:<node>:... and
 // goat2-remote:<node>:...), so the machine is read from the project id before the environment's label.
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 
 import type { HomeListFilterMenuProject } from "./home-list-filter-menu";
 import type { HomeProjectScope } from "./homeThreadList";

@@ -1,5 +1,5 @@
 import { Button } from "../../components/ui/Button";
-import { AuthSettingsWriteScope } from "@goat/contracts";
+import { AuthSettingsWriteScope } from "@goat2/contracts";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { AutoSettleDaysField } from "./components/AutoSettleDaysField";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -9,8 +9,8 @@ import { useRef, useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { DEFAULT_SERVER_SETTINGS } from "@goat/contracts";
-import { supportsSharedSettingsSync } from "@goat/client-runtime/state/shared-settings";
+import { DEFAULT_SERVER_SETTINGS } from "@goat2/contracts";
+import { supportsSharedSettingsSync } from "@goat2/client-runtime/state/shared-settings";
 import { AppText as Text } from "../../components/ui/AppText";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { SettingsSection } from "./components/SettingsSection";

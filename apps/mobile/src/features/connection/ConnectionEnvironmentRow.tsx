@@ -8,9 +8,9 @@ import {
   connectionRowShowsSnapshotAge,
   hasSavedBearerRoute,
   hostFreezeNotice,
-} from "@goat/client-runtime/connection";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
-import { type EnvironmentId, resolveEnvironmentMachineKind } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
+import { type EnvironmentId, resolveEnvironmentMachineKind } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";

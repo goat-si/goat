@@ -1,4 +1,4 @@
-import type { ChatImageAttachment, EnvironmentId } from "@goat/contracts";
+import type { ChatImageAttachment, EnvironmentId } from "@goat2/contracts";
 import { StyleSheet, View } from "react-native";
 
 import type { FilePreviewSource } from "../../components/FilePreviewModal";

@@ -2,8 +2,8 @@
 // first and carries no patch; each file's patch is its own vcs_patch read for that file (PRD part3/diff.md section 5);
 // the scope menu holds This turn, Thread and Uncommitted (section 3).
 import { createRoot } from "react-dom/client";
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { HostClient } from "../../../../host/client.ts";

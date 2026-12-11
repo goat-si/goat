@@ -44,7 +44,7 @@ const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self"]);
 const CHECKED_SAFE: Readonly<Record<string, string>> = {
   "apps/mobile/src/features/goat-bot/goatBotAvatarPicture.ts Intl.Segmenter":
     "read through a cast and constructed only when present (Constructor ? new Constructor(...) : null)",
-  "packages/v1/client-runtime/src/goat2/wire.ts crypto":
+  "packages/client-runtime/src/goat2/wire.ts crypto":
     "the fallback id generator; the phone always passes expo-crypto's randomUUID as newId (Goat2MachineIdentity, apps/mobile/src/connection/goat2Session.ts)",
 };
 
@@ -261,7 +261,7 @@ interface WorkspacePackage {
 function workspacePackages(): ReadonlyArray<WorkspacePackage> {
   const out: Array<WorkspacePackage> = [];
   // apps/mobile/modules holds the app's local Expo modules (@goat/mobile-pen-native, ...).
-  for (const group of ["apps", "apps/mobile/modules", "packages", "packages/v1"]) {
+  for (const group of ["apps", "apps/mobile/modules", "packages"]) {
     const groupDir = NodePath.join(WORKSPACE_ROOT, group);
     for (const entry of NodeFS.readdirSync(groupDir, { withFileTypes: true })) {
       const manifest = NodePath.join(groupDir, entry.name, "package.json");
@@ -447,7 +447,7 @@ describe("modules the mobile bundle can load", { timeout: 120_000 }, () => {
     expect(relative).toContain("apps/mobile/src/i18n/safeGT.ts");
     expect(relative.some((file) => file.startsWith("apps/mobile/modules/goat-pen/"))).toBe(true);
     expect(relative.some((file) => file.startsWith("packages/goat2-client/src/"))).toBe(true);
-    expect(relative.some((file) => file.startsWith("packages/v1/client-runtime/src/"))).toBe(true);
+    expect(relative.some((file) => file.startsWith("packages/client-runtime/src/"))).toBe(true);
     expect(shipped.unresolved).toEqual([]);
     const checked = (offender: string) => offender.replace(/:\d+ /, " ") in CHECKED_SAFE;
     expect(shipped.offenders.filter((offender) => !checked(offender))).toEqual([]);

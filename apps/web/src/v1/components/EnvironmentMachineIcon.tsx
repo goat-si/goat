@@ -1,4 +1,4 @@
-import type { EnvironmentMachineKind } from "@goat/contracts";
+import type { EnvironmentMachineKind } from "@goat2/contracts";
 import { CloudIcon, LaptopIcon, MonitorIcon, ServerIcon, type IconProps } from "~/components/solar";
 import type { FunctionComponent, SVGProps } from "react";
 import { LinuxIcon } from "./Icons";

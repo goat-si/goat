@@ -1,4 +1,4 @@
-import type { UsageProviderKind } from "@goat/contracts";
+import type { UsageProviderKind } from "@goat2/contracts";
 
 /** One day of the usage chart: totals plus each provider's share. */
 export interface DailyTotals {

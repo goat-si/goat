@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ProjectId, type EnvironmentProject } from "@goat/contracts";
+import { ProjectId, type EnvironmentProject } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toastManager } from "../../../components/ui/toast";

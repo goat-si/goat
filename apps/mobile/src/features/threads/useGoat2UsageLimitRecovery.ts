@@ -1,6 +1,6 @@
-import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { createEnvironmentCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { createEnvironmentCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import type { UsageLimitRecovery } from "@goat2/client";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

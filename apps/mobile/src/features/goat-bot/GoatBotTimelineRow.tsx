@@ -4,13 +4,13 @@ import {
   type GoatBotAccent,
   type GoatBotReplyRepository,
   type GoatBotRow,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   ChannelQuestionId,
   ChannelTaskId,
   type EnvironmentId,
   type GoatBotEventSubject,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
 import { lazy, memo, Suspense, useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";

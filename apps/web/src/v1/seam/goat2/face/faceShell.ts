@@ -3,7 +3,7 @@
 // decoded source); the tasks are its worker threads' cards, read as v1 goatBotFaceTasks reads task chips (face.ts:276-299):
 // needs_you = waiting on the person, queued / running = going (since = its card time), else the newest that ended
 // (failed, or completed once it answered).
-import type { GoatBotFaceInput, GoatBotFaceShell, GoatBotFaceTasks } from "@goat/client-runtime/goatBot";
+import type { GoatBotFaceInput, GoatBotFaceShell, GoatBotFaceTasks } from "@goat2/client-runtime/goatBot";
 import { cardShell, type Goat2SidebarCard } from "../sidebar/cardShell.ts";
 
 export function botFaceShell(card: Goat2SidebarCard | null): GoatBotFaceShell | null {

@@ -1,4 +1,4 @@
-import { ThreadId, type EnvironmentId, type RunId } from "@goat/contracts";
+import { ThreadId, type EnvironmentId, type RunId } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useState } from "react";
 import { Pressable, type ColorValue, View } from "react-native";
 import { AppText as Text } from "../../../components/ui/AppText";

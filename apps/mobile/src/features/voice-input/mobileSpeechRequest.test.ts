@@ -1,9 +1,9 @@
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
-import { EnvironmentId, VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ } from "@goat/contracts";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
+import { EnvironmentId, VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ } from "@goat2/contracts";
 import {
   encodeMonoPcm16Wav,
   type EnvironmentVoiceRequestContext,
-} from "@goat/client-runtime/voice-input";
+} from "@goat2/client-runtime/voice-input";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({

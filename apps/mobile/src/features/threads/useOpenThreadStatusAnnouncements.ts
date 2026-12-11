@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { isProviderNativeSubagentThread } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { isProviderNativeSubagentThread } from "@goat2/contracts";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadInspectorPresentation } from "./thread-inspector-preview";

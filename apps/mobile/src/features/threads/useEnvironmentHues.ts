@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { hasRelayRoute } from "@goat/client-runtime/connection";
+import { hasRelayRoute } from "@goat2/client-runtime/connection";
 import { useMemo } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";

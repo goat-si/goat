@@ -3,9 +3,9 @@ import {
   attentionCursorKey,
   goatBotAttentionTitle,
   watchGoatBotAttention,
-} from "@goat/client-runtime/goatBot";
-import type { EnvironmentId } from "@goat/contracts";
-import { type ChannelAttentionTarget } from "@goat/contracts/channel-bot-attention";
+} from "@goat2/client-runtime/goatBot";
+import type { EnvironmentId } from "@goat2/contracts";
+import { type ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 import * as Notifications from "expo-notifications";
 import { AppState, Platform } from "react-native";
 import { Atom, AsyncResult, type AtomRegistry } from "effect/reactivity";

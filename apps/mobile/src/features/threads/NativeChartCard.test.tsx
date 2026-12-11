@@ -213,7 +213,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", async () => {
   };
 });
 
-import { computeChartHeight, parseChartJson } from "@goat/shared/chartJson";
+import { computeChartHeight, parseChartJson } from "@goat2/shared/chartJson";
 import { AssistantMarkdownBlocks, splitLiveVisualBlocks } from "./AssistantMarkdownBlocks";
 import { NATIVE_CHART_SKELETON_HEIGHT, NativeChartCard } from "./NativeChartCard";
 import { mobileWidgetWebViewLru } from "./widgetWebViewLru";

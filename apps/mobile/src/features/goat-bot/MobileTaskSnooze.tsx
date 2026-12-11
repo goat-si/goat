@@ -1,4 +1,4 @@
-import { BOT_TASK_SNOOZE_CHOICES } from "@goat/client-runtime/goatBot";
+import { BOT_TASK_SNOOZE_CHOICES } from "@goat2/client-runtime/goatBot";
 import { Pressable, Text } from "react-native";
 import { MobileBotRowMenu } from "./MobileBotRowMenu";
 

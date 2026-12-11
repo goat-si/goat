@@ -1,4 +1,4 @@
-import { LEGACY_MOBILE_DATABASE_NAME } from "@goat/contracts/legacyT3Names";
+import { LEGACY_MOBILE_DATABASE_NAME } from "@goat2/contracts/legacyT3Names";
 
 import { localFileUri } from "../lib/fileUri";
 

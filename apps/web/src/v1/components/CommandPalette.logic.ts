@@ -9,8 +9,8 @@ import {
   type SearchMatchHint,
   type SearchRange,
   type ThreadSearchSubject,
-} from "@goat/shared/paletteSearch";
-import { threadSearchSubject } from "@goat/client-runtime/state/thread-search";
+} from "@goat2/shared/paletteSearch";
+import { threadSearchSubject } from "@goat2/client-runtime/state/thread-search";
 import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import {
   addProjectRemoteSourceLabel,
@@ -18,7 +18,7 @@ import {
   buildAddProjectRemoteSourceReadiness,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
-} from "@goat/client-runtime/operations/projects";
+} from "@goat2/client-runtime/operations/projects";
 import {
   type ScopedThreadRef,
   type EnvironmentId,
@@ -29,8 +29,8 @@ import {
   type SourceControlDiscoveryResult,
   type SourceControlRepositoryInfo,
   THREAD_JUMP_KEYBINDING_COMMANDS,
-} from "@goat/contracts";
-import { filterFilesystemBrowseEntries } from "@goat/client-runtime/state/filesystem";
+} from "@goat2/contracts";
+import { filterFilesystemBrowseEntries } from "@goat2/client-runtime/state/filesystem";
 import { type ReactNode } from "react";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";

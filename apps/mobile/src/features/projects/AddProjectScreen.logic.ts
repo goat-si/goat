@@ -1,6 +1,6 @@
-import { canCreateProjectInEnvironment } from "@goat/client-runtime/operations/projects";
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import { type EnvironmentId, FilesystemBrowseError } from "@goat/contracts";
+import { canCreateProjectInEnvironment } from "@goat2/client-runtime/operations/projects";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import { type EnvironmentId, FilesystemBrowseError } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import { newTaskFlowKey } from "../threads/new-task-flow-state";

@@ -5,7 +5,7 @@ import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@goat2/contracts";
 
 const commandTokens = vi.hoisted(() => ({
   interruptTurn: { label: "interrupt turn" },

@@ -2,10 +2,10 @@ import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
-import { AuthOrchestrationOperateScope } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
+import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 import * as Haptics from "expo-haptics";
 
 import * as Dialog from "../../components/ui/Dialog";

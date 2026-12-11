@@ -4,7 +4,7 @@ import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { BRAND_CHANNEL_LABEL } from "@goat2/client/brand-channels";
 import { MOBILE_APP_IDENTITY } from "@goat2/client/mobile-app-identity";
-import { settlePromise } from "@goat/client-runtime/state/runtime";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { useRef, useState } from "react";
 import { Linking, Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

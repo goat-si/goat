@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
-import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProviderInstanceId } from "@goat/contracts";
-import { createModelCapabilities, getProviderOptionDescriptors } from "@goat/shared/model";
+import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProviderInstanceId } from "@goat2/contracts";
+import { createModelCapabilities, getProviderOptionDescriptors } from "@goat2/shared/model";
 import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { act } from "react";

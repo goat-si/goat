@@ -8,17 +8,17 @@ import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // project filter) stay off, as v1 leaves them off for a server without them. A thread on another machine filters by the
 // project here it shows under (remoteCardGroupOf), copies a link naming its machine, and keeps Project settings
 // disabled: Settings > Projects edits this machine's projects only (settingsScope.tsx SETTINGS_DEVICE_ONLY_PATHS).
-import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
-import { formatThreadLink } from "@goat/shared/threadLinks";
-import type { TimestampFormat } from "@goat/contracts/settings";
+import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat2/contracts";
+import { formatThreadLink } from "@goat2/shared/threadLinks";
+import type { TimestampFormat } from "@goat2/contracts/settings";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
-import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { HostClient } from "../../../../host/client.ts";
 import { remoteActionDetail, remoteProjectSettingsDetail } from "../../../../host/remoteAction.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
-import { canSnooze } from "@goat/client-runtime/state/thread-settled";
+import { canSnooze } from "@goat2/client-runtime/state/thread-settled";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
 import { canStopSidebarDelegatedChild, isSidebarDelegatedChildThread } from "../../../components/Sidebar.logic.ts";
 import {

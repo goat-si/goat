@@ -1,13 +1,13 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import { EnvironmentRegistry } from "@goat/client-runtime/connection";
-import { createEnvironmentSubscriptionAtomFamily } from "@goat/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { EnvironmentRegistry } from "@goat2/client-runtime/connection";
+import { createEnvironmentSubscriptionAtomFamily } from "@goat2/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
   EnvironmentId,
   ProjectId,
   type VcsListRefsResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";

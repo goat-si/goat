@@ -260,7 +260,7 @@ pub(super) fn not_run_response(halted_by: u64) -> Value {
         "error": {
             "code": "not_run",
             "message": format!("Call {halted_by} in this cell failed, so this call did not run."),
-            "nextStep": "Observe in a new cell before acting again.",
+            "nextStep": "Take a full observe() of the window (not a query or a page) before acting again; after it this cell may act again.",
             "effectStarted": false,
             "safety": {"possibleCommit": false}
         }

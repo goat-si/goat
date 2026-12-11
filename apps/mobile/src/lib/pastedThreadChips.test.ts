@@ -1,5 +1,5 @@
-import { EnvironmentId, ThreadId } from "@goat/contracts";
-import { collectComposerContextReferences } from "@goat/shared/composerContextReferences";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { collectComposerContextReferences } from "@goat2/shared/composerContextReferences";
 import { describe, expect, it } from "vite-plus/test";
 
 import { chipPastedThreadLinks, insertedRange } from "./pastedThreadChips";

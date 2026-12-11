@@ -1,4 +1,4 @@
-import { setManagedRelaySession } from "@goat/client-runtime/relay";
+import { setManagedRelaySession } from "@goat2/client-runtime/relay";
 import type { ReactNode } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";

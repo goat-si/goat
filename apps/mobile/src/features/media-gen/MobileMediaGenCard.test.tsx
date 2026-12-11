@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { fetchMobileMediaCapabilities, generateMobileVideo } from "./api";
 import {
   openMobileMediaStudio,

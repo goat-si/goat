@@ -2,7 +2,7 @@ import {
   readCustomModelEntries,
   toCustomModelSetting,
   type CustomModelDefinition,
-} from "@goat/shared/model";
+} from "@goat2/shared/model";
 import { nextConfigBlobWithValue } from "./ProviderConfigValue";
 
 const NO_CUSTOM_MODELS: ReadonlyArray<CustomModelDefinition> = [];

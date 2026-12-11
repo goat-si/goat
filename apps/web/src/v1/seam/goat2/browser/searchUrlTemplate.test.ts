@@ -1,7 +1,7 @@
-// searchUrlTemplate.ts: GOAT 1's cases (packages/v1/shared/src/preview.test.ts), every engine, custom template edge
+// searchUrlTemplate.ts: GOAT 1's cases (packages/shared/src/preview.test.ts), every engine, custom template edge
 // cases, and parity sweeps comparing the local copy with the GOAT 1 module, alone and through resolveAddressBarInput.
-import { BrowserSearchEngine as BrowserSearchEngineSchema, type BrowserSearchEngine as ContractsEngine } from "@goat/contracts";
-import * as v1 from "@goat/shared/preview";
+import { BrowserSearchEngine as BrowserSearchEngineSchema, type BrowserSearchEngine as ContractsEngine } from "@goat2/contracts";
+import * as v1 from "@goat2/shared/preview";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { isValidSearchUrlTemplate, resolveSearchUrlTemplate, type BrowserSearchEngine } from "./searchUrlTemplate";
 

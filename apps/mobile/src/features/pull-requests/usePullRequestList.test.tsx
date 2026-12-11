@@ -3,7 +3,7 @@ import {
   EnvironmentId,
   type PullRequestListInput,
   type PullRequestListResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -24,7 +24,7 @@ vi.mock("../../state/pull-requests", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   const Effect = await import("effect/Effect");
   const { ConnectionTransientError, ConnectionBlockedError } =
-    await import("@goat/client-runtime/connection");
+    await import("@goat2/client-runtime/connection");
   const page = (nextCursors: PullRequestListResult["nextCursors"]): PullRequestListResult => ({
     entries: [],
     nextCursors,

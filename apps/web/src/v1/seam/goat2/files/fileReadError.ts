@@ -1,4 +1,4 @@
-import { ProjectReadFileError } from "@goat/contracts";
+import { ProjectReadFileError } from "@goat2/contracts";
 
 const RAW_TAG_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
 const GENERIC_READ_ERROR_PREFIX = "Failed to read workspace file ";

@@ -1,8 +1,8 @@
 import "./goatBotNativeModules.testkit";
 import { act, useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
-import { BotThreadRow } from "@goat/contracts";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
+import { BotThreadRow } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.

@@ -3,12 +3,12 @@ import { webThreadFollowPaletteItems } from "../../../../components/goatBot/goat
 import { browserClaimPaletteItem } from "../../../../components/preview/browserClaimPaletteItem";
 import { rightPanelPaletteItems } from "../../../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../../../components/settings/MemorySettings.logic";
-import { threadPullRequestLinkMode } from "@goat/client-runtime/thread-pull-request-compatibility";
-import { visibleThreadPullRequests } from "@goat/shared/threadPullRequests";
+import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
+import { visibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { threadIdCopyAction } from "../../../../lib/copyThreadReference";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   ActivityIcon,
   BrainIcon,
@@ -58,6 +58,8 @@ import { toastManager } from "../../../../components/ui/toast";
 import { PullRequestGlyph } from "../../../../components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "../../../../components/pullRequest/pullRequestListPreferences";
 import { useWebT } from "../../../../../i18n/index.ts";
+import { useSyncExternalStore } from "react";
+import { getArtifactPaletteTarget, openArtifactsStudio, subscribeArtifactPaletteTarget, type ArtifactPaletteAction } from "../artifactPalette.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
 import { openHistorySearch } from "../../historySearch/historySearch.ts";
 import { openShortcutsHelp } from "../../shortcutsHelpStore.ts";
@@ -133,6 +135,7 @@ type PaletteActionItemsInput = Pick<
 
 export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
   const tr = useWebT();
+  const artifactTarget = useSyncExternalStore(subscribeArtifactPaletteTarget, getArtifactPaletteTarget, () => null);
   const {
     activeDraftThread,
     activeThread,
@@ -194,6 +197,24 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     browserClaimPaletteItem(),
     ...rightPanelPaletteItems(routeThreadRef !== null),
   ];
+  actionItems.push({
+    kind: "action",
+    value: "action:artifacts-studio",
+    searchTerms: ["artifacts", "studio", "documents"],
+    title: tr("artifacts.actions.paletteStudio"),
+    icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "artifacts.open",
+    run: async () => { openArtifactsStudio(); },
+  });
+  if (artifactTarget) {
+    for (const action of ["rename", "star", "copy", "download", "delete"] as const satisfies readonly ArtifactPaletteAction[]) {
+      actionItems.push({
+        kind: "action", value: "action:artifact-" + action, searchTerms: ["artifacts", action],
+        title: tr(`artifacts.actions.palette.${action}`), icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+        run: async () => { artifactTarget.perform(action); },
+      });
+    }
+  }
   if (activitySupported) {
     actionItems.push({
       kind: "action",

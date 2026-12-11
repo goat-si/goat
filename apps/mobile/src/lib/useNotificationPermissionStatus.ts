@@ -1,4 +1,4 @@
-import { reportAtomCommandResult, settlePromise } from "@goat/client-runtime/state/runtime";
+import { reportAtomCommandResult, settlePromise } from "@goat2/client-runtime/state/runtime";
 import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";

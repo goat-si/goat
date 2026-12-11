@@ -1,4 +1,4 @@
-import type { PairingDiagnosis, PairingDiagnosticStepState } from "@goat/client-runtime/connection";
+import type { PairingDiagnosis, PairingDiagnosticStepState } from "@goat2/client-runtime/connection";
 import { Linking, Platform, Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";

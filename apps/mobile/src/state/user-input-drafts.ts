@@ -1,11 +1,11 @@
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
 import {
   seedUserInputDraftAnswers,
   type ThreadUserInputQuestion,
   userInputDraftKey,
-} from "@goat/client-runtime/state/thread-requests";
-import { appendAnswerToDraft } from "@goat/client-runtime/state/user-input-draft";
-import { questionDraftKeysForRequests } from "@goat/client-runtime/state/unsent-question-answers";
+} from "@goat2/client-runtime/state/thread-requests";
+import { appendAnswerToDraft } from "@goat2/client-runtime/state/user-input-draft";
+import { questionDraftKeysForRequests } from "@goat2/client-runtime/state/unsent-question-answers";
 import { Atom } from "effect/reactivity";
 
 import {

@@ -1,4 +1,4 @@
-import type { VcsRef } from "@goat/contracts";
+import type { VcsRef } from "@goat2/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
   useEffect,

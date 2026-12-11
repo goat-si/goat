@@ -5,8 +5,8 @@ import {
   routineRunTime,
   type RoutineRunDot,
   type RoutineRunShape,
-} from "@goat/client-runtime/scheduledTasks";
-import type { ChannelInputSnapshot, EnvironmentId, ScheduledTask } from "@goat/contracts";
+} from "@goat2/client-runtime/scheduledTasks";
+import type { ChannelInputSnapshot, EnvironmentId, ScheduledTask } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 

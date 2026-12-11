@@ -141,6 +141,51 @@ impl ArtifactStore {
         Ok(ArtifactDetailValue { artifact, versions })
     }
 
+    /// Changes the title without creating a version.
+    pub fn rename(
+        &self,
+        artifact_id: &ArtifactId,
+        title: &str,
+    ) -> Result<ArtifactDetailValue, ArtifactStoreError> {
+        let title = validate_title(title)?;
+        let _permit = self.inner.writes.try_acquire()?;
+        {
+            let conn = self.writer();
+            let changed = conn
+                .execute(
+                    "UPDATE artifacts SET title = ?2, updated_at_ms = ?3 WHERE artifact_id = ?1",
+                    params![artifact_id.as_str(), title, to_i64(self.now())],
+                )
+                .map_err(sql)?;
+            if changed == 0 {
+                return Err(err(Code::NotFound, "artifact not found"));
+            }
+        }
+        self.detail(artifact_id)
+    }
+
+    /// Changes the bookmark without changing the updated time or creating a version.
+    pub fn set_starred(
+        &self,
+        artifact_id: &ArtifactId,
+        starred: bool,
+    ) -> Result<ArtifactDetailValue, ArtifactStoreError> {
+        let _permit = self.inner.writes.try_acquire()?;
+        {
+            let conn = self.writer();
+            let changed = conn
+                .execute(
+                    "UPDATE artifacts SET starred = ?2 WHERE artifact_id = ?1",
+                    params![artifact_id.as_str(), starred],
+                )
+                .map_err(sql)?;
+            if changed == 0 {
+                return Err(err(Code::NotFound, "artifact not found"));
+            }
+        }
+        self.detail(artifact_id)
+    }
+
     /// Pins or unpins one version (`artifact_set_pinned`, the 25-pin cap applies), then answers
     /// [Self::detail].
     pub fn set_pinned_detail(

@@ -1,7 +1,7 @@
 // Adapted from GOAT 1 PullRequestReactions.tsx @ 916b5ccc1b2; writes use the GOAT 2 seam.
 import { useState } from "react";
-import type { PullRequestReaction, PullRequestReactionContent } from "@goat/contracts";
-import { PULL_REQUEST_REACTION_ORDER, pullRequestReactionEmoji, pullRequestReactionName, pullRequestReactionTooltip } from "@goat/client-runtime/pull-request-reactions";
+import type { PullRequestReaction, PullRequestReactionContent } from "@goat2/contracts";
+import { PULL_REQUEST_REACTION_ORDER, pullRequestReactionEmoji, pullRequestReactionName, pullRequestReactionTooltip } from "@goat2/client-runtime/pull-request-reactions";
 import { SmilePlusIcon } from "../solar";
 import { cn } from "../../lib/utils";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";

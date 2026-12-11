@@ -2,6 +2,8 @@
 // select option, text selection, and bounded expression evaluation. Every call runs through Manager.sessionFor,
 // so DevTools refusal and live-guest checks apply identically to observe() and cdp().
 import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
+import { probeClickTargetInIsolatedWorld, type ClickTargetState } from "./ClickTargetProbe.ts";
+import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -369,7 +371,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       expression: string,
       timeoutMs: number,
     ): Promise<
-      | { readonly value: unknown }
+      | { readonly value: unknown; readonly readOnly?: true }
       | { readonly error: "evaluation_failed"; readonly syntaxError: boolean }
       | "devtools_open"
       | "unavailable"
@@ -378,13 +380,17 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     > {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
+      const startedAt = Date.now();
+      const proven = await evaluateProvenReadOnly((method, params) => found.send(method, params), expression, timeoutMs);
+      if (proven) return { value: proven.value, readOnly: true };
+      const remainingMs = Math.max(100, timeoutMs - (Date.now() - startedAt));
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const evalPromise = found.send("Runtime.evaluate", {
           expression,
           returnByValue: true,
           awaitPromise: true,
-          timeout: timeoutMs,
+          timeout: remainingMs,
         }) as Promise<{
           result?: { value?: unknown; type?: string; className?: string };
           exceptionDetails?: {
@@ -394,7 +400,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           };
         }>;
         const timeoutPromise = new Promise<"timed_out">((resolve) => {
-          timer = setTimeout(() => resolve("timed_out"), timeoutMs + 250);
+          timer = setTimeout(() => resolve("timed_out"), remainingMs + 250);
         });
         const settled = await Promise.race([evalPromise, timeoutPromise]);
         if (settled === "timed_out") return "expired";
@@ -702,6 +708,32 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         return await probeDraggableInIsolatedWorld((method, params) => found.send(method, params), x, y, boundedTimeout);
       } catch {
         return mapSessionError(found);
+      }
+    },
+
+    /**
+     * Read-only hit test before a click at point (top-level coordinates). A ref in the top frame is tested at that
+     * point; a child-frame ref at its box center inside its frame (overlays of a parent document are not seen there).
+     */
+    async probeClickTarget(
+      tabId: string,
+      backendNodeId: number,
+      opts: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } } = {},
+    ): Promise<ClickTargetState | "devtools_open" | "unavailable" | null> {
+      const top = await sessionFor(tabId);
+      if (top === null || typeof top === "string") return top;
+      try {
+        const tree = (await top.send("Page.getFrameTree", {})) as { frameTree?: { frame?: { id?: unknown } } } | null;
+        const topFrameId = tree?.frameTree?.frame?.id;
+        if (typeof topFrameId !== "string" || topFrameId.length === 0) return "unavailable";
+        if (opts.frameId === undefined || opts.frameId === topFrameId) {
+          return await probeClickTargetInIsolatedWorld((method, params) => top.send(method, params), { backendNodeId, frameId: topFrameId }, opts.point ?? null);
+        }
+        const found = await sessionFor(tabId, opts.frameId);
+        if (found === null || typeof found === "string") return found;
+        return await probeClickTargetInIsolatedWorld((method, params) => found.send(method, params), { backendNodeId, frameId: opts.frameId }, null);
+      } catch {
+        return mapSessionError(top);
       }
     },
 

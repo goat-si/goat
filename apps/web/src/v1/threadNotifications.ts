@@ -1,6 +1,6 @@
 import { msg } from "gt-react";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
-import type { ClientSettings } from "@goat/contracts/settings";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import type { ClientSettings } from "@goat2/contracts/settings";
 
 import completionUrl from "./assets/notification-completion.mp3";
 import inputUrl from "./assets/notification-input.mp3";

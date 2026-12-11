@@ -2,11 +2,11 @@ import {
   planGoatBotHomeChange,
   writeGoatBotHomeChange,
   pickGoatBotHomeMoveTarget,
-} from "@goat/client-runtime/goatBot/home";
+} from "@goat2/client-runtime/goatBot/home";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { resolveGoatBotHomeSelection } from "@goat/client-runtime/goatBot";
-import { runAtomCommand } from "@goat/client-runtime/state/runtime";
-import { AuthSettingsWriteScope, type EnvironmentId, type GoatBotHomeClaim } from "@goat/contracts";
+import { resolveGoatBotHomeSelection } from "@goat2/client-runtime/goatBot";
+import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
+import { AuthSettingsWriteScope, type EnvironmentId, type GoatBotHomeClaim } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback, useMemo, useRef, useState } from "react";
 

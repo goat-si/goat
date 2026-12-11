@@ -8,13 +8,13 @@ import {
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
-} from "@goat/contracts";
-import { resolveSelectableModel } from "@goat/shared/model";
+} from "@goat2/contracts";
+import { resolveSelectableModel } from "@goat2/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
   formatProviderUpdateRequiredNotice,
   providerUpdateChannelLags,
-} from "@goat/client-runtime/providerUpdateRequiredModels";
+} from "@goat2/client-runtime/providerUpdateRequiredModels";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
   memo,

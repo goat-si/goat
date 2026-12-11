@@ -1,8 +1,8 @@
-import { faviconUrlForOrigin } from "@goat/shared/favicon";
+import { faviconUrlForOrigin } from "@goat2/shared/favicon";
 import { GlobeIcon } from "~/components/solar";
 import { Children, memo, useState, type ReactNode } from "react";
 
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 
 import { cn } from "../../lib/utils";
 import { sourceControlIcon } from "../../sourceControlPresentation";

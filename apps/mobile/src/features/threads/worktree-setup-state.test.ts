@@ -1,5 +1,5 @@
-import { ThreadId, type WorktreeSetupSnapshot } from "@goat/contracts";
-import { resolveVisibleWorktreeSetup } from "@goat/client-runtime/worktree-setup";
+import { ThreadId, type WorktreeSetupSnapshot } from "@goat2/contracts";
+import { resolveVisibleWorktreeSetup } from "@goat2/client-runtime/worktree-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { resolveWorktreeSetupSnapshot } from "./worktree-setup-state";
 

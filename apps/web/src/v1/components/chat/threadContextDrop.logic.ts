@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { threadContextRecord } from "../../lib/composerContextRecords";
 
 export type ThreadContextDropRef = ScopedThreadRef & { readonly title?: string };

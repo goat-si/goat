@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import type { AtomRegistry } from "effect/reactivity";
 
 import { threadKey } from "../../host/threadIdentity";

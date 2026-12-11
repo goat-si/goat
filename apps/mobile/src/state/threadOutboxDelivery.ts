@@ -31,15 +31,15 @@ import { loadThreadOutbox } from "./threadOutboxLoading";
 import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
-} from "@goat/client-runtime/state/shell";
-import { threadFamilyRead, type ThreadFamilyRead } from "@goat/client-runtime/state/threads";
-import { deriveThreadTitleSeed } from "@goat/client-runtime/operations";
+} from "@goat2/client-runtime/state/shell";
+import { threadFamilyRead, type ThreadFamilyRead } from "@goat2/client-runtime/state/threads";
+import { deriveThreadTitleSeed } from "@goat2/client-runtime/operations";
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   MessageId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";

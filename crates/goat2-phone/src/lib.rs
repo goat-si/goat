@@ -14,6 +14,9 @@ mod guards;
 pub mod pin;
 mod protocol;
 pub mod provision;
+mod refusal;
+#[cfg(all(test, unix))]
+mod secret_fill_refusal_tests;
 #[cfg(all(test, unix))]
 mod secret_fill_tests;
 pub mod sidecar;
@@ -64,6 +67,7 @@ pub use provision::{
     TargetPlatform, auto_install_enabled_from_env, auto_install_override_from_env, cache_dir_for,
     is_packaged_host, provision_sidecar, provision_sidecar_with_ops,
 };
+pub use refusal::secure_fill_refusal_code;
 pub use sidecar::{
     MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider,
     SidecarTransport, UdsError, UdsRequest, UdsResponse,

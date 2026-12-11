@@ -293,8 +293,60 @@ pub fn is_paste_menu_item(element: Option<&GuardElement>) -> bool {
 }
 
 pub fn is_copy_label(label: &str) -> bool {
-    ["copy", "cut", "복사", "오려두기", "잘라내기"]
-        .contains(&js_trim(label).to_lowercase().as_str())
+    let lower = js_trim(label).to_lowercase();
+    ["copy", "cut", "복사", "복사하기", "오려두기", "잘라내기"].contains(&lower.as_str())
+        || is_item_copy_label(&lower)
+}
+
+/// A text in quotes, as Finder names one selected item: "x", “x” or ‘x’.
+fn is_quoted_name(text: &str) -> bool {
+    [
+        ('"', '"'),
+        ('\u{201c}', '\u{201d}'),
+        ('\u{2018}', '\u{2019}'),
+    ]
+    .iter()
+    .any(|(open, close)| {
+        text.strip_prefix(*open)
+            .and_then(|rest| rest.strip_suffix(*close))
+            .is_some_and(|name| !name.trim().is_empty())
+    })
+}
+
+fn is_count(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Finder's Edit menu copy of the selected items (live field retro 20261211.1): "Copy 3 Items",
+/// "Copy \"name\"" with straight or curly quotes, and the Korean "“name” 복사하기" or
+/// "항목 3개 복사하기" forms. It writes the clipboard exactly like Copy, so it makes the cell the
+/// owner; lookalikes such as "Copy Style" or "Copy \"x\" as Pathname" stay out. `lower` is trimmed
+/// and lowercased.
+fn is_item_copy_label(lower: &str) -> bool {
+    if let Some(rest) = lower.strip_prefix("copy ") {
+        let rest = rest.trim();
+        let counted = rest
+            .strip_suffix(" items")
+            .or_else(|| rest.strip_suffix(" item"))
+            .is_some_and(is_count);
+        return counted || is_quoted_name(rest);
+    }
+    let Some(head) = lower
+        .strip_suffix("복사하기")
+        .or_else(|| lower.strip_suffix("복사"))
+    else {
+        return false;
+    };
+    let head = head.trim();
+    is_quoted_name(head)
+        || head
+            .strip_prefix("항목 ")
+            .and_then(|n| n.strip_suffix('개'))
+            .is_some_and(is_count)
+        || head
+            .strip_suffix(" 항목")
+            .and_then(|n| n.strip_suffix('개'))
+            .is_some_and(is_count)
 }
 
 pub fn is_copy_menu_item(element: Option<&GuardElement>) -> bool {

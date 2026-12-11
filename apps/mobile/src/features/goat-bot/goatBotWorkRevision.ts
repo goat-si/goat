@@ -1,4 +1,4 @@
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 
 /**
  * What the bot's work list depends on in its conversation: every task chip revision, bot-turn chips

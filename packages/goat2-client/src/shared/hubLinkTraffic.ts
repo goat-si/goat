@@ -1,5 +1,5 @@
 // What a Remote Link Child's link carried, in the shapes a Home reports it
-// (packages/v1/contracts/src/opencodexLinkTraffic.ts). Pure: no imports.
+// (packages/contracts/src/opencodexLinkTraffic.ts). Pure: no imports.
 
 /** Bytes each way over one window, and how much of the window was measured. */
 export interface OpenCodexLinkTrafficWindow {

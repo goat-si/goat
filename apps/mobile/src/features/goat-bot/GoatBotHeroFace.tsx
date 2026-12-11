@@ -1,4 +1,4 @@
-import type { GoatBotAccent, GoatBotFaceInput } from "@goat/client-runtime/goatBot";
+import type { GoatBotAccent, GoatBotFaceInput } from "@goat2/client-runtime/goatBot";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
 import { useMobileGoatBotFace } from "./useMobileGoatBotFace";
 

@@ -1,13 +1,13 @@
-import type { ArchivedSnapshotEntry } from "@goat/client-runtime/state/threads";
+import type { ArchivedSnapshotEntry } from "@goat2/client-runtime/state/threads";
 import {
   scopeProject,
   scopeThreadShell,
   type EnvironmentProject,
   type EnvironmentThreadShell,
-} from "@goat/client-runtime/state/shell";
-import { threadSearchSubject } from "@goat/client-runtime/state/thread-search";
-import type { EnvironmentId } from "@goat/contracts";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat/shared/paletteSearch";
+} from "@goat2/client-runtime/state/shell";
+import { threadSearchSubject } from "@goat2/client-runtime/state/thread-search";
+import type { EnvironmentId } from "@goat2/contracts";
+import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat2/shared/paletteSearch";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 

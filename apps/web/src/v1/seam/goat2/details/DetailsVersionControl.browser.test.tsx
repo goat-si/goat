@@ -2,7 +2,7 @@ import "../../../../app.css";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client-runtime/environment";
 import { HostProvider } from "../../../../host/HostProvider";
 import { HostClient } from "../../../../host/client";
 import { memoryStorage } from "../../../../host/outbox";

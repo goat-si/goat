@@ -1,4 +1,4 @@
-import * as ThreadUndo from "@goat/client-runtime/state/thread-undo";
+import * as ThreadUndo from "@goat2/client-runtime/state/thread-undo";
 import { useSyncExternalStore } from "react";
 
 type UndoNotice = {

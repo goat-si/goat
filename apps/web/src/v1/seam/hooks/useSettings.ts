@@ -15,15 +15,15 @@ import {
   ServerSettings,
   type ServerSettingsPatch,
   type UnifiedSettings,
-} from "@goat/contracts";
-import { resolveModelPreferences } from "@goat/shared/serverSettings";
+} from "@goat2/contracts";
+import { resolveModelPreferences } from "@goat2/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Struct from "effect/Struct";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { use, useRef, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../../../lib/renderPhase.ts";
 
-import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { toastManager } from "../../components/ui/toast";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { goat2SettingsAtom } from "../goat2/providerPort";

@@ -1,5 +1,5 @@
 // Child subagent helpers shared by the Web timeline (apps/web/src/v1/seam/goat2/timeline/childSubagentRows.ts) and
-// the phone's thread projection (packages/v1/client-runtime/src/goat2/threadProjectionSubagents.ts): the host's
+// the phone's thread projection (packages/client-runtime/src/goat2/threadProjectionSubagents.ts): the host's
 // child-completion wake header, the subagent title rule, v1 status/outcome mapping, the provider slug rule and the
 // delegated-task notification text. Each client builds its own rows (web: encoded items; phone: Effect Schema decode).
 

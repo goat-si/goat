@@ -5,9 +5,9 @@ import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   resolveThreadReferenceCopyTarget,
   threadChipCopyTarget,
-} from "@goat/client-runtime/thread-reference";
+} from "@goat2/client-runtime/thread-reference";
 import { copyThreadReference } from "../../../../lib/copyThreadReference";
-import { type EnvironmentId } from "@goat/contracts";
+import { type EnvironmentId } from "@goat2/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useDeferredValue, useReducer, useRef, useState } from "react";
 import type { LegendListRef } from "@legendapp/list/react";

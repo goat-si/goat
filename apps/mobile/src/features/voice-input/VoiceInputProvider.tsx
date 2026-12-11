@@ -1,5 +1,5 @@
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat2/contracts";
 import {
   createContext,
   use,
@@ -20,7 +20,7 @@ import {
   VOICE_RECORDING_LIMIT_SECONDS,
   voiceInputBlocksSubmission,
   type VoiceInputState,
-} from "@goat/client-runtime/voice-input";
+} from "@goat2/client-runtime/voice-input";
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import type { VoiceInputTarget } from "./voiceInputSession";
 import type { VoiceInputRuntime } from "./voiceInputRuntime";

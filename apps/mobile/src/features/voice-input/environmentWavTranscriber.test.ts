@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, encodeMonoPcm16Wav, type VoiceTranscriptionInput } from "@goat/contracts";
-import type { EnvironmentVoiceRequestContext } from "@goat/client-runtime/voice-input";
+import { EnvironmentId, encodeMonoPcm16Wav, type VoiceTranscriptionInput } from "@goat2/contracts";
+import type { EnvironmentVoiceRequestContext } from "@goat2/client-runtime/voice-input";
 import { createEnvironmentWavTranscriber } from "./environmentWavTranscriber";
 
 it("uploads canonical audio only while the selected environment grant remains current", async () => {

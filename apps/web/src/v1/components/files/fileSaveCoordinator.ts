@@ -1,4 +1,4 @@
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 
 export interface FileSaveCoordinatorOptions<A, E> {
   readonly debounceMs: number;

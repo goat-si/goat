@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { resolveGoatBotHomeSelection, type GoatBotEnvironmentInput } from "@goat/client-runtime/goatBot";
+import { resolveGoatBotHomeSelection, type GoatBotEnvironmentInput } from "@goat2/client-runtime/goatBot";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -7,7 +7,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerSettings,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

@@ -8,12 +8,12 @@ import type {
   EnvironmentId,
   ScopedThreadRef,
   SnapShotSource,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   resolveMediaSource,
   type ResolveMediaSourceInput,
-} from "@goat/client-runtime/media-source";
-import { squashAtomCommandFailure, type AtomCommandResult } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/media-source";
+import { squashAtomCommandFailure, type AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import { videoMimeType } from "../../goat2/composer/videoMime";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
 import type { MediaActionSource } from "../media/MediaActions.ts";

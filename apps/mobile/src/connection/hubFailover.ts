@@ -1,5 +1,5 @@
-import type { SupervisorConnectionState } from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
+import type { SupervisorConnectionState } from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
 
 /**
  * Hub (Socket #1) failover for the phone: when the preferred hub stops answering, another

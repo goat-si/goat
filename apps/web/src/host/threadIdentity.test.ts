@@ -1,5 +1,5 @@
 // Audit P1-2 (AUDIT-SAME-PEN-UNIFIED-UX): a bare goat-thread link inside a thread on another machine resolves as GOAT 1
-// (packages/v1/shared/src/threadLinks.ts:171-192) and the phone (apps/mobile/src/lib/mobileThreadLinks.ts) do: the
+// (packages/shared/src/threadLinks.ts:171-192) and the phone (apps/mobile/src/lib/mobileThreadLinks.ts) do: the
 // source machine, then the one other machine holding the id, else unheld so the caller asks the host (locate_thread).
 // A child row or a turn's card of a thread on another machine knows the thread runs there and stays there.
 import { describe, expect, it } from "vitest";

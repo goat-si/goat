@@ -10,6 +10,7 @@ export {
   artifactsScopeKey,
   type ArtifactListRequest,
   type ArtifactsFeed,
+  hasPinnedVersions,
   type ArtifactsScopeList,
   type ArtifactsScopeStatus,
   type HostStatusFeedEvent,

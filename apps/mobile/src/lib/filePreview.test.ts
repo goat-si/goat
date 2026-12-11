@@ -15,7 +15,7 @@ import { inlineFilePreviewKind, isPdfFile } from "./filePreview";
 import { ThreadInlineFilePreview } from "../features/threads/ThreadInlineFilePreview";
 import { AudioFilePreview } from "../features/files/AudioFilePreview";
 import { MediaVideoPlayer } from "../components/MediaVideoPlayer";
-import { EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
 import { acquireAudioSession, activateAudioSession, releaseAudioSession } from "./audioSession";
 import { ThreadFeed } from "../features/threads/ThreadFeed";
 import type { ThreadFeedEntry } from "./threadActivity";
@@ -159,8 +159,8 @@ vi.mock("../features/threads/ThreadMarkdownVideo", async (importOriginal) => {
       createElement(actual.ThreadMarkdownVideo, { ...props, thumbnailVisible: true }),
   };
 });
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@goat/client-runtime/state/runtime")>()),
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>()),
   executeAtomQuery: (...args: unknown[]) => audio.query(...args),
 }));
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: { get: () => ({ _tag: "None" }) } }));

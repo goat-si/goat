@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { useQuietThreadShell } from "../../state/entities";
 import { useAtomValue } from "@effect/atom-react";
 import type { ReactNode } from "react";
@@ -8,7 +8,7 @@ import type {
   ChannelListFollowedThreadsResult,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Alert, Text, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";

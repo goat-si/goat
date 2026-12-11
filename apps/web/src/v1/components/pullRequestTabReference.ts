@@ -1,4 +1,4 @@
-import type { ProjectId } from "@goat/contracts";
+import type { ProjectId } from "@goat2/contracts";
 import type { RightPanelSurface } from "~/rightPanelStore";
 
 export function pullRequestTabReference(

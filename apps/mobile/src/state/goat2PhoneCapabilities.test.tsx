@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -45,7 +45,7 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: { readonly label: string }) => {
     mocks.commandSpecs.set(spec.label, spec);
     return { label: spec.label };

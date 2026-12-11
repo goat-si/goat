@@ -5,8 +5,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
 vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
-import { BotId, BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat/contracts";
-import { resetTaskReadAcknowledgementsForTests } from "@goat/client-runtime/goatBot";
+import { BotId, BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/contracts";
+import { resetTaskReadAcknowledgementsForTests } from "@goat2/client-runtime/goatBot";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";

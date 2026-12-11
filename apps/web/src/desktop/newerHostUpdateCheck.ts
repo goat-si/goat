@@ -1,5 +1,5 @@
 // Adapted from apps/web/src/components/sidebar/newerHostUpdateCheck.logic.ts @ 916b5ccc1b2.
-import { compareSemverVersions, parseSemver } from "../../../../packages/v1/shared/src/semver.ts";
+import { compareSemverVersions, parseSemver } from "../../../../packages/shared/src/semver.ts";
 
 export function createNewerHostUpdateCheck(appVersion: string, checkForUpdate: () => void) {
   const checked = new Set<string>();

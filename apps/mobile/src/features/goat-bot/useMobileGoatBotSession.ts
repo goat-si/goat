@@ -27,15 +27,15 @@ import {
   type GoatBotEnsureMachine,
   type GoatBotAvailability,
   type GoatBotPendingInput,
-} from "@goat/client-runtime/goatBot";
-import { goatBotIngestInput } from "@goat/client-runtime/state/channels";
+} from "@goat2/client-runtime/goatBot";
+import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import type {
   BotProfile,
   ChannelBotRef,
@@ -44,7 +44,7 @@ import type {
   EnvironmentId,
   ScopedThreadRef,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import {
   useCallback,

@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { SettingsRow } from "../components/SettingsRow";
 import type { ScopedMobileSettingsTarget } from "../settings-scoped-server";

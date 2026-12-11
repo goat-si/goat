@@ -2,7 +2,7 @@
 // Exposes the controls supported by window.goat2Desktop.preview: Hard reload, Open DevTools, Device toolbar toggle,
 // Mute / Unmute tab, and Zoom In / Out / Reset.
 import type { MouseEvent } from "react";
-import type { KeybindingShortcut } from "@goat/contracts";
+import type { KeybindingShortcut } from "@goat2/contracts";
 import { useWebT } from "../../../../i18n/index";
 
 import { formatShortcutLabel } from "../../../keybindings";

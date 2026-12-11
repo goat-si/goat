@@ -1,5 +1,5 @@
-import type { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
-import { TERMINAL_PALETTES, terminalOutputSpans } from "@goat/shared/terminalOutput";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
+import { TERMINAL_PALETTES, terminalOutputSpans } from "@goat2/shared/terminalOutput";
 import type React from "react";
 import { useMemo, useRef } from "react";
 import { ScrollView, View } from "react-native";

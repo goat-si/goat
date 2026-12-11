@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { SidebarProjectGroupingMode } from "@goat/contracts";
+import type { SidebarProjectGroupingMode } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
-import { sortProjectsByGroupOrder } from "@goat/client-runtime/state/project-grouping";
+import { sortProjectsByGroupOrder } from "@goat2/client-runtime/state/project-grouping";
 import { useMemo, type ReactNode } from "react";
 import { Platform, ScrollView } from "react-native";
 import type { MenuProps } from "../../components/ui/Menu.types";

@@ -1,7 +1,7 @@
 import { act, createContext, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { AssetWorkspaceAssetNotFoundError, EnvironmentId, ThreadId } from "@goat/contracts";
+import { AssetWorkspaceAssetNotFoundError, EnvironmentId, ThreadId } from "@goat2/contracts";
 
 import type { FilePreviewItem } from "./FilePreviewModal.types";
 

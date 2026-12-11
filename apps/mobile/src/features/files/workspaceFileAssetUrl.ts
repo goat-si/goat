@@ -1,4 +1,4 @@
-import type { AssetResource, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isHomeRelativePath } from "@goat2/client";
 import { useMemo } from "react";
 

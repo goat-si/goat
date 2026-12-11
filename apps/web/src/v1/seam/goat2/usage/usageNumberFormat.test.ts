@@ -1,4 +1,4 @@
-// usageNumberFormat.ts: the GOAT 1 usage formatter edge cases (packages/v1/shared/src/usageFormat.test.ts) plus rounding.
+// usageNumberFormat.ts: the GOAT 1 usage formatter edge cases (packages/shared/src/usageFormat.test.ts) plus rounding.
 import { describe, expect, it } from "vitest";
 import { formatCount, formatPercent, formatTokens, formatUsd } from "./usageNumberFormat";
 

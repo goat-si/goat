@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { Pressable } from "react-native";
-import type { MemoryItem } from "@goat/contracts";
-import { presentMemoryItem } from "@goat/client-runtime/memory-presentation";
+import type { MemoryItem } from "@goat2/contracts";
+import { presentMemoryItem } from "@goat2/client-runtime/memory-presentation";
 import { memoryPreview } from "@goat2/client/memory-browsing";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";

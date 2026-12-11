@@ -17,7 +17,7 @@ pub const ARTIFACTS_CAPABILITY: &str = "artifacts/1";
 
 /// Schema marker of the artifact store (`artifacts.sqlite` `user_version`). Forward-only.
 /// 1: P1-A tables; 2: `artifacts.origin` (P1-B); 3: `blobs.unreferenced_at_ms` (P1-C GC grace).
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 3;
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 4;
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -217,10 +217,29 @@ pub struct ArtifactRecord {
     /// Where its text came from; `local` for records written before P1-B.
     #[serde(default)]
     pub origin: ArtifactOrigin,
+    /// The person's bookmark on the whole artifact (`artifact_set_starred`), apart from a version's
+    /// retention pin. Omitted when false; a host before it never sends it.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub starred: bool,
+    /// How many versions the store keeps now, pinned and rolling (the delete confirmation names
+    /// it). A host before it omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version_count: Option<u32>,
+    /// How many of the kept versions are pinned, so a list shows pins without one `artifact_get`
+    /// per row. Omitted when none.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[ts(as = "Option<u32>", optional)]
+    pub pinned_count: u32,
     #[ts(type = "number")]
     pub created_at_ms: u64,
     #[ts(type = "number")]
     pub updated_at_ms: u64,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// One immutable version of an artifact.
@@ -347,6 +366,9 @@ mod tests {
             latest_version_id: ArtifactVersionId::new(format!("artv_{}", "2".repeat(32))),
             capabilities: ArtifactCapabilities::default(),
             origin: ArtifactOrigin::Imported,
+            starred: false,
+            version_count: Some(2),
+            pinned_count: 0,
             created_at_ms: 1,
             updated_at_ms: 2,
         };
@@ -415,6 +437,30 @@ pub struct ArtifactWriteValue {
     pub artifact: ArtifactRecord,
     pub version: ArtifactVersionRecord,
     pub replayed: bool,
+}
+
+/// The answer to `artifact_delete`: the record as it was before it went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactDeletedValue {
+    pub artifact: ArtifactRecord,
+    /// True when this answers an earlier delete with the same `clientRequestId`.
+    pub replayed: bool,
+}
+
+/// The answer to `artifact_save_to_workspace`: where one version's text was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactSavedValue {
+    pub artifact_id: ArtifactId,
+    pub version: u32,
+    /// The written file, relative to the workspace root, with `/` separators.
+    pub path: String,
+    /// UTF-8 bytes written.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// True when an existing file was replaced (the request said `overwrite`).
+    pub overwritten: bool,
 }
 
 // ---------------------------------------------------------------------------------------------

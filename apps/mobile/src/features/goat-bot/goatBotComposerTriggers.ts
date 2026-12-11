@@ -3,14 +3,14 @@ import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   dedupeProviderSkillsByName,
   isProviderSkillUserInvocable,
 } from "@goat2/client/provider-skills";
 import type { ComposerTrigger } from "@goat2/client/composer-trigger";
-import { formatThreadLink } from "@goat/shared/threadLinks";
-import { USAGE_LIMITS_COMMAND } from "@goat/shared/usageLimits";
+import { formatThreadLink } from "@goat2/shared/threadLinks";
+import { USAGE_LIMITS_COMMAND } from "@goat2/shared/usageLimits";
 
 import {
   detectMobileComposerTrigger,

@@ -14,7 +14,7 @@ import {
   type PreviewViewportSetting,
   type PreviewZoomFactor,
   resolveBrowserProfiles,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { isElectronRenderer } from "../../env";
 import { ensureClientSettingsHydrated, getClientSettings, useClientSettings } from "../hooks/useSettings";

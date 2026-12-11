@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import type { MediaLibraryItem } from "@goat2/client";
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(async () => ({ status: 200 })),

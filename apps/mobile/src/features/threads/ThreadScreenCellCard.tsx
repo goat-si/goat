@@ -1,4 +1,4 @@
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { Image as ExpoImage } from "expo-image";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";

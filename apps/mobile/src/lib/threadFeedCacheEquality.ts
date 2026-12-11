@@ -1,4 +1,4 @@
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 
 export function setsEqual<T>(left: ReadonlySet<T>, right: ReadonlySet<T>): boolean {
   if (left.size !== right.size) return false;

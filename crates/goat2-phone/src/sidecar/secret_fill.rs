@@ -69,7 +69,7 @@ impl SidecarTransport {
                 );
             }
         }
-        let val = self.call_result("prepare_fill_secret", params).await?;
+        let val = self.call_fill_result("prepare_fill_secret", params).await?;
         serde_json::from_value(val).map_err(|e| {
             PhoneError::Transport(format!("invalid prepare_fill_secret response: {e}"))
         })
@@ -96,7 +96,7 @@ impl SidecarTransport {
                 Value::String(fill_secret_mode_str(mode).to_owned()),
             );
         }
-        let val = self.call_result("commit_fill_secret", params).await?;
+        let val = self.call_fill_result("commit_fill_secret", params).await?;
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid commit_fill_secret receipt: {e}")))
     }
@@ -124,7 +124,11 @@ impl SidecarTransport {
                 );
             }
         }
-        let val = self.call_result("act", params).await?;
+        let val = if matches!(command, PhoneCommand::FillSecret { .. }) {
+            self.call_fill_result("act", params).await?
+        } else {
+            self.call_result("act", params).await?
+        };
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid act receipt: {e}")))
     }

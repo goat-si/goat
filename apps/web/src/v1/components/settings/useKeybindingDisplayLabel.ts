@@ -1,4 +1,4 @@
-import type { KeybindingCommand } from "@goat/contracts";
+import type { KeybindingCommand } from "@goat2/contracts";
 import { useGT, useMessages } from "gt-react";
 import { extraKeybindingLabel } from "../../seam/goat2/keybindingExtraLabels";
 import { commandLabel, scriptKeybindingName } from "./KeybindingsSettings.logic";

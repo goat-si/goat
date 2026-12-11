@@ -9,8 +9,8 @@ import {
   restoreNote,
   type NoteEdit,
   type NoteOutboxRow,
-} from "@goat/client-runtime/notes";
-import type { NoteDocument, NotesWriteInput } from "@goat/contracts";
+} from "@goat2/client-runtime/notes";
+import type { NoteDocument, NotesWriteInput } from "@goat2/contracts";
 
 export interface NotesOutboxStorage {
   readonly load: () => Promise<ReadonlyArray<NoteOutboxRow>>;

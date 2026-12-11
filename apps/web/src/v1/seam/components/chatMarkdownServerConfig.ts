@@ -4,7 +4,7 @@
 // pullRequests capability (chatMarkdownServerConfig.ts @916b5cc): with it, a pull request link in a message gets v1's
 // hover card (lane goat2_pr_presentation_parity S5, seam pullRequest/PullRequestLinkPreview.tsx).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EditorId, EnvironmentId, ExecutionEnvironmentPlatformOs } from "@goat/contracts";
+import type { EditorId, EnvironmentId, ExecutionEnvironmentPlatformOs } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import {
   revealInFileExplorerLabelForKind,

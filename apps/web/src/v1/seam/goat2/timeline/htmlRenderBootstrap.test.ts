@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
-  GOAT_VIZ_BOOTSTRAP_HTML,
+  goatVizBootstrapHtml,
   GOAT_VIZ_CSP,
   GOAT_VIZ_HANDSHAKE_TYPE,
   buildLiveVisualShellHtml,
   htmlRenderTheme,
-} from "@goat/shared/htmlRender";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat/shared/themePalettes";
+} from "@goat2/shared/htmlRender";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/shared/themePalettes";
+
+const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
+const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);
 
 describe("Part 12 Visualize html.render bootstrap v2 (Clean-Slate)", () => {
   it("contains zero legacy t3-* or t3/ protocol identifiers", () => {
@@ -34,6 +37,7 @@ describe("Part 12 Visualize html.render bootstrap v2 (Clean-Slate)", () => {
         reducedMotion: true,
         fontScale: 1.2,
       }),
+      DEFAULT_PALETTES,
     );
     expect(darkShell).toContain("<!doctype html>");
     expect(darkShell).toContain(`content="${GOAT_VIZ_CSP}"`);
@@ -42,7 +46,7 @@ describe("Part 12 Visualize html.render bootstrap v2 (Clean-Slate)", () => {
     expect(darkShell).toContain('data-reduced-motion="true"');
     expect(darkShell).toContain('<div id="goat-viz-root"></div>');
 
-    const lightShell = buildLiveVisualShellHtml(htmlRenderTheme(GOAT_LIGHT_THEME_COLORS, "light"));
+    const lightShell = buildLiveVisualShellHtml(htmlRenderTheme(GOAT_LIGHT_THEME_COLORS, "light"), DEFAULT_PALETTES);
     expect(lightShell).toContain('class="light"');
     expect(lightShell).toContain('data-theme="light"');
     expect(lightShell).not.toContain('data-high-contrast="true"');

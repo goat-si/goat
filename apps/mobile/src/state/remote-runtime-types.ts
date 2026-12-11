@@ -1,5 +1,5 @@
-import { type EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import { EnvironmentId, ThreadId, type ServerConfig } from "@goat/contracts";
+import { type EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import { EnvironmentId, ThreadId, type ServerConfig } from "@goat2/contracts";
 
 export interface EnvironmentRuntimeState {
   readonly connectionState: EnvironmentConnectionPhase;

@@ -9,7 +9,7 @@ import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { SecretRequestAnswer } from "@goat2/contracts-rs";
 import { sanitizeAccessibleSecretLabel } from "@goat2/client";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";

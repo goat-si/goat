@@ -1,7 +1,7 @@
 import {
   addBlockedBrowserHost,
   removeBlockedBrowserHost,
-} from "@goat/client-runtime/blocked-browser-hosts";
+} from "@goat2/client-runtime/blocked-browser-hosts";
 import { useState } from "react";
 import { View } from "react-native";
 

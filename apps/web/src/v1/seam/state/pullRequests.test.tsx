@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ProjectId, type PullRequestSummary as V1PullRequestSummary } from "@goat/contracts";
+import { ProjectId, type PullRequestSummary as V1PullRequestSummary } from "@goat2/contracts";
 import type {
   ClientFrame,
   HostFrame,

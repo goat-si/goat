@@ -4,7 +4,7 @@ import {
   scenarioPairs,
   scenarioTokenize,
 } from "@goat2/client/testing/embeddedScriptTokens";
-import { embeddedScripts, withEmbeddedScripts as v1Merge } from "@goat/client-runtime/work-log/embedded-scripts";
+import { embeddedScripts, withEmbeddedScripts as v1Merge } from "@goat2/client-runtime/work-log/embedded-scripts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));

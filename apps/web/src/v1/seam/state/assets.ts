@@ -4,7 +4,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 // Seam (lane F, wp7 / Wave 2C): replaces v1 apps/web/src/state/assets.ts @916b5cc.
 // Wires assetEnvironment.createUrl through GOAT 2's host asset RPCs (`create_asset_url` / `workspace_asset_url`).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { AssetCreateUrlResult, AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetCreateUrlResult, AssetResource, EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../../rpc/atomRegistry";

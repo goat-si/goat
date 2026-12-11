@@ -6,11 +6,11 @@ import {
   type OrchestrationV2ShellStreamItem,
   RuntimeRequestId,
   ThreadId,
-} from "@goat/contracts";
-import { PrimaryConnectionTarget, type EnvironmentPresentation } from "@goat/client-runtime/connection";
-import type { EnvironmentCatalogState } from "@goat/client-runtime/state/connections";
-import { createDecisionInboxAtoms } from "@goat/client-runtime/state/decision-inbox";
-import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+} from "@goat2/contracts";
+import { PrimaryConnectionTarget, type EnvironmentPresentation } from "@goat2/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@goat2/client-runtime/state/connections";
+import { createDecisionInboxAtoms } from "@goat2/client-runtime/state/decision-inbox";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { Effect, Fiber, Option, Queue, Stream } from "effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
@@ -20,16 +20,16 @@ import type {
   Project as HostProject,
   ThreadCard,
 } from "../../../../../packages/contracts-rs/src/index.ts";
-import { subscribeGoat2Shell } from "../../../../../packages/v1/client-runtime/src/goat2/shellMethod.ts";
-import { makeHostDouble } from "../../../../../packages/v1/client-runtime/src/goat2/testing/hostDouble.ts";
+import { subscribeGoat2Shell } from "../../../../../packages/client-runtime/src/goat2/shellMethod.ts";
+import { makeHostDouble } from "../../../../../packages/client-runtime/src/goat2/testing/hostDouble.ts";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
   makeGoat2Wire,
-} from "../../../../../packages/v1/client-runtime/src/goat2/wire.ts";
-import { applyShellStreamEvent } from "../../../../../packages/v1/client-runtime/src/state/shellReducer.ts";
-import { createEnvironmentThreadDetailAtoms } from "../../../../../packages/v1/client-runtime/src/state/threadDetail.ts";
-import { EMPTY_ENVIRONMENT_THREAD_STATE } from "../../../../../packages/v1/client-runtime/src/state/threadState.ts";
+} from "../../../../../packages/client-runtime/src/goat2/wire.ts";
+import { applyShellStreamEvent } from "../../../../../packages/client-runtime/src/state/shellReducer.ts";
+import { createEnvironmentThreadDetailAtoms } from "../../../../../packages/client-runtime/src/state/threadDetail.ts";
+import { EMPTY_ENVIRONMENT_THREAD_STATE } from "../../../../../packages/client-runtime/src/state/threadState.ts";
 
 const AT = "2026-11-01T10:00:00Z";
 const LATER = "2026-11-01T10:01:00Z";

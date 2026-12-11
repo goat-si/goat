@@ -1072,3 +1072,38 @@ fn only_effect_none_proven_before_input_reads_as_refused() {
         assert!(value.get("driver_effect").is_none());
     }
 }
+
+#[test]
+fn save_panel_restricted_keeps_the_drivers_sub_reason_as_its_detail() {
+    // Live field retro 20261211.1: the driver names the panel rule that fired; the host kept only
+    // the code and the agent abandoned a panel it could have used with another name.
+    for payload in [
+        json!({"status":"refused","effect":"refused","refusal":{"code":"save_panel_restricted","reason":"dotfile_or_traversal","message":"Driver words."}}),
+        json!({"effect":"refused","code":"save_panel_restricted","detail":"dotfile_or_traversal"}),
+    ] {
+        let reply = json!({"result":{"isError":true,"structuredContent":payload}});
+        let error = driver_error(&reply, Some("type_text"), None).unwrap();
+        assert_eq!(error.code, "save_panel_restricted", "{reply}");
+        assert_eq!(error.refused, Some("targetRefused"));
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("dotfile_or_traversal"),
+            "{reply}"
+        );
+        assert!(error.next_step.contains("'..'"), "{}", error.next_step);
+        assert!(!error.effect_started);
+    }
+    // Without a usable sub-reason the detail stays the code.
+    for payload in [
+        json!({"effect":"refused","code":"save_panel_restricted"}),
+        json!({"effect":"refused","refusal":{"code":"save_panel_restricted","reason":"Hidden file ~/.zshrc"}}),
+    ] {
+        let reply = json!({"result":{"isError":true,"structuredContent":payload}});
+        let error = driver_error(&reply, Some("type_text"), None).unwrap();
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("save_panel_restricted"),
+            "{reply}"
+        );
+    }
+}

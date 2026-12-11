@@ -1,5 +1,5 @@
 import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
-import { threadHasCaughtUpTo } from "@goat/client-runtime/state/threads";
+import { threadHasCaughtUpTo } from "@goat2/client-runtime/state/threads";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
 
 type MessageIdentity = Pick<

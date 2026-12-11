@@ -5,37 +5,37 @@ import {
   QUEUED_TURN_START_GRACE_MS,
   resolveSnoozePresets,
   snoozeWakeLabel,
-} from "@goat/client-runtime/state/thread-settled";
-import type { SnoozePreset } from "@goat/client-runtime/state/thread-settled";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { resolveThreadProviderStack } from "@goat/client-runtime/state/models";
+} from "@goat2/client-runtime/state/thread-settled";
+import type { SnoozePreset } from "@goat2/client-runtime/state/thread-settled";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { resolveThreadProviderStack } from "@goat2/client-runtime/state/models";
 import {
   threadSearchMatchKey,
   threadSearchSubject,
-} from "@goat/client-runtime/state/thread-search";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat/shared/paletteSearch";
+} from "@goat2/client-runtime/state/thread-search";
+import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat2/shared/paletteSearch";
 import {
   createInboxReturnTracker,
   isActiveThreadWork,
   isThreadWorking,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
-} from "@goat/client-runtime/state/thread-inbox";
+} from "@goat2/client-runtime/state/thread-inbox";
 import {
   holdThreadPriorityRank,
   resolveThreadListSection,
   resolveThreadListStatus,
   type ThreadListStatus,
   type ThreadPriorityHolds,
-} from "@goat/client-runtime/state/thread-list-priority";
+} from "@goat2/client-runtime/state/thread-list-priority";
 import {
   sortActiveThreadsByOrderKey,
   sortByRankThenPrompt,
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
-} from "@goat/client-runtime/state/thread-sort";
-import type { EnvironmentId, ProjectId, SnoozePresetSetting } from "@goat/contracts";
-import { isSideChatThread } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-sort";
+import type { EnvironmentId, ProjectId, SnoozePresetSetting } from "@goat2/contracts";
+import { isSideChatThread } from "@goat2/contracts";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { threadMachineKey } from "../fleet/threadMachine";
@@ -65,7 +65,7 @@ import {
   foldsUnderLauncherRow,
   launchAncestorKeys,
   launchRootKey,
-} from "@goat/client-runtime/state/launch-fold";
+} from "@goat2/client-runtime/state/launch-fold";
 
 export { resolveThreadListV2WokeAt, snoozeWakeLabel, threadHasUnseenCompletion };
 

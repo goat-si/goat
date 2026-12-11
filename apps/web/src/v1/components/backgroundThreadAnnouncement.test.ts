@@ -1,4 +1,4 @@
-import { RunId, RuntimeRequestId } from "@goat/contracts";
+import { RunId, RuntimeRequestId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 

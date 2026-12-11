@@ -1,5 +1,5 @@
-import { BotId, EnvironmentId, ThreadId, type BotProfile } from "@goat/contracts";
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
+import { BotId, EnvironmentId, ThreadId, type BotProfile } from "@goat2/contracts";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

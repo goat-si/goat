@@ -83,7 +83,7 @@ export function poolPrimaryFailure(error: unknown): PoolPrimaryOutcome {
   return { ok: false, message: null };
 }
 
-/** The phone session's method that sends pool_primary_set (@goat/client-runtime goat2/poolBrainMethods.ts). Input
+/** The phone session's method that sends pool_primary_set (@goat2/client-runtime goat2/poolBrainMethods.ts). Input
  * `{ primary: string | null }`, answer a PoolPrimaryOutcome. */
 export const GOAT2_POOL_PRIMARY_SET_METHOD = "goat2.poolPrimarySet" as const;
 
@@ -163,7 +163,7 @@ export function poolBrainKey(brain: PoolBrainStatus | null | undefined): string 
 }
 
 // host_status.poolBrain of each paired GOAT 2 session (the phone): set by the session from host_status
-// (@goat/client-runtime goat2/session.ts), read by the phone's Bot screens. A new session takes a machine's value over;
+// (@goat2/client-runtime goat2/session.ts), read by the phone's Bot screens. A new session takes a machine's value over;
 // once it has, the older session's late statuses are ignored (so its finalizer cannot remove the newer value either).
 // A status with the same content keeps the object the readers hold.
 const brains = createOwnedFlags<PoolBrainStatus | null>({ notifyClaim: "changed" });

@@ -1,5 +1,5 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import type { AssetUrlState as SharedAssetUrlState } from "@goat/client-runtime/state/assets";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import type { AssetUrlState as SharedAssetUrlState } from "@goat2/client-runtime/state/assets";
 
 export type AssetUrlFailureReason =
   | "disconnected"

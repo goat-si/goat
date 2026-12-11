@@ -1,7 +1,7 @@
 // visibleThreadPullRequests.ts: dismissed stack members are dropped, every other source is kept in order, and the
-// result matches GOAT 1's packages/v1/shared/src/threadPullRequests.ts for every source mix.
-import type { ThreadPullRequestLink } from "@goat/contracts";
-import { visibleThreadPullRequests as v1VisibleThreadPullRequests } from "@goat/shared/threadPullRequests";
+// result matches GOAT 1's packages/shared/src/threadPullRequests.ts for every source mix.
+import type { ThreadPullRequestLink } from "@goat2/contracts";
+import { visibleThreadPullRequests as v1VisibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
 import { describe, expect, it } from "vitest";
 import { visibleThreadPullRequests } from "./visibleThreadPullRequests";
 

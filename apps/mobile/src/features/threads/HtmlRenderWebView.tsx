@@ -1,11 +1,11 @@
 import { scheduleDoubleRafReveal } from "@goat2/client";
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   htmlRenderFileName,
   htmlRenderFrameHeight,
   type HtmlRenderReference,
-} from "@goat/shared/htmlRender";
+} from "@goat2/shared/htmlRender";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, View, type ColorValue } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";

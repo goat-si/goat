@@ -1,4 +1,4 @@
-import type { EnvironmentId, ProjectId, ServerSettings } from "@goat/contracts";
+import type { EnvironmentId, ProjectId, ServerSettings } from "@goat2/contracts";
 
 export type AutoSettleSettings = Pick<
   ServerSettings,

@@ -1,4 +1,4 @@
-import { ThreadId, ProviderInstanceId, ProviderDriverKind } from "@goat/contracts";
+import { ThreadId, ProviderInstanceId, ProviderDriverKind } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import {
   createNativeMemoryHarness,

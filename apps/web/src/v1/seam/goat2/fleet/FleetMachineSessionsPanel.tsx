@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import type { HostSample, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 import type { FleetMachineOf as FleetMachine } from "@goat2/client/fleet-rows";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";

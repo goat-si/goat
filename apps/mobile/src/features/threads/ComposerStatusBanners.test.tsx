@@ -2,15 +2,15 @@ import {
   applyThreadEvents,
   emptyThreadState,
   projectGoat2Thread,
-} from "../../../../../packages/v1/client-runtime/src/goat2/threadProjection";
-import { projectShellSnapshot } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection";
-import { presentThreadShell } from "@goat/client-runtime/state/shell";
-import { presentRunStartHold, presentRunStop } from "@goat/client-runtime/state/thread-execution";
+} from "../../../../../packages/client-runtime/src/goat2/threadProjection";
+import { projectShellSnapshot } from "../../../../../packages/client-runtime/src/goat2/shellProjection";
+import { presentThreadShell } from "@goat2/client-runtime/state/shell";
+import { presentRunStartHold, presentRunStop } from "@goat2/client-runtime/state/thread-execution";
 import {
   deriveThreadTurnSubagents,
   resolveSubagentPillSegment,
-} from "@goat/client-runtime/state/thread-subagents";
-import { childThreadInputsTitle } from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/thread-subagents";
+import { childThreadInputsTitle } from "@goat2/client-runtime/state/threads";
 import {
   EnvironmentId,
   NodeId,
@@ -20,8 +20,8 @@ import {
   ThreadPullRequestLink,
   type OrchestrationV2ProviderGoal,
   type OrchestrationV2ThreadProjection,
-} from "@goat/contracts";
-import { derivePendingBackgroundWork } from "@goat/shared/orchestrationV2PendingBackgroundWork";
+} from "@goat2/contracts";
+import { derivePendingBackgroundWork } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { act, type ReactNode } from "react";

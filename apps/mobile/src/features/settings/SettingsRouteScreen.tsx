@@ -29,7 +29,7 @@ import { useWorkspaceSurface } from "../workspace/useWorkspaceSurface";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { useCompactWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { museDockBottomClearance } from "../workspace/workspace-tabs-state";
-import { deriveProjectGroupLabel } from "@goat/client-runtime/state/project-grouping";
+import { deriveProjectGroupLabel } from "@goat2/client-runtime/state/project-grouping";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { hasCloudPublicConfig } from "../cloud/publicConfig";

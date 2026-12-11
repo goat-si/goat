@@ -2,7 +2,7 @@
 // Bridges per-thread CommandPalette actions onto GOAT 2's live host commands, reusing sidebar/threadMenu.ts.
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
-import type { ContextMenuItem, ScopedThreadRef } from "@goat/contracts";
+import type { ContextMenuItem, ScopedThreadRef } from "@goat2/contracts";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 import type { ThreadCard } from "@goat2/contracts-rs";
 

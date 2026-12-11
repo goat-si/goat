@@ -14,7 +14,7 @@ import {
   SnoozePresetDay,
   SnoozePresetSettings,
   type SnoozePresetSetting,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { resolveSnoozePreset, snoozePresetId } from "@goat2/client/snooze-presets";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";

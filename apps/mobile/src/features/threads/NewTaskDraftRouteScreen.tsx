@@ -16,7 +16,7 @@ import {
 } from "./new-task-branch-checkout";
 import { newTaskFlowKey } from "./new-task-flow-state";
 import { newTaskBranchCheckouts as branchCheckouts } from "./new-task-branch-checkout-store";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { useNewTaskEnvironmentLoading } from "./use-new-task-environment-loading";
 import { resolveNewTaskBranchWorktreePath } from "./new-task-context-presentation";
 import { NativeStackScreenOptions } from "../../native/StackHeader";

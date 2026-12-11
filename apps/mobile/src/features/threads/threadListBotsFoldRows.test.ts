@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
@@ -99,7 +99,7 @@ describe("dispatchingBot", () => {
   const bots = [
     { botId: "main", role: "main", name: "Goat", environmentId, sessionThreadId: "thr_main" },
     { botId: "member", role: "member", name: "Mina", environmentId, sessionThreadId: "thr_member" },
-  ] as unknown as ReadonlyArray<import("@goat/contracts").BotProfile>;
+  ] as unknown as ReadonlyArray<import("@goat2/contracts").BotProfile>;
   it("resolves own bot, an unloaded launcher session, and the main fallback", () => {
     const work = thread("work", "coding");
     const direct = { ...work, source: { ...work.source, botId: "member" } };

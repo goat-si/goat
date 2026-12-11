@@ -1,9 +1,9 @@
-import { capitalizeTerm, sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { capitalizeTerm, sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
   COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type {
   ComposerContextId,
   ComposerContextRecord,
@@ -23,14 +23,14 @@ import type {
   ThreadContextRecord,
   ThreadId,
   TurnItemId,
-} from "@goat/contracts";
-import { upgradeLegacyContextMessage } from "@goat/shared/composerContextLegacy";
-import { encodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
+} from "@goat2/contracts";
+import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
+import { encodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
   sanitizeComposerContextLabel,
   toKindScopedComposerContextId,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 import {
   type ComposerContextReference,
@@ -45,7 +45,7 @@ import {
   type TerminalContextDraft,
 } from "./terminalContext";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
-import { capabilityContextRecordsInText } from "@goat/shared/turnCapabilities";
+import { capabilityContextRecordsInText } from "@goat2/shared/turnCapabilities";
 
 const PREVIEW_LABEL_MAX_CHARS = 48;
 const RESPONSE_LABEL_MAX_CHARS = 64;

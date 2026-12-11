@@ -2,7 +2,7 @@
 // The Neon capacity is an owner-specified GOAT 2 fallback; host usage remains authoritative.
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type { Selection } from "../providers/ModelChip.tsx";
-import { resolveModelShortName } from "../../../../packages/v1/client-runtime/src/modelShortName.ts";
+import { resolveModelShortName } from "../../../../packages/client-runtime/src/modelShortName.ts";
 
 function catalogModel(selection: Selection, entries: ReadonlyArray<ServerProviderEntry> | null | undefined) {
   const provider = entries?.find((entry) => entry.instanceId === selection.instanceId);

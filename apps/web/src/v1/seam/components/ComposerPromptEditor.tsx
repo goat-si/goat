@@ -3,7 +3,7 @@
 // TipTap preview backed by GOAT 2's ComposerPromptEditor while honoring --font-composer / --font-sans
 // and --font-size-prompt CSS custom properties live.
 import type { ClipboardEvent, RefObject } from "react";
-import type { ServerProviderSkill } from "@goat/contracts";
+import type { ServerProviderSkill } from "@goat2/contracts";
 import { cn } from "../../lib/utils";
 import {
   ComposerPromptEditor as Goat2ComposerPromptEditor,

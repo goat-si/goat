@@ -13,11 +13,11 @@ import {
   resolveModelSwitchChange,
   type HandoffEndpoints,
   type HandoffTimelineRun,
-} from "@goat/client-runtime/handoff";
+} from "@goat2/client-runtime/handoff";
 import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
-} from "@goat/client-runtime/state/subagent-display";
+} from "@goat2/client-runtime/state/subagent-display";
 import {
   ProviderDriverKind,
   type EnvironmentId,
@@ -31,8 +31,8 @@ import {
   type ScopedThreadRef,
   type ServerProvider,
   type ThreadId,
-} from "@goat/contracts";
-import type { TimestampFormat } from "@goat/contracts/settings";
+} from "@goat2/contracts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
 import { deriveSubagentElapsedMs, formatDuration } from "../../goat2/agents/agentDuration";
 import {
   ArrowRightIcon,
@@ -68,7 +68,7 @@ import { rightPanelThreadRef } from "../../goat2/rightPanel/rightPanelControls.t
 import { useTimelineConversationLink } from "../../goat2/timeline/threadContext.ts";
 import { HintTooltip } from "../../goat2/HintTooltip.tsx";
 
-export type { HandoffTimelineRun } from "@goat/client-runtime/handoff";
+export type { HandoffTimelineRun } from "@goat2/client-runtime/handoff";
 
 const LIFECYCLE_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
   "run_interrupt_request",

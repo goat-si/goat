@@ -1,13 +1,13 @@
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
-import type { ServerProviderUsageWindow, UsageProviderKind } from "@goat/contracts";
+import type { ServerProviderUsageWindow, UsageProviderKind } from "@goat2/contracts";
 import {
   formatResetsIn,
   paceOf,
   paceRemainingPercent,
   remainingPercent,
   type LimitPace,
-} from "@goat/shared/usageLimits";
-import { freshWindows } from "@goat/shared/quotaVerdict";
+} from "@goat2/shared/usageLimits";
+import { freshWindows } from "@goat2/shared/quotaVerdict";
 import {
   driverDisplayLabel,
   driverToUsageProviderKind,

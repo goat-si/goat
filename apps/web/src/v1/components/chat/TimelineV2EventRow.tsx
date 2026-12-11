@@ -1,11 +1,11 @@
 import { WorkLogBlock } from "./WorkLog";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
 import { environmentThreadDetails } from "../../state/threads";
 import {
   subagentGroupSummary,
   summarizeSubagentStatuses,
-} from "@goat/client-runtime/state/subagent-display";
+} from "@goat2/client-runtime/state/subagent-display";
 import { memo, use, useState } from "react";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronDownIcon } from "~/components/solar";

@@ -1,4 +1,4 @@
-import { parseScopedThreadKey } from "@goat/client-runtime/environment";
+import { parseScopedThreadKey } from "@goat2/client-runtime/environment";
 import { use, useEffect, useEffectEvent, useState } from "react";
 
 import { threadEnvironment } from "../../state/threads";

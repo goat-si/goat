@@ -1,10 +1,10 @@
-import { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
+import { deriveGoatBotModelSettings } from "@goat2/client-runtime/goatBot";
 import type {
   EnvironmentId,
   ModelSelection,
   ProviderOptionDescriptor,
   ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";

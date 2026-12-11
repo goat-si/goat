@@ -3,8 +3,8 @@
 // Provides ChatGPT.app-parity 1-click Pause / Resume / Clear controls wired to the non-chat
 // `goal_control` ClientFrame without injecting chat messages or modifying byte-frozen v1 files.
 import type { GoalControlAction } from "@goat2/contracts-rs";
-import type { OrchestrationV2ProviderGoal, ThreadId } from "@goat/contracts";
-import { presentProviderGoal } from "@goat/client-runtime/state/thread-execution";
+import type { OrchestrationV2ProviderGoal, ThreadId } from "@goat2/contracts";
+import { presentProviderGoal } from "@goat2/client-runtime/state/thread-execution";
 import { webT } from "../../../../i18n/index.ts";
 import type { ComposerBannerStackItem } from "../../../components/chat/ComposerBannerStack";
 import { goalBannerItem as v1GoalBannerItem } from "../../../components/chat/ThreadActivityBanners";

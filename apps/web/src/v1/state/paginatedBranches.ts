@@ -1,4 +1,4 @@
-import type { VcsListRefsResult } from "@goat/contracts";
+import type { VcsListRefsResult } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 

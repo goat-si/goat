@@ -1,6 +1,6 @@
-import { EnvironmentId, type ServerProvider } from "@goat/contracts";
-import type { LimitPresentations } from "@goat/shared/usageLimits";
-import { limitBoard } from "@goat/shared/usageLimitsBoard";
+import { EnvironmentId, type ServerProvider } from "@goat2/contracts";
+import type { LimitPresentations } from "@goat2/shared/usageLimits";
+import { limitBoard } from "@goat2/shared/usageLimitsBoard";
 import { describe, expect, it } from "vite-plus/test";
 
 import { withInferredRollingAccountKeys } from "./inferredLimitAccounts";

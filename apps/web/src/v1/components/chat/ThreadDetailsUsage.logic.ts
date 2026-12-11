@@ -4,7 +4,7 @@ import {
   type ServerProvider,
   type ServerProviderUsageLimits,
   type UsageLimitSourceSnapshots,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   antigravityWindowLimitsModel,
   collectLimitAccounts,
@@ -14,8 +14,8 @@ import {
   hubRoutes,
   instanceHubs,
   type LimitPoolWindow,
-} from "@goat/shared/usageLimits";
-import { limitsNotice } from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
+import { limitsNotice } from "@goat2/shared/usageLimits";
 
 export type ThreadDetailsLimits =
   | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }

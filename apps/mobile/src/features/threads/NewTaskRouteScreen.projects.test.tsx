@@ -2,8 +2,8 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ProjectId } from "@goat/contracts";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 
 // Owner report 2026-12-04 (TestFlight 29938977): the phone's "Choose project" list showed every
 // checkout as its own project (GOAT-managed worktrees, the same repository once per machine, raw
@@ -145,14 +145,14 @@ vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, mediumIconSize: 18 }),
 }));
 vi.mock("../../components/ProjectFavicon", () => ({ ProjectFavicon: () => <span /> }));
-vi.mock("@goat/client-runtime/operations/projects", () => ({
+vi.mock("@goat2/client-runtime/operations/projects", () => ({
   availableScratchWorkspaceRoot: () => null,
 }));
-vi.mock("@goat/client-runtime/state/projects", async (importOriginal) => ({
+vi.mock("@goat2/client-runtime/state/projects", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   isScratchProject: () => false,
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   isAtomCommandInterrupted: () => false,
   squashAtomCommandFailure: () => null,
 }));

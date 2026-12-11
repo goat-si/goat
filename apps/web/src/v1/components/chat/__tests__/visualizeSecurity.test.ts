@@ -5,16 +5,16 @@ import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, MessageId, RunId } from "@goat/contracts";
+import { EnvironmentId, MessageId, RunId } from "@goat2/contracts";
 import { deriveMessagesTimelineRows } from "../MessagesTimeline.logic.ts";
 import {
-  GOAT_VIZ_BOOTSTRAP_HTML,
+  goatVizBootstrapHtml,
   GOAT_VIZ_CSP,
   LIVE_VISUAL_HEIGHT_DEBOUNCE_MS,
   LIVE_VISUAL_HEIGHT_STEP_PX,
   LIVE_VISUAL_PATCH_THROTTLE_MS,
   WIDGET_STREAM_MAX_BYTES,
-} from "@goat/shared/htmlRender";
+} from "@goat2/shared/htmlRender";
 import {
   GOAT_LIVE_VISUAL_KIT_CSS,
   buildLiveVisualShellHtml,
@@ -32,6 +32,10 @@ import {
   __resetWidgetViewportLruForTests,
   createWidgetViewportLru,
 } from "../../../seam/goat2/timeline/widgetViewportLru.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/shared/themePalettes";
+
+const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
+const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,7 +61,7 @@ describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", 
     ["HtmlRenderDialog.tsx", "../HtmlRenderDialog.tsx"],
     ["BrowserDocumentFrame.tsx", "../../files/BrowserDocumentFrame.tsx"],
     ["useHtmlRenderTheme.ts", "../../../seam/hooks/useHtmlRenderTheme.ts"],
-    ["shared htmlRender.ts", "../../../../../../../packages/v1/shared/src/htmlRender.ts"],
+    ["shared htmlRender.ts", "../../../../../../../packages/shared/src/htmlRender.ts"],
   ];
 
   it("bans allow-same-origin across all Visualize frames and shared modules", () => {
@@ -81,7 +85,7 @@ describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", 
 
   it("bundles the workspace shared htmlRender.ts, the one copy the phone uses too", () => {
     const aliases = JSON.parse(readWorkspaceFile("../../../aliases.json")) as Record<string, string>;
-    expect(aliases["@goat/shared/htmlRender"]).toBe("packages/v1/shared/src/htmlRender.ts");
+    expect(aliases["@goat2/shared/htmlRender"]).toBe("packages/shared/src/htmlRender.ts");
   });
 
   it("enforces strict zero-egress CSP and opaque-origin sandbox in LiveVisualFrame and bootstrap", () => {
@@ -1344,7 +1348,7 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
   });
 
   it("keeps static GOAT_VIZ_BOOTSTRAP_HTML 100% unlayered while liveVisualShell mounts layered #goat-live-visual-kit", () => {
-    // Static GOAT_VIZ_BOOTSTRAP_HTML from @goat/shared/htmlRender stays 100% unlayered base CSS
+    // Static GOAT_VIZ_BOOTSTRAP_HTML from @goat2/shared/htmlRender stays 100% unlayered base CSS
     const staticStyle = /<style id="goat-theme">([\s\S]*?)<\/style>/.exec(GOAT_VIZ_BOOTSTRAP_HTML)?.[1] ?? "";
     expect(staticStyle).toContain("#goat-viz-root{width:100%;min-width:0;overflow-y:hidden;touch-action:pan-y}");
     expect(staticStyle).not.toContain("@layer");

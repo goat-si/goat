@@ -1,6 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { ConnectionTarget, Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
-import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
+import type { ConnectionTarget, Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
+import { resolveFilesystemReadAccess } from "@goat2/client-runtime/state/filesystem";
 import {
   assetUrlStateFromResult,
   blockedAssetUrlState,
@@ -12,15 +12,15 @@ import {
   MISSING_FILE_ACCESS_MESSAGE,
   type Goat2InlineToolOutputImageInput,
   type Goat2InlineToolOutputImageResult,
-} from "@goat/client-runtime/state/assets";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/assets";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
   EnvironmentAuthorizationError,
   type AssetCreateUrlResult,
   type AssetResource,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Hash from "effect/Hash";

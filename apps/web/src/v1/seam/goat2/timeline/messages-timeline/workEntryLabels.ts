@@ -2,7 +2,7 @@ import { webT, type WebLocale } from "~/seam/goat2/timeline/webI18n";
 import {
   commandDisplayText,
   commandProgramName,
-} from "@goat/client-runtime/work-log/command-label";
+} from "@goat2/client-runtime/work-log/command-label";
 import {
   commandlessCommandLabel,
   formatCommandActionsLabel,
@@ -11,16 +11,16 @@ import {
   resolveWorkEntryToolPresentation,
   toolGroupAction,
   workEntryCommandActions,
-} from "@goat/client-runtime/work-log/presentation";
-import type { RunId } from "@goat/contracts";
-import { resolveGoatMcpItemCall } from "@goat/shared/goatMcpToolPresentation";
+} from "@goat2/client-runtime/work-log/presentation";
+import type { RunId } from "@goat2/contracts";
+import { resolveGoatMcpItemCall } from "@goat2/shared/goatMcpToolPresentation";
 import { isHostPath } from "@goat2/client/path";
 import {
   collectToolFilePaths,
   dynamicToolTitle,
   formatReadToolLabel,
   formatSearchToolLabel,
-} from "@goat/shared/toolActivity";
+} from "@goat2/shared/toolActivity";
 import { formatWorkspaceRelativePath } from "../../../../filePathDisplay";
 import {
   workEntryIndicatesToolNeutralStatus,

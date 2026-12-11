@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { groupBotWork, type BotWorkTask } from "@goat/client-runtime/goatBot";
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { groupBotWork, type BotWorkTask } from "@goat2/client-runtime/goatBot";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import type {
   BotId,
   BotWorkResult,
@@ -8,7 +8,7 @@ import type {
   ChannelTaskChip,
   ChannelTaskId,
   EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
