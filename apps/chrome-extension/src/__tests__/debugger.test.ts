@@ -3,6 +3,7 @@ import {
   CAPTURE_SCREENSHOT_TIMEOUT_MS,
   DebuggerManager,
   IDLE_DETACH_MS,
+  REATTACH_DEADLINE_MS,
   type DebuggerChromeApi,
 } from "../debugger.ts";
 import { HumanYieldManager } from "../humanYield.ts";
@@ -10,11 +11,83 @@ import { BridgeOperationError, type CdpDetachFrame, type HumanYieldFrame, type T
 import { UrlGuard } from "../urlGuard.ts";
 import { FakeClock } from "./testHelpers.ts";
 
+const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
+
+/**
+ * The browser side of chrome.debugger as Chrome reports it: attachments outlive a service worker,
+ * only the extension that attached may send to or detach a tab, and getTargets() names page
+ * targets by tabId without an extensionId.
+ */
+class FakeChromeDebugger {
+  readonly ours = new Set<number>();
+  readonly foreign = new Set<number>();
+  attachFailure: Error | undefined;
+  private held: { readonly method: string; readonly started: () => void; readonly release: Promise<void> } | undefined;
+
+  /** The next `method` command waits until `release` resolves; `started` fires when it arrives. */
+  hold(method: string): { readonly started: Promise<void>; readonly release: () => void } {
+    let started: () => void = () => {};
+    let release: () => void = () => {};
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const releasePromise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.held = { method, started, release: releasePromise };
+    return { started: startedPromise, release };
+  }
+
+  async attach(target: ChromeDebuggee): Promise<void> {
+    const tabId = target.tabId ?? -1;
+    if (this.attachFailure) throw this.attachFailure;
+    if (this.ours.has(tabId) || this.foreign.has(tabId)) {
+      throw new Error(`Another debugger is already attached to the tab with id: ${tabId}.`);
+    }
+    this.ours.add(tabId);
+  }
+
+  async detach(target: ChromeDebuggee): Promise<void> {
+    const tabId = target.tabId ?? -1;
+    if (!this.ours.delete(tabId)) {
+      throw new Error(`Debugger is not attached to the tab with id: ${tabId}.`);
+    }
+  }
+
+  async sendCommand(target: ChromeDebuggee, method: string): Promise<Record<string, unknown>> {
+    const tabId = target.tabId ?? -1;
+    const held = this.held;
+    if (held !== undefined && held.method === method) {
+      this.held = undefined;
+      held.started();
+      await held.release;
+    }
+    if (!this.ours.has(tabId)) {
+      throw new Error(`Debugger is not attached to the tab with id: ${tabId}.`);
+    }
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame-main" } } };
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 42 };
+    return {};
+  }
+
+  targets(): ChromeDebuggerTargetInfo[] {
+    return [...this.ours, ...this.foreign].map((tabId) => ({
+      id: `target-${tabId}`,
+      type: "page",
+      attached: true,
+      tabId,
+      title: "Page",
+      url: "https://example.com/dashboard",
+    }));
+  }
+}
+
 function createHarness(options: {
   tabs?: Map<number, chrome.tabs.Tab>;
   windows?: Map<number, chrome.windows.Window>;
   targets?: ChromeDebuggerTargetInfo[];
   attachError?: Error;
+  chrome?: FakeChromeDebugger;
   sendCommandHandler?: (
     target: ChromeDebuggee,
     method: string,
@@ -52,9 +125,12 @@ function createHarness(options: {
   const sentCommands: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
 
   const attachSpy = vi.fn(async (_target: ChromeDebuggee, _version: string) => {
+    if (options.chrome) return options.chrome.attach(_target);
     if (options.attachError) throw options.attachError;
   });
-  const detachSpy = vi.fn(async (_target: ChromeDebuggee) => {});
+  const detachSpy = vi.fn(async (_target: ChromeDebuggee) => {
+    if (options.chrome) await options.chrome.detach(_target);
+  });
   const sendCommandSpy = vi.fn(
     async (
       target: ChromeDebuggee,
@@ -62,6 +138,9 @@ function createHarness(options: {
       params?: Record<string, unknown>,
     ): Promise<Record<string, unknown> | undefined> => {
       sentCommands.push({ target, method, ...(params !== undefined ? { params } : {}) });
+      if (options.chrome) {
+        return options.chrome.sendCommand(target, method);
+      }
       if (options.sendCommandHandler) {
         return options.sendCommandHandler(target, method, params);
       }
@@ -79,11 +158,11 @@ function createHarness(options: {
     attach: attachSpy,
     detach: detachSpy,
     sendCommand: sendCommandSpy,
-    getTargets: async () => options.targets ?? [],
+    getTargets: async () => options.chrome?.targets() ?? options.targets ?? [],
     getTab: async (tabId) => tabs.get(tabId) ?? null,
     getWindow: async (windowId) => windows.get(windowId) ?? null,
     isAllowedFileSchemeAccess: async () => false,
-    getExtensionId: () => "abcdefghijklmnopabcdefghijklmnop",
+    getExtensionId: () => EXTENSION_ID,
   };
 
   let dbg: DebuggerManager;
@@ -543,5 +622,168 @@ describe("debugger: error mapping & orphan reconciliation", () => {
       .filter((c) => c.method === "Target.detachFromTarget")
       .map((c) => c.params?.["sessionId"]);
     expect(detachedSids).toEqual(["sid-worker", "sid-ext-iframe"]);
+  });
+});
+
+describe("debugger: MV3 recovery against Chrome's debugger state", () => {
+  it("after a service worker restart, a command for a tab the old worker left attached releases it once and attaches again", async () => {
+    const chrome = new FakeChromeDebugger();
+    const before = createHarness({ chrome });
+    await before.dbg.sendCommand(10, "DOM.getDocument");
+    expect(chrome.ours.has(10)).toBe(true);
+
+    // The worker restarts: every in-memory map is gone, Chrome's attachment is not.
+    const after = createHarness({ chrome });
+    expect(after.dbg.isAttached(10)).toBe(false);
+    await expect(after.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({});
+    expect(after.detachSpy).toHaveBeenCalledTimes(1);
+    expect(after.attachSpy).toHaveBeenCalledTimes(2);
+    expect(after.dbg.isAttached(10)).toBe(true);
+    expect(after.dbg.getTabState(10)).toBe("attached");
+    expect(chrome.ours.has(10)).toBe(true);
+  });
+
+  it("after a service worker restart, reconciliation adopts tracked tabs and releases untracked ones even though page targets carry no extensionId", async () => {
+    const chrome = new FakeChromeDebugger();
+    chrome.ours.add(10);
+    chrome.ours.add(11);
+    chrome.foreign.add(12);
+    const after = createHarness({ chrome });
+
+    const result = await after.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 0);
+    expect(result.adopted).toEqual([10]);
+    expect(result.detached).toEqual([11]);
+    expect(chrome.ours).toEqual(new Set([10]));
+    expect(chrome.foreign.has(12)).toBe(true);
+    expect(after.dbg.isAttached(10)).toBe(true);
+    expect(after.dbg.isAttached(12)).toBe(false);
+
+    after.attachSpy.mockClear();
+    await expect(after.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({});
+    expect(after.attachSpy).not.toHaveBeenCalled();
+  });
+
+  it("a tab another debugger holds fails once with a clear attach error and is never retried in a loop", async () => {
+    const chrome = new FakeChromeDebugger();
+    chrome.foreign.add(10);
+    const h = createHarness({ chrome });
+
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({
+      code: "attach_failed",
+      nothingSent: true,
+      message: expect.stringContaining("Another debugger is already attached"),
+    });
+    await h.clock.advanceAsync(REATTACH_DEADLINE_MS + IDLE_DETACH_MS);
+    expect(h.attachSpy).toHaveBeenCalledTimes(1);
+    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(0);
+    expect(h.dbg.isAttached(10)).toBe(false);
+    expect(h.dbg.getTabState(10)).toBe("detached_idle");
+    expect(chrome.foreign.has(10)).toBe(true);
+  });
+
+  it("an attach failure surfaces as attach_failed, sends nothing, is not retried in the background, and does not stick", async () => {
+    const chrome = new FakeChromeDebugger();
+    chrome.attachFailure = new Error("Failed to attach: target crashed");
+    const h = createHarness({ chrome });
+
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({
+      code: "attach_failed",
+      nothingSent: true,
+      message: "Failed to attach: target crashed",
+    });
+    await h.clock.advanceAsync(REATTACH_DEADLINE_MS + IDLE_DETACH_MS);
+    expect(h.attachSpy).toHaveBeenCalledTimes(1);
+    expect(h.detachSpy).not.toHaveBeenCalled();
+    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(0);
+    expect(h.dbg.isAttached(10)).toBe(false);
+
+    chrome.attachFailure = undefined;
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({});
+    expect(h.attachSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("a lost attachment is never replayed: the failed command reaches Chrome once and the next command attaches again", async () => {
+    const chrome = new FakeChromeDebugger();
+    const h = createHarness({ chrome });
+    await h.dbg.attachTab(10);
+    chrome.ours.delete(10); // Chrome dropped it while no listener was running.
+
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({ code: "cdp_error" });
+    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(1);
+    expect(h.dbg.isAttached(10)).toBe(false);
+    expect(h.dbg.getTabState(10)).toBe("detached_idle");
+
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({});
+    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(2);
+    expect(h.attachSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("a user cancel is never re-attached, even when an in-flight command then fails as not attached", async () => {
+    const chrome = new FakeChromeDebugger();
+    const h = createHarness({ chrome });
+    await h.dbg.attachTab(10);
+    const held = chrome.hold("DOM.getDocument");
+    const inFlight = h.dbg.sendCommand(10, "DOM.getDocument").catch((e: unknown) => e);
+    await held.started;
+
+    // The person cancels the debugging banner while the command is in flight.
+    chrome.ours.delete(10);
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user");
+    held.release();
+    expect(await inFlight).toBeInstanceOf(BridgeOperationError);
+    expect(h.dbg.getTabState(10)).toBe("user_in_control");
+
+    h.attachSpy.mockClear();
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({
+      code: "user_in_control",
+      nothingSent: true,
+    });
+    await h.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 0);
+    await h.clock.advanceAsync(REATTACH_DEADLINE_MS + IDLE_DETACH_MS);
+    expect(h.attachSpy).not.toHaveBeenCalled();
+    expect(chrome.ours.has(10)).toBe(false);
+    expect(h.dbg.getTabState(10)).toBe("user_in_control");
+  });
+
+  it("a closed target stays closed: an in-flight failure does not reopen it and later commands fail as tab_closed without attaching", async () => {
+    const chrome = new FakeChromeDebugger();
+    const h = createHarness({ chrome });
+    await h.dbg.attachTab(10);
+    const held = chrome.hold("DOM.getDocument");
+    const inFlight = h.dbg.sendCommand(10, "DOM.getDocument").catch((e: unknown) => e);
+    await held.started;
+
+    h.tabs.delete(10);
+    chrome.ours.delete(10);
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    held.release();
+    expect(await inFlight).toBeInstanceOf(BridgeOperationError);
+    expect(h.dbg.getTabState(10)).toBe("closed");
+    expect(h.tabRemovals).toEqual([{ v: 1, t: "tab.removed", tabId: 10 }]);
+
+    h.attachSpy.mockClear();
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({
+      code: "tab_closed",
+      nothingSent: true,
+    });
+    expect(h.attachSpy).not.toHaveBeenCalled();
+  });
+
+  it("a navigation reattach that meets another debugger stops after one attempt", async () => {
+    const chrome = new FakeChromeDebugger();
+    const h = createHarness({ chrome });
+    await h.dbg.attachTab(10);
+    chrome.ours.delete(10);
+    chrome.foreign.add(10);
+    h.attachSpy.mockClear();
+
+    const detaching = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    await h.clock.advanceAsync(REATTACH_DEADLINE_MS);
+    await detaching;
+    expect(h.attachSpy).toHaveBeenCalledTimes(1);
+    expect(h.dbg.getTabState(10)).toBe("detached_idle");
+    expect(h.cdpDetaches).toHaveLength(1);
+    expect(h.tabRemovals).toHaveLength(0);
+    expect(chrome.foreign.has(10)).toBe(true);
   });
 });
