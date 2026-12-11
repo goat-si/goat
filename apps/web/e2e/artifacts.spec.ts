@@ -271,7 +271,7 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
   // A narrow window keeps the page's panel inline and full width (a thread's panel becomes a sheet there).
   await page.setViewportSize({ width: 900, height: 800 });
   await expect(page.locator('[data-preview-panel-mode="sheet"]')).toHaveCount(0);
-  await expect.poll(async () => Math.round((await shell.boundingBox())!.width)).toBe(Math.round((await row.boundingBox())!.width));
+  await expect.poll(async () => Math.round((await shell.boundingBox())!.width) - Math.round((await row.boundingBox())!.width)).toBe(0);
   await page.screenshot({ path: SHOTS + "-page-panel-narrow.png" });
   await page.setViewportSize({ width: 1440, height: 900 });
 
