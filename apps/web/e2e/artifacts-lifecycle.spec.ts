@@ -17,6 +17,9 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   await expect(viewer.locator("[data-artifact-title]")).toHaveText("Release checklist");
   await page.screenshot({ path: join(destination, `viewer-${theme}.png`), animations: "disabled" });
   await viewer.locator(".artifact-actions-menu summary").click();
+  await viewer.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(viewer.locator("[data-artifact-rename-input]")).toBeVisible();
+  await viewer.locator(".artifact-actions-menu summary").click();
   await viewer.locator("[data-artifact-delete]").click();
   await expect(viewer.locator("[data-artifact-delete-confirm]")).toContainText("Release checklist");
   await page.screenshot({ path: join(destination, `rename-delete-${theme}.png`), animations: "disabled" });
