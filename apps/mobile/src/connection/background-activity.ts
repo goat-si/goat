@@ -21,6 +21,11 @@ import {
   observeMobileBackgroundActivitySubscription,
   retainedMobileBackgroundScopes,
 } from "./background-activity-scopes";
+import {
+  isLowPowerModeEnabled,
+  resolveBatteryErgonomicsPolicy,
+  type BatteryErgonomicsPolicy,
+} from "./background-ergonomics";
 
 // Shorter than lease TTL so an unanswered presence report cannot stall subsequent transitions.
 const REPORT_TIMEOUT_MS = 15_000;
@@ -37,6 +42,19 @@ function normalizeAppState(
 // Control Center, alerts, and the app switcher leave the app on screen as `inactive`.
 function isForeground(state: string | null | undefined): boolean {
   return state === "active" || state === "inactive";
+}
+
+/**
+ * Resolves the active battery/ergonomics policy for the current app state and iOS Low Power Mode.
+ */
+export function currentMobileBackgroundErgonomicsPolicy(
+  state: string | null | undefined = AppState.currentState,
+  lowPowerMode: boolean = isLowPowerModeEnabled(),
+): BatteryErgonomicsPolicy {
+  return resolveBatteryErgonomicsPolicy({
+    lowPowerMode,
+    appState: normalizeAppState(state),
+  });
 }
 
 export interface PresenceCandidateEntry {

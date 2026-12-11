@@ -2,12 +2,18 @@ package expo.modules.goatwidgetexpiry
 
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import java.util.concurrent.Executors
 
 class GoatWidgetExpiryModule : Module() {
   // SharedPreferences and AlarmManager (a binder call) stay off the JS thread; one thread keeps each widget's schedules
   // in the order JS sent them.
   private val executor = Executors.newSingleThreadExecutor()
+  private val moduleScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+  private val presenceGate = WidgetPresenceGate()
 
   override fun definition() = ModuleDefinition {
     Name("GoatWidgetExpiry")
@@ -16,10 +22,28 @@ class GoatWidgetExpiryModule : Module() {
       val values = deadlines.map { it.toLong() }.toLongArray()
       // After OnDestroy (a reload) the executor takes no work; the next module instance schedules again.
       if (executor.isShutdown) return@Function
+      val appContext = context.applicationContext
       executor.execute {
-        WidgetExpiryReceiver.schedule(context.applicationContext, name, values)
+        WidgetExpiryReceiver.schedule(
+          appContext,
+          name,
+          if (presenceGate.isInstalled(name) { WidgetPresenceGate.hasInstalledWidgets(appContext, it) }) {
+            values
+          } else {
+            LongArray(0)
+          },
+        )
       }
     }
-    OnDestroy { executor.shutdown() }
+    AsyncFunction("hasInstalledWidgets") { name: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction true
+      val appContext = context.applicationContext
+      presenceGate.invalidate(name)
+      presenceGate.isInstalled(name) { WidgetPresenceGate.hasInstalledWidgets(appContext, it) }
+    }.runOnQueue(moduleScope)
+    OnDestroy {
+      executor.shutdown()
+      moduleScope.cancel()
+    }
   }
 }

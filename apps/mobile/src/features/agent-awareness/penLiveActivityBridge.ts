@@ -1,0 +1,239 @@
+import type { LiveActivity, LiveActivityDismissalPolicy } from "expo-widgets";
+
+import type { AgentActivityPhase, AgentActivityProps } from "../../widgets/AgentActivity";
+import {
+  dismissEndedAgentLiveActivities,
+  endAgentLiveActivity,
+  getAgentLiveActivities,
+  startAgentLiveActivity,
+  supportsLocalAgentLiveActivity,
+  updateAgentLiveActivity,
+} from "./agentLiveActivity";
+
+/** Standard progress coalesce floor (>= 2s) to protect ActivityKit update budget and battery. */
+export const LIVE_ACTIVITY_PROGRESS_COALESCE_MS = 2_000;
+/** Wider progress coalesce interval when iOS Low Power Mode is active (urgent flushes stay 0ms). */
+export const LIVE_ACTIVITY_LOW_POWER_COALESCE_MS = 5_000;
+/** Default stale deadline horizon (15 minutes) so an unreachable phone never displays stale work as running. */
+export const LIVE_ACTIVITY_DEFAULT_STALE_MS = 15 * 60 * 1_000;
+
+export interface LiveActivityTimerDriver {
+  readonly setTimeout: (fn: () => void, ms: number) => unknown;
+  readonly clearTimeout: (handle: unknown) => void;
+}
+
+export interface PenLiveActivityBridgeDeps {
+  readonly now?: () => number;
+  readonly timers?: LiveActivityTimerDriver;
+  readonly staleAfterMs?: number;
+  readonly progressCoalesceMs?: number;
+  readonly lowPowerCoalesceMs?: number;
+  readonly isSupported?: () => boolean;
+  readonly isEnabled?: () => boolean;
+  readonly isLowPowerMode?: () => boolean;
+  readonly getActivities?: () => ReadonlyArray<LiveActivity<AgentActivityProps>>;
+  readonly dismissEnded?: () => void;
+  readonly startActivity?: (
+    props: AgentActivityProps,
+    staleDate?: Date,
+  ) => LiveActivity<AgentActivityProps> | null;
+  readonly updateActivity?: (
+    activity: LiveActivity<AgentActivityProps>,
+    props: AgentActivityProps,
+    staleDate?: Date,
+  ) => Promise<void>;
+  readonly endActivity?: (
+    activity: LiveActivity<AgentActivityProps>,
+    dismissalPolicy?: LiveActivityDismissalPolicy,
+  ) => Promise<void>;
+}
+
+export interface PenLiveActivityBridge {
+  readonly publish: (snapshot: AgentActivityProps) => Promise<void>;
+  readonly clear: (dismissalPolicy?: LiveActivityDismissalPolicy) => Promise<void>;
+  readonly flush: () => Promise<void>;
+  readonly dispose: () => void;
+}
+
+function isImmediateFlushPhase(phase: AgentActivityPhase): boolean {
+  return (
+    phase === "waiting_for_approval" ||
+    phase === "waiting_for_input" ||
+    phase === "failed" ||
+    phase === "completed"
+  );
+}
+
+/**
+ * Returns true when a snapshot must bypass the >= 2s progress coalesce window and flush at 0ms:
+ * any approval/input request, failure, completion, or transition to zero active agents.
+ */
+export function requiresImmediateLiveActivityFlush(snapshot: AgentActivityProps): boolean {
+  if (snapshot.activeCount <= 0) return true;
+  return snapshot.activities.some((row) => isImmediateFlushPhase(row.phase));
+}
+
+function snapshotSignature(snapshot: AgentActivityProps): string {
+  return JSON.stringify({
+    title: snapshot.title,
+    subtitle: snapshot.subtitle,
+    activeCount: snapshot.activeCount,
+    activities: snapshot.activities.map((row) => ({
+      environmentId: row.environmentId,
+      threadId: row.threadId,
+      projectTitle: row.projectTitle,
+      threadTitle: row.threadTitle,
+      modelTitle: row.modelTitle,
+      phase: row.phase,
+      status: row.status,
+      deepLink: row.deepLink,
+    })),
+  });
+}
+
+/**
+ * Bridges local/Pen agent activity snapshots into iOS Live Activity & Dynamic Island with:
+ * - >= 2s coalescing for routine `starting`/`running` progress updates (widened in Low Power Mode)
+ * - 0ms immediate flush for `waiting_for_approval`, `waiting_for_input`, `failed`, and `completed`
+ * - Deduplication of identical snapshots and cleanup of any duplicate Live Activity cards.
+ */
+export function createPenLiveActivityBridge(
+  deps: PenLiveActivityBridgeDeps = {},
+): PenLiveActivityBridge {
+  const now = deps.now ?? Date.now;
+  const timers: LiveActivityTimerDriver = deps.timers ?? {
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+  const staleAfterMs = deps.staleAfterMs ?? LIVE_ACTIVITY_DEFAULT_STALE_MS;
+  const baseCoalesceMs = Math.max(
+    LIVE_ACTIVITY_PROGRESS_COALESCE_MS,
+    deps.progressCoalesceMs ?? LIVE_ACTIVITY_PROGRESS_COALESCE_MS,
+  );
+  const lowPowerCoalesceMs = Math.max(
+    baseCoalesceMs,
+    deps.lowPowerCoalesceMs ?? LIVE_ACTIVITY_LOW_POWER_COALESCE_MS,
+  );
+  const isSupported = deps.isSupported ?? supportsLocalAgentLiveActivity;
+  const isEnabled = deps.isEnabled ?? (() => true);
+  const isLowPowerMode = deps.isLowPowerMode ?? (() => false);
+  const getActivities = deps.getActivities ?? getAgentLiveActivities;
+  const dismissEnded = deps.dismissEnded ?? dismissEndedAgentLiveActivities;
+  const startActivity = deps.startActivity ?? startAgentLiveActivity;
+  const updateActivity = deps.updateActivity ?? updateAgentLiveActivity;
+  const endActivity = deps.endActivity ?? endAgentLiveActivity;
+
+  let disposed = false;
+  let lastFlushedAtMs: number | null = null;
+  let lastFlushedSignature: string | null = null;
+  let pendingSnapshot: AgentActivityProps | null = null;
+  let pendingTimer: unknown = null;
+
+  const cancelPendingTimer = () => {
+    if (pendingTimer !== null) {
+      timers.clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+
+  const currentCoalesceMs = () => (isLowPowerMode() ? lowPowerCoalesceMs : baseCoalesceMs);
+
+  const commitSnapshot = async (snapshot: AgentActivityProps): Promise<void> => {
+    if (disposed || !isSupported() || !isEnabled()) return;
+    const signature = snapshotSignature(snapshot);
+    if (signature === lastFlushedSignature) return;
+
+    dismissEnded();
+    const existing = getActivities();
+    const primary = existing[0] ?? null;
+
+    if (existing.length > 1) {
+      for (const duplicate of existing.slice(1)) {
+        await endActivity(duplicate, "immediate").catch(() => undefined);
+      }
+    }
+
+    const staleDate = new Date(now() + staleAfterMs);
+    if (primary === null) {
+      if (snapshot.activeCount <= 0 && snapshot.activities.length === 0) return;
+      const started = startActivity(snapshot, staleDate);
+      if (started !== null) {
+        lastFlushedAtMs = now();
+        lastFlushedSignature = signature;
+      }
+      return;
+    }
+
+    await updateActivity(primary, snapshot, staleDate);
+    lastFlushedAtMs = now();
+    lastFlushedSignature = signature;
+  };
+
+  const flush = async (): Promise<void> => {
+    cancelPendingTimer();
+    const next = pendingSnapshot;
+    pendingSnapshot = null;
+    if (next !== null) {
+      await commitSnapshot(next);
+    }
+  };
+
+  const publish = async (snapshot: AgentActivityProps): Promise<void> => {
+    if (disposed || !isSupported() || !isEnabled()) return;
+    const signature = snapshotSignature(snapshot);
+    if (signature === lastFlushedSignature && pendingSnapshot === null) return;
+
+    const existing = getActivities();
+    if (
+      existing.length === 0 ||
+      lastFlushedAtMs === null ||
+      requiresImmediateLiveActivityFlush(snapshot)
+    ) {
+      cancelPendingTimer();
+      pendingSnapshot = null;
+      await commitSnapshot(snapshot);
+      return;
+    }
+
+    const elapsedMs = Math.max(0, now() - lastFlushedAtMs);
+    const coalesceWindowMs = currentCoalesceMs();
+    if (elapsedMs >= coalesceWindowMs) {
+      cancelPendingTimer();
+      pendingSnapshot = null;
+      await commitSnapshot(snapshot);
+      return;
+    }
+
+    pendingSnapshot = snapshot;
+    if (pendingTimer === null) {
+      const remainingMs = Math.max(1, coalesceWindowMs - elapsedMs);
+      pendingTimer = timers.setTimeout(() => {
+        pendingTimer = null;
+        const queued = pendingSnapshot;
+        pendingSnapshot = null;
+        if (queued !== null && !disposed) {
+          void commitSnapshot(queued).catch(() => undefined);
+        }
+      }, remainingMs);
+    }
+  };
+
+  const clear = async (dismissalPolicy: LiveActivityDismissalPolicy = "immediate"): Promise<void> => {
+    cancelPendingTimer();
+    pendingSnapshot = null;
+    lastFlushedSignature = null;
+    if (!isSupported()) return;
+    const existing = getActivities();
+    for (const activity of existing) {
+      await endActivity(activity, dismissalPolicy).catch(() => undefined);
+    }
+  };
+
+  const dispose = (): void => {
+    disposed = true;
+    cancelPendingTimer();
+    pendingSnapshot = null;
+  };
+
+  return { publish, clear, flush, dispose };
+}

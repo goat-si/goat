@@ -5,6 +5,17 @@ import type { SavedRemoteConnection } from "../../lib/connection";
 import { linkEnvironmentToCloudWithPreference } from "../cloud/linkEnvironment";
 import { updateAgentAwarenessRegistrationPreferences } from "./remoteRegistration";
 
+export type LiveActivityOperatingMode = "disabled" | "standard" | "low_power";
+
+export function resolveLiveActivityOperatingMode(input: {
+  readonly enabled: boolean;
+  readonly supported: boolean;
+  readonly lowPowerMode?: boolean;
+}): LiveActivityOperatingMode {
+  if (!input.enabled || !input.supported) return "disabled";
+  return input.lowPowerMode === true ? "low_power" : "standard";
+}
+
 export const setLiveActivityUpdatesEnabled = Effect.fn("setLiveActivityUpdatesEnabled")(
   function* (input: {
     readonly enabled: boolean;

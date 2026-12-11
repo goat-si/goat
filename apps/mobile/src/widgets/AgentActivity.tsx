@@ -1,5 +1,6 @@
 import { HStack, Image, Spacer, Text, VStack, ZStack } from "@expo/ui/swift-ui";
 import type { ComponentProps } from "react";
+import { PlatformColor } from "react-native";
 import {
   accessibilityElement,
   accessibilityLabel,
@@ -65,8 +66,7 @@ export function AgentActivity(
   const monochrome =
     environment.widgetRenderingMode === "accented" || environment.widgetRenderingMode === "vibrant";
 
-  // iPhone uses dark Live Activity material, macOS light; choose the web palette variant by color scheme.
-  const isLightScheme = environment.colorScheme === "light";
+  // Semantic platform colors adapt to light/dark material and high-contrast modes without raw hex.
   const phaseTint = (phase: AgentActivityPhase | undefined): Foreground => {
     if (environment.isLuminanceReduced) {
       return secondaryForeground;
@@ -76,27 +76,28 @@ export function AgentActivity(
     }
     switch (phase) {
       case "waiting_for_approval":
-        return isLightScheme ? "#d97706" : "#fcd34d";
+        return PlatformColor("systemOrange");
       case "waiting_for_input":
-        return isLightScheme ? "#4f46e5" : "#a5b4fc";
+        return PlatformColor("systemIndigo");
       case "failed":
-        return isLightScheme ? "#dc2626" : "#fca5a5";
+        return PlatformColor("systemRed");
       case "completed":
-        return isLightScheme ? "#059669" : "#6ee7b7";
+        return PlatformColor("systemGreen");
       case "stale":
         return secondaryForeground;
       case "starting":
       case "running":
       default:
-        return isLightScheme ? "#0284c7" : "#7dd3fc";
+        return PlatformColor("systemCyan");
     }
   };
 
   const phasePriority = (phase: AgentActivityPhase): number => {
-    if (phase === "waiting_for_approval" || phase === "waiting_for_input") return 0;
-    if (phase === "failed") return 1;
-    if (phase === "running" || phase === "starting") return 2;
-    return 3;
+    if (phase === "waiting_for_approval") return 0;
+    if (phase === "waiting_for_input") return 1;
+    if (phase === "failed") return 2;
+    if (phase === "running" || phase === "starting") return 3;
+    return 4;
   };
   // Mark in-flight rows stale after expiry so they cannot claim agents still work.
   const activities: ReadonlyArray<AgentActivityRowProps> = environment.isStale
@@ -113,11 +114,11 @@ export function AgentActivity(
   const row3 = ordered[3];
   const row4 = ordered[4];
 
-  const attentionRows = activities.filter(
+  const attentionRows = ordered.filter(
     (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
   );
   const attentionRow = attentionRows[0];
-  const failedRow = activities.find((row) => row.phase === "failed");
+  const failedRow = ordered.find((row) => row.phase === "failed");
   const heroRow = attentionRow ?? failedRow ?? row0;
   const tint = phaseTint(heroRow?.phase);
   const headerTint = attentionRow
@@ -363,7 +364,33 @@ export function AgentActivity(
       </HStack>
     ),
     expandedCenter: null,
-    expandedTrailing: null,
+    expandedTrailing: attentionRow ? (
+      <HStack spacing={4} alignment="center" modifiers={[padding({ trailing: 4, vertical: 4 })]}>
+        {renderGlyph(phaseSymbol(attentionRow.phase), 12, headerTint)}
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 12 }),
+            foregroundStyle(headerTint),
+            lineLimit(1),
+          ]}
+        >
+          {attentionRow.phase === "waiting_for_approval" ? "Approval" : "Input"}
+        </Text>
+      </HStack>
+    ) : failedRow ? (
+      <HStack spacing={4} alignment="center" modifiers={[padding({ trailing: 4, vertical: 4 })]}>
+        {renderGlyph(phaseSymbol("failed"), 12, headerTint)}
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 12 }),
+            foregroundStyle(headerTint),
+            lineLimit(1),
+          ]}
+        >
+          Failed
+        </Text>
+      </HStack>
+    ) : null,
     expandedBottom: (
       <VStack
         alignment="leading"
