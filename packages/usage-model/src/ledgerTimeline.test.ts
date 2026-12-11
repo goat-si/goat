@@ -33,11 +33,11 @@ describe("buildLedgerHourlyChartSeries", () => {
           // Another machine a zone away: still hour 09 of its day.
           { hour: "2026-11-30T09", provider: "codex", sessionCount: 1, aggregate: agg(50, 0.5) },
           { hour: "2026-12-01T23", provider: "claude", sessionCount: 1, aggregate: agg(10, 0.1) },
-          { hour: "2026-12-01T14", provider: "gemini", sessionCount: 1, aggregate: agg(999) },
+          { hour: "2026-12-01T14", provider: "cursor", sessionCount: 1, aggregate: agg(999) },
           { hour: "garbage", provider: "codex", sessionCount: 1, aggregate: agg(5) },
         ],
       }),
-      new Set(["gemini"]),
+      new Set(["cursor" as const]),
     );
     expect(series).not.toBeNull();
     expect(series?.days).toHaveLength(24);
