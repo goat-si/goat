@@ -168,10 +168,28 @@ pub(crate) async fn handle_host(
         "artifact.read" => read(&store, args).await,
         "artifact.list" => list(&store, args).await,
         "artifact.delete" => delete(host, &store, caller, args).await,
+        "artifact.rename" => rename(host, &store, args).await,
         "artifact.promote" => promote(host, &store, caller, args).await,
         _ => return None,
     };
     Some(answer.unwrap_or_else(|refused| refused))
+}
+
+async fn rename(
+    host: &Host,
+    store: &ArtifactStore,
+    args: Value,
+) -> Result<SurfaceResult, SurfaceResult> {
+    let args: ArtifactRenameArgs = decode(args)?;
+    let id = artifact_id(&args.artifact_id)?;
+    let store = store.clone();
+    let detail = committed(
+        host,
+        move || store.rename(&id, &args.title),
+        |out| Some((out.artifact.clone(), false)),
+    )
+    .await?;
+    Ok(SurfaceResult::ok(json!(detail)))
 }
 
 /// Runs one store write on a blocking thread and, when it committed (not a replay), publishes it
@@ -510,6 +528,11 @@ pub(crate) async fn ui_command(
         | Command::ArtifactCreate { machine, .. }
         | Command::ArtifactPromote { machine, .. }
         | Command::ArtifactSetPinned { machine, .. }
+        | Command::ArtifactDelete { machine, .. }
+        | Command::ArtifactRename { machine, .. }
+        | Command::ArtifactUpdate { machine, .. }
+        | Command::ArtifactSetStarred { machine, .. }
+        | Command::ArtifactSaveToWorkspace { machine, .. }
         | Command::ArtifactRestore { machine, .. } => machine,
         _ => {
             return Err(crate::api::command_error(
@@ -625,6 +648,129 @@ pub(crate) async fn ui_command(
             let detail = detail.await.map_err(convert)?;
             CommandValue {
                 artifact_detail: Some(detail),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactDelete {
+            client_request_id,
+            artifact_id,
+            expected_version,
+            ..
+        } => {
+            let request = DeleteArtifact {
+                request: Some(key(client_request_id)),
+                artifact_id,
+                expected_version: Some(expected_version),
+            };
+            let out = committed(host, move || store.delete(&request), announce_delete)
+                .await
+                .map_err(convert)?;
+            CommandValue {
+                artifact_deleted: Some(goat2_contracts::ArtifactDeletedValue {
+                    artifact: out.artifact,
+                    replayed: out.replayed,
+                }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactRename {
+            artifact_id, title, ..
+        } => {
+            let detail = committed(
+                host,
+                move || store.rename(&artifact_id, &title),
+                |out| Some((out.artifact.clone(), false)),
+            )
+            .await
+            .map_err(convert)?;
+            CommandValue {
+                artifact_detail: Some(detail),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactSetStarred {
+            artifact_id,
+            starred,
+            ..
+        } => {
+            let detail = committed(
+                host,
+                move || store.set_starred(&artifact_id, starred),
+                |out| Some((out.artifact.clone(), false)),
+            )
+            .await
+            .map_err(convert)?;
+            CommandValue {
+                artifact_detail: Some(detail),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactUpdate {
+            client_request_id,
+            artifact_id,
+            expected_version,
+            text,
+            ..
+        } => {
+            let request = UpdateArtifact {
+                request: Some(key(client_request_id)),
+                artifact_id,
+                expected_version,
+                edit: ArtifactEdit::Replace { text },
+            };
+            let out = committed(host, move || store.update(request), announce_write)
+                .await
+                .map_err(convert)?;
+            CommandValue {
+                artifact_write: Some(out.into()),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactSaveToWorkspace {
+            artifact_id,
+            version,
+            thread_id,
+            path,
+            overwrite,
+            ..
+        } => {
+            let candidates =
+                crate::mcp::agent_attachments::thread_root_candidates(host, &thread_id).await;
+            let owned = host.clone();
+            let saved = blocking(move || {
+                let content = store.read(&artifact_id, version).map_err(store_refusal)?;
+                let roots = crate::mcp::agent_attachments::hold_roots(&owned, &candidates);
+                let overwritten = roots
+                    .save_workspace_text(&path, &content.text, overwrite)
+                    .map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            refusal(
+                                ErrorCode::Conflict,
+                                "file_exists",
+                                "The file already exists.",
+                                false,
+                            )
+                        } else {
+                            refusal(
+                                ErrorCode::InvalidRequest,
+                                "invalid_path",
+                                "The workspace path could not be written.",
+                                false,
+                            )
+                        }
+                    })?;
+                Ok(goat2_contracts::ArtifactSavedValue {
+                    artifact_id,
+                    version: content.version.version,
+                    path: path.replace('\\', "/"),
+                    bytes: content.text.len() as u64,
+                    overwritten,
+                })
+            })
+            .await
+            .map_err(convert)?;
+            CommandValue {
+                artifact_saved: Some(saved),
                 ..Default::default()
             }
         }

@@ -28,6 +28,11 @@ pub(crate) async fn ui_thread_control(
             | goat2_contracts::ClientFrame::ArtifactCreate { .. }
             | goat2_contracts::ClientFrame::ArtifactPromote { .. }
             | goat2_contracts::ClientFrame::ArtifactRestore { .. }
+            | goat2_contracts::ClientFrame::ArtifactDelete { .. }
+            | goat2_contracts::ClientFrame::ArtifactRename { .. }
+            | goat2_contracts::ClientFrame::ArtifactUpdate { .. }
+            | goat2_contracts::ClientFrame::ArtifactSetStarred { .. }
+            | goat2_contracts::ClientFrame::ArtifactSaveToWorkspace { .. }
             | goat2_contracts::ClientFrame::ArtifactSetPinned { .. }
     );
     let mut client =

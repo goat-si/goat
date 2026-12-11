@@ -347,6 +347,13 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
             "{sample}"
         );
     }
+    let remote_save = frame(
+        json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a","machine":{"nodeId":"peer","name":"Peer"}}),
+    );
+    assert_eq!(
+        phone_frame_policy(&remote_save),
+        PhoneFramePolicy::LocalUiOnly
+    );
     for sample in [
         json!({"type":"artifact_delete","artifactId":id,"expectedVersion":1}),
         json!({"type":"artifact_rename","artifactId":id,"title":"new"}),

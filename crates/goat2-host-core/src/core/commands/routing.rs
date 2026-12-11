@@ -65,6 +65,11 @@ pub(super) fn box_handle_merge_back_inner<'a>(
             | Command::ArtifactCreate { .. }
             | Command::ArtifactPromote { .. }
             | Command::ArtifactRestore { .. }
+            | Command::ArtifactDelete { .. }
+            | Command::ArtifactRename { .. }
+            | Command::ArtifactUpdate { .. }
+            | Command::ArtifactSetStarred { .. }
+            | Command::ArtifactSaveToWorkspace { .. }
             | Command::ArtifactSetPinned { .. }
     ) {
         return Box::pin(async move {

@@ -4970,6 +4970,30 @@ async fn remote_artifact_commands_and_feed_run_on_owner() {
     send(&mut ws, json!({"type":"artifact_read_text","reqId":"artifact-read","clientRequestId":"read","machine":remote(),"artifactId":id})).await;
     let text = command_result(&mut ws, "artifact-read").await;
     assert_eq!(text["value"]["artifactText"]["text"], "old", "{text}");
+    send(&mut ws, json!({"type":"artifact_rename","reqId":"rename","clientRequestId":"rename","machine":remote(),"artifactId":id,"title":"Remote renamed"})).await;
+    let renamed = command_result(&mut ws, "rename").await;
+    assert_eq!(
+        renamed["value"]["artifactDetail"]["artifact"]["title"], "Remote renamed",
+        "{renamed}"
+    );
+    send(&mut ws, json!({"type":"artifact_set_starred","reqId":"star","clientRequestId":"star","machine":remote(),"artifactId":id,"starred":true})).await;
+    let starred = command_result(&mut ws, "star").await;
+    assert_eq!(
+        starred["value"]["artifactDetail"]["artifact"]["starred"], true,
+        "{starred}"
+    );
+    send(&mut ws, json!({"type":"artifact_update","reqId":"update","clientRequestId":"update","machine":remote(),"artifactId":id,"expectedVersion":3,"text":"remote edit"})).await;
+    let updated = command_result(&mut ws, "update").await;
+    assert_eq!(
+        updated["value"]["artifactWrite"]["version"]["version"], 4,
+        "{updated}"
+    );
+    send(&mut ws, json!({"type":"artifact_save_to_workspace","reqId":"save","clientRequestId":"save","machine":remote(),"artifactId":id,"threadId":"missing","path":"file"})).await;
+    let saved = command_result(&mut ws, "save").await;
+    assert_eq!(saved["error"]["reason"], "invalid_path", "{saved}");
+    send(&mut ws, json!({"type":"artifact_delete","reqId":"stale-delete","clientRequestId":"stale-delete","machine":remote(),"artifactId":id,"expectedVersion":3})).await;
+    let stale = command_result(&mut ws, "stale-delete").await;
+    assert_eq!(stale["error"]["reason"], "version_conflict", "{stale}");
     mesh.bound
         .tamper_artifact
         .store(true, std::sync::atomic::Ordering::SeqCst);

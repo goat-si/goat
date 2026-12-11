@@ -203,6 +203,7 @@ pub fn artifacts_section(listed: impl Fn(&str) -> bool, guide: Option<&str>) -> 
         "artifact.read",
         "artifact.list",
         "artifact.delete",
+        "artifact.rename",
         "artifact.promote",
     ]
     .into_iter()
