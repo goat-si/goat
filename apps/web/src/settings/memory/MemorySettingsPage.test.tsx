@@ -185,7 +185,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     const { container, fake } = await renderMemoryPage();
     expect(fake.received.some((f) => f.type === "subscribe_memory")).toBe(true);
     expect(container.querySelector("[data-memory-unavailable]")).not.toBeNull();
-    expect(container.textContent).toContain("This host didn't answer for memory. If it runs an older GOAT, update it to use Memory.");
+    expect(container.textContent).toContain("Memory couldn't be loaded from this host. If it runs an older GOAT, update it to use Memory.");
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
   });
 

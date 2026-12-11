@@ -1,6 +1,6 @@
-// PR-072: Settings > Memory names its parts in plain words in every shipped language: one name for the Dreaming setting
-// (its section title and its toggle say the same), no internal terms (L1, episodic shards, embeddings), and no copy that
-// promises a shipped feature or a host capability "yet".
+// PR-072: Settings > Memory names each setting one way in every shipped language (the per-scope view says what the
+// Configure page says: Dreaming, keeping daily notes, approval before Dreaming edits MEMORY.md, local semantic search),
+// shows no internal terms (L1, episodic shards, embeddings), and no copy promises a shipped feature or a capability "yet".
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,15 +28,23 @@ const MEMORY_SETTING_KEYS = [
 
 describe("Memory settings plain-language naming", () => {
   for (const locale of LOCALES) {
-    it(`${locale}: one name for Dreaming and no internal memory terms`, () => {
+    it(`${locale}: one name per setting across the page, and no internal memory terms`, () => {
       const memory = read(locale, "settings.memory");
       expect(memory["settings.memory.config.dreamTitle"]).toBe(memory["settings.memory.scoped.dreamLabel"]);
+      expect(memory["settings.memory.scoped.retentionLabel"]).toBe(memory["settings.memory.config.dailyRetentionLabel"]);
+      expect(memory["settings.memory.scoped.l1ApprovalLabel"]).toBe(memory["settings.memory.config.l1ApprovalLabel"]);
+      expect(memory["settings.memory.scoped.semanticLabel"]).toBe(memory["settings.memory.config.semanticTitle"]);
       for (const key of MEMORY_SETTING_KEYS) expect(memory[key], key).not.toMatch(/\bL1\b/u);
     });
   }
 
-  it("en: the settings say daily notes, global memory rules and search by meaning", () => {
+  it("en: the settings say Dreaming, daily notes, MEMORY.md and by meaning, without internal terms", () => {
     const memory = read("en", "settings.memory");
+    expect(memory["settings.memory.config.dreamTitle"]).toBe("Dreaming");
+    expect(memory["settings.memory.scoped.dreamDescription"]).toMatch(/daily notes/u);
+    expect(memory["settings.memory.scoped.retentionLabel"]).toMatch(/daily notes/iu);
+    expect(memory["settings.memory.scoped.l1ApprovalLabel"]).toMatch(/MEMORY\.md/u);
+    expect(memory["settings.memory.scoped.semanticDescription"]).toMatch(/by meaning/u);
     for (const key of MEMORY_SETTING_KEYS) {
       expect(memory[key], key).not.toMatch(/\b(?:episodic|shards?|embeddings?|consolidat\w*)\b/iu);
       expect(memory[key], key).not.toMatch(/GOAT memory/u);
@@ -45,7 +53,9 @@ describe("Memory settings plain-language naming", () => {
 
   it("en: no copy promises a shipped feature or a host capability yet", () => {
     expect(read("en", "settings.general")["settings.general.related.updatesDescription"]).not.toMatch(/coming soon/iu);
-    expect(read("en", "settings.memory")["settings.memory.unavailable"]).not.toMatch(/\byet\b/iu);
+    for (const key of ["settings.memory.unavailable", "settings.memory.history.unavailable"]) {
+      expect(read("en", "settings.memory")[key], key).not.toMatch(/\byet\b/iu);
+    }
   });
 
   for (const locale of LOCALES) {
