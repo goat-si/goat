@@ -1,4 +1,5 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -69,43 +70,49 @@ async fn project_reads_and_pages_live_projects_for_bots_and_workers() {
             },
             detail: None,
         };
-        let first = value(host.project_list(&caller, list(None, Some(2))).await);
+        let first = value(host.mcp().project_list(&caller, list(None, Some(2))).await);
         assert_eq!(first["projects"].as_array().unwrap().len(), 2);
         assert_eq!(first["detail"], "summary");
         assert_eq!(first["returned"], 2);
         assert_eq!(first["total"], 3);
         assert_eq!(first["hasMore"], true);
         assert_eq!(first["nextCursor"], 2);
-        let second = value(host.project_list(&caller, list(Some(2), Some(2))).await);
+        let second = value(
+            host.mcp()
+                .project_list(&caller, list(Some(2), Some(2)))
+                .await,
+        );
         assert_eq!(second["projects"].as_array().unwrap().len(), 1);
         assert_eq!(second["hasMore"], false);
         assert_eq!(second["nextCursor"], Value::Null);
-        let all = value(host.project_list(&caller, list(None, None)).await);
+        let all = value(host.mcp().project_list(&caller, list(None, None)).await);
         assert_eq!(all["projects"].as_array().unwrap().len(), 3);
         let all_full = value(
-            host.project_list(
-                &caller,
-                ProjectListArgs {
-                    input: ProjectListInput {
-                        host: None,
-                        cursor: None,
-                        limit: None,
+            host.mcp()
+                .project_list(
+                    &caller,
+                    ProjectListArgs {
+                        input: ProjectListInput {
+                            host: None,
+                            cursor: None,
+                            limit: None,
+                        },
+                        detail: Some(ListDetail::Full),
                     },
-                    detail: Some(ListDetail::Full),
-                },
-            )
-            .await,
+                )
+                .await,
         );
         assert_eq!(all_full["detail"], "full");
         let read = value(
-            host.project_read(
-                &caller,
-                ProjectReadInput {
-                    project_id: ProjectId::new("one"),
-                    host: None,
-                },
-            )
-            .await,
+            host.mcp()
+                .project_read(
+                    &caller,
+                    ProjectReadInput {
+                        project_id: ProjectId::new("one"),
+                        host: None,
+                    },
+                )
+                .await,
         );
         assert_eq!(read["id"], "one");
         assert!(all_full["projects"].as_array().unwrap().contains(&read));
@@ -117,6 +124,7 @@ async fn project_reads_and_pages_live_projects_for_bots_and_workers() {
                 .any(|row| row["id"] == "one" && row["workspaceRoot"] == read["workspaceRoot"])
         );
         let missing = host
+            .mcp()
             .project_read(
                 &caller,
                 ProjectReadInput {
@@ -130,7 +138,11 @@ async fn project_reads_and_pages_live_projects_for_bots_and_workers() {
             json!("not_found")
         );
         assert_eq!(
-            value(host.project_list(&caller, list(Some(999), None)).await)["projects"],
+            value(
+                host.mcp()
+                    .project_list(&caller, list(Some(999), None))
+                    .await
+            )["projects"],
             json!([])
         );
     }
@@ -236,6 +248,7 @@ async fn project_list_budget_packing_stays_under_8kib_and_paginates_all_30_proje
             pages += 1;
             assert!(pages <= 35, "too many pages in {label} mode");
             let res = host
+                .mcp()
                 .project_list(
                     &caller,
                     ProjectListArgs {

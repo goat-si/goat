@@ -59,5 +59,3 @@ include!("request_log_tests.rs");
 include!("full_access_tests.rs");
 include!("person_run_tests.rs");
 include!("mention_tests.rs");
-include!("dispatched_full_access_tests.rs");
-include!("wake_lifecycle_tests.rs");

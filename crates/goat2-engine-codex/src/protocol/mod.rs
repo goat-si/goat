@@ -165,6 +165,8 @@ pub mod methods {
     pub const INITIALIZED: &str = "initialized";
     pub const THREAD_START: &str = "thread/start";
     pub const THREAD_RESUME: &str = "thread/resume";
+    /// A new thread with the source thread's history (through `lastTurnId` when set).
+    pub const THREAD_FORK: &str = "thread/fork";
     pub const THREAD_TURNS_LIST: &str = "thread/turns/list";
     /// The thread's status, without turns (a start waiting behind a refused steer reads it).
     pub const THREAD_READ: &str = "thread/read";

@@ -135,7 +135,7 @@ pub(super) async fn execute_8(
             .await
         }
         frame @ Command::HandoffWorktree { .. } => {
-            crate::mcp::part5_ops::box_person_worktree_handoff(host, frame)
+            crate::core::commands::worktree_handoff::box_person_worktree_handoff(host, frame)
                 .await
                 .map_err(Refused::passing_error)
         }

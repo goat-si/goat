@@ -889,7 +889,7 @@ async fn register_ui_holds_pr_watch_lock_before_linking_and_mcp_register_rejects
     let mcp_cwd = dir.path().to_path_buf();
     let mcp_pr = pr.clone();
     let mcp_task = tokio::spawn(async move {
-        register(
+        register::register(
             &mcp_host,
             &caller,
             mcp_tid,

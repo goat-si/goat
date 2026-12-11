@@ -43,7 +43,7 @@ pub struct Book {
     pub(crate) dirty: bool,
     pub(crate) ledger: WorkLedger,
     /// Workers whose start is under way in this process ([LaneHold]); not stored.
-    pub(crate) starting: BTreeMap<ThreadId, u32>,
+    pub starting: BTreeMap<ThreadId, u32>,
     /// Remote starts under way in this process, by request ([RemoteLaneHold]); not stored.
     pub(crate) remote_starting: BTreeMap<String, u32>,
 }
@@ -156,10 +156,9 @@ fn change_or_later<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
 }
 
 /// Tests: hosts (by data dir) whose bot delegation goes through the ledger without the switch.
-#[cfg(test)]
-pub(crate) static ADMISSION_ON: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
-> = std::sync::LazyLock::new(Default::default);
+#[cfg(any(test, feature = "test-support"))]
+pub static ADMISSION_ON: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// Whether a bot's local child starts go through the ledger: only with the watchdog's switch
 /// ([crate::core::HostOptions::bot_watchdog], `GOAT2_BOT_WATCHDOG`, on unless set to 0, false,
@@ -168,7 +167,7 @@ pub(crate) fn admission_on(host: &Host) -> bool {
     host.options().bot_watchdog || admission_on_in_test(host)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn admission_on_in_test(host: &Host) -> bool {
     ADMISSION_ON
         .lock()
@@ -176,7 +175,7 @@ fn admission_on_in_test(host: &Host) -> bool {
         .contains(&host.options().data_dir)
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn admission_on_in_test(_host: &Host) -> bool {
     false
 }
@@ -195,7 +194,7 @@ fn admission_on_in_test(_host: &Host) -> bool {
 ///
 /// A lane is freed only while no other start of the same worker is under way. A replayed child
 /// that already holds its lane gets a hold that is not `admitted`: it only marks its start.
-pub(crate) struct LaneHold {
+pub struct LaneHold {
     host: Host,
     bot: BotId,
     request_id: String,
@@ -231,8 +230,8 @@ impl Book {
 }
 
 /// Whether a start of `child` is under way in this process ([LaneHold]).
-#[cfg(test)]
-pub(crate) fn starting(host: &Host, child: &ThreadId) -> bool {
+#[cfg(any(test, feature = "test-support"))]
+pub fn starting(host: &Host, child: &ThreadId) -> bool {
     book(host).starting.contains_key(child)
 }
 
@@ -283,7 +282,7 @@ fn drain_then_settle(host: &Host, child: ThreadId, admitted: bool) {
 
 impl LaneHold {
     /// The worker exists (made, not yet sent its task).
-    pub(crate) fn bind(&mut self, child: &ThreadId) {
+    pub fn bind(&mut self, child: &ThreadId) {
         let mut book = book(&self.host);
         book.mark(child);
         if self.admitted {
@@ -297,12 +296,12 @@ impl LaneHold {
 
     /// The worker's task is about to be queued for it: from here a cancelled call leaves the
     /// outcome unknown.
-    pub(crate) fn sending(&mut self) {
+    pub fn sending(&mut self) {
         self.sending = true;
     }
 
     /// The worker accepted its task: the lane is its own.
-    pub(crate) fn started(mut self) {
+    pub fn started(mut self) {
         self.settled = true;
         if let Some(child) = &self.child {
             settle_start(&self.host, child, self.admitted, || false);
@@ -311,7 +310,7 @@ impl LaneHold {
 
     /// The start failed for certain (the worker, if made, never got its task or refused it):
     /// an admitted lane goes to the next queued piece.
-    pub(crate) fn failed(mut self) {
+    pub fn failed(mut self) {
         self.settled = true;
         self.release();
     }
@@ -516,7 +515,7 @@ fn decide(
 /// work (JOINED_NOTE), stopped by the person within a day (STOPPED_AGAIN), runaway fan-out
 /// paused, or the ledger file could not be written (no decision kept). The request's durable
 /// key is its `clientRequestId`, so a retry, also after a restart, gets the same decision.
-pub(crate) fn admit_child_start(
+pub fn admit_child_start(
     host: &Host,
     caller_thread: &ThreadId,
     title: &str,
@@ -556,15 +555,15 @@ pub(crate) fn admit_child_start(
 /// A keyed retry of a request whose remote worker is known, or whose result already came here
 /// ([WorkLedger::remote_settled]), gets a hold that is not `admitted`: it changes nothing (the
 /// peer answers the retry from its own record).
-pub(crate) struct RemoteLaneHold {
-    host: Host,
-    bot: BotId,
-    request_id: String,
+pub struct RemoteLaneHold {
+    pub host: Host,
+    pub bot: BotId,
+    pub request_id: String,
     /// The correlation id of the frame this call sent (None: none left yet).
-    sent: Option<String>,
+    pub sent: Option<String>,
     /// Holds (and counts in [Book::remote_starting]) a lane of the ledger.
-    admitted: bool,
-    settled: bool,
+    pub admitted: bool,
+    pub settled: bool,
 }
 
 impl Book {
@@ -610,7 +609,7 @@ impl RemoteLaneHold {
     /// The launch frame `correlation_id` is about to leave. It is written first, so a
     /// report that arrives before the reply, or after a restart, finds its work. When it cannot
     /// be written the frame must not leave (Err): nothing could settle what it starts.
-    pub(crate) fn sending(&mut self, correlation_id: &str) -> Result<(), String> {
+    pub fn sending(&mut self, correlation_id: &str) -> Result<(), String> {
         if self.admitted {
             let (bot, request_id) = (&self.bot, self.request_id.as_str());
             change(&self.host, |l| {
@@ -625,7 +624,7 @@ impl RemoteLaneHold {
     /// The peer started the work: worker `thread`, reports under `correlation_id` (on a replay
     /// of the request, the first frame's). The lane stays held until a report of it settles it
     /// or the silence bound frees it: an answer alone never proves the work ended.
-    pub(crate) fn started(mut self, correlation_id: &str, thread: Option<&ThreadId>) {
+    pub fn started(mut self, correlation_id: &str, thread: Option<&ThreadId>) {
         self.settled = true;
         if !self.admitted {
             return;
@@ -640,7 +639,7 @@ impl RemoteLaneHold {
     }
 
     /// Nothing started on the peer for this call (it refused the frame, or none left).
-    pub(crate) fn failed(mut self) {
+    pub fn failed(mut self) {
         self.settled = true;
         self.release();
     }
@@ -682,7 +681,7 @@ impl Drop for RemoteLaneHold {
 /// The ledger's decision for a bot's `task.create` on another machine (`remote_host`), with
 /// the answers of [admit_child_start]: `Ok(Some(hold))` sends it with a lane held
 /// ([RemoteLaneHold]), `Ok(None)` leaves the ledger out, `Err(answer)` sends nothing.
-pub(crate) fn admit_remote_start(
+pub fn admit_remote_start(
     host: &Host,
     caller_thread: &ThreadId,
     title: &str,
@@ -709,7 +708,7 @@ pub(crate) fn admit_remote_start(
 /// [crate::mcp::remote_dispatch]): settle the bot's remote work it names. A result
 /// (`completed` / `failed`, the worker's own `origin.report` or the run-end report the peer
 /// sends for it) frees the work's lane; progress and questions restart its silence clock.
-pub(crate) fn remote_reported(
+pub fn remote_reported(
     host: &Host,
     correlation_id: &str,
     remote_thread: &ThreadId,
@@ -744,7 +743,7 @@ pub(crate) fn remote_reported(
 /// its task goes. Same answers as [admit_child_start], keyed by the child's title. A child that
 /// holds its lane already gets a hold that only marks its start ([starting]), so the
 /// supervisor does not release that lane while the task is under way.
-pub(crate) fn admit_replayed_child(
+pub fn admit_replayed_child(
     host: &Host,
     caller_thread: &ThreadId,
     child: &goat2_contracts::ThreadCard,

@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) async fn watching(
+pub async fn watching(
     host: &Host,
     thread: &ThreadId,
     pr: &PullRequestRef,
@@ -15,7 +15,7 @@ pub(crate) async fn watching(
 /// A link `pull_request.watch` adds for a pull request the thread has not linked yet. [register]
 /// commits it together with the watch, after the pull request was read and found watchable, so a
 /// watch that fails to start leaves no link behind.
-pub(crate) struct NewLink {
+pub struct NewLink {
     pub summary: goat2_contracts::PullRequestSummary,
     /// The thread's stored entry for this pull request (none, or an unlink tombstone) when the
     /// watch decided to add the link. [register] adds it only if that entry is unchanged under its
@@ -27,7 +27,7 @@ pub(crate) struct NewLink {
 }
 
 /// Takes back one link write of a watch start that failed later.
-pub(crate) type Undo = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+pub type Undo = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
 
 /// Take back the link a failed watch start made: the MCP link file entry (when written) and the
 /// forge's linked pull request, put back as it was before. The returned message says when taking a
@@ -53,7 +53,7 @@ fn undo_link(
     message
 }
 
-pub(crate) async fn register(
+pub async fn register(
     host: &Host,
     caller: &crate::api::Caller,
     thread: ThreadId,
@@ -79,7 +79,7 @@ pub(crate) async fn register(
     if already_watching && link.is_none() {
         return Ok(true);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     write_faults::reach("register.before_snapshot", &host.options().data_dir).await;
     let prepared = if already_watching {
         None
@@ -237,7 +237,7 @@ pub(crate) async fn register(
 /// UI watch start (`ClientFrame::WatchThreadPullRequest { watching: true }`): starts an explicit
 /// watch on an open PR for a live, non-archived, non-settled thread without requiring an active
 /// MCP run fence.
-pub(crate) async fn register_ui(
+pub async fn register_ui(
     host: &Host,
     thread: ThreadId,
     cwd: PathBuf,
@@ -352,7 +352,7 @@ pub(crate) async fn register_ui(
     Ok(already_watching)
 }
 
-pub(super) async fn unregister_without_caller(
+pub async fn unregister_without_caller(
     host: &Host,
     thread: &ThreadId,
     pr: &PullRequestRef,
@@ -403,7 +403,7 @@ pub(super) async fn unregister_without_caller(
 }
 
 /// UI watch stop (`ClientFrame::WatchThreadPullRequest { watching: false }`).
-pub(crate) async fn unregister_ui(
+pub async fn unregister_ui(
     host: &Host,
     thread: &ThreadId,
     pr: &PullRequestRef,
@@ -417,7 +417,7 @@ pub(crate) async fn unregister_ui(
 /// (v1 `Orchestrator.ts:3335-3347`). Persists watch removal before tombstoning so a watch-file
 /// I/O error fails closed without leaving a hidden live watch on a tombstoned PR, and restores
 /// the watch best-effort if tombstoning fails.
-pub(crate) async fn unlink_thread_pr_and_unwatch(
+pub async fn unlink_thread_pr_and_unwatch(
     host: &Host,
     thread: &ThreadId,
     pr: &PullRequestRef,
@@ -483,7 +483,7 @@ pub(crate) async fn unlink_thread_pr_and_unwatch(
     Ok(unlinked)
 }
 
-pub(crate) async fn unregister(
+pub async fn unregister(
     host: &Host,
     caller: &crate::api::Caller,
     thread: &ThreadId,

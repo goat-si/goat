@@ -186,7 +186,7 @@ impl ForgeBackend for MockForgeBackend {
             PrReadParams::Deployments => ForgeRead::Deployments(Box::new(goat2_contracts::PullRequestDeployments { head_sha: "a".repeat(40), deployments: vec![], pending_reviews: vec![], truncated: false })),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[{"id":"thread","path":"a","line":2,"side":"right","isResolved":false,"isOutdated":true,"comments":[{"id":"comment","author":null,"body":"suggestion","createdAt":"2026-01-01T00:00:00Z","url":null,"diffHunk":"@@ -1 +1 @@\n-old\n+new\n","originalStartLine":2,"originalLine":2}]}],"commits":[]})).unwrap()),
             PrReadParams::ViewedFiles => ForgeRead::ViewedFiles(serde_json::from_value(json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})).unwrap()),
-            PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
+            PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None, merge_proof: None }),
             PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
         })
     }

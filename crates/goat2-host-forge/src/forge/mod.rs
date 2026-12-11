@@ -30,6 +30,7 @@ pub mod git_actions;
 pub mod gitea_credentials;
 pub mod github_app;
 pub mod host;
+pub mod merge_proof;
 pub mod native;
 pub mod pr_read_decode;
 pub mod pr_watch;

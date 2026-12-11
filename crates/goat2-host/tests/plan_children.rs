@@ -1,13 +1,14 @@
 //! Plan inheritance and the Plan sender rule on a whole host through the MCP router and the host
 //! (moved out of the facade's src: the goat2-host-src-lines ratchet only shrinks while PART_HOT splits it).
 
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
 
 use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadId};
 use goat2_host::api::{ErrorCode, SurfaceResult, WsHost};
-use goat2_host_core::mcp::extra_dispatch::test_support::*;
+use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::*;
 use serde_json::json;
 
 #[tokio::test]
@@ -36,7 +37,9 @@ async fn plan_parent_without_legacy_options_delegates_plan_task() {
     })
     .await
     .unwrap();
-    let service = goat2_host::mcp::Service::for_test(Arc::new(host.clone()));
+    let service = goat2_host::mcp::Service::for_test(Arc::new(
+        goat2_host_mcp_dispatch::McpSurface(host.clone()),
+    ));
     let breaker = goat2_host::mcp::circuit_breaker::McpCircuitBreaker::new(
         goat2_host::mcp::circuit_breaker::CircuitBreakerConfig::default(),
     )
@@ -334,6 +337,7 @@ async fn plan_sender_cannot_instruct_threads_outside_plan_at_admission() {
     let (plan_target, _) = start("plan-target").await;
     // A child the sender started while it was still Default stays Default.
     let started = host
+        .mcp()
         .thread_start(
             &sender_caller,
             goat2_host::api::thread_start_input("old child"),
@@ -393,12 +397,16 @@ async fn plan_sender_cannot_instruct_threads_outside_plan_at_admission() {
                 && error.reason == "interaction_mode_escalation_denied")
     };
     for (thread_id, key) in [(&target, "to-default-foreign"), (&child, "to-old-child")] {
-        let result = host.thread_send(&sender_caller, send(thread_id, key)).await;
+        let result = host
+            .mcp()
+            .thread_send(&sender_caller, send(thread_id, key))
+            .await;
         assert!(refused(&result), "{key}: {result:?}");
         assert!(!accepted(thread_id, key), "{key} reached the target's log");
     }
     // A Plan target takes the message.
     let result = host
+        .mcp()
         .thread_send(&sender_caller, send(&plan_target, "to-plan"))
         .await;
     assert!(matches!(result, SurfaceResult::Ok { .. }), "{result:?}");
@@ -412,6 +420,7 @@ async fn plan_sender_cannot_instruct_threads_outside_plan_at_admission() {
     .await
     .unwrap();
     let result = host
+        .mcp()
         .thread_send(&sender_caller, send(&plan_target, "after-leaving-plan"))
         .await;
     assert!(refused(&result), "{result:?}");

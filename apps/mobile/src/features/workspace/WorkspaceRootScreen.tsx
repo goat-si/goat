@@ -44,6 +44,7 @@ import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
 import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
 import { NewChatOrTerminalSheet } from "./NewChatOrTerminalSheet";
+import { NewTerminalSheet } from "../terminal/NewTerminalSheet";
 import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
@@ -133,9 +134,12 @@ function WorkspaceRootBody(props: {
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const { width: windowWidth } = useWindowDimensions();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
-  // MUX-4: "+" opens the unified [Chat | Terminal] sheet; Chat runs the usual new chat.
+  // MUX-4: "+" opens the unified [Chat | Terminal] sheet; Chat runs the usual new chat. The Terminals filter, its empty
+  // state and the sheet's New terminal open the terminal launcher directly.
   const [newSheetOpen, setNewSheetOpen] = useState(false);
   const openNewSheet = () => setNewSheetOpen(true);
+  const [terminalLauncherOpen, setTerminalLauncherOpen] = useState(false);
+  const openTerminalLauncher = () => setTerminalLauncherOpen(true);
   const threadsFilter = useThreadsTabFilter();
   const primaryColumn = use(NativePrimaryColumnContext);
   const columnMetrics = useNativeColumnLayoutMetrics();
@@ -368,7 +372,11 @@ function WorkspaceRootBody(props: {
                 {/* The header above already takes the top safe area. */}
                 <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                   <WorkspaceTabHeaderAboveContext value>
-                    {threadsFilter === "terminals" ? <ThreadsTerminalsView /> : <HomeRouteScreen />}
+                    {threadsFilter === "terminals" ? (
+                      <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
+                    ) : (
+                      <HomeRouteScreen />
+                    )}
                   </WorkspaceTabHeaderAboveContext>
                 </SafeAreaInsetsContext>
               </View>
@@ -384,10 +392,20 @@ function WorkspaceRootBody(props: {
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
           <WorkspaceSidebarTabs />
         ) : null}
-        {usesMuseDock ? <WorkspaceMuseDock onNewTask={openNewSheet} /> : null}
-        {newSheetOpen ? (
-          <NewChatOrTerminalSheet onNewChat={startNewTask} onClose={() => setNewSheetOpen(false)} />
+        {usesMuseDock ? (
+          <WorkspaceMuseDock
+            onNewTask={openNewSheet}
+            onNewTerminal={openTerminalLauncher}
+            composer={threadsFilter === "terminals" ? "terminal" : "thread"}
+          />
         ) : null}
+        {newSheetOpen ? (
+          <NewChatOrTerminalSheet
+            onNewChat={startNewTask}
+            onClose={() => setNewSheetOpen(false)}
+          />
+        ) : null}
+        {terminalLauncherOpen ? <NewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
         <AccountMenuPopover
           open={accountMenuOpen}
           suppressed={settingsOpen}

@@ -5,6 +5,7 @@
 //! `subscribe_artifacts` answers `not_available`.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -94,7 +95,12 @@ fn caller() -> Caller {
 }
 
 async fn call(host: &Host, path: &str, args: Value) -> Value {
-    match host.dispatch_extra(&caller(), path, args).await.unwrap() {
+    match host
+        .mcp()
+        .dispatch_extra(&caller(), path, args)
+        .await
+        .unwrap()
+    {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("{path}: {other:?}"),
     }
@@ -339,7 +345,7 @@ async fn ui_artifact_commands_refuse_when_disabled() {
 #[tokio::test]
 async fn ui_promote_uses_the_thread_workspace_boundary() {
     use goat2_contracts::RuntimeMode;
-    use goat2_host_core::mcp::extra_dispatch::test_support::{
+    use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::{
         make_host_with_artifacts, start_thread_with_options,
     };
     let (host, fake, _data) = make_host_with_artifacts().await;

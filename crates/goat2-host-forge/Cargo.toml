@@ -23,6 +23,8 @@ goat2-engine-api.workspace = true
 # util::now_rfc3339 for the pull request watch cursor (pr_watch, Wave F).
 goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
+# Masks merge-proof excerpts with the shared secret ruleset (forge/merge_proof.rs).
+goat2-secret-redaction.workspace = true
 goat2-host-worktree.workspace = true
 async-trait.workspace = true
 base64.workspace = true

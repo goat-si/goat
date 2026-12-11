@@ -6,7 +6,7 @@
 //! thread gets all its pending updates as one input when it is idle again ([batch]).
 mod batch;
 mod reads;
-mod register;
+pub mod register;
 use super::{
     Host,
     actor::{Msg, NewInput},
@@ -15,22 +15,20 @@ use super::{
 use crate::api::Reason;
 use crate::core::commands::Refused;
 use crate::forge::protocol::PullRequestActivity;
-pub(crate) use batch::{BUSY, HELD, SPLIT, flush_soon, is_block};
+pub use batch::{BUSY, HELD, SPLIT, flush_soon, is_block};
 use goat2_contracts::{
     AgentSurfaceErrorCode, CommandError, PullRequestDetail, PullRequestRef, PullRequestState,
     ThreadId,
 };
 #[cfg(test)]
 use goat2_contracts::{PullRequestCheckStatus, PullRequestMergeability};
-#[cfg(test)]
-pub(crate) use reads::sweep_at;
-pub(crate) use reads::{ReadState, sweep};
+#[cfg(any(test, feature = "test-support"))]
+pub use reads::sweep_at;
+pub use reads::{ReadState, sweep};
 #[cfg(test)]
 use register::unregister_without_caller;
-pub(crate) use register::{
-    NewLink, Undo, register, register_ui, unlink_thread_pr_and_unwatch, unregister, unregister_ui,
-    watching,
-};
+pub use register::{NewLink, Undo, unregister, watching};
+pub use register::{register_ui, unlink_thread_pr_and_unwatch, unregister_ui};
 // The pure watch model, cursor, change detection and update composition live in goat2-host-forge
 // (Wave F).
 #[cfg(test)]
@@ -50,7 +48,7 @@ use goat2_host_forge::pr_watch::model::INTERVAL;
 use goat2_host_forge::pr_watch::model::{
     Pending, Watch, build_card_states, cancel_ids, compute_checks_pending, same, wake_ids,
 };
-pub(crate) use goat2_host_forge::pr_watch::model::{WatchCardState, eligible};
+pub use goat2_host_forge::pr_watch::model::{WatchCardState, eligible};
 use goat2_host_forge::pr_watch::update::{Applied, next_update};
 #[cfg(test)]
 use std::collections::BTreeSet;
@@ -69,6 +67,8 @@ pub(crate) fn load_card_states(data_dir: &Path) -> HashMap<ThreadId, Vec<WatchCa
         .map(|watches| build_card_states(&watches))
         .unwrap_or_default()
 }
+#[cfg(test)]
+mod tests;
 
 fn save_and_sync(host: &Host, watches: &[Watch]) -> std::io::Result<()> {
     save(&path(host), watches)?;
@@ -80,15 +80,15 @@ fn save_and_sync(host: &Host, watches: &[Watch]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
+pub fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
 }
-fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
-    #[cfg(test)]
+pub fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
     write_faults::check(path)?;
     std::fs::create_dir_all(
         path.parent()
@@ -104,8 +104,8 @@ fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) mod write_faults;
+#[cfg(any(test, feature = "test-support"))]
+pub mod write_faults;
 fn path(host: &Host) -> PathBuf {
     host.options().data_dir.join(FILE)
 }
@@ -135,7 +135,7 @@ async fn remove_generation(host: &Host, generation: &str) -> std::io::Result<()>
 }
 
 // Caller holds pr_watch_lock across admission, so unwatch cannot race the check.
-pub(crate) fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io::Result<bool> {
+pub fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io::Result<bool> {
     let watches = read(&path(host))?;
     let carried: Vec<&Pending> = watches
         .iter()
@@ -201,7 +201,11 @@ async fn workflow_approvals(host: &Host, cwd: &Path, pr: &PullRequestRef) -> Opt
         .and_then(|result| result.workflow_approvals_required)
 }
 #[cfg(test)]
-async fn poll_approvals<F, Fut>(watch: &Watch, detail: &PullRequestDetail, read: F) -> Option<u32>
+pub async fn poll_approvals<F, Fut>(
+    watch: &Watch,
+    detail: &PullRequestDetail,
+    read: F,
+) -> Option<u32>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Option<u32>>,
@@ -218,7 +222,7 @@ where
 }
 
 #[cfg(test)]
-fn changes(
+pub fn changes(
     w: &Watch,
     detail: &PullRequestDetail,
     activity: Option<&PullRequestActivity>,
@@ -283,6 +287,3 @@ pub(crate) fn start(host: &Host) {
     });
     host.track(&task);
 }
-
-#[cfg(test)]
-mod tests;

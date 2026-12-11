@@ -11,6 +11,7 @@
 //!    `from: { kind: "child", threadId }`.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::collections::HashSet;
@@ -125,10 +126,10 @@ async fn start_parent(w: &World, key: &str) -> (ThreadId, Caller) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
 
-    let grant = w.host.grant(&token).expect("valid parent mcp token");
+    let grant = w.host.mcp().grant(&token).expect("valid parent mcp token");
     let start = Instant::now();
     let caller = loop {
-        match w.host.caller(&grant).await {
+        match w.host.mcp().caller(&grant).await {
             Ok(caller) => break caller,
             Err(_) if start.elapsed() < WAIT => {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -174,6 +175,7 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
     for i in 0..32 {
         let res = w
             .host
+            .mcp()
             .thread_start(
                 &caller,
                 ThreadStartMcpInput {
@@ -193,6 +195,7 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
     // 33rd child via MCP `thread.start` must be refused with a message naming 32.
     let refused_mcp = w
         .host
+        .mcp()
         .thread_start(
             &caller,
             ThreadStartMcpInput {
@@ -275,6 +278,7 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
     let admitted_33rd = loop {
         match w
             .host
+            .mcp()
             .thread_start(
                 &caller,
                 ThreadStartMcpInput {
@@ -323,6 +327,7 @@ async fn the_web_contract_for_child_rows_holds() {
     let task = "audit subagent row contract";
     let started = w
         .host
+        .mcp()
         .thread_start(
             &caller,
             ThreadStartMcpInput {

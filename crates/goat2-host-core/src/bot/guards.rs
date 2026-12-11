@@ -214,7 +214,7 @@ impl ChainState {
     }
 }
 
-pub(crate) fn schedule_created(host: &Host, run: &RunId) {
+pub fn schedule_created(host: &Host, run: &RunId) {
     host.inner
         .bot
         .state()
@@ -247,7 +247,7 @@ pub(crate) fn mark_fast_tier(host: &Host, run: &RunId) {
         .insert(run.clone());
 }
 
-pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
+pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
     use super::async_promise::{
         OpenObligations, PromiseCheck, check_unbacked_async_promise,
         check_unexecuted_immediate_intent, reply_may_be_unexecuted_immediate_intent,
@@ -509,7 +509,7 @@ pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &
     goat2_secret_redaction::redact_text(&text)
 }
 
-pub(crate) fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
+pub fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
     host.inner
         .bot
         .state()
@@ -531,7 +531,7 @@ pub(crate) fn child_reports_stopped(host: &Host, run: &RunId) {
         .retain(|_, r| r.run.as_ref() != Some(run));
 }
 
-pub(crate) fn watch_child_report(
+pub fn watch_child_report(
     host: &Host,
     thread: &ThreadId,
     outcome: &crate::core::ChildOutcome,
@@ -940,7 +940,7 @@ fn progress(host: &Host, p: &Pending) -> Progress {
 }
 
 /// A person's message to a bot was accepted: start its guard.
-pub(crate) fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang) {
+pub fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang) {
     reset_promise_chain(
         &mut host.inner.bot.state().guards.lock().expect("guards"),
         thread,
@@ -1197,7 +1197,7 @@ fn forget_inputs(guards: &mut Guards, run: &RunId, inputs: &[InputId]) {
 /// that has none yet; once every message has one, a further result is another bubble of the
 /// newest answered message, up to [MAX_RESULT_BUBBLES] each. A run with no person's message (a
 /// worker's wake) sends one ack and up to [MAX_RESULT_BUBBLES] results.
-pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
+pub fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
     let guards = host.inner.bot.state().guards.lock().expect("guards");
     let state = guards.runs.get(run).cloned().unwrap_or_default();
     if state.inputs.is_empty() {
@@ -1225,7 +1225,7 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
 }
 
 /// The session sent a line for `run` (under the fence, after it was written).
-pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
+pub fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
     let mut guards = host.inner.bot.state().guards.lock().expect("guards");
     if kind == NotifyKind::Result {
         guards

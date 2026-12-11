@@ -694,7 +694,7 @@ pub(crate) use owner::{PutReceipt, owner_open, owner_put_begin, owner_put_chunk,
 
 #[path = "artifact_transfer_caller.rs"]
 mod caller;
-pub(crate) use caller::{pull, push};
+pub use caller::{pull, push};
 
 #[cfg(test)]
 #[path = "artifact_transfer_tests.rs"]

@@ -419,7 +419,9 @@ async fn real_acp_session_can_discover_and_call_screen() {
         Some(format!("http://{addr}/mcp")),
     )
     .await;
-    let router = goat2_host::mcp::router(Arc::new(s.host.clone()));
+    let router = goat2_host::mcp::router(Arc::new(goat2_host_mcp_dispatch::McpSurface(
+        s.host.clone(),
+    )));
     tokio::spawn(axum::serve(listener, router).into_future());
     command(&s.host, prepare("example-agent")).await;
     command(&s.host, add_agent("example-agent")).await;

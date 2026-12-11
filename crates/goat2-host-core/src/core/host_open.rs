@@ -569,7 +569,7 @@ impl Host {
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
                 shutdown_lock: tokio::sync::Mutex::new(()),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 merge_shutdown: tokio::sync::Notify::new(),
                 publish_order: Mutex::new(HashMap::new()),
                 dev_import_lock: Mutex::new(()),

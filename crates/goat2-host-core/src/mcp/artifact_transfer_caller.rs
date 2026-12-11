@@ -5,7 +5,7 @@ use super::*;
 /// The peer for `host`, or why there is none (this machine; an outside MCP client).
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
 fn remote_target(host: &Host, caller: &Caller, target: &str) -> Result<String, SurfaceResult> {
-    if crate::core::mcp_ops::outside_client_for_caller(caller).is_some() {
+    if goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some() {
         return Err(err(
             ErrorCode::PermissionDenied,
             "thread_required",
@@ -82,7 +82,7 @@ fn require_key(key: Option<&str>) -> Result<(), SurfaceResult> {
 }
 
 /// `artifact.pull` on the caller: the file into this thread's `artifacts/` folder.
-pub(crate) async fn pull(host: &Host, caller: &Caller, args: ArtifactPullArgs) -> SurfaceResult {
+pub async fn pull(host: &Host, caller: &Caller, args: ArtifactPullArgs) -> SurfaceResult {
     let fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;
@@ -296,7 +296,7 @@ async fn pull_inner(
 
 /// `artifact.push` on the caller: an admitted file of this thread into a remote thread's
 /// `artifacts/` folder.
-pub(crate) async fn push(host: &Host, caller: &Caller, args: ArtifactPushArgs) -> SurfaceResult {
+pub async fn push(host: &Host, caller: &Caller, args: ArtifactPushArgs) -> SurfaceResult {
     let fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;

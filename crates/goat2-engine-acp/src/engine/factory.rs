@@ -25,6 +25,8 @@ impl AcpEngineFactory {
             url_auth: None,
             sign_in: None,
             write_hook: None,
+            fork: None,
+            fork_advertised: Arc::default(),
         }
     }
 
@@ -213,7 +215,21 @@ impl EngineFactory for AcpEngineFactory {
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        self.flavor.capabilities()
+        let mut caps = self.flavor.capabilities();
+        // Native fork only once this agent advertised one it can reopen (src/engine/fork.rs);
+        // ACP has no turn-level fork, so can_fork_from_turn stays as the flavor declares it.
+        if self.fork_advertised.load(Ordering::SeqCst) {
+            caps.threads.can_fork_thread = true;
+        }
+        caps
+    }
+
+    /// session/fork on a short-lived agent of the target instance (src/engine/fork.rs).
+    async fn fork(
+        &self,
+        spec: goat2_engine_api::NativeForkSpec,
+    ) -> Result<goat2_contracts::EngineRef, EngineError> {
+        self.fork_native(spec).await
     }
 
     fn screen_approval_identity(&self) -> bool {

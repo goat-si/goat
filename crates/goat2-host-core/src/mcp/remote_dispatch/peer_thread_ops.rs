@@ -59,7 +59,10 @@ pub(super) async fn handle_remote_read_options(
         process_generation: 0,
         kind: card.kind,
     };
-    host.thread_read(&caller, args).await
+    match host.mcp_tools() {
+        Ok(tools) => tools.thread_read(&caller, args).await,
+        Err(refused) => refused,
+    }
 }
 
 /// The one rule of a remote `thread.read`, `thread.status` and `thread.wait`: the thread's launcher,
@@ -142,7 +145,7 @@ pub(super) fn handle_remote_status(
 /// calling peer) stops it as before; with `callerRuntimeMode` (a [goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY]
 /// sender) a full peer stops any thread here not above that mode, checked in the thread's actor.
 /// The stop is the local `thread.stop` (queue not held, no input sent).
-pub(super) async fn handle_remote_stop(
+pub async fn handle_remote_stop(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
@@ -222,7 +225,7 @@ fn peer_control_target(
 /// Peer side of [cancel_dispatched]: the launcher cancels a thread it launched here as
 /// `task.cancel` does locally (actor `cancel_task`: a running run ends interrupted with `reason`
 /// and `stopped_by`, a start under way does not happen, the queue is held for a typed cancel).
-pub(super) async fn handle_remote_cancel(
+pub async fn handle_remote_cancel(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
@@ -371,7 +374,7 @@ pub(super) fn descendants_here(host: &Host, root: &ThreadId) -> Vec<ThreadId> {
 /// `already_finished`). An outside client's ceiling and a full peer's caller mode are both checked
 /// in the thread's actor.
 #[allow(clippy::too_many_arguments)] // reason: one wire op's fields, as the other peer handlers
-pub(super) async fn handle_remote_interrupt(
+pub async fn handle_remote_interrupt(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,

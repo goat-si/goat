@@ -739,14 +739,15 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "first-message workspace retry compares against initial_workspace(card.engine.cwd, strategy)",
   },
-  "crates/goat2-host-core/src/core/mcp_ops.rs": {
+  "crates/goat2-host-mcp-dispatch/src/core/mcp_ops.rs": {
     maxMatches: 1,
     reason: "memory_remember keys shared project memory by project root rather than transient worktree",
   },
-  "crates/goat2-host-core/src/mcp/part5_ops.rs": {
-    maxMatches: 4,
+  "crates/goat2-host-mcp-dispatch/src/mcp/part5_ops.rs": {
+    maxMatches: 3,
     reason: "worktree inventory/creation/cleanup explicitly resolve the repository root (w.root fallback engine.cwd)",
   },
+  "crates/goat2-host-core/src/core/commands/worktree_handoff.rs": { maxMatches: 1, reason: "bind_worktree (from part5_ops.rs)" },
   "apps/web/src/host/threadCwd.ts": {
     maxMatches: 1,
     reason: "web thread cwd resolver fallback for non-worktree cards",

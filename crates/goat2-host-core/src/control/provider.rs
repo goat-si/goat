@@ -13,7 +13,7 @@ use crate::api::{
 use crate::core::Host;
 
 // `validate_instance_id` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the settings validators use it.
-pub(crate) use goat2_host_ports::control::provider::validate_instance_id;
+pub use goat2_host_ports::control::provider::validate_instance_id;
 
 fn provider_summary(host: &Host, entry: &ServerProviderEntry) -> Value {
     let mut value = json!({
@@ -67,7 +67,7 @@ fn lookup_provider(host: &Host, instance_id: &str) -> Result<ServerProviderEntry
 
 /// `provider.set_enabled`: enable or disable an existing provider instance while preserving
 /// its driver, agent id, display name, config, and secrets.
-pub(crate) async fn set_enabled(
+pub async fn set_enabled(
     host: &Host,
     caller: &Caller,
     args: ProviderSetEnabledArgs,
@@ -163,11 +163,7 @@ pub(crate) async fn set_enabled(
 
 /// `provider.update`: update an existing provider instance's enabled state and/or Code Mode
 /// setting (`auto` or `off`) while preserving its driver, agent id, display name, and secrets.
-pub(crate) async fn update(
-    host: &Host,
-    caller: &Caller,
-    args: ProviderUpdateArgs,
-) -> SurfaceResult {
+pub async fn update(host: &Host, caller: &Caller, args: ProviderUpdateArgs) -> SurfaceResult {
     const PATH: &str = "provider.update";
 
     if !validate_instance_id(&args.instance_id) {
@@ -354,7 +350,7 @@ fn default_selection_update_frame(
 }
 
 /// `provider.set_default`: enable a provider instance and update `textGenerationModelSelection`.
-pub(crate) async fn set_default(
+pub async fn set_default(
     host: &Host,
     caller: &Caller,
     args: ProviderSetDefaultArgs,
@@ -687,7 +683,7 @@ pub(crate) async fn set_default(
 }
 
 /// `provider.check`: refresh provider probes via `RefreshProviders` and return a redacted summary.
-pub(crate) async fn check(host: &Host, caller: &Caller, args: ProviderCheckArgs) -> SurfaceResult {
+pub async fn check(host: &Host, caller: &Caller, args: ProviderCheckArgs) -> SurfaceResult {
     const PATH: &str = "provider.check";
 
     if let Some(ref id) = args.instance_id

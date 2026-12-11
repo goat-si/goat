@@ -5,6 +5,7 @@
 //! - C2: Fail-closed atomic `promote_to_steer` refusal with zero `InputChanged` events
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -123,10 +124,10 @@ async fn caller_of(host: &Host, fake: &FakeEngine, id: &ThreadId) -> Caller {
             _ => None,
         })
         .expect("engine started");
-    let grant = host.grant(&token).expect("token valid");
+    let grant = host.mcp().grant(&token).expect("token valid");
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Ok(caller) = host.caller(&grant).await {
+            if let Ok(caller) = host.mcp().caller(&grant).await {
                 return caller;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -139,7 +140,7 @@ async fn caller_of(host: &Host, fake: &FakeEngine, id: &ThreadId) -> Caller {
 async fn spawn_delegated_child(host: &Host, parent: &Caller, task: &str) -> ThreadId {
     let input: ThreadStartMcpInput =
         serde_json::from_value(serde_json::json!({ "task": task })).unwrap();
-    match host.thread_start(parent, input).await {
+    match host.mcp().thread_start(parent, input).await {
         SurfaceResult::Ok { value, .. } => {
             ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
         }
@@ -232,6 +233,7 @@ async fn check_unsteerable_agent_followup(live_override: bool) {
     let child = spawn_delegated_child(&host, &caller, "child").await;
     eventually("child active", || fake.active_turn(&child).is_some()).await;
     let sent = host
+        .mcp()
         .thread_send(
             &caller,
             goat2_host::api::ThreadSendArgs {
@@ -430,6 +432,7 @@ async fn live_caps_steers_mcp_send() {
     let child = spawn_delegated_child(&host, &caller, "child").await;
     eventually("child active", || fake.active_turn(&child).is_some()).await;
     let sent = host
+        .mcp()
         .thread_send(
             &caller,
             goat2_host::api::ThreadSendArgs {

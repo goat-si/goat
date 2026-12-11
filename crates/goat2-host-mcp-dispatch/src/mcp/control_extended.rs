@@ -1,0 +1,352 @@
+//! Extended host control-plane MCP handlers and validation/dispatch routing:
+//! - `environment.settings_schema`
+//! - `bot.list`, `bot.read`, `bot.create`, `bot.update`
+//! - `mcp_server.list`, `mcp_server.status`
+//! - `skill.list`, `skill.set_enabled`
+//! - `secret.list`
+//! - `channel.list`, `channel.status`
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use goat2_contracts::{
+    BotFace, BotId, BotRole, ClientFrame, GOAT_SKILL_NAME_PREFIX, GoatBotAlerts, MachineState,
+    McpSecretSlot, McpServerConfig, ModelSelection,
+};
+use serde_json::{Map, Value, json};
+
+use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost};
+use crate::core::Host;
+use crate::mcp_servers::{
+    McpSecretKind, McpTransportKind, goat_mcp_provider_name, secret_store_key,
+    supported_transports_for_driver_kind,
+};
+use crate::skills::SkillListOptions;
+use crate::skills::builtin::{BUILT_IN_SKILL_REGISTRY, canonical_built_in_skill_name};
+
+const DEFAULT_BOT_FACE_SHAPE: &str = "squircle";
+const DEFAULT_BOT_FACE_COLOR: &str = "zinc";
+
+mod bots;
+mod channel_status;
+mod mcp_servers;
+mod skills_secrets;
+use bots::*;
+use channel_status::*;
+use mcp_servers::*;
+use skills_secrets::*;
+
+// ------------------------------------------------------------------ Public Router Entrypoints
+
+// `handles` lives in goat2-host-ports (the router and core both route by it).
+pub use goat2_host_ports::mcp::control_extended::*;
+// The router half (`validate`, `prevalidate`, `dispatch`, `is_write_path`, `write_gate_target`) lives in
+// goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
+// goat2-host re-exports it beside this half at `goat2_host::mcp::control_extended` (PART_HOT Wave 2 W2-core).
+
+/// Host-dependent pre-authorization validation for extended control-plane write paths.
+/// Rejects invalid host state (missing bot, Main Bot face mutation, unknown/disabled provider,
+/// invalid built-in skill) BEFORE opening any approval card or reserving an idempotency key.
+// discipline-allow: suppression-reason moved unchanged from goat2-host-core mcp/control_extended.rs
+#[allow(clippy::result_large_err)]
+pub(crate) fn precheck_write(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    args: &Value,
+) -> Result<(), SurfaceResult> {
+    match path {
+        "bot.create" => {
+            let decoded: BotCreateArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Err(invalid_params("clientRequestId is required"));
+            }
+            if let Err(msg) = validate_bot_name(&decoded.name) {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref purpose) = decoded.purpose
+                && let Err(msg) = validate_bot_purpose(purpose)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref instructions) = decoded.instructions
+                && let Err(msg) = validate_bot_instructions(instructions)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref face) = decoded.face {
+                validate_bot_face(face, None)?;
+            }
+            if let Some(ref sel) = decoded.default_model_selection {
+                validate_host_model_selection(host, sel)?;
+            }
+            Ok(())
+        }
+        "bot.update" => {
+            let decoded: BotUpdateArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Err(invalid_params("clientRequestId is required"));
+            }
+            if !valid_id(&decoded.bot_id) {
+                return Err(invalid_params("botId must be a non-empty string"));
+            }
+            check_bot_update_runtime_mode(host, caller, decoded.runtime_mode.as_ref())?;
+            if decoded.is_empty_patch() {
+                return Err(SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "empty_patch",
+                    "bot.update requires at least one field to update.",
+                    false,
+                ));
+            }
+            if let Some(ref name) = decoded.name
+                && let Err(msg) = validate_bot_name(name)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref purpose) = decoded.purpose
+                && let Err(msg) = validate_bot_purpose(purpose)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref instructions) = decoded.instructions
+                && let Err(msg) = validate_bot_instructions(instructions)
+            {
+                return Err(invalid_params(msg));
+            }
+            let bot_id = BotId::new(decoded.bot_id.trim());
+            let Some(target) = host.bot(&bot_id) else {
+                return Err(SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "bot_not_found",
+                    format!(
+                        "Bot '{}' was not found.",
+                        crate::secrets::redact::redact_text(bot_id.as_str())
+                    ),
+                    false,
+                ));
+            };
+            if let Some(ref face) = decoded.face {
+                validate_bot_face(face, None)?;
+                if target.role == BotRole::Main
+                    && crate::bot::registry::face_for(&target.role, face.clone()) != target.face
+                {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "The main bot's face cannot be changed.",
+                        false,
+                    ));
+                }
+            }
+            if let Some(ref sel) = decoded.default_model_selection {
+                validate_host_model_selection(host, sel)?;
+            }
+            Ok(())
+        }
+        "skill.set_enabled" => {
+            let decoded: SkillSetEnabledArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Err(invalid_params("clientRequestId is required"));
+            }
+            if let Err(msg) = validate_skill_set_enabled(&decoded.name, decoded.scope.as_deref()) {
+                return Err(invalid_params(msg));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Real host-backed handlers for all 12 extended control-plane MCP paths.
+pub(crate) async fn handle_host(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    args: Value,
+) -> Option<SurfaceResult> {
+    let caps = crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id);
+    if path == "secret.list" && !caps.personal_vaults {
+        return Some(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "This thread cannot access personal vaults.",
+            false,
+        ));
+    }
+    if path == "skill.set_enabled" && !caps.personal_skills {
+        return Some(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "This thread cannot change personal skills.",
+            false,
+        ));
+    }
+    match path {
+        "environment.settings_schema" => Some(handle_settings_schema(args)),
+        "bot.list" => Some(handle_bot_list(host, args)),
+        "bot.read" => Some(handle_bot_read(host, args)),
+        "bot.create" => Some(handle_bot_create(host, caller, args).await),
+        "bot.update" => Some(handle_bot_update(host, caller, args).await),
+        "mcp_server.list" => Some(handle_mcp_server_list(host, args)),
+        "mcp_server.status" => Some(handle_mcp_server_status(host, args).await),
+        "skill.list" => Some(handle_skill_list(host, caller, args).await),
+        "skill.set_enabled" => Some(handle_skill_set_enabled(host, caller, args).await),
+        "secret.list" => Some(handle_secret_list(host, args).await),
+        "channel.list" => Some(handle_channel_list(host, args)),
+        "channel.status" => Some(handle_channel_status(host, args)),
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------------ 1. environment.settings_schema
+
+fn schema_spec_to_json(spec: &SettingSchemaSpec) -> Value {
+    let mut map = Map::new();
+    map.insert("key".into(), json!(spec.key));
+    map.insert("type".into(), json!(spec.value_type));
+    map.insert("description".into(), json!(spec.description));
+    map.insert("writableBy".into(), json!(spec.writable_by));
+    map.insert("readableByAgent".into(), json!(spec.readable_by_agent));
+    if let Some(allowed) = spec.allowed_values {
+        map.insert("allowedValues".into(), json!(allowed));
+    }
+    if let Some(reason) = spec.reason {
+        map.insert("reason".into(), json!(reason));
+    }
+    Value::Object(map)
+}
+
+fn handle_settings_schema(args: Value) -> SurfaceResult {
+    let args: EnvironmentSettingsSchemaArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if let Some(ref writable_by) = args.writable_by
+        && !matches!(writable_by.as_str(), "agent" | "person_only")
+    {
+        return invalid_params("writableBy must be 'agent' or 'person_only'");
+    }
+
+    let selected: Vec<&'static SettingSchemaSpec> = match args.keys {
+        Some(keys) => {
+            if let Err(res) = validate_schema_keys(&keys) {
+                return res;
+            }
+            let mut seen = HashSet::new();
+            keys.into_iter()
+                .filter(|k| seen.insert(k.clone()))
+                .filter_map(|k| find_schema_spec(&k))
+                .collect()
+        }
+        None => SETTINGS_SCHEMA.iter().collect(),
+    };
+
+    let filtered: Vec<&'static SettingSchemaSpec> = selected
+        .into_iter()
+        .filter(|spec| {
+            args.writable_by
+                .as_deref()
+                .is_none_or(|filter| spec.writable_by == filter)
+        })
+        .collect();
+
+    let agent_writable_count = filtered
+        .iter()
+        .filter(|spec| spec.writable_by == "agent")
+        .count();
+    let person_only_count = filtered
+        .iter()
+        .filter(|spec| spec.writable_by == "person_only")
+        .count();
+    let entries: Vec<Value> = filtered.into_iter().map(schema_spec_to_json).collect();
+
+    SurfaceResult::ok(json!({
+        "settings": entries,
+        "total": entries.len(),
+        "agentWritableCount": agent_writable_count,
+        "personOnlyCount": person_only_count,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn settings_schema_matches_host_settings_and_control_allowlist() {
+        // worktreeCleanup, cliProxyEndpoint, lanConnections and directMode use
+        // skip_serializing_if = "Option::is_none", so populate them so serde_json::to_value
+        // emits every HostSettings field name.
+        let settings = goat2_contracts::HostSettings {
+            worktree_cleanup: Some(goat2_contracts::WorktreeCleanup::Off),
+            cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
+            lan_connections: Some(false),
+            direct_mode: Some(goat2_contracts::DirectMode::Off),
+            ..goat2_contracts::HostSettings::default()
+        };
+        let serialized = serde_json::to_value(&settings).expect("serialize HostSettings");
+        let contract_keys: BTreeSet<String> = serialized
+            .as_object()
+            .expect("HostSettings JSON object")
+            .keys()
+            .cloned()
+            .collect();
+        let schema_keys: BTreeSet<String> = SETTINGS_SCHEMA
+            .iter()
+            .map(|spec| spec.key.to_owned())
+            .collect();
+        assert_eq!(
+            schema_keys, contract_keys,
+            "SETTINGS_SCHEMA must match every field of HostSettings"
+        );
+
+        for spec in &SETTINGS_SCHEMA {
+            let expected_agent = crate::control::settings::is_agent_writable(spec.key);
+            assert_eq!(
+                spec.writable_by == "agent",
+                expected_agent,
+                "writableBy mismatch for '{}'",
+                spec.key
+            );
+            assert_eq!(
+                spec.readable_by_agent, expected_agent,
+                "readableByAgent mismatch for '{}'",
+                spec.key
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_http_url_origin_strips_userinfo_path_query_and_fragment() {
+        assert_eq!(
+            sanitize_http_url_origin(
+                "https://user:S3cr3tPassw0rd@mcp.example.com:8443/api/mcp/s/tok_secret_path/mcp?key=q_secret#frag"
+            ),
+            "https://mcp.example.com:8443"
+        );
+        assert_eq!(
+            sanitize_http_url_origin("https://mcp.example.com/v2/endpoint"),
+            "https://mcp.example.com"
+        );
+        assert_eq!(
+            sanitize_http_url_origin("not-a-valid-url"),
+            "[REDACTED_URL]"
+        );
+    }
+
+    #[test]
+    fn sanitize_stdio_command_basename_returns_only_executable_name() {
+        assert_eq!(sanitize_stdio_command_basename("/usr/bin/env"), "env");
+        assert_eq!(
+            sanitize_stdio_command_basename("/opt/tools/mcp-postgres"),
+            "mcp-postgres"
+        );
+        assert_eq!(sanitize_stdio_command_basename("   "), "[REDACTED]");
+    }
+}

@@ -1,0 +1,105 @@
+[package]
+name = "goat2-host-mcp-dispatch"
+version = "0.0.0"
+description = "GOAT 2 host: the MCP effects of the host (impl McpHost, the host halves of the split dispatch files), moved up out of goat2-host-core (docs/design/adr-host-core-upward-mcp-bot-split.md)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py). Layer 7: goat2-host-bot (layer 6,
+# docs/design/adr-host-core-upward-mcp-bot-split.md slice S4) sits between this crate and goat2-host-core.
+[package.metadata.goat2]
+layer = 7
+
+[features]
+# Test helpers for goat2-host tests: mcp::extra_dispatch::test_support builds whole hosts for the facade's router tests.
+test-support = ["dep:tempfile", "goat2-host-core/test-support"]
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+goat2-fleet.workspace = true
+goat2-thread-store.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-channels.workspace = true
+goat2-host-store.workspace = true
+goat2-host-secrets.workspace = true
+goat2-host-worktree.workspace = true
+goat2-host-mcp-catalog.workspace = true
+goat2-host-ports.workspace = true
+goat2-host-core.workspace = true
+goat2-host-mcp.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+ref-cast.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+# The same test helpers goat2-host-core's own tests use: these tests moved up with the MCP effects.
+goat2-host-core = { workspace = true, features = ["test-support"] }
+goat2-host-testkit.workspace = true
+goat2-host-store = { workspace = true, features = ["test-support"] }
+# providers::settings::save_hook for the facade provider tests.
+goat2-host-engines = { workspace = true, features = ["test-support"] }
+# Worktree test hooks armed by the facade's worktree tests and glue files (PART_HOT section 6).
+goat2-host-worktree = { workspace = true, features = ["test-support"] }
+goat2-host-diagnostics = { workspace = true, features = ["test-support"] }
+# Checkpoint test hooks used by core's restore test, and the long test baseline budget (PART_HOT section 6).
+goat2-host-checkpoint = { workspace = true, features = ["test-support"] }
+# Computer-use audit log test helpers armed by the facade's desk tests (PART_HOT section 6).
+goat2-host-cua = { workspace = true, features = ["test-support"] }
+# The tab relay test switch and fake desktop used by core's screen tests (PART_HOT section 6).
+goat2-host-screen = { workspace = true, features = ["test-support"] }
+# Memory watcher test hooks called by the facade's memory service tests (PART_HOT section 6).
+goat2-host-memory = { workspace = true, features = ["test-support"] }
+goat2-host-assets = { workspace = true, features = ["test-support"] }
+# PART_HOT Wave 2 crates below this one.
+goat2-host-device = { workspace = true, features = ["test-support"] }
+goat2-host-service = { workspace = true, features = ["test-support"] }
+goat2-host-mesh = { workspace = true, features = ["test-support"] }
+goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
+# The Remote MCP WebSocket loop in-flight hook for core/remote_mcp_tunnel_tests.rs.
+goat2-host-mcp = { workspace = true, features = ["test-support"] }
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+# TrackedScriptHandle::wait_exited_unreaped for the project script tests (projects/host_tests.rs).
+goat2-host-projects = { workspace = true, features = ["test-support"] }
+# brain_deadline::test_clock: runs a call's brain deadline out at an exact point in the held-start tests.
+goat2-engine-api = { workspace = true, features = ["test-support"] }
+# The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
+# The real Codex and Claude engine factories the TUI launcher tests build (terminal/tui_tests.rs).
+goat2-engine-claude.workspace = true
+goat2-engine-codex.workspace = true
+# ResendChoice for the remote dispatch brain tests (mcp/remote_dispatch_brain_tests.rs).
+goat2-host-api.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+# The Remote MCP tunnel and HTTP tests that moved here from goat2-host-core.
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+reqwest.workspace = true
+axum.workspace = true
+uuid.workspace = true
+tracing-subscriber.workspace = true
+goat2-control.workspace = true
+goat2-engine-acp.workspace = true
+goat2-engine-sdk.workspace = true
+goat2-memory.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-forge.workspace = true
+tempfile.workspace = true

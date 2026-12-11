@@ -7,6 +7,7 @@
 //! 4. Bot threads retain their existing bot persona/instructions without regression.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::fs;
@@ -140,10 +141,10 @@ async fn live_caller(host: &Host, fake: &FakeEngine, id: &ThreadId) -> Caller {
             _ => None,
         })
         .expect("start mcp token");
-    let grant = host.grant(&token).expect("valid grant");
+    let grant = host.mcp().grant(&token).expect("valid grant");
     let start = Instant::now();
     loop {
-        if let Ok(c) = host.caller(&grant).await {
+        if let Ok(c) = host.mcp().caller(&grant).await {
             return c;
         }
         assert!(start.elapsed() < Duration::from_secs(30), "no live caller");
@@ -319,7 +320,7 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
     start_args.title = Some("child".into());
     start_args.mode = Some(StartMode::Async);
     start_args.client_request_id = Some("child-start-1".into());
-    let SurfaceResult::Ok { value, .. } = host.thread_start(&caller, start_args).await else {
+    let SurfaceResult::Ok { value, .. } = host.mcp().thread_start(&caller, start_args).await else {
         panic!("thread.start should succeed");
     };
     let child_id = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
@@ -352,6 +353,7 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
 
     // Steered inter-agent `thread.send` into a LIVE running child turn MUST keep attribution!
     let SurfaceResult::Ok { .. } = host
+        .mcp()
         .thread_send(
             &caller,
             ThreadSendArgs {
@@ -407,6 +409,7 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
 
     // Follow-up inter-agent `thread.send` also gets sender attribution.
     let SurfaceResult::Ok { .. } = host
+        .mcp()
         .thread_send(
             &caller,
             ThreadSendArgs {
@@ -454,7 +457,7 @@ async fn child_completion_wake_never_expands_skill_mentions_from_untrusted_summa
     start_args.title = Some("untrusted-child".into());
     start_args.mode = Some(StartMode::Async);
     start_args.client_request_id = Some("child-wake-1".into());
-    let SurfaceResult::Ok { value, .. } = host.thread_start(&caller, start_args).await else {
+    let SurfaceResult::Ok { value, .. } = host.mcp().thread_start(&caller, start_args).await else {
         panic!("thread.start should succeed");
     };
     let child_id = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());

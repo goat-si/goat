@@ -39,6 +39,7 @@ fn part1_operations_are_listed() {
         Operation::TurnInterrupt,
         Operation::AnswerRequest,
         Operation::Shutdown,
+        Operation::ThreadFork,
     ] {
         assert!(IMPLEMENTED_OPERATIONS.contains(&op));
     }
