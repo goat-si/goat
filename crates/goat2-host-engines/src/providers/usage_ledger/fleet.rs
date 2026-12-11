@@ -11,14 +11,15 @@ use chrono::{DateTime, Utc};
 use goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
 use goat2_contracts::{
     MachineRef, UsageLedgerAggregate as WireAggregate, UsageLedgerBucket as WireBucket,
-    UsageLedgerDailyRow as WireDailyRow, UsageLedgerModelRow as WireModelRow,
+    UsageLedgerDailyRow as WireDailyRow, UsageLedgerHourlyRow as WireHourlyRow,
+    UsageLedgerMachineReport, UsageLedgerMachineStatus, UsageLedgerModelRow as WireModelRow,
     UsageLedgerProvider as WireProvider, UsageLedgerProviderRow as WireProviderRow,
-    UsageLedgerSessionRow as WireSessionRow, UsageLedgerSnapshot as WireSnapshot,
-    UsageLedgerWindow as WireWindow,
+    UsageLedgerScopeReport, UsageLedgerSessionRow as WireSessionRow,
+    UsageLedgerSnapshot as WireSnapshot, UsageLedgerWindow as WireWindow, UsageLedgerWindowTotals,
 };
 use serde::{Deserialize, Serialize};
 
-use super::service::MAX_WIRE_SESSIONS;
+use super::service::{MAX_WIRE_SESSIONS, cap_wire_days, cap_wire_hours};
 
 /// Reachability classification for a fleet host during a usage rollup query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -255,15 +256,44 @@ impl WireSessionAcc {
     }
 }
 
+/// A day or hour slot merged across hosts: the summed aggregate and the summed session counts. The
+/// count is absent as soon as one host's row lacks it (an older host), so it never undercounts.
+#[derive(Debug)]
+struct WireSlotAcc {
+    aggregate: WireAggregateAcc,
+    sessions: Option<u64>,
+}
+
+impl Default for WireSlotAcc {
+    fn default() -> Self {
+        Self {
+            aggregate: WireAggregateAcc::default(),
+            sessions: Some(0),
+        }
+    }
+}
+
+impl WireSlotAcc {
+    fn add(&mut self, aggregate: &WireAggregate, sessions: Option<u64>) {
+        self.aggregate.add(aggregate);
+        self.sessions = match (self.sessions, sessions) {
+            (Some(sum), Some(more)) => Some(clamp_wire_u64(sum.saturating_add(more))),
+            _ => None,
+        };
+    }
+}
+
 /// Deterministically merge multiple wire [`WireBucket`]s for a given [`WireWindow`].
 ///
-/// Merges `totals`, `by_provider`, `by_model`, `by_day`, and `by_session` (capped at
-/// [`MAX_WIRE_SESSIONS`]) using the same deterministic tie-breaking order as `aggregate.rs`.
+/// Merges `totals`, `by_provider`, `by_model`, `by_day`, `by_hour` and `by_session` (capped at
+/// [`MAX_WIRE_SESSIONS`]) using the same deterministic tie-breaking order as `aggregate.rs`. Hours
+/// keep each host's own local date, so hosts in other time zones stay separate rows.
 pub fn merge_wire_buckets(window: WireWindow, buckets: &[&WireBucket]) -> WireBucket {
     let mut totals = WireAggregateAcc::default();
     let mut by_provider_map: HashMap<WireProvider, WireAggregateAcc> = HashMap::new();
     let mut by_model_map: HashMap<(WireProvider, String), WireAggregateAcc> = HashMap::new();
-    let mut by_day_map: HashMap<(String, WireProvider), WireAggregateAcc> = HashMap::new();
+    let mut by_day_map: HashMap<(String, WireProvider), WireSlotAcc> = HashMap::new();
+    let mut by_hour_map: HashMap<(String, WireProvider), WireSlotAcc> = HashMap::new();
     let mut by_session_map: HashMap<(WireProvider, String), WireSessionAcc> = HashMap::new();
 
     for bucket in buckets {
@@ -287,7 +317,14 @@ pub fn merge_wire_buckets(window: WireWindow, buckets: &[&WireBucket]) -> WireBu
             by_day_map
                 .entry((row.day.clone(), row.provider.clone()))
                 .or_default()
-                .add(&row.aggregate);
+                .add(&row.aggregate, row.session_count);
+        }
+
+        for row in &bucket.by_hour {
+            by_hour_map
+                .entry((row.hour.clone(), row.provider.clone()))
+                .or_default()
+                .add(&row.aggregate, Some(row.session_count));
         }
 
         for row in &bucket.by_session {
@@ -332,10 +369,11 @@ pub fn merge_wire_buckets(window: WireWindow, buckets: &[&WireBucket]) -> WireBu
 
     let mut by_day: Vec<WireDailyRow> = by_day_map
         .into_iter()
-        .map(|((day, provider), acc)| WireDailyRow {
+        .map(|((day, provider), slot)| WireDailyRow {
             day,
             provider,
-            aggregate: acc.finalize(),
+            session_count: slot.sessions,
+            aggregate: slot.aggregate.finalize(),
         })
         .collect();
     by_day.sort_by(|a, b| {
@@ -343,6 +381,23 @@ pub fn merge_wire_buckets(window: WireWindow, buckets: &[&WireBucket]) -> WireBu
             .cmp(&b.day)
             .then_with(|| cmp_wire_provider(&a.provider, &b.provider))
     });
+    let by_day = cap_wire_days(by_day);
+
+    let mut by_hour: Vec<WireHourlyRow> = by_hour_map
+        .into_iter()
+        .map(|((hour, provider), slot)| WireHourlyRow {
+            hour,
+            provider,
+            session_count: slot.sessions.unwrap_or(0),
+            aggregate: slot.aggregate.finalize(),
+        })
+        .collect();
+    by_hour.sort_by(|a, b| {
+        a.hour
+            .cmp(&b.hour)
+            .then_with(|| cmp_wire_provider(&a.provider, &b.provider))
+    });
+    let by_hour = cap_wire_hours(by_hour);
 
     let mut sessions_with_ts: Vec<(Option<ParsedTimestamp>, WireSessionRow)> = by_session_map
         .into_iter()
@@ -387,6 +442,7 @@ pub fn merge_wire_buckets(window: WireWindow, buckets: &[&WireBucket]) -> WireBu
         by_model,
         by_day,
         by_session,
+        by_hour,
     }
 }
 
@@ -486,3 +542,95 @@ pub fn build_fleet_rollup(
         omitted_hosts,
     }
 }
+
+/// One machine's answer to a scoped ledger read ([build_scoped_ledger]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MachineLedgerAnswer {
+    /// The machine sent its ledger.
+    Reporting(WireSnapshot),
+    /// The machine did not answer (not connected, timed out); the text says why.
+    Unreachable(String),
+    /// The machine runs a build that does not serve its ledger to peers; the text says why.
+    Unsupported(String),
+}
+
+/// The totals of every window of `snapshot`.
+pub fn window_totals(snapshot: &WireSnapshot) -> UsageLedgerWindowTotals {
+    UsageLedgerWindowTotals {
+        today: snapshot.today.totals.clone(),
+        week_7d: snapshot.week_7d.totals.clone(),
+        month_30d: snapshot.month_30d.totals.clone(),
+        quarter_90d: snapshot.quarter_90d.as_ref().map(|b| b.totals.clone()),
+        all: snapshot.all.totals.clone(),
+    }
+}
+
+/// The merged ledger and the scope report of a `query_usage` with `fleet: true`.
+///
+/// `machines` lists the connected host first, then its peers; the report keeps the host first and
+/// orders the peers by name (then node id), at most [goat2_contracts::MAX_USAGE_LEDGER_SCOPE_MACHINES]
+/// entries, counting the rest in `omitted_machines` with `omitted`. The merged ledger sums the
+/// machines that report; a single reporting machine's ledger is passed through unchanged.
+pub fn build_scoped_ledger(
+    generated_at: String,
+    machines: Vec<(MachineRef, MachineLedgerAnswer)>,
+    omitted: usize,
+) -> (WireSnapshot, UsageLedgerScopeReport) {
+    let mut machines = machines;
+    if machines.len() > 1 {
+        machines[1..].sort_by(|(a, _), (b, _)| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.node_id.cmp(&b.node_id))
+        });
+    }
+    let cap = goat2_contracts::MAX_USAGE_LEDGER_SCOPE_MACHINES;
+    let dropped = machines.len().saturating_sub(cap);
+    machines.truncate(cap);
+
+    let mut reports = Vec::with_capacity(machines.len());
+    let mut reporting: Vec<&WireSnapshot> = Vec::new();
+    for (machine, answer) in &machines {
+        let report = match answer {
+            MachineLedgerAnswer::Reporting(snapshot) => {
+                reporting.push(snapshot);
+                UsageLedgerMachineReport {
+                    machine: machine.clone(),
+                    status: UsageLedgerMachineStatus::Reporting,
+                    generated_at: Some(snapshot.generated_at.clone()),
+                    totals: Some(window_totals(snapshot)),
+                    detail: None,
+                }
+            }
+            MachineLedgerAnswer::Unreachable(why) | MachineLedgerAnswer::Unsupported(why) => {
+                UsageLedgerMachineReport {
+                    machine: machine.clone(),
+                    status: if matches!(answer, MachineLedgerAnswer::Unsupported(_)) {
+                        UsageLedgerMachineStatus::Unsupported
+                    } else {
+                        UsageLedgerMachineStatus::Unreachable
+                    },
+                    generated_at: None,
+                    totals: None,
+                    detail: goat2_contracts::sanitize_usage_status_detail(Some(why.clone())),
+                }
+            }
+        };
+        reports.push(report);
+    }
+
+    let snapshot = match reporting.as_slice() {
+        [only] => (*only).clone(),
+        many => merge_wire_snapshots(generated_at, many),
+    };
+    let report = UsageLedgerScopeReport {
+        machines: reports,
+        omitted_machines: clamp_wire_u64(omitted.saturating_add(dropped) as u64),
+    };
+    (snapshot, report)
+}
+
+#[cfg(test)]
+#[path = "fleet_tests.rs"]
+mod tests;

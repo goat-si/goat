@@ -1,5 +1,5 @@
-// Redesigned GOAT 2 Daily Usage Bar Chart ($dev-design: neutral chrome, color strictly in data & focus,
-// zero side-accent bars, crisp tabular-nums Y-axis & tooltip, full 1-day Today through All range support).
+// GOAT 2 usage time-series chart ($dev-design: neutral chrome, color strictly in data & focus, zero side-accent bars,
+// crisp tabular-nums Y-axis & tooltip): stacked bars or one line per provider, by day (7D, 90D) or by hour (1D).
 import { useState } from "react";
 import type { UsageProviderKind } from "@goat2/contracts";
 import { formatDayShort, type DailyTotals } from "@goat2/usage-model";
@@ -10,6 +10,8 @@ import { cn } from "../lib/utils";
 import { formatTokens, formatUsd } from "./usageNumberFormat";
 
 export type DailyChartMetric = "tokens" | "cost";
+/** Stacked bars or one line per provider. */
+export type UsageChartKind = "bar" | "line";
 
 export interface UsageDailyChartProps {
   readonly providers: readonly UsageProviderKind[];
@@ -17,6 +19,10 @@ export interface UsageDailyChartProps {
   readonly daily: readonly DailyTotals[];
   readonly metric: DailyChartMetric;
   readonly onOpenModelPrices?: (() => void) | undefined;
+  /** Bars (default) or lines. */
+  readonly kind?: UsageChartKind;
+  /** Column keys are hours of the day ("00".."23") instead of days. */
+  readonly hourly?: boolean;
 }
 
 interface StackedBarSegment {
@@ -57,8 +63,9 @@ function formatAxisTick(value: number, metric: DailyChartMetric): string {
   return formatTokens(value);
 }
 
-function xAxisTickIndices(count: number): readonly number[] {
+function xAxisTickIndices(count: number, hourly: boolean): readonly number[] {
   if (count <= 0) return [];
+  if (hourly) return Array.from({ length: count }, (_, i) => i).filter((i) => i % 6 === 0 || i === count - 1);
   if (count === 1) return [0];
   if (count <= 7) return Array.from({ length: count }, (_, i) => i);
   const mid = Math.floor((count - 1) / 2);
@@ -71,6 +78,8 @@ export function UsageDailyChart({
   daily,
   metric,
   onOpenModelPrices,
+  kind = "bar",
+  hourly = false,
 }: UsageDailyChartProps) {
   const t = useWebT();
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
@@ -108,6 +117,16 @@ export function UsageDailyChart({
   }));
 
   const formatValue = (value: number) => (metric === "cost" ? formatUsd(value) : formatTokens(value));
+  const formatColumn = (key: string) => (hourly ? t("usage.chart.hourLabel", { hour: key }) : formatDayShort(key));
+  const isLine = kind === "line";
+  const heightPct = (value: number) => (scale.max > 0 ? Math.min(100, (value / scale.max) * 100) : 0);
+  const linePoints = (provider: UsageProviderKind) =>
+    rawColumns
+      .map((column, index) => {
+        const value = column.items.find((item) => item.provider === provider)?.value ?? 0;
+        return `${index + 0.5},${100 - heightPct(value)}`;
+      })
+      .join(" ");
   const safeActiveIndex =
     activeIndex !== null && activeIndex >= 0 && activeIndex < columns.length ? activeIndex : null;
   const activeColumn = safeActiveIndex !== null ? columns[safeActiveIndex] : undefined;
@@ -128,7 +147,7 @@ export function UsageDailyChart({
     );
   }
 
-  const labelIndices = xAxisTickIndices(days.length);
+  const labelIndices = xAxisTickIndices(days.length, hourly);
   const isSingleDay = days.length === 1;
   const isDense = days.length > 35;
 
@@ -142,7 +161,10 @@ export function UsageDailyChart({
           : "left-1/2 -translate-x-1/2";
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/25 px-4 pt-3.5 pb-3">
+    <div
+      data-usage-chart-kind={kind}
+      className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/25 px-4 pt-3.5 pb-3"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           {activeProviders.map((provider) => {
@@ -209,13 +231,37 @@ export function UsageDailyChart({
             })}
           </div>
 
-          {/* Stacked daily bar columns */}
+          {isLine ? (
+            <svg
+              aria-hidden
+              data-usage-chart-lines=""
+              className="pointer-events-none absolute inset-0 z-[1] h-full w-full overflow-visible"
+              viewBox={`0 0 ${Math.max(1, columns.length)} 100`}
+              preserveAspectRatio="none"
+            >
+              {activeProviders.map((provider) => (
+                <polyline
+                  key={provider}
+                  data-usage-chart-line={provider}
+                  points={linePoints(provider)}
+                  fill="none"
+                  stroke={PROVIDER_PRESENTATION[provider].color}
+                  strokeWidth={1.75}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
+            </svg>
+          ) : null}
+
+          {/* Stacked bar columns, or the hover and focus targets of the lines */}
           <div
             role="list"
             aria-label={t("usage.tokens.dailyChart")}
             className={cn(
               "relative z-[1] flex h-full w-full items-end",
-              isSingleDay ? "justify-center" : isDense ? "gap-px" : "gap-1.5",
+              isSingleDay ? "justify-center" : isLine ? "gap-0" : isDense ? "gap-px" : "gap-1.5",
             )}
           >
             {columns.map((column, index) => {
@@ -227,7 +273,7 @@ export function UsageDailyChart({
                   role="listitem"
                   tabIndex={0}
                   data-usage-chart-column={column.day}
-                  aria-label={`${formatDayShort(column.day)}: ${formatValue(column.total)}`}
+                  aria-label={`${formatColumn(column.day)}: ${formatValue(column.total)}`}
                   onMouseEnter={() => setActiveIndex(index)}
                   onFocus={() => setActiveIndex(index)}
                   onBlur={() => setActiveIndex((prev) => (prev === index ? null : prev))}
@@ -247,7 +293,22 @@ export function UsageDailyChart({
                       isSelected ? "opacity-100" : "opacity-0",
                     )}
                   />
-                  {column.segments.length > 0 ? (
+                  {isLine ? (
+                    isSelected || columns.length === 1 ? (
+                      column.segments.map((segment) => (
+                        <span
+                          key={segment.provider}
+                          aria-hidden
+                          data-usage-chart-point={segment.provider}
+                          className="pointer-events-none absolute left-1/2 size-1.5 -translate-x-1/2 translate-y-1/2 rounded-full ring-2 ring-background"
+                          style={{
+                            bottom: `${heightPct(segment.value)}%`,
+                            backgroundColor: PROVIDER_PRESENTATION[segment.provider].color,
+                          }}
+                        />
+                      ))
+                    ) : null
+                  ) : column.segments.length > 0 ? (
                     <div
                       data-usage-chart-bar={column.day}
                       className={cn(
@@ -289,7 +350,7 @@ export function UsageDailyChart({
               )}
             >
               <div className="mb-1.5 font-medium text-foreground">
-                {formatDayShort(activeColumn.day)}
+                {formatColumn(activeColumn.day)}
               </div>
               <div className="flex flex-col gap-1">
                 {activeProviders.map((provider) => {
@@ -329,12 +390,15 @@ export function UsageDailyChart({
       {/* X-axis date labels aligned dead-center beneath each day column */}
       <div
         aria-hidden
-        className="flex gap-1.5 pl-14.5 text-[11px] text-muted-foreground tabular-nums"
+        className={cn(
+          "flex pl-14.5 text-[11px] text-muted-foreground tabular-nums",
+          isLine ? "gap-0" : "gap-1.5",
+        )}
       >
         {days.map((day, idx) => (
           <div key={day} className="flex min-w-0 flex-1 justify-center overflow-visible">
             {labelIndices.includes(idx) ? (
-              <span className="whitespace-nowrap">{formatDayShort(day)}</span>
+              <span className="whitespace-nowrap">{formatColumn(day)}</span>
             ) : null}
           </div>
         ))}
@@ -346,7 +410,7 @@ export function UsageDailyChart({
           <caption>{metric === "cost" ? t("usage.tokens.dailyCost") : t("usage.tokens.dailyTokens")}</caption>
           <thead>
             <tr>
-              <th scope="col">{t("usage.tokens.dayColumn")}</th>
+              <th scope="col">{hourly ? t("usage.chart.hourColumn") : t("usage.tokens.dayColumn")}</th>
               {activeProviders.map((provider) => (
                 <th key={provider} scope="col">
                   {PROVIDER_PRESENTATION[provider].label}
@@ -360,7 +424,7 @@ export function UsageDailyChart({
           <tbody>
             {columns.map((column) => (
               <tr key={column.day}>
-                <th scope="row">{formatDayShort(column.day)}</th>
+                <th scope="row">{formatColumn(column.day)}</th>
                 {activeProviders.map((provider) => {
                   const val = column.segments.find((s) => s.provider === provider)?.value ?? 0;
                   return <td key={provider}>{formatValue(val)}</td>;

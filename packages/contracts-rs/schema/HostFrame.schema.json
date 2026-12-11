@@ -3828,6 +3828,10 @@
           "$ref": "#/$defs/UsageLedgerSnapshot",
           "description": "Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid."
         },
+        "usageLedgerScope": {
+          "$ref": "#/$defs/UsageLedgerScopeReport",
+          "description": "Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with\nits own totals or why it did not answer. Absent-only; null is invalid."
+        },
         "workspaceFile": {
           "$ref": "#/$defs/WorkspaceFile",
           "description": "`workspace_read_file`: the file's text (or one page of it)."
@@ -29856,6 +29860,14 @@
           },
           "type": "array"
         },
+        "byHour": {
+          "description": "Hourly rows of the current day, on the `today` bucket only, at most\n[MAX_USAGE_LEDGER_HOURLY_ROWS]. Absent when empty and from older hosts.",
+          "items": {
+            "$ref": "#/$defs/UsageLedgerHourlyRow"
+          },
+          "maxItems": 384,
+          "type": "array"
+        },
         "byModel": {
           "items": {
             "$ref": "#/$defs/UsageLedgerModelRow"
@@ -29902,6 +29914,16 @@
         },
         "provider": {
           "$ref": "#/$defs/UsageLedgerProvider"
+        },
+        "sessionCount": {
+          "description": "Distinct sessions of this provider with usage on this day. Absent from older hosts.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -29910,6 +29932,91 @@
         "aggregate"
       ],
       "type": "object"
+    },
+    "UsageLedgerHourlyRow": {
+      "description": "Usage aggregated for a single `(hour, provider)` pair of the host's current calendar day. `hour` is\nformatted `YYYY-MM-DDTHH` in the same time zone as [UsageLedgerDailyRow::day].",
+      "properties": {
+        "aggregate": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "hour": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/UsageLedgerProvider"
+        },
+        "sessionCount": {
+          "description": "Distinct sessions of this provider with usage in this hour.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hour",
+        "provider",
+        "sessionCount",
+        "aggregate"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerMachineReport": {
+      "description": "One machine of a [UsageLedgerScopeReport].",
+      "properties": {
+        "detail": {
+          "description": "Why the machine is not reporting: one secret-free line of at most\n[MAX_USAGE_STATUS_DETAIL_CHARS] characters.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generatedAt": {
+          "description": "When that machine built its ledger (`reporting` only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "status": {
+          "$ref": "#/$defs/UsageLedgerMachineStatus"
+        },
+        "totals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageLedgerWindowTotals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The machine's own totals per window (`reporting` only)."
+        }
+      },
+      "required": [
+        "machine",
+        "status"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerMachineStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "reporting",
+            "unreachable",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "UsageLedgerModelRow": {
       "description": "Usage aggregated for a single `(provider, model)` pair.",
@@ -29966,6 +30073,30 @@
       "required": [
         "provider",
         "aggregate"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerScopeReport": {
+      "description": "Which machines a scoped `query_usage` answer covers (`value.usageLedgerScope`): the connected host\nfirst, then its peers by name, at most [MAX_USAGE_LEDGER_SCOPE_MACHINES].",
+      "properties": {
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/UsageLedgerMachineReport"
+          },
+          "maxItems": 33,
+          "type": "array"
+        },
+        "omittedMachines": {
+          "default": 0,
+          "description": "Enabled machines past the fan-out bound that were not asked.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "machines"
       ],
       "type": "object"
     },
@@ -30056,6 +30187,41 @@
         "all"
       ],
       "type": "string"
+    },
+    "UsageLedgerWindowTotals": {
+      "description": "The totals of every window of one machine's ledger.",
+      "properties": {
+        "all": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "month30d": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "quarter90d": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageLedgerAggregate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the machine's ledger has no 90-day window (older hosts)."
+        },
+        "today": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "week7d": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        }
+      },
+      "required": [
+        "today",
+        "week7d",
+        "month30d",
+        "all"
+      ],
+      "type": "object"
     },
     "UsageWindowKind": {
       "anyOf": [
@@ -32426,6 +32592,10 @@
         },
         "remoteThreadWorkspace": {
           "description": "This host forwards workspace status, restore, change and handoff to the thread's machine.\nOmitted when false; older hosts refuse the machine field.",
+          "type": "boolean"
+        },
+        "remoteUsageLedger": {
+          "description": "This host answers `query_usage` with `machine` (another Pen-linked machine's CLI token and\ncost ledger, read over Pen 2) or `fleet: true` (every reachable machine's ledger merged),\nwith `value.usageLedgerScope` naming the machines the answer covers. Clients send\n`machine` or `fleet` only when this is true: an older host drops both and would answer\nwith its own ledger. Omitted when false.",
           "type": "boolean"
         },
         "remoteWorktreeScripts": {

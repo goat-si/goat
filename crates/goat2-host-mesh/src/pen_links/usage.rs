@@ -2,7 +2,103 @@
 
 use super::*;
 
+/// How long a peer's usage ledger read over /mesh/usage is reused for a read without refresh. The
+/// peer serves its own cached ledger anyway; this keeps a busy Usage page (several windows, tab
+/// switches, the whole fleet) from dialing every peer on every read.
+pub const PEER_USAGE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Most peers one fleet usage read asks; the rest are counted as omitted.
+pub const FLEET_USAGE_MAX_REMOTES: usize = 32;
+/// Most peers asked at once during a fleet usage read.
+pub const FLEET_USAGE_CONCURRENCY: usize = 8;
+/// The whole fleet usage read ends after this; peers that did not answer read as unreachable.
+pub const FLEET_USAGE_BUDGET: Duration = Duration::from_secs(8);
+
+/// One peer's answer in a [PenLinks::fetch_fleet_usage] read: its device id, the name the mesh
+/// knows it by, and its ledger or why there is none.
+pub type FleetUsageAnswer = (String, String, Result<PeerHostUsage, PeerStatusError>);
+
+/// The answers of a fleet usage read and how many enabled peers were left out by the bound.
+#[derive(Debug)]
+pub struct FleetUsageFanout {
+    pub answers: Vec<FleetUsageAnswer>,
+    pub omitted: usize,
+}
+
 impl PenLinks {
+    /// [Self::fetch_host_usage_for_member_with_refresh] through a per-peer cache: a read without
+    /// `refresh` reuses a ledger this host read from the same peer within [PEER_USAGE_CACHE_TTL].
+    /// Only answers are cached, so a peer that failed is asked again next time.
+    pub async fn fetch_host_usage_cached(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        refresh: bool,
+    ) -> Result<PeerHostUsage, PeerStatusError> {
+        if !refresh {
+            let mut cache = self.usage_cache.lock().unwrap_or_else(|p| p.into_inner());
+            cache.retain(|_, (at, _)| at.elapsed() < PEER_USAGE_CACHE_TTL);
+            if let Some((_, usage)) = cache.get(device_id) {
+                return Ok(usage.clone());
+            }
+        }
+        let usage = self
+            .fetch_host_usage_for_member_with_refresh(pen_node_id, device_id, refresh)
+            .await?;
+        let mut cache = self.usage_cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.retain(|_, (at, _)| at.elapsed() < PEER_USAGE_CACHE_TTL);
+        cache.insert(
+            device_id.to_owned(),
+            (std::time::Instant::now(), usage.clone()),
+        );
+        Ok(usage)
+    }
+
+    /// Reads the usage ledger of every bound, enabled peer except `local_device_id`: at most
+    /// [FLEET_USAGE_MAX_REMOTES] peers in the order `order` leaves them, [FLEET_USAGE_CONCURRENCY]
+    /// at a time, all within [FLEET_USAGE_BUDGET], through [Self::fetch_host_usage_cached].
+    pub async fn fetch_fleet_usage(
+        self: &Arc<Self>,
+        local_device_id: &str,
+        refresh: bool,
+        order: impl FnOnce(&mut Vec<(String, String, String)>),
+    ) -> FleetUsageFanout {
+        let mut members: Vec<(String, String, String)> = self
+            .bound_members()
+            .into_iter()
+            .filter(|(_, device_id, _)| device_id != local_device_id)
+            .collect();
+        order(&mut members);
+        let omitted = members.len().saturating_sub(FLEET_USAGE_MAX_REMOTES);
+        members.truncate(FLEET_USAGE_MAX_REMOTES);
+        let sem = Arc::new(tokio::sync::Semaphore::new(FLEET_USAGE_CONCURRENCY));
+        let deadline = tokio::time::Instant::now() + FLEET_USAGE_BUDGET;
+        let over_budget = || {
+            Err(PeerStatusError::Unreachable(
+                "fleet usage read ran out of time".into(),
+            ))
+        };
+        let reads = members.into_iter().map(|(pen_node_id, device_id, name)| {
+            let links = self.clone();
+            let sem = sem.clone();
+            async move {
+                let result = match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
+                    Ok(Ok(_permit)) => tokio::time::timeout_at(
+                        deadline,
+                        links.fetch_host_usage_cached(&pen_node_id, &device_id, refresh),
+                    )
+                    .await
+                    .unwrap_or_else(|_| over_budget()),
+                    _ => over_budget(),
+                };
+                (device_id, name, result)
+            }
+        });
+        FleetUsageFanout {
+            answers: futures_util::future::join_all(reads).await,
+            omitted,
+        }
+    }
+
     /// Fetch live [PeerHostUsage] over Pen 2 for a specific authorized `(pen_node_id, device_id)`.
     pub async fn fetch_host_usage_for_member(
         self: &Arc<Self>,

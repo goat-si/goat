@@ -465,3 +465,127 @@ fn by_day_groups_and_sorts_deterministically_with_timezone() {
     assert_eq!(kst_snap.all.by_day[2].day, "2026-12-01");
     assert_eq!(kst_snap.all.by_day[2].provider, UsageProvider::Claude);
 }
+
+fn tokens(input: u64) -> TokenCounts {
+    TokenCounts {
+        input_tokens: input,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+    }
+}
+
+#[test]
+fn today_bucket_carries_local_hourly_rows_with_distinct_session_counts() {
+    // 2026-11-30 12:00 UTC is 21:00 in UTC+9: the local day started at 2026-11-29T15:00Z.
+    let now = parse_utc("2026-11-30T12:00:00Z");
+    let tz = FixedOffset::east_opt(9 * 3600).expect("offset");
+    let events = vec![
+        // Yesterday locally (14:59Z = 23:59 local on 11-29): in the week, not in today.
+        make_event(
+            UsageProvider::Codex,
+            "m",
+            "s0",
+            Some("2026-11-29T14:59:00Z"),
+            tokens(1),
+            None,
+        ),
+        // 00:10 local, two events of one session and one of another.
+        make_event(
+            UsageProvider::Codex,
+            "m",
+            "s1",
+            Some("2026-11-29T15:10:00Z"),
+            tokens(10),
+            None,
+        ),
+        make_event(
+            UsageProvider::Codex,
+            "m",
+            "s1",
+            Some("2026-11-29T15:40:00Z"),
+            tokens(20),
+            None,
+        ),
+        make_event(
+            UsageProvider::Codex,
+            "m",
+            "s2",
+            Some("2026-11-29T15:50:00Z"),
+            tokens(30),
+            None,
+        ),
+        // 20:05 local, a second provider and the same session id as Codex (other provider, own count).
+        make_event(
+            UsageProvider::Claude,
+            "c",
+            "s1",
+            Some("2026-11-30T11:05:00Z"),
+            tokens(40),
+            None,
+        ),
+    ];
+    let snapshot = build_snapshot_from_iter_with_tz(events.iter(), now, &tz);
+
+    let hours: Vec<(String, UsageProvider, u64, u64)> = snapshot
+        .today
+        .by_hour
+        .iter()
+        .map(|row| {
+            (
+                row.hour.clone(),
+                row.provider,
+                row.session_count,
+                row.aggregate.total_tokens,
+            )
+        })
+        .collect();
+    assert_eq!(
+        hours,
+        vec![
+            ("2026-11-30T00".to_owned(), UsageProvider::Codex, 2, 60),
+            ("2026-11-30T20".to_owned(), UsageProvider::Claude, 1, 40),
+        ]
+    );
+    // Only the today bucket carries hours.
+    assert!(snapshot.week_7d.by_hour.is_empty());
+    assert!(snapshot.all.by_hour.is_empty());
+
+    // Daily rows count distinct sessions per (day, provider), in the same local zone.
+    let days: Vec<(String, UsageProvider, u64)> = snapshot
+        .week_7d
+        .by_day
+        .iter()
+        .map(|row| (row.day.clone(), row.provider, row.session_count))
+        .collect();
+    assert_eq!(
+        days,
+        vec![
+            ("2026-11-29".to_owned(), UsageProvider::Codex, 1),
+            ("2026-11-30".to_owned(), UsageProvider::Codex, 2),
+            ("2026-11-30".to_owned(), UsageProvider::Claude, 1),
+        ]
+    );
+}
+
+#[test]
+fn single_window_today_report_carries_hours() {
+    let now = parse_utc("2026-11-30T12:00:00Z");
+    let events = vec![make_event(
+        UsageProvider::Codex,
+        "m",
+        "s1",
+        Some("2026-11-30T03:15:00Z"),
+        tokens(5),
+        None,
+    )];
+    let today = aggregate_window(&events, UsageWindow::Today, now);
+    assert_eq!(today.by_hour.len(), 1);
+    assert_eq!(today.by_hour[0].hour, "2026-11-30T03");
+    let week = aggregate_window(&events, UsageWindow::Week7d, now);
+    assert!(week.by_hour.is_empty());
+    assert_eq!(week.by_day[0].session_count, 1);
+}

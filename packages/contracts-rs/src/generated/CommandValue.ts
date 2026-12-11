@@ -141,6 +141,7 @@ import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResul
 import type { ThreadWorkspaceStatus } from "./ThreadWorkspaceStatus.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { TurnMemoryReceipt } from "./TurnMemoryReceipt.ts";
+import type { UsageLedgerScopeReport } from "./UsageLedgerScopeReport.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
@@ -490,6 +491,11 @@ memoryEffectivePrompt?: MemoryEffectivePromptPreview,
  * Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
  */
 usageLedger?: UsageLedgerSnapshot,
+/**
+ * Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with
+ * its own totals or why it did not answer. Absent-only; null is invalid.
+ */
+usageLedgerScope?: UsageLedgerScopeReport,
 /**
  * Local client preferences, returned flat for client_settings_get/update.
  */

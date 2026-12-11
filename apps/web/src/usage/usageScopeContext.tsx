@@ -8,6 +8,7 @@ import type {
   FleetQuotaView,
   UsageProviderKind,
 } from "./fleetAccountQuota.ts";
+import type { ScopedUsageLedgerState } from "./useScopedUsageLedger.ts";
 
 export type UsageScopeTab = "remaining" | "tokens";
 
@@ -30,6 +31,8 @@ export interface UsageScopeContextValue {
   readonly selectedMachineRefused: string | null;
   /** True when the selected machine is a remote machine (local CLI token ledger does not belong to it). */
   readonly selectedMachineIsRemote: boolean;
+  /** Tokens & cost of the selected remote machine, or of All machines merged; absent where the host's own feed applies. */
+  readonly scopedLedger?: ScopedUsageLedgerState;
 }
 
 export const UsageScopeContext = createContext<UsageScopeContextValue | null>(null);
