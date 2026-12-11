@@ -34,7 +34,8 @@ export interface CompileCacheApi {
 export interface CompileCacheOutcome {
   /** app: the app chose the version folder; env: NODE_COMPILE_CACHE chose it. */
   readonly source: "app" | "env";
-  readonly status: "enabled" | "already-enabled" | "disabled" | "failed";
+  /** skipped: an AppImage, whose mount path (part of every cache key) changes at each launch. */
+  readonly status: "enabled" | "already-enabled" | "disabled" | "skipped" | "failed";
   /** The folder Node writes to (with its own runtime subfolder), when the cache is on. */
   readonly directory: string | null;
   /** <root>/<version>, the folder pruning keeps; null when NODE_COMPILE_CACHE chose the folder. */
@@ -71,6 +72,10 @@ export function enableMainCompileCache(input: {
   const source = fromEnv ? "env" : "app";
   const versionDir = fromEnv ? null : join(input.root, input.versionKey);
   const status = input.api.constants.compileCacheStatus;
+  // An AppImage runs from a new /tmp/.mount_* path at each launch: every launch would add a full set of entries.
+  if (!fromEnv && (input.env["APPIMAGE"] ?? "") !== "") {
+    return { source, status: "skipped", directory: null, versionDir, message: "AppImage" };
+  }
   try {
     const result = versionDir === null ? input.api.enableCompileCache() : input.api.enableCompileCache(versionDir);
     const directory = result.directory ?? null;
@@ -138,7 +143,10 @@ export interface WarmOutcome {
   readonly directory: string | null;
 }
 
-/** Loads every lazy chunk next to the entry, flushes the cache and, unless the cap passed first, writes .ready. */
+/**
+ * Loads every lazy chunk next to the entry and flushes the cache; .ready is written only when every chunk loaded, the
+ * flush went through and the cap did not pass first. An older .ready is removed first.
+ */
 export async function warmCompileCache(input: {
   readonly api: CompileCacheApi;
   readonly distDir: string;
@@ -146,11 +154,15 @@ export async function warmCompileCache(input: {
   readonly listDir: (dir: string) => Promise<readonly string[]>;
   readonly importChunk: (path: string) => Promise<unknown>;
   readonly writeFile: (path: string, text: string) => Promise<void>;
+  readonly removeFile: (path: string) => Promise<void>;
   readonly clock: WarmClock;
   readonly capMs: number;
 }): Promise<WarmOutcome> {
   const directory = input.api.getCompileCacheDir() ?? null;
   if (directory === null) return { ready: false, timedOut: false, loaded: [], failed: [], directory };
+  const readyFile = join(directory, COMPILE_CACHE_READY_FILE);
+  // A marker from an earlier run must not vouch for this one.
+  await input.removeFile(readyFile).catch(() => undefined);
   const startedAt = input.clock.now();
   const loaded: string[] = [];
   const failed: string[] = [];
@@ -173,15 +185,18 @@ export async function warmCompileCache(input: {
   })();
   const finished = await Promise.race([work, capped]);
   input.clock.clearTimer(capTimer);
+  let flushed = true;
   try {
     input.api.flushCompileCache();
   } catch {
-    // Nothing more to keep: .ready below says whether the run finished.
+    flushed = false;
   }
   if (finished === "cap") return { ready: false, timedOut: true, loaded: [...loaded], failed: [...failed], directory };
-  const marker = { loaded, failed, durationMs: Math.round(input.clock.now() - startedAt) };
+  // .ready vouches for a complete cache: every chunk loaded and the flush went through.
+  if (!flushed || failed.length > 0) return { ready: false, timedOut: false, loaded, failed, directory };
+  const marker = { loaded, durationMs: Math.round(input.clock.now() - startedAt) };
   try {
-    await input.writeFile(join(directory, COMPILE_CACHE_READY_FILE), JSON.stringify(marker) + "\n");
+    await input.writeFile(readyFile, JSON.stringify(marker) + "\n");
   } catch {
     return { ready: false, timedOut: false, loaded, failed, directory };
   }
@@ -243,6 +258,7 @@ export function startMainCompileCache(input: {
         listDir: (dir) => readdir(dir),
         importChunk: (path) => import(pathToFileURL(path).href),
         writeFile: (path, text) => writeFile(path, text),
+        removeFile: (path) => rm(path, { force: true }),
         clock: {
           now: () => performance.now(),
           setTimer: (run, ms) => setTimeout(run, ms),

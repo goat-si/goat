@@ -66,7 +66,12 @@ export interface ReclaimDecision {
 }
 
 export type IdleReclaimOutcome =
-  | { readonly kind: "skipped"; readonly reason: "no-sample" | "below-thresholds" | "deferred-while-streaming"; readonly gates: readonly ReclaimGate[] }
+  | {
+      readonly kind: "skipped";
+      /** interrupted: input or a new candidate arrived while the sample was out; the quiet window starts again. */
+      readonly reason: "no-sample" | "below-thresholds" | "deferred-while-streaming" | "interrupted";
+      readonly gates: readonly ReclaimGate[];
+    }
   | { readonly kind: "web-cache"; readonly gates: readonly ReclaimGate[]; readonly deferredFull: boolean; readonly before: RendererMemorySample; readonly after: RendererMemorySample | null }
   | {
       readonly kind: "full";
@@ -257,6 +262,13 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
       options.onOutcome?.({ kind: "skipped", reason: "no-sample", gates: [] });
       return;
     }
+    // The person came back (or switched view) while the sample was out: never pause an active window for a GC.
+    const now = clock.now();
+    if (candidateWhileRunning || (lastInputAt !== null && now - lastInputAt < IDLE_RECLAIM.inputGuardMs)) {
+      candidateWhileRunning = true;
+      options.onOutcome?.({ kind: "skipped", reason: "interrupted", gates: [] });
+      return;
+    }
     const decision = decideReclaim(before, baseline ?? ratchetBaseline(null, before), { hidden, busy });
     baseline = ratchetBaseline(baseline, before);
     if (decision.action === "none") {
@@ -274,10 +286,13 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
     const gcCollected = await ports.collectGarbage();
     const after = decision.gates.includes("web-cache") ? await ports.clearWebCache() : await ports.sample();
     const durationMs = clock.now() - startedAt;
-    const cooldownMs = reclaimCooldownMs(durationMs);
+    // A GC that could not run (no debugger) keeps the baseline and any deferral, and retries after the shortest cooldown.
+    const cooldownMs = gcCollected ? reclaimCooldownMs(durationMs) : IDLE_RECLAIM.minCooldownMs;
     cooldownUntil = clock.now() + cooldownMs;
-    deferredFull = false;
-    if (after !== null) baseline = ratchetBaseline(null, after);
+    if (gcCollected) {
+      deferredFull = false;
+      if (after !== null) baseline = ratchetBaseline(null, after);
+    }
     options.onOutcome?.({ kind: "full", gates: decision.gates, gcCollected, durationMs, cooldownMs, before, after });
   }
 

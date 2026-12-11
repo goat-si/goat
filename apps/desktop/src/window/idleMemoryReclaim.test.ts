@@ -340,6 +340,62 @@ describe("idle memory reclaimer (timer-free at rest)", () => {
     assert.equal(clock.pending(), 0);
   });
 
+  it("drops the GC when the person typed or switched view while the sample was out, and starts the quiet window again", async () => {
+    for (const interrupt of ["input", "candidate"] as const) {
+      let release: (() => void) | null = null;
+      const clock = fakeClock();
+      const calls: string[] = [];
+      const outcomes: IdleReclaimOutcome[] = [];
+      const reclaimer = createIdleMemoryReclaimer({
+        clock,
+        ports: {
+          sample: () => new Promise((resolve) => (release = () => resolve(sample({ heapTotalBytes: 140 * MiB })))),
+          clearWebCache: async () => sample(),
+          collectGarbage: async () => {
+            calls.push("gc");
+            return true;
+          },
+        },
+        onOutcome: (outcome) => outcomes.push(outcome),
+      });
+      reclaimer.candidate("thread-switch");
+      await clock.advance(20_000);
+      if (interrupt === "input") reclaimer.recordUserInput();
+      else reclaimer.candidate("panel-close");
+      (release as unknown as () => void)();
+      await clock.advance(0);
+      assert.deepEqual(calls, [], interrupt + " during the sample stops the GC");
+      assert.deepEqual(outcomes, [{ kind: "skipped", reason: "interrupted", gates: [] }]);
+      assert.equal(clock.pending(), 1, "the quiet window starts again");
+      reclaimer.dispose();
+    }
+  });
+
+  it("keeps the baseline and the deferral when the GC could not run, and retries after the shortest cooldown", async () => {
+    const clock = fakeClock();
+    const outcomes: IdleReclaimOutcome[] = [];
+    const samples = [sample(), sample({ heapUsedBytes: 120 * MiB, heapTotalBytes: 124 * MiB })];
+    let index = 0;
+    const reclaimer = createIdleMemoryReclaimer({
+      clock,
+      ports: {
+        sample: async () => samples[Math.min(index++, samples.length - 1)] ?? null,
+        clearWebCache: async () => sample(),
+        collectGarbage: async () => false,
+      },
+      onOutcome: (outcome) => outcomes.push(outcome),
+    });
+    reclaimer.candidate("thread-switch");
+    await clock.advance(20_000);
+    reclaimer.candidate("thread-switch");
+    await clock.advance(20_000);
+    const failed = outcomes.at(-1);
+    assert.ok(failed?.kind === "full");
+    assert.equal(failed.gcCollected, false);
+    assert.equal(failed.cooldownMs, IDLE_RECLAIM.minCooldownMs);
+    assert.equal(reclaimer.snapshot().baseline?.heapUsedBytes, 100 * MiB, "the growth that asked for the GC is still measured");
+  });
+
   it("skips when the renderer gives no sample", async () => {
     const { clock, calls, outcomes, reclaimer } = harness([]);
     reclaimer.candidate("thread-switch");

@@ -82,6 +82,16 @@ describe("main-process compile cache", () => {
     assert.deepEqual([threw.status, threw.message], ["failed", "boom"]);
   });
 
+  it("skips an AppImage, whose mount path changes at every launch, unless NODE_COMPILE_CACHE names a folder", () => {
+    const fake = fakeApi({ status: STATUS.ENABLED, directory: "/c/k/v24" });
+    const skipped = enableMainCompileCache({ api: fake.api, env: { APPIMAGE: "/home/me/GOAT.AppImage" }, root: "/c", versionKey: "k" });
+    assert.deepEqual([skipped.status, skipped.directory], ["skipped", null]);
+    assert.deepEqual(fake.enabled, []);
+    const chosen = enableMainCompileCache({ api: fake.api, env: { APPIMAGE: "/x", NODE_COMPILE_CACHE: "/mine" }, root: "/c", versionKey: "k" });
+    assert.equal(chosen.source, "env");
+    assert.deepEqual(fake.enabled, [undefined]);
+  });
+
   it("asks for a warm run only with GOAT2_WARM_COMPILE_CACHE=1", () => {
     assert.equal(compileCacheWarmRequested({ GOAT2_WARM_COMPILE_CACHE: "1" }), true);
     assert.equal(compileCacheWarmRequested({ GOAT2_WARM_COMPILE_CACHE: "true" }), false);
@@ -172,31 +182,58 @@ describe("compile cache warm run", () => {
     const fake = fakeApi({ status: STATUS.ENABLED });
     fake.setDir("/cache/v24");
     const imported: string[] = [];
+    const removed: string[] = [];
     const written: Array<[string, string]> = [];
     const clock = fakeClock();
     const outcome = await warmCompileCache({
       api: fake.api,
       distDir: "/app/dist",
       entryFile: "main.js",
-      listDir: async () => ["main.js", "mainSubsystems-a1.js", "preload.cjs", "node_modules", "ScreenTabOps-b2.js", "broken-c3.js"],
-      importChunk: async (path) => {
-        imported.push(path);
-        if (path.endsWith("broken-c3.js")) throw new Error("needs ready");
-      },
+      listDir: async () => ["main.js", "mainSubsystems-a1.js", "preload.cjs", "node_modules", "ScreenTabOps-b2.js"],
+      importChunk: async (path) => void imported.push(path),
       writeFile: async (path, text) => void written.push([path, text]),
+      removeFile: async (path) => void removed.push(path),
       clock,
       capMs: COMPILE_CACHE_WARM_CAP_MS,
     });
-    assert.deepEqual(imported, [join("/app/dist", "ScreenTabOps-b2.js"), join("/app/dist", "broken-c3.js"), join("/app/dist", "mainSubsystems-a1.js")]);
+    assert.deepEqual(imported, [join("/app/dist", "ScreenTabOps-b2.js"), join("/app/dist", "mainSubsystems-a1.js")]);
     assert.equal(fake.flushes(), 1);
     assert.equal(outcome.ready, true);
-    assert.deepEqual(outcome.failed, ["broken-c3.js"]);
+    assert.deepEqual(removed, [join("/cache/v24", COMPILE_CACHE_READY_FILE)], "an older marker goes first");
     assert.equal(written.length, 1);
     assert.equal(written[0]?.[0], join("/cache/v24", COMPILE_CACHE_READY_FILE));
-    const ready = JSON.parse(written[0]?.[1] ?? "{}") as { loaded: string[]; failed: string[] };
+    const ready = JSON.parse(written[0]?.[1] ?? "{}") as { loaded: string[] };
     assert.deepEqual(ready.loaded, ["ScreenTabOps-b2.js", "mainSubsystems-a1.js"]);
-    assert.deepEqual(ready.failed, ["broken-c3.js"]);
     assert.equal(clock.pending(), 0, "the cap timer is cleared");
+  });
+
+  it("writes no .ready when a chunk failed to load or the flush failed", async () => {
+    for (const failure of ["chunk", "flush"] as const) {
+      const fake = fakeApi({ status: STATUS.ENABLED });
+      fake.setDir("/cache/v24");
+      if (failure === "flush") {
+        fake.api.flushCompileCache = () => {
+          throw new Error("EROFS");
+        };
+      }
+      const written: string[] = [];
+      const outcome = await warmCompileCache({
+        api: fake.api,
+        distDir: "/app/dist",
+        entryFile: "main.js",
+        listDir: async () => ["main.js", "a.js", "b.js"],
+        importChunk: async (path) => {
+          if (failure === "chunk" && path.endsWith("b.js")) throw new Error("needs ready");
+        },
+        writeFile: async (path) => void written.push(path),
+        removeFile: async () => undefined,
+        clock: fakeClock(),
+        capMs: COMPILE_CACHE_WARM_CAP_MS,
+      });
+      assert.equal(outcome.ready, false, failure);
+      assert.deepEqual(outcome.failed, failure === "chunk" ? ["b.js"] : []);
+      assert.deepEqual(written, []);
+    }
   });
 
   it("stops at the 60 s cap: flushes what compiled and writes no .ready", async () => {
@@ -211,6 +248,7 @@ describe("compile cache warm run", () => {
       listDir: async () => ["main.js", "hang-a.js"],
       importChunk: () => new Promise(() => undefined),
       writeFile: async (path) => void written.push(path),
+      removeFile: async () => undefined,
       clock,
       capMs: COMPILE_CACHE_WARM_CAP_MS,
     });
@@ -233,6 +271,7 @@ describe("compile cache warm run", () => {
       listDir: async () => assert.fail("nothing is loaded without a cache"),
       importChunk: async () => undefined,
       writeFile: async () => assert.fail("no .ready without a cache"),
+      removeFile: async () => assert.fail("no cache folder to clean"),
       clock: fakeClock(),
       capMs: COMPILE_CACHE_WARM_CAP_MS,
     });
