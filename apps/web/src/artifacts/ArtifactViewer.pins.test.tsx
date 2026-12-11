@@ -51,14 +51,14 @@ async function flush() {
   for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
-async function render(host: ArtifactHost, deleted = false) {
+async function render(host: ArtifactHost, deleted = false, viewerRecord = record) {
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(createElement(ArtifactViewer, {
-      client, artifact: { artifactId: "art_1", machine: null }, record, machineLabel: null, placement: "well", deleted,
+      client, artifact: { artifactId: "art_1", machine: null }, record: viewerRecord, machineLabel: null, placement: "well", deleted,
       renderMarkdown: (text: string) => createElement("pre", null, text),
     }));
   });
@@ -74,6 +74,13 @@ describe("ArtifactViewer retention pins", () => {
     const container = await render(new ArtifactHost());
     expect(container.querySelector("[data-artifact-copy]")).not.toBeNull();
     expect(container.querySelector("[data-artifact-download]")).not.toBeNull();
+  });
+  it("only offers PNG export for supported visual kinds", async () => {
+    const container = await render(new ArtifactHost());
+    expect(container.querySelector("[data-artifact-export-png]")).toBeNull();
+    cleanup?.(); cleanup = null;
+    const svg = await render(new ArtifactHost(), false, { ...record, kind: "svg" });
+    expect(svg.querySelector("[data-artifact-export-png]")).not.toBeNull();
   });
   it("explains why saving to a workspace is unavailable without a thread", async () => {
     const container = await render(new ArtifactHost());

@@ -14,6 +14,7 @@ import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactKindIcon, ArtifactPinIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 import { artifactFilename } from "./artifactDownload.ts";
+import { downloadArtifactPng } from "./artifactPng.ts";
 import "./artifacts.css";
 
 export type ArtifactViewerTab = "preview" | "code" | "diff";
@@ -105,6 +106,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const { client, artifact, record } = props;
   const webT = useWebT();
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
+  const viewerRoot = useRef<HTMLDivElement | null>(null);
   const [loadError, setLoadError] = useState<{ readonly message: string; readonly reason: string | null } | null>(null);
   const [selected, setSelected] = useState<number | null>(props.initialVersion ?? null);
   // Retry after the owning machine was out of reach: every read runs again.
@@ -296,6 +298,22 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     else if (answer.reason === "file_exists") { setOverwrite(true); workspaceKey.current = null; }
     else setNotice(answer.message);
   };
+  const exportPng = async () => {
+    if (shown === null) return;
+    try {
+      let svg: string;
+      if (kind === "svg") {
+        const answer = await readArtifactText(client, artifact, shown);
+        if (!answer.ok) { setNotice(answer.message); return; }
+        svg = answer.value.text;
+      } else {
+        const rendered = viewerRoot.current?.querySelector("[data-artifact-body] svg");
+        if (!rendered) { setNotice(webT("artifacts.actions.exportFailed")); return; }
+        svg = new XMLSerializer().serializeToString(rendered);
+      }
+      await downloadArtifactPng(svg, current.title);
+    } catch { setNotice(webT("artifacts.actions.exportFailed")); }
+  };
 
   // Retention pin of the shown version (artifact_set_pinned); the same rule as the phone's Artifacts.
   const pin = shown === null || versions.length === 0 ? null : artifactPinToggle(versions, shown, !offline);
@@ -346,7 +364,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
 
   const tabs: readonly ArtifactViewerTab[] = ["preview", "code", "diff"];
   return (
-    <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId}>
+    <div ref={viewerRoot} className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId}>
       <div className="artifact-viewer-header">
         <div className="artifact-viewer-title-row">
           <span className="artifact-viewer-kind"><ArtifactKindIcon kind={kind} /></span>
@@ -363,6 +381,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} disabled={busy} onClick={() => void toggleStar()}>{webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
           <button className="artifact-action" type="button" data-artifact-copy="" onClick={() => void sourceAction("copy")}>{webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
           <button className="artifact-action" type="button" data-artifact-download="" onClick={() => void sourceAction("download")}>{webT("artifacts.actions.download")}</button>
+          {["svg", "mermaid", "chart_json"].includes(kind) ? <button className="artifact-action" type="button" data-artifact-export-png="" disabled={kind !== "svg" && tab !== "preview"} title={kind !== "svg" && tab !== "preview" ? webT("artifacts.actions.previewForExport") : undefined} onClick={() => void exportPng()}>{webT("artifacts.actions.exportPng")}</button> : null}
           <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} title={!current.threadId ? webT("artifacts.actions.noThread") : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
           <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => setConfirmDelete(true)}>{webT("artifacts.actions.delete")}</button>
           </div></details>
