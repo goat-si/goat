@@ -12,6 +12,15 @@ use std::path::Path;
 /// in its caller's `held` slot, and the next attempt reuses it.
 pub struct AuditDirLock(File);
 
+impl Drop for AuditDirLock {
+    /// Unlocks before the file closes: the lock belongs to the open file description, and a child
+    /// forked by a sibling spawn before it execs holds a copy of it (std opens files close-on-exec,
+    /// so only that window), which would keep the lock after this owner is gone.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl AuditDirLock {
     /// Keeps `held` when it still locks `path`; otherwise opens `path` with `open`, takes its
     /// exclusive lock and stores it in `held`. The error names the failed step.
