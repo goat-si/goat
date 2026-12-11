@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createWidgetPresenceGate } from "../connection/background-ergonomics";
 import { createGatedWidgetPublisher } from "./gatedWidgetPublisher";
 
+/** Lets in-memory promise chains settle (no timers, no waiting on a child). */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
 function setup(installedAtFirst: boolean) {
   let installed = installedAtFirst;
   const queryInstalled = vi.fn(async (_name: string) => installed);
@@ -40,7 +45,7 @@ describe("widget publishing behind the presence gate (P9-3 battery wiring)", () 
     await vi.waitFor(() => expect(t.write).toHaveBeenCalledTimes(1));
     await t.publish({ n: 3 });
     t.gate.invalidate();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
     expect(t.write.mock.calls).toEqual([[{ n: 1 }], [{ n: 3 }]]);
   });
 
@@ -49,7 +54,7 @@ describe("widget publishing behind the presence gate (P9-3 battery wiring)", () 
     await t.publish({ n: 1 });
     t.place();
     t.gate.invalidate("AgentActivity");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
     expect(t.write).not.toHaveBeenCalled();
   });
 });

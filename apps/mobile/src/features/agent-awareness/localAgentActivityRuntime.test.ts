@@ -12,6 +12,11 @@ import {
   type LocalActivityShell,
 } from "./localAgentActivityRuntime";
 
+/** Lets in-memory promise chains settle (no timers, no waiting on a child). */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
 const NOW = Date.parse("2026-12-12T10:00:00.000Z");
 
 function thread(overrides: Partial<LocalActivityThread> & { readonly threadId: string }): LocalActivityThread {
@@ -301,7 +306,7 @@ describe("starting the local agent activity from the app session", () => {
     );
     stop();
     load(start);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
     expect(start).not.toHaveBeenCalled();
   });
 

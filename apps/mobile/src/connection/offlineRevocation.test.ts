@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createOfflineRevocation } from "./offlineRevocation";
 
+/** Lets in-memory promise chains settle (no timers, no waiting on a child). */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => {
@@ -49,7 +54,7 @@ describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
 
     const refused = revocation.refused("env-1");
     const admitted = revocation.admitted("env-1");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
     expect(order).toEqual(["wipe:start:env-1"]);
     wipeGate.resolve();
     await Promise.all([refused, admitted]);
