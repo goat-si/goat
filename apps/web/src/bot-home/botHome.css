@@ -3,7 +3,7 @@
    focus ring (FE-COLOR-RESTRAINT-01); full 1px outlines or none, never a one-sided bar (FE-SIDE-ACCENT-01); no gradients
    (FE-GRADIENT-02). Hover reveals use opacity/background only and stop moving under reduced motion. */
 
-.bh-font { font-family: "SF Pro", system-ui, sans-serif; }
+.bh-font { font-family: var(--font-sans); }
 .bh-tabular { font-variant-numeric: tabular-nums; }
 
 .bh-button {
@@ -18,7 +18,7 @@
   display: inline-flex;
   flex-shrink: 0;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   gap: 5px;
@@ -54,7 +54,7 @@
   color: var(--goat2-muted, #5D5D5D);
   display: inline-flex;
   flex-shrink: 0;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
@@ -130,7 +130,7 @@
   display: flex;
   flex: 1 1 0%;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   gap: 8px;
   height: 30px;
@@ -183,7 +183,7 @@
 .bh-tile-name {
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
-  line-height: 15px;
+  line-height: 1.5;
   max-width: 100%;
   overflow: hidden;
   padding: 0 2px;
@@ -274,7 +274,7 @@
   cursor: pointer;
   display: inline-flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 11px;
   gap: 4px;
   height: 24px;
@@ -310,7 +310,7 @@
   cursor: pointer;
   display: flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   gap: 8px;
   min-height: 38px;
@@ -393,7 +393,7 @@
   cursor: pointer;
   display: inline-flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 500;
   gap: 5px;
@@ -464,7 +464,7 @@
   display: inline-flex;
   flex-shrink: 0;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   gap: 2px;
@@ -525,7 +525,7 @@
   display: flex;
   flex-shrink: 0;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   gap: 10px;
   min-height: 44px;
   padding: 9px 12px;
@@ -560,7 +560,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   cursor: pointer;
   display: flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   justify-content: center;
@@ -578,7 +578,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
 .bh-group-status-bar {
   border-bottom: 1px solid var(--goat2-line, #F0F0F0);
   color: var(--goat2-muted, #5D5D5D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   line-height: 16px;
   padding: 8px 12px;
@@ -588,7 +588,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   display: flex;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12.5px;
   gap: 8px;
   justify-content: space-between;
@@ -607,7 +607,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   display: inline-flex;
   flex-shrink: 0;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   gap: 3px;
@@ -785,7 +785,7 @@ button.bh-group-row:focus-visible,
   color: var(--goat2-ink, #0D0D0D);
   flex: 1 1 0%;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   height: 100%;
   line-height: 16px;
@@ -813,7 +813,7 @@ button.bh-group-row:focus-visible,
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   line-height: 16px;
@@ -917,7 +917,7 @@ button.bh-group-row:focus-visible,
 }
 .bh-worker-title {
   color: var(--goat2-ink, #0D0D0D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 15px;
   font-variation-settings: "wght" 600;
   font-weight: 600;
@@ -928,7 +928,7 @@ button.bh-group-row:focus-visible,
 }
 .bh-worker-meta {
   color: var(--goat2-muted, #5D5D5D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 16px;
@@ -943,7 +943,7 @@ button.bh-group-row:focus-visible,
 }
 .bh-worker-label {
   color: var(--goat2-muted, #5D5D5D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-variation-settings: "wght" 500;
   font-weight: 500;
@@ -951,13 +951,13 @@ button.bh-group-row:focus-visible,
 }
 .bh-worker-body {
   color: var(--goat2-ink, #0D0D0D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   line-height: 18px;
 }
 .bh-worker-note {
   color: var(--goat2-muted, #5D5D5D);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   line-height: 16px;
 }
@@ -982,7 +982,7 @@ button.bh-group-row:focus-visible,
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   display: flex;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   gap: 8px;
   line-height: 18px;
@@ -1049,7 +1049,7 @@ button.bh-group-row:focus-visible,
   cursor: pointer;
   display: inline-flex;
   font: inherit;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
@@ -1092,7 +1092,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   color: var(--goat2-muted, #5D5D5D);
   display: flex;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   gap: 7px;
   line-height: 17px;
@@ -1129,7 +1129,7 @@ button.bh-group-row:focus-visible,
   color: var(--goat2-muted, #5D5D5D);
   display: flex;
   flex-wrap: nowrap;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   gap: 6px;

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetMentionUsageStoreForTests,
   getAllMentionUsage,
+  flushMentionUsageWrites,
   getMentionUsage,
   recordMentionPick,
   subscribeMentionUsageStore,
@@ -16,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
   __resetMentionUsageStoreForTests();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -27,6 +29,8 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
     expect(getMentionUsage("file:a.ts")?.pickTimestamps).toEqual([t0]);
 
     // Simulate competing Tab B writing file:b.ts + a newer pick for file:a.ts directly to localStorage.
+    // Writes are deferred, so flush before inspecting storage.
+    flushMentionUsageWrites();
     const fromStorage = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
     fromStorage["file:b.ts"] = {
       pickTimestamps: [t0 + 1000],
@@ -46,6 +50,8 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
     // Tab A now records a new pick for file:c.ts without having received a storage event first.
     recordMentionPick("file:c.ts", "gamma", t0 + 3000);
 
+    // Reconcile deferred writes with the competing snapshot before inspecting it.
+    flushMentionUsageWrites();
     const all = getAllMentionUsage();
     expect(all["file:a.ts"]?.pickTimestamps).toEqual([t0, t0 + 2000]);
     expect(all["file:a.ts"]?.latches?.other?.updatedAt).toBe(t0 + 2000);
@@ -53,6 +59,8 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
     expect(all["file:b.ts"]?.latches?.beta?.u).toBe(1);
     expect(all["file:c.ts"]?.pickTimestamps).toEqual([t0 + 3000]);
 
+    // Writes are deferred by design.
+    flushMentionUsageWrites();
     const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
     expect(Object.keys(persisted).sort()).toEqual(["file:a.ts", "file:b.ts", "file:c.ts"]);
   });
@@ -93,6 +101,8 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
 
     expect(getMentionUsage("file:local.ts")?.pickTimestamps).toEqual([t0]);
     expect(getMentionUsage("file:remote.ts")?.pickTimestamps).toEqual([t0 + 500]);
+    // Writes are deferred by design.
+    flushMentionUsageWrites();
     const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
     expect(Object.keys(persisted).sort()).toEqual(["file:local.ts", "file:remote.ts"]);
   });
@@ -127,6 +137,8 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ "file:other.ts": entry(t0 + 1) }));
     recordMentionPick("file:mine.ts", "mine", t0 + 2);
 
+    // Writes are deferred by design.
+    flushMentionUsageWrites();
     const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
     expect(Object.keys(persisted).sort()).toEqual(["file:mine.ts", "file:other.ts"]);
   });
@@ -141,6 +153,8 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
       recordMentionPick("file:mine.ts", "mine", t0);
       expect(getMentionUsage("file:mine.ts")).toBeDefined();
 
+      // Writes are deferred; emulate the other tab reading the persisted pick.
+      flushMentionUsageWrites();
       // Minutes later the other tab prunes file:mine.ts (LRU cap) and writes its snapshot.
       vi.setSystemTime(t0 + 5 * 60_000);
       const pruned = JSON.stringify({ "file:new.ts": entry(t0 + 5 * 60_000) });
@@ -154,5 +168,49 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("deferred mention writes", () => {
+  it("coalesces five picks while updating memory immediately", () => {
+    vi.useFakeTimers();
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const now = Date.now();
+    for (let i = 0; i < 5; i++) recordMentionPick("item", "q", now + i);
+    expect(getMentionUsage("item")?.pickTimestamps).toEqual([now, now + 1, now + 2, now + 3, now + 4]);
+    expect(setItem).toHaveBeenCalledTimes(0);
+    vi.advanceTimersByTime(1000);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+  it("flushes when the page becomes hidden", () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    recordMentionPick("mine", "q");
+    expect(setItem).toHaveBeenCalledTimes(0);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+  it("flushes on pagehide", () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    recordMentionPick("mine", "q");
+    expect(setItem).toHaveBeenCalledTimes(0);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("pending writes across tabs", () => {
+  it("merges a storage event without losing or duplicating the pending pick", () => {
+    const now = Date.now();
+    recordMentionPick("local", "q", now);
+    const external = JSON.stringify({ remote: { pickTimestamps: [now + 1], lastUsedAt: now + 1, latches: {} } });
+    localStorage.setItem(STORAGE_KEY, external);
+    window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY, newValue: external }));
+    expect(getMentionUsage("local")?.pickTimestamps).toEqual([now]);
+    flushMentionUsageWrites();
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
+    expect(stored.local.pickTimestamps).toEqual([now]);
+    expect(stored.remote.pickTimestamps).toEqual([now + 1]);
   });
 });

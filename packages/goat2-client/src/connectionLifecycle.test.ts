@@ -77,6 +77,15 @@ describe("reconnect subscriptions", () => {
     expect(threads.a.subId).toBe("old-a");
   });
 
+  it("forgets folded-turn pages a dropped connection lost, keeping the digests (Perf-R6a)", () => {
+    type Folded = View & { foldedTurns?: readonly { runId: string }[]; foldPages?: Record<string, { reqId: string | null; before: number }> };
+    const digests = [{ runId: "r1" }];
+    const threads: Record<string, Folded> = { a: { ...view("a"), foldedTurns: digests, foldPages: { r1: { reqId: "fold:r1:9", before: 9 } } } };
+    const next = freshThreadSubscriptions(threads, ["a"], (id): Folded => view(id), () => "thread-1");
+    expect(next.a?.foldPages).toBeUndefined();
+    expect(next.a?.foldedTurns).toBe(digests);
+  });
+
   it("returns null when no view was revised and a new map otherwise", () => {
     const threads = { a: view("a"), b: view("b") };
     expect(reviseThreadViews(threads, (v) => v)).toBeNull();

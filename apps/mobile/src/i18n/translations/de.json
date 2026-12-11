@@ -3421,5 +3421,7 @@
   "1e50c3d53ccf4680": "{hub} ist wieder da. Gleich wird zurückgewechselt.",
   "d0ddf1fd0c5d571f": "Über Standby-Hub {standby} verbunden",
   "7351e1ad93435668": "{resource} wird geladen, sobald {machine} wieder da ist.",
-  "ffeec34a98d4eac1": "Die Freigabeanfrage ist abgelaufen. Tippe auf „Verbinden“, um es erneut zu versuchen."
+  "ffeec34a98d4eac1": "Die Freigabeanfrage ist abgelaufen. Tippe auf „Verbinden“, um es erneut zu versuchen.",
+  "30b467d4a299f414": "Taschenlampe einschalten",
+  "46201e8eeee6c909": "Taschenlampe ausschalten"
 }

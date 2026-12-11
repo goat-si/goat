@@ -3421,5 +3421,7 @@
   "1e50c3d53ccf4680": "{hub} est de retour. Retour vers celui-ci dans un instant.",
   "d0ddf1fd0c5d571f": "Connecté via le Hub de secours {standby}",
   "7351e1ad93435668": "{resource} se chargera au retour de {machine}.",
-  "ffeec34a98d4eac1": "La demande d’approbation a expiré. Touchez Connecter pour réessayer."
+  "ffeec34a98d4eac1": "La demande d’approbation a expiré. Touchez Connecter pour réessayer.",
+  "30b467d4a299f414": "Allumer la lampe torche",
+  "46201e8eeee6c909": "Éteindre la lampe torche"
 }

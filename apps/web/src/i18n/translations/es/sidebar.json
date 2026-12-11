@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "Pospuestos · {count}",
   "sidebar.resize.aria": "Cambiar el tamaño de la barra lateral",
   "sidebar.resize.title": "Arrastra para cambiar el tamaño · Doble clic para restablecer",
+  "sidebar.rowTooltip.branchMismatch": "Ahora mismo tienes otra rama activa.",
+  "sidebar.rowTooltip.error": "Se produjo un error",
+  "sidebar.rowTooltip.handedOffFrom": "Transferido desde {providers}",
+  "sidebar.rowTooltip.terminalOne": "{count} proceso de terminal en ejecución",
+  "sidebar.rowTooltip.terminalOther": "{count} procesos de terminal en ejecución",
+  "sidebar.rowTooltip.usageLimit": "Se alcanzó el límite de uso",
   "sidebar.search.noResults": "No se encontraron hilos",
   "sidebar.search.searching": "Buscando en los mensajes de los hilos…",
   "sidebar.snooze.button": "Posponer hilo",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "Mostrar u ocultar la barra lateral principal ({shortcut})",
   "sidebar.topBar.toggleSidebar": "Mostrar u ocultar barra lateral",
   "sidebar.topBar.waitingOne": "1 espera tu respuesta",
-  "sidebar.topBar.waitingOther": "{count} esperan tu respuesta"
+  "sidebar.topBar.waitingOther": "{count} esperan tu respuesta",
+  "sidebar.workspace.copyErrorFallback": "Se produjo un error.",
+  "sidebar.workspace.copyFullPath": "Copiar ruta completa",
+  "sidebar.workspace.copyPathFailed": "No se pudo copiar la ruta"
 }

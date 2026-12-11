@@ -60,6 +60,7 @@ export interface FleetHostMenuProps {
   /** Finishes a draining machine; shown only while draining, undefined renders it honestly disabled. */
   readonly onFinishDrain?: ((machineId: string) => void) | undefined;
   readonly onOpenSettings?: ((machineId: string) => void) | undefined;
+  readonly onSshRecovery?: (() => void) | undefined;
   readonly hidden?: boolean | undefined;
   readonly onHideMachine?: ((machineId: string, hidden: boolean) => void) | undefined;
   /** Opens the decommission dialog (#4437); undefined leaves the action out (this machine, or no live host). */
@@ -309,6 +310,13 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
             <span>{webT("fleet.menu.settings")}</span>
           </button>
         </>
+      ) : null}
+      {props.onSshRecovery ? (
+        <button type="button" role="menuitem" data-fleet-action="ssh-recovery"
+          className="hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)]"
+          style={itemStyle(true)} onClick={() => { setOpen(false); triggerRef.current?.focus(); props.onSshRecovery?.(); }}>
+          {webT("fleet.recovery.action")}
+        </button>
       ) : null}
       {props.onHideMachine ? (
         <button type="button" role="menuitem" data-fleet-action="visibility"

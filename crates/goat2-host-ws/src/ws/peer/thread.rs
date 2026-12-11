@@ -7,6 +7,16 @@ pub(super) const MAX_CHILD_MACHINE_ASKS: usize = 64;
 /// Most device ids an ask may name (the asking host's bound machines it can link).
 pub(super) const MAX_CHILD_MACHINE_DEVICES: usize = 64;
 
+/// The thread stream's `mesh_hello`: the host's capabilities plus [compression::PEER_WS_ZSTD], which
+/// only this stream honours (it reads the opt-in).
+pub fn thread_hello(host: &dyn WsHost) -> goat2_contracts::MeshHello {
+    let mut hello = hello_for_host(host);
+    hello
+        .capabilities
+        .push(compression::PEER_WS_ZSTD.to_owned());
+    hello
+}
+
 /// A peer's `{"type": "child_machines", "subId", "threadId", "devices": [..]}` ask on a thread
 /// stream ([MESH_CAP_UI_THREAD_CHILD_MACHINES]): the subscription, the thread and the device ids the
 /// asking host's mesh is bound to (at most [MAX_CHILD_MACHINE_DEVICES]; more, or an invalid one,
@@ -80,7 +90,7 @@ pub(super) async fn thread_peer_connection(
     send(
         &tx,
         HostFrame::MeshHello {
-            hello: hello_for_host(app.host.as_ref()),
+            hello: thread_hello(app.host.as_ref()),
             machine,
         },
     );
@@ -91,6 +101,9 @@ pub(super) async fn thread_peer_connection(
     let mut children_answered: std::collections::HashSet<(String, goat2_contracts::ThreadId)> =
         std::collections::HashSet::new();
     let mut sub_txs: HashMap<String, Tx> = HashMap::new();
+    // Perf-R6d: set once the viewer sent the opt-in (compression); a viewer that never does gets
+    // text frames only.
+    let mut compress = false;
     let mut last_seen = Instant::now();
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
@@ -109,6 +122,7 @@ pub(super) async fn thread_peer_connection(
                 let Some(Ok(msg)) = incoming else { break };
                 last_seen = Instant::now();
                 match msg {
+                    Message::Text(text) if compression::is_opt_in(&text) => compress = true,
                     // A peer showing one of this host's threads asks for every machine the thread
                     // launched children on (MESH_CAP_UI_THREAD_CHILD_MACHINES; this connection already
                     // holds ReadThreads). Peer-only: a UI connection never sends or receives it.
@@ -198,7 +212,16 @@ pub(super) async fn thread_peer_connection(
                     tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
                     continue;
                 }
-                let write = sink.send(Message::Text(out.into_text().into()));
+                let text = out.into_text();
+                let message = if compress {
+                    match compression::encode_off_runtime(text).await {
+                        (_, Some(packed)) => Message::Binary(packed.into()),
+                        (text, None) => Message::Text(text.into()),
+                    }
+                } else {
+                    Message::Text(text.into())
+                };
+                let write = sink.send(message);
                 tokio::pin!(write);
                 let sent = loop {
                     tokio::select! {

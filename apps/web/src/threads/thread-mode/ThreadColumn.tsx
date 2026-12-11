@@ -298,6 +298,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const openAgentsPanel = useStableCallback((selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey));
   const cancelSetup = useStableCallback(async () => { onDeleteThread?.(); });
   const loadOlder = useStableCallback(() => { if (viewId !== null) client.readOlder(viewId); });
+  const expandFoldedTurn = useStableCallback((runId: string) => { if (viewId !== null) client.expandFoldedTurn(viewId, runId); });
   const { handoff, outbox, hasActiveOutbox, pending } = useThreadPendingTimeline({
     card,
     viewId,
@@ -688,6 +689,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: openAgentsPanel } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
             history={timelineHistory}
+            foldedTurns={view.foldedTurns} foldPages={view.foldPages} onExpandFoldedTurn={expandFoldedTurn}
             pending={pending}
             firstSeen={fenced ? undefined : view.firstSeen}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}

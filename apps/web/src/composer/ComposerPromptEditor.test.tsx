@@ -88,6 +88,13 @@ afterEach(() => {
 });
 
 describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integration)", () => {
+  it("uses the configured interface font for the editor", () => {
+    act(() => root.render(createElement(ComposerPromptEditor, {
+      value: "", placeholder: "Message", onChange: () => {}, onSubmit: () => {},
+    })));
+    expect(host.querySelector('[data-composer-editor-container]')?.getAttribute("style"))
+      .toContain("font-family: var(--font-sans)");
+  });
   it("attaches a pasted file without inserting its ephemeral path", () => {
     const files = vi.fn();
     const changes = vi.fn();

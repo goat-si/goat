@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "已稍后提醒 · {count}",
   "sidebar.resize.aria": "调整侧边栏大小",
   "sidebar.resize.title": "拖动以调整侧边栏大小 · 双击重置",
+  "sidebar.rowTooltip.branchMismatch": "当前检出的是另一个分支。",
+  "sidebar.rowTooltip.error": "发生错误",
+  "sidebar.rowTooltip.handedOffFrom": "交接自 {providers}",
+  "sidebar.rowTooltip.terminalOne": "{count} 个终端进程正在运行",
+  "sidebar.rowTooltip.terminalOther": "{count} 个终端进程正在运行",
+  "sidebar.rowTooltip.usageLimit": "已达到用量上限",
   "sidebar.search.noResults": "未找到线程",
   "sidebar.search.searching": "正在搜索线程消息…",
   "sidebar.snooze.button": "稍后提醒此线程",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "切换主侧边栏（{shortcut}）",
   "sidebar.topBar.toggleSidebar": "切换侧边栏",
   "sidebar.topBar.waitingOne": "1 个等待你处理",
-  "sidebar.topBar.waitingOther": "{count} 个等待你处理"
+  "sidebar.topBar.waitingOther": "{count} 个等待你处理",
+  "sidebar.workspace.copyErrorFallback": "发生错误。",
+  "sidebar.workspace.copyFullPath": "复制完整路径",
+  "sidebar.workspace.copyPathFailed": "无法复制路径"
 }

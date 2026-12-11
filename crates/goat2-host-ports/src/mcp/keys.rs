@@ -317,7 +317,7 @@ impl KeyStore {
     /// Never fails callers or stalls writers on `SQLITE_BUSY`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn maintain(&self, truncate: bool) {
-        let db = self.db.lock().expect("mcp keys");
+        let db = crate::sync::lock(&self.db);
         maintain_sqlite(&db, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
         self.writes_since_maintenance.store(0, Ordering::Relaxed);
     }
@@ -363,7 +363,7 @@ impl KeyStore {
     /// way, or one a stopped host never settled) is kept: its outcome stays unknown and its key
     /// never runs again (v1 deletes only completed rows; review P1).
     pub fn prune(&self, now_ms: i64) -> rusqlite::Result<usize> {
-        let db = self.db.lock().expect("mcp keys");
+        let db = crate::sync::lock(&self.db);
         let mut pruned = db.execute(
             "DELETE FROM mcp_keys WHERE state = 'completed' AND expires_at <= ?1",
             params![now_ms],
@@ -404,7 +404,7 @@ impl KeyStore {
                 }
             }
         }
-        let mut db = self.db.lock().expect("mcp keys");
+        let mut db = crate::sync::lock(&self.db);
         let out = f(&mut db);
         if out.is_ok() {
             self.maybe_maintain_locked(&db);
@@ -436,7 +436,7 @@ impl KeyStore {
     /// completed rows past `expires_at` on each reservation; here every expired row, so the file
     /// stays bounded by a day of keyed calls).
     pub fn reserve(&self, key: &Key, args: &Value, now_ms: i64) -> rusqlite::Result<Found> {
-        let db = self.db.lock().expect("mcp keys");
+        let db = crate::sync::lock(&self.db);
         let found = self.reserve_in(&db, key, args, now_ms)?;
         if matches!(found, Found::Reserved) {
             self.maybe_maintain_locked(&db);
@@ -501,7 +501,7 @@ impl KeyStore {
     /// replayed, never run again (P5-M review; v1 counts from the reservation,
     /// ToolAdmission.ts:214, which lets such a key expire as it completes).
     pub fn complete(&self, key: &Key, result: &SurfaceResult, now_ms: i64) -> rusqlite::Result<()> {
-        let db = self.db.lock().expect("mcp keys");
+        let db = crate::sync::lock(&self.db);
         self.complete_in(&db, key, result, now_ms)?;
         self.maybe_maintain_locked(&db);
         Ok(())
@@ -597,7 +597,7 @@ impl KeyStore {
     /// Effects are uncertain (v1 `unknown`): the key stays taken, never expires (only completed
     /// rows do) and replays as an unknown outcome.
     pub fn unknown(&self, key: &Key) -> rusqlite::Result<()> {
-        let db = self.db.lock().expect("mcp keys");
+        let db = crate::sync::lock(&self.db);
         self.unknown_in(&db, key)?;
         self.maybe_maintain_locked(&db);
         Ok(())
@@ -620,7 +620,7 @@ impl KeyStore {
 
     /// Nothing ran (a retryable error): the key may be used again.
     pub fn release(&self, key: &Key) -> rusqlite::Result<()> {
-        let db = self.db.lock().expect("mcp keys");
+        let db = crate::sync::lock(&self.db);
         self.release_in(&db, key)?;
         self.maybe_maintain_locked(&db);
         Ok(())

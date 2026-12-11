@@ -565,6 +565,132 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["\x03"]);
   });
 
+
+  // Perf-R6c: predictive local echo for a terminal whose echo is slow (another machine).
+  function typeChar(surface: GhosttyTerminalSurface, char: string) {
+    surface.input.value = char;
+    surface.input.dispatchEvent(Object.assign(new Event("input"), { data: char, inputType: "insertText", isComposing: false }));
+  }
+
+  async function slowEchoSurface() {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true, predictiveEcho: true });
+    surface.write("$ ");
+    harness.flushFrame();
+    // The first key of a line is never drawn ahead: its echo, 150 ms later, measures the round trip and confirms it.
+    typeChar(surface, "l");
+    expect(surface.prediction?.hidden).toBe(true);
+    vi.advanceTimersByTime(150);
+    surface.write("l");
+    return { harness, surface, prediction: surface.prediction! };
+  }
+
+  it("draws a slow echo at the cursor before it returns and drops it once echoed", async () => {
+    const { harness, surface, prediction } = await slowEchoSurface();
+    typeChar(surface, "s");
+    expect(prediction.hidden).toBe(false);
+    expect(prediction.textContent).toBe("s");
+    expect(prediction.style.left).toBe(surface.input.style.left);
+    expect(prediction.style.top).toBe(surface.input.style.top);
+    vi.advanceTimersByTime(150);
+    surface.write("s");
+    expect(prediction.hidden).toBe(true);
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["l", "s"]);
+  });
+
+  it("never draws a predicted echo while an IME composes, nor for its commit or the keys after it", async () => {
+    const { harness, surface, prediction } = await slowEchoSurface();
+    typeChar(surface, "x");
+    expect(prediction.textContent).toBe("x");
+    compose(surface, "compositionstart", "");
+    expect(prediction.hidden).toBe(true);
+    compose(surface, "compositionupdate", "ㅎ");
+    surface.input.dispatchEvent(Object.assign(new Event("input"), { data: "ㅎ", isComposing: true }));
+    expect(surface.preedit.hidden).toBe(false);
+    expect(prediction.hidden).toBe(true);
+    vi.advanceTimersByTime(150);
+    surface.write("x");
+    expect(prediction.hidden).toBe(true);
+    surface.input.value = "한";
+    compose(surface, "compositionend", "한");
+    expect(prediction.hidden).toBe(true);
+    // The commit starts a new line of trust: the next key waits for its own echo.
+    typeChar(surface, "y");
+    expect(prediction.hidden).toBe(true);
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["l", "x", "한", "y"]);
+  });
+
+  it("never draws what a line that does not echo receives (a password), even after its echo is overdue", async () => {
+    const { surface, prediction } = await slowEchoSurface();
+    key(surface, "Enter", "Enter");
+    surface.write("\r\nPassword: ");
+    for (const char of "hunter2") {
+      typeChar(surface, char);
+      expect(prediction.hidden).toBe(true);
+      vi.advanceTimersByTime(50);
+    }
+    vi.advanceTimersByTime(2_000);
+    expect(prediction.hidden).toBe(true);
+    expect(prediction.textContent ?? "").toBe("");
+  });
+
+  it("predicts nothing for a fast echo, on the alternate screen, or without the option", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const local = await harness.create({ beforeKey: () => true, predictiveEcho: true });
+    for (const char of "ls -la") {
+      typeChar(local, char);
+      vi.advanceTimersByTime(5);
+      local.write(char);
+    }
+    typeChar(local, "x");
+    expect(local.prediction?.hidden).toBe(true);
+    local.dispose();
+
+    const { surface, prediction } = await slowEchoSurface();
+    surface.write("\x1b[?1049h");
+    typeChar(surface, "j");
+    vi.advanceTimersByTime(150);
+    surface.write("j");
+    typeChar(surface, "k");
+    expect(prediction.hidden).toBe(true);
+
+    const plain = await createHarness().create({ beforeKey: () => true });
+    expect(plain.prediction).toBeNull();
+  });
+
+
+  it("ends the predicted echo on a paste, an encoded write and an ASCII composition commit", async () => {
+    const { surface, prediction } = await slowEchoSurface();
+    typeChar(surface, "x");
+    expect(prediction.textContent).toBe("x");
+    paste(surface, "y\n");
+    expect(prediction.hidden).toBe(true);
+    typeChar(surface, "z");
+    expect(prediction.hidden).toBe(true);
+    vi.advanceTimersByTime(150);
+    surface.write("xy\r\nz");
+    // Trusted again only after a key's own echo; an encoded write (a chat code block) ends it once more.
+    typeChar(surface, "a");
+    vi.advanceTimersByTime(150);
+    surface.write("a");
+    typeChar(surface, "b");
+    expect(prediction.textContent).toBe("b");
+    expect(surface.sendEncodedInput("echo hi\r")).toBe(true);
+    expect(prediction.hidden).toBe(true);
+    typeChar(surface, "c");
+    expect(prediction.hidden).toBe(true);
+    vi.advanceTimersByTime(150);
+    surface.write("c");
+    // An IME in alphanumeric mode can commit plain ASCII: still never predicted, and it ends the line of trust.
+    compose(surface, "compositionstart", "");
+    surface.input.value = "q";
+    compose(surface, "compositionend", "q");
+    expect(prediction.hidden).toBe(true);
+    typeChar(surface, "r");
+    expect(prediction.hidden).toBe(true);
+  });
   function paste(surface: GhosttyTerminalSurface, text: string) {
     surface.input.dispatchEvent(
       Object.assign(new Event("paste", { cancelable: true }), {

@@ -1,4 +1,5 @@
 import { CameraView } from "expo-camera";
+import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -39,7 +40,13 @@ export function NoAccountPairingNotes(props: { readonly hasAccount: boolean }) {
 
 function ScanActionPill(props: {
   readonly label: string;
-  readonly icon?: "doc.on.clipboard" | "gearshape" | "keyboard" | "xmark";
+  readonly icon?:
+    | "doc.on.clipboard"
+    | "flashlight.off.fill"
+    | "flashlight.on.fill"
+    | "gearshape"
+    | "keyboard"
+    | "xmark";
   readonly tone?: "primary" | "secondary";
   readonly disabled?: boolean;
   readonly onPress: () => void;
@@ -94,6 +101,9 @@ export interface PairingScanCardProps {
 export function PairingScanCard(props: PairingScanCardProps) {
   const gt = useSafeGT();
   const light = useAppearancePreferences().themeAppearance === "light";
+  // A QR code on a dim monitor or in a dark room needs light; the torch goes off with the camera.
+  const [torchOn, setTorchOn] = useState(false);
+  if (torchOn && !props.cameraActive) setTorchOn(false);
 
   // 1. Simulator or hardware without a camera: never show a dead black preview.
   if (!props.cameraAvailable) {
@@ -217,6 +227,7 @@ export function PairingScanCard(props: PairingScanCardProps) {
             active
             accessibilityLabel={gt("QR code scanner active. Point camera at GOAT Desktop.")}
             barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+            enableTorch={torchOn}
             onBarcodeScanned={props.onScan}
             style={StyleSheet.absoluteFill}
           />
@@ -249,6 +260,11 @@ export function PairingScanCard(props: PairingScanCardProps) {
               label={gt("Cancel scan")}
               icon="xmark"
               onPress={props.onCancelScan}
+            />
+            <ScanActionPill
+              label={torchOn ? gt("Turn off flashlight") : gt("Turn on flashlight")}
+              icon={torchOn ? "flashlight.off.fill" : "flashlight.on.fill"}
+              onPress={() => setTorchOn((current) => !current)}
             />
             <ScanActionPill
               label={props.pasting ? gt("Reading clipboard…") : gt("Paste pairing link")}

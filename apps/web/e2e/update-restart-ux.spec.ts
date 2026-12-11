@@ -143,6 +143,17 @@ for (const theme of ["dark", "light"] as const) {
     const about = page.locator('[data-settings-page="about"]');
     await expect(about.getByRole("button", { name: "Restart to update" })).toBeVisible();
     await maybeSnap(page, `u1-about-ready-${theme}.png`);
+    await page.evaluate(() => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({ status: "checking" });
+    });
+    await expect(about.locator('[data-install-policy="paused"]')).toBeEnabled();
+    await maybeSnap(page, `pr-021-about-checking-${theme}.png`);
+    await page.evaluate(() => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({ status: "ready" });
+    });
+    await expect(about.getByRole("button", { name: "Restart to update" })).toBeVisible();
 
     // Click Restart to update -> opens RestartActiveWorkDialog with safe initial focus on "Restart after runs finish".
     await about.getByRole("button", { name: "Restart to update" }).click();
@@ -186,5 +197,18 @@ for (const theme of ["dark", "light"] as const) {
     });
     await expect(page.locator("[data-update-recovery-banner='unlinked']")).toBeVisible();
     await maybeSnap(page, `u1-recovery-banner-${theme}.png`);
+  });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`automatic update switches in ${theme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.addInitScript((value) => localStorage.setItem("goat:theme", value), theme);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?fake=1NEM-1");
+    await page.locator('[data-fleet-update-trigger="sidebar"]').click();
+    await page.locator('[data-fleet-tab="runtimes"]').click();
+    await expect(page.locator('[data-fleet-auto-runtimes]')).toBeVisible();
+    await maybeSnap(page, `pr-021-switches-${theme}.png`);
   });
 }

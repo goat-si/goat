@@ -115,6 +115,7 @@
   "settings.appearance.reset.description": "Удаляет тему агента, палитру и макет и возвращает стандартный вид GOAT. Текущий вид останется в «Недавних темах».",
   "settings.appearance.reset.title": "Сбросить по умолчанию",
   "settings.appearance.storageWarning": "Тема применена для этого сеанса, но хранилище браузера на устройстве недоступно.",
+  "settings.appearance.themeCss.dismiss": "Закрыть уведомление о CSS темы",
   "settings.appearance.themeCss.invalid": "CSS этой темы не поддерживается, поэтому применены только её цвета.",
   "settings.appearance.themeCss.resource": "CSS темы не может загружать изображения, поэтому применены только цвета этой темы.",
   "settings.appearance.themeSection": "Тема"

@@ -204,7 +204,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         <CollapsibleTrigger
           render={<ComposerBanner.Row render={<button type="button" />} />}
           title={
-            isCollapsed ? "Show the question and its options" : "Hide the question and its options"
+            isCollapsed ? webT("composer.pendingInput.show") : webT("composer.pendingInput.hide")
           }
           data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
           className="min-w-0 flex-1"
@@ -244,8 +244,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             Space activate it once. */}
         {prompt.dismissible ? (
           <ComposerBanner.Dismiss
-            aria-label="Dismiss question without answering"
-            title="Dismiss question without answering"
+            aria-label={webT("composer.pendingInput.dismiss")}
+            title={webT("composer.pendingInput.dismiss")}
             disabled={isResponding}
             data-pending-user-input-dismiss
             onClick={(event) => {

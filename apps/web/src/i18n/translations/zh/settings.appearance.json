@@ -115,6 +115,7 @@
   "settings.appearance.reset.description": "移除代理主题、调色板和布局，恢复 GOAT 默认外观。当前外观会保留在“最近的主题”中。",
   "settings.appearance.reset.title": "重置为默认",
   "settings.appearance.storageWarning": "主题已应用于本次会话，但这台设备无法使用浏览器存储。",
+  "settings.appearance.themeCss.dismiss": "关闭主题 CSS 提示",
   "settings.appearance.themeCss.invalid": "不支持此主题的 CSS，因此只应用了它的颜色。",
   "settings.appearance.themeCss.resource": "主题 CSS 不能加载图片，因此只应用了此主题的颜色。",
   "settings.appearance.themeSection": "主题"
