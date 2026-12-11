@@ -285,6 +285,7 @@ impl Providers {
     }
 
     /// `provider_auth_start`: a running flow of the instance is returned as is (v1).
+    /// Starts of one instance run one at a time, so this holds for concurrent callers too.
     pub async fn auth_start(
         &self,
         host: &dyn ProvidersHost,
@@ -298,6 +299,14 @@ impl Providers {
                 "Enable this provider before signing in.".into(),
             ));
         }
+        let gate = Arc::clone(
+            self.auth_start_gates
+                .lock()
+                .expect("auth start gates")
+                .entry(instance_id.to_owned())
+                .or_default(),
+        );
+        let _start = gate.lock().await;
         let running = self
             .state
             .lock()
@@ -460,20 +469,18 @@ impl Providers {
     }
 
     pub fn can_logout_instance(&self, instance_id: &str) -> bool {
-        let Ok((instance, _)) = self.lookup(instance_id) else {
+        if self.lookup(instance_id).is_err() {
             return false;
-        };
-        let probe_can_logout = self
-            .state
+        }
+        // Only a probe that says the provider cannot sign out spares the live sessions: when it
+        // does not say (not probed yet, or the driver does not report it), they are stopped.
+        self.state
             .lock()
             .expect("providers")
             .probes
             .get(instance_id)
-            .and_then(|p| p.auth.can_logout);
-        if probe_can_logout == Some(true) {
-            return true;
-        }
-        probe_can_logout != Some(false) && instance.driver == "antigravity"
+            .and_then(|p| p.auth.can_logout)
+            != Some(false)
     }
 
     pub async fn auth_logout(
@@ -485,11 +492,20 @@ impl Providers {
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
+        // Antigravity: admission is held and its sessions stopped while the agent signs out, so
+        // no session starts on the credentials being removed (as for a sign-in's code exchange).
+        let barrier = recycles_sessions_on_auth_change(&instance.driver);
+        if barrier {
+            self.acquire_auth_barrier(host, instance_id).await?;
+        }
         // The signed-out account's rate limits are not this instance's any more (lane E read
         // of 9514279a23d, P2); dropped also if the agent's own sign-out fails.
         invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
         self.publish(host);
         let result = bounded(factory.auth_logout(&target)).await;
+        if barrier {
+            self.release_auth_barrier(host, instance_id).await;
+        }
         // Re-probed in a task, also when the agent's own sign-out failed (the driver may have
         // forgotten the sign-in anyway): this answers a command and must not wait on a probe.
         let probing = host.clone_host();
