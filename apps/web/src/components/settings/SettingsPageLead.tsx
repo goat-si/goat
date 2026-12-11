@@ -23,8 +23,9 @@ const LEADS: Readonly<Record<string, { readonly title: WebTranslationKey; readon
   "/settings/projects-git": { title: "settings.section.projectsGit", text: "settings.lead.projectsGit" },
   "/settings/memory-storage": { title: "settings.section.memoryStorage", text: "settings.lead.memoryStorage" },
   "/settings/security-system": { title: "settings.section.securitySystem", text: "settings.lead.securitySystem" },
+  "/settings/browser": { title: "settings.section.browser", text: "settings.lead.browser" },
   // v1 had no Devices page (its section sat under Integrations, settingsNav.ts:74-78); this lead is new.
-  "/settings/devices": { title: "settings.section.devices", text: "settings.lead.devices" },
+  "/settings/devices": { title: "settings.section.phoneDevices", text: "settings.lead.devices" },
 };
 
 export function SettingsPageLead() {

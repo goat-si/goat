@@ -106,10 +106,11 @@ for (const scheme of ["light", "dark"] as const) {
     await page.waitForTimeout(300);
     await page.locator("[data-remote-reports-row]").screenshot({ path: join(SHOTS, `after-remote-reports-expanded-${scheme}.png`) });
 
-    // The sidebar row menu: Copy thread is the first item.
+    // The sidebar row menu: the thread link is the first item of its one Copy submenu (owner 2026-12-11).
     await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click({ button: "right" });
-    const menu = page.getByRole("menu").first();
-    await expect(menu.getByRole("menuitem").first()).toContainText("Copy thread");
+    await page.getByRole("menuitem", { name: "Copy", exact: true }).hover();
+    const menu = page.getByRole("menu", { name: "Copy" });
+    await expect(menu.getByRole("menuitem").first()).toContainText("Thread link");
     await page.screenshot({ path: join(SHOTS, `after-copy-thread-menu-${scheme}.png`) });
     await page.keyboard.press("Escape");
 

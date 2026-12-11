@@ -6,6 +6,7 @@ import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_BROWSER_PATH,
   SETTINGS_COMPUTER_USE_PATH,
   SETTINGS_DEVICES_PATH,
   SETTINGS_FLEET_PATH,
@@ -14,6 +15,7 @@ import {
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
+  SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
   resolveSettingsRoute,
@@ -51,9 +53,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Settings 4-group · 13-page IA + permanent redirects", () => {
-  it("exposes exactly 4 groups and 13 canonical pages (including separate Fleet, Machines, Devices) with SVG icons and zero external jumps", () => {
-    expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["App", "Agents", "Workspace", "System"]);
+describe("Settings 5-group · 15-page IA + permanent redirects", () => {
+  it("exposes 5 groups and 15 canonical pages (promoting Browser, Phone & Devices, and Vault & Secrets under Controls) with SVG icons and zero external jumps", () => {
+    expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["App", "Agents", "Controls", "Workspace", "System"]);
     const allSections = SETTINGS_GROUPS.flatMap((g) => g.sections);
 
     expect(allSections.map((s) => s.path)).toEqual([
@@ -63,13 +65,15 @@ describe("Settings 4-group · 13-page IA + permanent redirects", () => {
       SETTINGS_PROVIDERS_PATH,
       SETTINGS_BOTS_CHANNELS_PATH,
       SETTINGS_SKILLS_MCP_PATH,
+      SETTINGS_COMPUTER_USE_PATH,
+      SETTINGS_BROWSER_PATH,
+      SETTINGS_DEVICES_PATH,
+      SETTINGS_SECRETS_PATH,
       SETTINGS_PROJECTS_GIT_PATH,
       SETTINGS_MEMORY_STORAGE_PATH,
-      SETTINGS_COMPUTER_USE_PATH,
-      SETTINGS_SECURITY_SYSTEM_PATH,
       SETTINGS_FLEET_PATH,
       SETTINGS_MACHINES_PATH,
-      SETTINGS_DEVICES_PATH,
+      SETTINGS_SECURITY_SYSTEM_PATH,
     ]);
 
     const onOpen = vi.fn();
@@ -77,13 +81,13 @@ describe("Settings 4-group · 13-page IA + permanent redirects", () => {
       <SettingsNav path={SETTINGS_GENERAL_PATH} onOpen={onOpen} />,
     );
     const navButtons = container.querySelectorAll<HTMLButtonElement>("[data-settings-section]");
-    expect(navButtons.length).toBe(13);
+    expect(navButtons.length).toBe(15);
     expect(container.querySelector("[data-settings-jump]")).toBeNull();
     for (const btn of navButtons) {
       expect(btn.querySelector("svg")).not.toBeNull();
     }
 
-    for (const target of [SETTINGS_FLEET_PATH, SETTINGS_MACHINES_PATH, SETTINGS_DEVICES_PATH]) {
+    for (const target of [SETTINGS_BROWSER_PATH, SETTINGS_SECRETS_PATH, SETTINGS_FLEET_PATH, SETTINGS_MACHINES_PATH, SETTINGS_DEVICES_PATH]) {
       const btn = container.querySelector<HTMLButtonElement>(`[data-settings-section="${target}"]`);
       expect(btn).not.toBeNull();
       act(() => btn?.click());
@@ -216,12 +220,36 @@ describe("Settings 4-group · 13-page IA + permanent redirects", () => {
       search: { scopeMachine: "mac-studio-1", tab: "archived" },
     });
 
-    // System redirects
+    // Controls & System routes + aliases
+    expect(resolveSettingsRoute("/settings/browser", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_BROWSER_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: false,
+    });
+    expect(resolveSettingsRoute("/settings/chrome-extension", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_BROWSER_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: true,
+    });
+    expect(resolveSettingsRoute("/settings/phone-use", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_DEVICES_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: true,
+    });
     expect(resolveSettingsRoute("/settings/secrets", scope)).toMatchObject({
       kind: "settings",
-      canonicalPath: SETTINGS_SECURITY_SYSTEM_PATH,
-      tab: "secrets",
-      search: { scopeMachine: "mac-studio-1", tab: "secrets" },
+      canonicalPath: SETTINGS_SECRETS_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: false,
+    });
+    expect(resolveSettingsRoute("/settings/vault", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_SECRETS_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: true,
     });
     expect(resolveSettingsRoute("/settings/permissions", scope)).toMatchObject({
       kind: "settings",

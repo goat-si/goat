@@ -30,7 +30,9 @@ vi.mock("./GeneralSettingsPage.tsx", () => ({ GeneralSettingsMain: tabbed("gener
 vi.mock("./MemoryStorageSettingsPage.tsx", () => ({ MemoryStorageSettingsMain: tabbed("memory-storage", ["memory", "storage", "archived"]) }));
 vi.mock("./SecuritySystemSettingsPage.tsx", () => ({
   SecuritySystemSettingsMain: tabbed("security-system", ["secrets", "os-permissions", "developer", "about"]),
+  VaultSecretsPage: () => <div data-mock-page="secrets">Vault pane</div>,
 }));
+vi.mock("./BrowserSettingsPage.tsx", () => ({ BrowserSettingsMain: () => <div data-mock-page="browser">Browser pane</div> }));
 vi.mock("./FleetSettingsPage.tsx", () => ({ SETTINGS_FLEET_PATH: "/settings/fleet", FleetSettingsMain: tabbed("fleet", ["table", "routing", "analysis"]) }));
 vi.mock("./ProvidersSettingsPage.tsx", () => ({ ProvidersSettingsMain: () => null }));
 vi.mock("./BotsChannelsSettingsPage.tsx", () => ({ BotsChannelsSettingsMain: () => null }));
@@ -93,11 +95,10 @@ it.each([
   ["/settings/notifications", "general", "/settings/general", "notifications", ["general", "shortcuts", "notifications"]],
   ["/settings/keybindings", "general", "/settings/general", "shortcuts", ["general", "notifications"]],
   ["/settings/voice", "general", "/settings/general", "shortcuts", ["notifications", "general"]],
-  ["/settings/about", "security-system", "/settings/security-system", "about", ["secrets", "developer", "about"]],
-  ["/settings/secrets", "security-system", "/settings/security-system", "secrets", ["os-permissions", "about"]],
-  ["/settings/permissions", "security-system", "/settings/security-system", "os-permissions", ["developer", "secrets"]],
+  ["/settings/about", "security-system", "/settings/security-system", "about", ["os-permissions", "developer", "about"]],
+  ["/settings/permissions", "security-system", "/settings/security-system", "os-permissions", ["developer", "about"]],
   ["/settings/developer", "security-system", "/settings/security-system", "developer", ["about", "os-permissions"]],
-  ["/settings/diagnostics", "security-system", "/settings/security-system", "developer", ["secrets"]],
+  ["/settings/diagnostics", "security-system", "/settings/security-system", "developer", ["about"]],
   ["/fleet", "fleet", "/settings/fleet", "table", ["routing", "analysis", "table"]],
 ] as const)("entered via %s, every %s tab switches and the path becomes canonical", (legacyPath, page, canonical, initialTab, clicks) => {
   const ui = mountSettings(legacyPath, { scopeMachine: "node-mac-b" });

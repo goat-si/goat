@@ -23,13 +23,13 @@ export const PAGE_COLUMN: CSSProperties = {
 };
 
 export const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
+  backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
+  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
   borderRadius: 12,
-  padding: "16px 18px",
+  padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
-  gap: 12,
+  gap: 14,
 };
 
 export const DANGER_CARD_STYLE: CSSProperties = {
@@ -149,12 +149,12 @@ export function StatusPill({
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: 5,
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
+        gap: 6,
+        backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
+        border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
         borderRadius: 999,
-        padding: "2px 8px",
-        ...text(11, tone === "danger" ? "var(--goat2-danger, #D83A3A)" : INK, 500),
+        padding: "2px 9px",
+        ...text(12, tone === "danger" ? "var(--signal-danger-text, var(--goat2-danger, #D83A3A))" : MUTED, 500),
         whiteSpace: "nowrap",
       }}
     >
@@ -194,13 +194,13 @@ export function SettingRow({
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        gap: 16,
-        paddingTop: first ? 0 : 12,
+        gap: 18,
+        paddingTop: first ? 0 : 14,
         borderTop: first ? undefined : `1px solid ${LINE}`,
         flexWrap: "wrap",
       }}
     >
-      <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+      <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
         <div style={text(13, INK, 500)}>{label}</div>
         {description && (
           <div

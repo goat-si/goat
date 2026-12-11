@@ -200,6 +200,7 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
+                pierced_closed_nodes: Default::default(),
             },
         );
     }
@@ -599,6 +600,7 @@ async fn make_external_test_browser(
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
+                pierced_closed_nodes: Default::default(),
             },
         );
         st.sessions.insert(

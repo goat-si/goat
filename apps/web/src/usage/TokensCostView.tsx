@@ -1,5 +1,5 @@
 import { useWebT } from "../i18n/index.ts";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   TimestampFormat,
   UsageModelPriceOverride,
@@ -13,6 +13,7 @@ import {
 } from "./usageNumberFormat";
 import type {
   LedgerChartSeries,
+  LedgerHeatmap,
   LedgerSessionRow,
   LedgerTokenBreakdown,
   ProviderTokenShare,
@@ -29,10 +30,15 @@ import { UsageShareBar } from "../components/usage/UsageShareBar";
 import { costTypeSegments, tokenTypeSegments } from "../components/usage/usageBreakdown";
 import { formatShortTimestamp } from "../timestampFormat";
 import { ModelPricesDialog } from "./ModelPricesDialog";
-import { UsageDailyChart } from "./UsageDailyChart";
+import { UsageDailyChart, type UsageChartKind } from "./UsageDailyChart";
+import { UsageTokenHeatmap } from "./UsageTokenHeatmap";
 import { asV1DriverKind, providerColorForDriver } from "./usageData";
 
 export type TokensMetric = "tokens" | "cost";
+/** What the time-series section draws: the contribution calendar (30D, All) or the chart as lines or bars. */
+export type UsageChartView = "heatmap" | UsageChartKind;
+/** 30D and All open on the calendar or on the chart. */
+export type UsageLongRangeView = "heatmap" | "chart";
 
 export interface TokensCostViewProps {
   readonly breakdown: ThreadTokenBreakdown | LedgerTokenBreakdown;
@@ -41,6 +47,15 @@ export interface TokensCostViewProps {
   readonly range?: UsageLedgerRange;
   readonly onRangeChange?: (range: UsageLedgerRange) => void;
   readonly chartSeries?: LedgerChartSeries | null;
+  /** Today by hour; null when the host sent no hourly rows (the day then shows as one column). */
+  readonly hourlySeries?: LedgerChartSeries | null;
+  /** The contribution calendar of the 30D or All range. */
+  readonly heatmap?: LedgerHeatmap | null;
+  readonly chartKind?: UsageChartKind;
+  readonly longRangeView?: UsageLongRangeView;
+  readonly onChartViewChange?: (view: UsageChartView) => void;
+  /** Shown under the totals hero: the machines a fleet ledger covers. */
+  readonly machineBreakdown?: ReactNode;
   readonly ledgerGeneratedAt?: string | null;
   readonly timestampFormat?: TimestampFormat;
   readonly timeZone?: string;
@@ -242,6 +257,12 @@ export function TokensCostView({
   range = "7d",
   onRangeChange,
   chartSeries = null,
+  hourlySeries = null,
+  heatmap = null,
+  chartKind = "bar",
+  longRangeView = "heatmap",
+  onChartViewChange,
+  machineBreakdown = null,
   ledgerGeneratedAt = null,
   timestampFormat = "locale",
   timeZone = "UTC",
@@ -326,8 +347,19 @@ export function TokensCostView({
     ? t(ledger ? (one ? "usage.tokens.heroSessionOne" : "usage.tokens.heroSessionOther") : (one ? "usage.tokens.heroThreadOne" : "usage.tokens.heroThreadOther"), { count })
     : breakdown.totalCostUsd === null ? t("usage.tokens.setPrices") : t(costKey, { count });
 
-  const hasChart =
-    chartSeries !== null && chartSeries.days.length > 0 && chartSeries.providers.length > 0;
+  const longRange = range === "30d" || range === "all";
+  const showHeatmap = ledger && longRange && longRangeView === "heatmap" && heatmap !== null;
+  const hourly = range === "today" && hourlySeries !== null;
+  const series = hourly ? hourlySeries : chartSeries;
+  const hasSeries = series !== null && series.days.length > 0 && series.providers.length > 0;
+  const chartView: UsageChartView = showHeatmap ? "heatmap" : chartKind;
+  const viewOptions: ReadonlyArray<UsageChartView> =
+    ledger && longRange && heatmap !== null ? ["heatmap", "line", "bar"] : ["line", "bar"];
+  const chartHeading = showHeatmap
+    ? metric === "cost" ? t("usage.heatmap.costTitle") : t("usage.heatmap.tokensTitle")
+    : hourly
+      ? metric === "cost" ? t("usage.chart.hourlyCost") : t("usage.chart.hourlyTokens")
+      : metric === "cost" ? t("usage.tokens.dailyCost") : t("usage.tokens.dailyTokens");
 
   const scannedLabel =
     ledgerGeneratedAt !== null && Number.isFinite(Date.parse(ledgerGeneratedAt))
@@ -468,22 +500,49 @@ export function TokensCostView({
             </div>
           </section>
 
-          {hasChart ? (
+          {machineBreakdown}
+
+          {showHeatmap || hasSeries ? (
             <section
               aria-label={t("usage.tokens.dailyChart")}
               data-usage-daily-chart=""
+              data-usage-chart-view={chartView}
               className="flex flex-col gap-2"
             >
-              <h2 className="text-sm font-medium text-foreground">
-                {metric === "cost" ? t("usage.tokens.dailyCost") : t("usage.tokens.dailyTokens")}
-              </h2>
-              <UsageDailyChart
-                providers={chartSeries.providers}
-                days={chartSeries.days}
-                daily={chartSeries.daily}
-                metric={metric}
-                onOpenModelPrices={() => openModelPrices(null)}
-              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-medium text-foreground">{chartHeading}</h2>
+                {onChartViewChange ? (
+                  <ToggleGroup
+                    aria-label={t("usage.chart.viewAria")}
+                    data-usage-chart-view-selector=""
+                    variant="segmented"
+                    value={[chartView]}
+                    onValueChange={(next) => {
+                      const picked = next[0];
+                      if (picked === "heatmap" || picked === "line" || picked === "bar") onChartViewChange(picked);
+                    }}
+                  >
+                    {viewOptions.map((option) => (
+                      <Toggle key={option} value={option}>
+                        {t(({ heatmap: "usage.chart.heatmap", line: "usage.chart.line", bar: "usage.chart.bar" } as const)[option])}
+                      </Toggle>
+                    ))}
+                  </ToggleGroup>
+                ) : null}
+              </div>
+              {showHeatmap ? (
+                <UsageTokenHeatmap heatmap={heatmap} metric={metric} />
+              ) : series !== null ? (
+                <UsageDailyChart
+                  providers={series.providers}
+                  days={series.days}
+                  daily={series.daily}
+                  metric={metric}
+                  kind={chartKind}
+                  hourly={hourly}
+                  onOpenModelPrices={() => openModelPrices(null)}
+                />
+              ) : null}
             </section>
           ) : null}
 

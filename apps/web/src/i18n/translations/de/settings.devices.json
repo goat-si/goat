@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "Dein Telefon mit diesem Computer verbinden lassen",
   "settings.devices.lanTimeout": "Dieser Computer hat nicht rechtzeitig begonnen, Verbindungen in diesem Netzwerk anzunehmen. Versuche erneut, ein Gerät zu koppeln.",
   "settings.devices.lastSeenAgo": "Zuletzt gesehen {time}",
+  "settings.devices.overviewSubtitle": "Verbinden Sie iPhones, iPads, Android-Geräte, Simulatoren und gekoppelte Mobilgeräte.",
   "settings.devices.pairDevice": "Gerät koppeln",
   "settings.devices.pairedAgo": "Gekoppelt {time}",
   "settings.devices.pairingCodeAria": "Kopplungscode",

@@ -137,3 +137,38 @@ describe("usage ledger feed (subscribe_usage / query_usage)", () => {
     rewatch();
   });
 });
+
+describe("scoped usage ledger (query_usage machine / fleet)", () => {
+  it("reads another machine's and the fleet's ledger without touching this host's own", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const unwatch = client.watchUsageLedger();
+    await tick(5);
+    const own = client.getSnapshot().usageLedger;
+    if (!own) throw new Error("expected this host's usage ledger");
+    const studio = { ...own, generatedAt: "2026-12-01T09:00:00.000Z" };
+
+    // An older host drops machine/fleet and answers with its own ledger: never read as the other machine's.
+    expect(await client.queryScopedUsageLedger({ machine: { nodeId: "studio", name: "studio" } })).toBeNull();
+
+    fake.serveRemoteUsageLedgers({ studio, laptop: "unreachable" }, { nodeId: "here", name: "here" });
+    const one = await client.queryScopedUsageLedger({ machine: { nodeId: "studio", name: "studio" } });
+    expect(one?.snapshot.generatedAt).toBe("2026-12-01T09:00:00.000Z");
+    expect(one?.scope.machines.map((m) => [m.machine.nodeId, m.status])).toEqual([["studio", "reporting"]]);
+
+    const fleet = await client.queryScopedUsageLedger({ fleet: true }, { refresh: true });
+    expect(fleet?.scope.machines.map((m) => [m.machine.nodeId, m.status])).toEqual([
+      ["here", "reporting"],
+      ["studio", "reporting"],
+      ["laptop", "unreachable"],
+    ]);
+    expect(fleet?.snapshot.all.totals.totalTokens).toBe(own.all.totals.totalTokens * 2);
+
+    const frames = (fake.received as unknown as Array<{ type: string; machine?: unknown; fleet?: boolean; refresh?: boolean }>).filter((f) => f.type === "query_usage");
+    expect(frames.at(-1)).toMatchObject({ fleet: true, refresh: true });
+    expect(frames.at(-2)).toMatchObject({ machine: { nodeId: "studio", name: "studio" } });
+    // This host's own ledger stays this host's.
+    expect(client.getSnapshot().usageLedger?.generatedAt).toBe(own.generatedAt);
+    unwatch();
+  });
+});

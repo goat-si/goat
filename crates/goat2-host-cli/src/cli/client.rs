@@ -654,6 +654,8 @@ impl HostClient {
         let frame = ClientFrame::QueryUsage {
             req_id: req_id.clone(),
             refresh: refresh.then_some(true),
+            machine: None,
+            fleet: None,
         };
         let value = self.send_command(&req_id, &frame, COMMAND_TIMEOUT).await?;
         value

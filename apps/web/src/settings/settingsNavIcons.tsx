@@ -110,6 +110,26 @@ export function SettingsComputerUseSvg({ size = 16, style }: IconProps) {
   );
 }
 
+export function SettingsBrowserSvg({ size = 16, style }: IconProps) {
+  return (
+    <svg {...SVG_BASE(size, style)}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.5 9.5h17M3.5 14.5h17" />
+      <ellipse cx="12" cy="12" rx="4" ry="9" />
+    </svg>
+  );
+}
+
+export function SettingsVaultSvg({ size = 16, style }: IconProps) {
+  return (
+    <svg {...SVG_BASE(size, style)}>
+      <rect x="4" y="10.5" width="16" height="10" rx="2.5" />
+      <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+      <circle cx="12" cy="15.5" r="1.25" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function SettingsSecuritySystemSvg({ size = 16, style }: IconProps) {
   return (
     <svg {...SVG_BASE(size, style)}>

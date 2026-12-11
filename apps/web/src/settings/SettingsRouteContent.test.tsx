@@ -18,7 +18,11 @@ vi.mock("./ProvidersSettingsPage.tsx", () => ({ ProvidersSettingsMain: () => <di
 vi.mock("./BotsChannelsSettingsPage.tsx", () => ({ BotsChannelsSettingsMain: () => <div>Bots & Channels pane</div> }));
 vi.mock("./ProjectsGitSettingsPage.tsx", () => ({ ProjectsGitSettingsMain: () => <div>Projects & Git pane</div> }));
 vi.mock("./MemoryStorageSettingsPage.tsx", () => ({ MemoryStorageSettingsMain: () => <div>Memory & Storage pane</div> }));
-vi.mock("./SecuritySystemSettingsPage.tsx", () => ({ SecuritySystemSettingsMain: () => <div>Security & System pane</div> }));
+vi.mock("./BrowserSettingsPage.tsx", () => ({ BrowserSettingsMain: () => <div>Browser pane</div> }));
+vi.mock("./SecuritySystemSettingsPage.tsx", () => ({
+  SecuritySystemSettingsMain: () => <div>Security & System pane</div>,
+  VaultSecretsPage: () => <div>Vault & Secrets pane</div>,
+}));
 vi.mock("./FleetSettingsPage.tsx", () => ({
   SETTINGS_FLEET_PATH: "/settings/fleet",
   FleetSettingsMain: ({ tab, onOpenDevices, onOpenMachineSettings }: any) => (

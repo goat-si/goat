@@ -83,6 +83,965 @@ pub(crate) fn closed_root_nodes(root: &Value) -> Option<Vec<u64>> {
     })
 }
 
+const SENSITIVE_HOST_SUFFIXES: &[&str] = &[
+    "accounts.google.com",
+    "login.microsoftonline.com",
+    "login.live.com",
+    "appleid.apple.com",
+    "idmsa.apple.com",
+    "auth0.com",
+    "okta.com",
+    "oktapreview.com",
+    "onelogin.com",
+    "duo.com",
+    "duosecurity.com",
+    "nid.naver.com",
+    "accounts.kakao.com",
+    "kauth.kakao.com",
+    "stripe.com",
+    "paypal.com",
+    "braintreegateway.com",
+    "adyen.com",
+    "square.com",
+    "squareup.com",
+    "tosspayments.com",
+    "inicis.com",
+    "kginicis.com",
+    "nicepay.co.kr",
+    "kcp.co.kr",
+    "danal.co.kr",
+    "kakaopay.com",
+    "pay.naver.com",
+    "payco.com",
+    "iamport.kr",
+    "portone.io",
+    "1password.com",
+    "bitwarden.com",
+    "lastpass.com",
+    "dashlane.com",
+    "keepersecurity.com",
+    "nordpass.com",
+    "roboform.com",
+    "enpass.io",
+    "recaptcha.net",
+    "hcaptcha.com",
+    "challenges.cloudflare.com",
+    "arkoselabs.com",
+    "funcaptcha.com",
+    "niceid.co.kr",
+    "kmcert.com",
+    "sci.co.kr",
+    "passauth.co.kr",
+];
+
+const SENSITIVE_HOST_LABELS: &[&str] = &[
+    "auth", "oauth", "login", "signin", "sso", "idp", "identity", "passkey", "pay", "payment",
+    "payments", "checkout", "billing", "pg", "card", "vault", "cert",
+];
+
+pub(crate) fn is_sensitive_origin(url_str: &str, blocked_hosts: &[String]) -> bool {
+    let Ok(parsed) = url::Url::parse(url_str) else {
+        return true;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return true;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return true;
+    }
+    let Some(raw_host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return true;
+    };
+    let host = raw_host.trim_end_matches('.');
+    if host.is_empty() {
+        return true;
+    }
+    if goat2_contracts::blocked_browser_hosts::url_is_blocked(url_str, blocked_hosts) {
+        return true;
+    }
+    if goat2_host_secrets::blocked_hosts::is_blocked_host(host).is_some() {
+        return true;
+    }
+    if let Some(first_label) = host.split('.').next()
+        && SENSITIVE_HOST_LABELS.contains(&first_label)
+    {
+        return true;
+    }
+    SENSITIVE_HOST_SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
+/// Offset applied to Raw CDP backendNodeIds returned for pierced closed-shadow elements so they
+/// never collide with `observe.js`'s synthetic isolated-world element registry ids (1, 2, 3, ...).
+pub(crate) const CLOSED_SHADOW_ID_OFFSET: u64 = 1_000_000_000;
+
+/// Result of observing closed shadow roots in the main document via `DOMSnapshot.captureSnapshot`.
+#[derive(Default)]
+pub(crate) struct ClosedShadowObserveResult {
+    pub(crate) elements: Vec<Value>,
+    pub(crate) secrets: Vec<String>,
+    pub(crate) admitted_backend_ids: Vec<u64>,
+}
+
+const CLOSED_SNAPSHOT_STYLES: &[&str] = &[
+    "visibility",
+    "display",
+    "-webkit-text-security",
+    "-webkit-user-modify",
+];
+
+fn snapshot_str(strings: &[Value], idx: Option<i64>) -> &str {
+    let Some(i) = idx.and_then(|v| usize::try_from(v).ok()) else {
+        return "";
+    };
+    strings.get(i).and_then(Value::as_str).unwrap_or("")
+}
+
+fn rare_string_map(data: &Value) -> std::collections::HashMap<usize, i64> {
+    let mut out = std::collections::HashMap::new();
+    let (Some(indices), Some(values)) = (data["index"].as_array(), data["value"].as_array()) else {
+        return out;
+    };
+    for (idx, val) in indices.iter().zip(values.iter()) {
+        if let (Some(i), Some(v)) = (
+            idx.as_u64().and_then(|n| usize::try_from(n).ok()),
+            val.as_i64(),
+        ) {
+            out.insert(i, v);
+        }
+    }
+    out
+}
+
+fn rare_bool_set(data: &Value) -> std::collections::HashSet<usize> {
+    data["index"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()))
+        .collect()
+}
+
+fn snapshot_attrs<'a>(
+    attrs_col: Option<&Value>,
+    strings: &'a [Value],
+    node: usize,
+) -> std::collections::HashMap<String, &'a str> {
+    let mut map = std::collections::HashMap::new();
+    let Some(list) = attrs_col
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.get(node))
+        .and_then(Value::as_array)
+    else {
+        return map;
+    };
+    let mut i = 0;
+    while i + 1 < list.len() {
+        let k = snapshot_str(strings, list[i].as_i64());
+        let v = snapshot_str(strings, list[i + 1].as_i64());
+        if !k.is_empty() {
+            map.insert(k.to_ascii_lowercase(), v);
+        }
+        i += 2;
+    }
+    map
+}
+
+fn closed_snapshot_states(
+    attrs: &std::collections::HashMap<String, &str>,
+    is_checked: bool,
+    is_selected: bool,
+) -> Vec<&'static str> {
+    let mut states = Vec::new();
+    if attrs.contains_key("disabled") || attrs.get("aria-disabled").copied() == Some("true") {
+        states.push("disabled");
+    }
+    if is_checked
+        || attrs.contains_key("checked")
+        || attrs.get("aria-checked").copied() == Some("true")
+    {
+        states.push("checked");
+    }
+    if attrs.get("aria-checked").copied() == Some("mixed")
+        || attrs.get("aria-pressed").copied() == Some("mixed")
+    {
+        states.push("mixed");
+    }
+    match attrs.get("aria-expanded").copied() {
+        Some("true") => states.push("expanded"),
+        Some("false") => states.push("collapsed"),
+        _ => {}
+    }
+    if attrs.get("aria-pressed").copied() == Some("true") {
+        states.push("pressed");
+    }
+    if is_selected || attrs.get("aria-selected").copied() == Some("true") {
+        states.push("selected");
+    }
+    if attrs.contains_key("readonly") || attrs.get("aria-readonly").copied() == Some("true") {
+        states.push("readonly");
+    }
+    if attrs.contains_key("required") || attrs.get("aria-required").copied() == Some("true") {
+        states.push("required");
+    }
+    if attrs
+        .get("aria-invalid")
+        .copied()
+        .is_some_and(|v| !v.is_empty() && v != "false")
+    {
+        states.push("invalid");
+    }
+    if attrs.get("aria-modal").copied() == Some("true") {
+        states.push("modal");
+    }
+    states
+}
+
+fn matches_observe_query(entry: &Value, query: Option<&Value>) -> bool {
+    let Some(q) = query.and_then(Value::as_object) else {
+        return true;
+    };
+    if let Some(role) = q.get("role").and_then(Value::as_str) {
+        let wanted = role.trim().to_ascii_lowercase();
+        let got = entry["role"].as_str().unwrap_or("").to_ascii_lowercase();
+        if !got.contains(&wanted) {
+            return false;
+        }
+    }
+    if let Some(name) = q.get("name").and_then(Value::as_str) {
+        let wanted = name.trim().to_lowercase();
+        let got = entry["name"].as_str().unwrap_or("").to_lowercase();
+        if !got.contains(&wanted) {
+            return false;
+        }
+    }
+    if let Some(text) = q.get("text").and_then(Value::as_str) {
+        let wanted = text.trim().to_lowercase();
+        let got_text = entry["text"].as_str().unwrap_or("").to_lowercase();
+        let got_name = entry["name"].as_str().unwrap_or("").to_lowercase();
+        if !got_text.contains(&wanted) && !got_name.contains(&wanted) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parses closed shadow roots in `documents[0]` (main frame ONLY — never descending into
+/// `contentDocumentIndex` or subframe documents) from a `DOMSnapshot.captureSnapshot` reply.
+/// Returns `Err(())` to fail closed on malformed snapshots, excessive depth/hosts/nodes.
+pub(crate) fn parse_closed_shadow_snapshot(
+    snapshot: &Value,
+    page_url: &str,
+    blocked_hosts: &[String],
+    query: Option<&Value>,
+) -> Result<ClosedShadowObserveResult, ()> {
+    let strings = snapshot["strings"].as_array().ok_or(())?;
+    let documents = snapshot["documents"].as_array().ok_or(())?;
+    let Some(doc0) = documents.first() else {
+        return Ok(ClosedShadowObserveResult::default());
+    };
+    let nodes = &doc0["nodes"];
+    let node_types = match nodes["nodeType"].as_array() {
+        Some(arr) => arr,
+        None => return Ok(ClosedShadowObserveResult::default()),
+    };
+    let count = node_types.len();
+    if count == 0 {
+        return Ok(ClosedShadowObserveResult::default());
+    }
+    let shadow_types = rare_string_map(&nodes["shadowRootType"]);
+    let has_any_closed = shadow_types
+        .values()
+        .any(|&idx| snapshot_str(strings, Some(idx)) == "closed");
+    if !has_any_closed {
+        return Ok(ClosedShadowObserveResult::default());
+    }
+
+    let parent_col = nodes["parentIndex"].as_array();
+    let backend_col = nodes["backendNodeId"].as_array();
+    let name_col = nodes["nodeName"].as_array();
+    let value_col = nodes["nodeValue"].as_array();
+    let attrs_col = nodes.get("attributes");
+
+    let parent_of = |i: usize| -> i32 {
+        parent_col
+            .and_then(|a| a.get(i))
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(-1)
+    };
+    let backend_of = |i: usize| -> Option<u64> {
+        backend_col
+            .and_then(|a| a.get(i))
+            .and_then(Value::as_u64)
+            .filter(|&id| id > 0)
+    };
+    let is_closed_root = |i: usize| -> bool {
+        shadow_types
+            .get(&i)
+            .is_some_and(|&idx| snapshot_str(strings, Some(idx)) == "closed")
+    };
+
+    // Resolve `in_closed` for every node defensively (guards cycles and depth > MAX_DEPTH).
+    let mut in_closed = vec![0u8; count]; // 0 = unknown, 1 = no, 2 = yes
+    for i in 0..count {
+        if in_closed[i] != 0 {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut cur = i;
+        let mut resolved = 1u8;
+        for _ in 0..=MAX_DEPTH {
+            if is_closed_root(cur) {
+                resolved = 2;
+                break;
+            }
+            if in_closed[cur] != 0 {
+                resolved = in_closed[cur];
+                break;
+            }
+            chain.push(cur);
+            let p = parent_of(cur);
+            if p < 0 || (p as usize) >= count {
+                resolved = 1;
+                break;
+            }
+            cur = p as usize;
+            if chain.len() > MAX_DEPTH {
+                return Err(());
+            }
+        }
+        for idx in chain {
+            in_closed[idx] = resolved;
+        }
+        if is_closed_root(i) {
+            in_closed[i] = 2;
+        }
+    }
+
+    let mut top_closed_roots = Vec::new();
+    for i in 0..count {
+        if is_closed_root(i) {
+            let p = parent_of(i);
+            let parent_in_closed = p >= 0 && (p as usize) < count && in_closed[p as usize] == 2;
+            if !parent_in_closed {
+                top_closed_roots.push(i);
+            }
+        }
+    }
+    if top_closed_roots.len() > 256 {
+        return Err(());
+    }
+
+    let doc_url = snapshot_str(strings, doc0["documentURL"].as_i64());
+    let fence_closed = is_sensitive_origin(page_url, blocked_hosts)
+        || (!doc_url.is_empty() && is_sensitive_origin(doc_url, blocked_hosts));
+
+    if fence_closed {
+        let mut elements = Vec::new();
+        for root_idx in top_closed_roots {
+            let host_idx = parent_of(root_idx);
+            let host_bid = (host_idx >= 0 && (host_idx as usize) < count)
+                .then(|| backend_of(host_idx as usize))
+                .flatten();
+            let Some(raw_bid) = backend_of(root_idx).or(host_bid) else {
+                continue;
+            };
+            elements.push(json!({
+                "frameId": "main",
+                "backendNodeId": CLOSED_SHADOW_ID_OFFSET.saturating_add(raw_bid),
+                "parentBackendNodeId": host_bid,
+                "role": "generic",
+                "omitted": "closed_shadow",
+            }));
+        }
+        return Ok(ClosedShadowObserveResult {
+            elements,
+            secrets: Vec::new(),
+            admitted_backend_ids: Vec::new(),
+        });
+    }
+
+    let input_values = rare_string_map(&nodes["inputValue"]);
+    let text_values = rare_string_map(&nodes["textValue"]);
+    let input_checked = rare_bool_set(&nodes["inputChecked"]);
+    let option_selected = rare_bool_set(&nodes["optionSelected"]);
+
+    let layout = &doc0["layout"];
+    let mut layout_of = std::collections::HashMap::new();
+    if let Some(node_indices) = layout["nodeIndex"].as_array() {
+        for (at, v) in node_indices.iter().enumerate() {
+            if let Some(n) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                layout_of.entry(n).or_insert(at);
+            }
+        }
+    }
+    let bounds_arr = layout["bounds"].as_array();
+    let styles_arr = layout["styles"].as_array();
+    let layout_text_arr = layout["text"].as_array();
+    let style_at = |node: usize, style_idx: usize| -> &str {
+        layout_of
+            .get(&node)
+            .and_then(|&at| styles_arr.and_then(|a| a.get(at)))
+            .and_then(Value::as_array)
+            .and_then(|row| row.get(style_idx))
+            .and_then(Value::as_i64)
+            .map(|s_idx| snapshot_str(strings, Some(s_idx)))
+            .unwrap_or("")
+    };
+    let bounds_at = |node: usize| -> Option<Value> {
+        let at = *layout_of.get(&node)?;
+        let box_arr = bounds_arr?.get(at)?.as_array()?;
+        if box_arr.len() < 4 {
+            return None;
+        }
+        let (x, y, w, h) = (
+            box_arr[0].as_f64()?,
+            box_arr[1].as_f64()?,
+            box_arr[2].as_f64()?,
+            box_arr[3].as_f64()?,
+        );
+        if ![x, y, w, h].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(json!({
+            "x": x.round(),
+            "y": y.round(),
+            "width": w.round(),
+            "height": h.round(),
+        }))
+    };
+    let text_of_node = |node: usize| -> String {
+        if let Some(&at) = layout_of.get(&node)
+            && let Some(idx) = layout_text_arr
+                .and_then(|a| a.get(at))
+                .and_then(Value::as_i64)
+        {
+            let lt = snapshot_str(strings, Some(idx));
+            if !lt.is_empty() {
+                return lt.to_owned();
+            }
+        }
+        snapshot_str(
+            strings,
+            value_col.and_then(|a| a.get(node)).and_then(Value::as_i64),
+        )
+        .to_owned()
+    };
+
+    // Pass 1: classify skipped tags, hidden subtrees, fields, and collect field/label text.
+    let mut skip = vec![false; count];
+    let mut hidden_subtree = vec![false; count];
+    let mut is_field = vec![false; count];
+    let mut field_of = vec![-1i32; count];
+    let mut field_text: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut label_of = vec![-1i32; count];
+    let mut label_text: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut id_text: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut id_of_ancestor = vec![-1i32; count];
+    let mut id_attr_at: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut label_for_map: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut attrs_cache: std::collections::HashMap<usize, std::collections::HashMap<String, &str>> =
+        std::collections::HashMap::new();
+    let mut secrets: Vec<String> = Vec::new();
+
+    for i in 0..count {
+        if in_closed[i] != 2 {
+            continue;
+        }
+        let p = parent_of(i);
+        if p >= 0 && (p as usize) < count && in_closed[p as usize] == 2 {
+            let pu = p as usize;
+            if skip[pu] {
+                skip[i] = true;
+            }
+            if hidden_subtree[pu] {
+                hidden_subtree[i] = true;
+            }
+            field_of[i] = field_of[pu];
+            label_of[i] = label_of[pu];
+            id_of_ancestor[i] = id_of_ancestor[pu];
+        }
+        if skip[i] {
+            continue;
+        }
+        let nt = node_types[i].as_u64().unwrap_or(0);
+        if nt == 3 {
+            let piece = text_of_node(i);
+            if field_of[i] >= 0 {
+                field_text
+                    .entry(field_of[i] as usize)
+                    .or_default()
+                    .push_str(&piece);
+            } else {
+                if label_of[i] >= 0 {
+                    let entry = label_text.entry(label_of[i] as usize).or_default();
+                    if !entry.is_empty() && !piece.is_empty() {
+                        entry.push(' ');
+                    }
+                    entry.push_str(piece.trim());
+                }
+                if id_of_ancestor[i] >= 0
+                    && let Some(id_val) = id_attr_at.get(&(id_of_ancestor[i] as usize))
+                {
+                    let entry = id_text.entry(id_val.clone()).or_default();
+                    if !entry.is_empty() && !piece.is_empty() {
+                        entry.push(' ');
+                    }
+                    entry.push_str(piece.trim());
+                }
+            }
+            continue;
+        }
+        if nt != 1 {
+            continue;
+        }
+        let tag = snapshot_str(
+            strings,
+            name_col.and_then(|a| a.get(i)).and_then(Value::as_i64),
+        )
+        .to_ascii_uppercase();
+        if matches!(
+            tag.as_str(),
+            "SCRIPT" | "STYLE" | "NOSCRIPT" | "TEMPLATE" | "HEAD" | "TITLE" | "META" | "LINK"
+        ) {
+            skip[i] = true;
+            continue;
+        }
+        let attrs = snapshot_attrs(attrs_col, strings, i);
+        let vis = style_at(i, 0);
+        let disp = style_at(i, 1);
+        if attrs.contains_key("hidden")
+            || disp.eq_ignore_ascii_case("none")
+            || vis.eq_ignore_ascii_case("hidden")
+            || vis.eq_ignore_ascii_case("collapse")
+        {
+            hidden_subtree[i] = true;
+        }
+        if let Some(&id_val) = attrs.get("id").filter(|v| !v.is_empty()) {
+            id_attr_at.insert(i, id_val.to_owned());
+            id_of_ancestor[i] = i as i32;
+        }
+        if tag == "LABEL" {
+            label_of[i] = i as i32;
+            if let Some(&for_id) = attrs.get("for").filter(|v| !v.is_empty()) {
+                label_for_map.entry(for_id.to_owned()).or_default().push(i);
+            }
+        }
+        let input_type = attrs
+            .get("type")
+            .copied()
+            .unwrap_or("text")
+            .to_ascii_lowercase();
+        let user_modify = style_at(i, 3);
+        let editable = attrs.get("contenteditable").is_some_and(|&v| v != "false")
+            || user_modify.starts_with("read-write");
+        let is_button_input = tag == "INPUT"
+            && matches!(input_type.as_str(), "button" | "submit" | "reset" | "image");
+        if tag == "INPUT" && input_type == "hidden" {
+            let live_val = input_values
+                .get(&i)
+                .map(|&idx| snapshot_str(strings, Some(idx)))
+                .filter(|v| !v.is_empty())
+                .or_else(|| attrs.get("value").copied())
+                .unwrap_or("");
+            let desc = super::redact::FieldDescriptor {
+                type_: attrs.get("type").map(|s| (*s).to_owned()),
+                autocomplete: attrs.get("autocomplete").map(|s| (*s).to_owned()),
+                name: attrs.get("name").map(|s| (*s).to_owned()),
+                id: attrs.get("id").map(|s| (*s).to_owned()),
+                aria_label: attrs.get("aria-label").map(|s| (*s).to_owned()),
+                placeholder: attrs.get("placeholder").map(|s| (*s).to_owned()),
+                title: attrs.get("title").map(|s| (*s).to_owned()),
+                label_texts: Vec::new(),
+                value: (!live_val.is_empty()).then(|| live_val.to_owned()),
+                masked_by_css: false,
+            };
+            if super::redact::is_sensitive_field(&desc) && live_val.len() >= 3 {
+                secrets.push(live_val.to_owned());
+            }
+            skip[i] = true;
+            continue;
+        }
+        let field = tag == "TEXTAREA"
+            || tag == "SELECT"
+            || (tag == "INPUT" && !is_button_input)
+            || editable;
+        if field && field_of[i] == -1 {
+            is_field[i] = true;
+            field_of[i] = i as i32;
+        }
+        attrs_cache.insert(i, attrs);
+    }
+
+    // Pass 2: evaluate EVERY closed-shadow field (hidden or visible!) via `redact::is_sensitive_field`
+    // using live snapshot values (`inputValue`, `textValue`, contenteditable text) and CSS masking.
+    let mut sensitive_field = vec![false; count];
+    let mut field_live_value: std::collections::HashMap<usize, String> =
+        std::collections::HashMap::new();
+    let mut field_label_texts: std::collections::HashMap<usize, Vec<String>> =
+        std::collections::HashMap::new();
+    for i in 0..count {
+        if !is_field[i] {
+            continue;
+        }
+        let tag = snapshot_str(
+            strings,
+            name_col.and_then(|a| a.get(i)).and_then(Value::as_i64),
+        )
+        .to_ascii_uppercase();
+        let Some(attrs) = attrs_cache.get(&i) else {
+            continue;
+        };
+        let editable = tag != "INPUT" && tag != "TEXTAREA" && tag != "SELECT";
+        let live_val = if tag == "TEXTAREA" {
+            text_values
+                .get(&i)
+                .map(|&idx| snapshot_str(strings, Some(idx)).to_owned())
+                .filter(|s| !s.is_empty())
+                .or_else(|| field_text.get(&i).cloned())
+                .unwrap_or_default()
+        } else if editable {
+            field_text.get(&i).cloned().unwrap_or_default()
+        } else if tag == "SELECT" {
+            String::new()
+        } else {
+            input_values
+                .get(&i)
+                .map(|&idx| snapshot_str(strings, Some(idx)))
+                .filter(|v| !v.is_empty())
+                .or_else(|| attrs.get("value").copied())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let mut labels = Vec::new();
+        if label_of[i] >= 0
+            && let Some(txt) = label_text.get(&(label_of[i] as usize))
+            && !txt.trim().is_empty()
+        {
+            labels.push(txt.trim().to_owned());
+        }
+        if let Some(&id_val) = attrs.get("id")
+            && let Some(lbl_indices) = label_for_map.get(id_val)
+        {
+            for &lbl_idx in lbl_indices {
+                if let Some(txt) = label_text.get(&lbl_idx)
+                    && !txt.trim().is_empty()
+                {
+                    labels.push(txt.trim().to_owned());
+                }
+            }
+        }
+        if let Some(&labelled_by) = attrs.get("aria-labelledby") {
+            for ref_id in labelled_by.split_whitespace() {
+                if let Some(txt) = id_text.get(ref_id)
+                    && !txt.trim().is_empty()
+                {
+                    labels.push(txt.trim().to_owned());
+                }
+            }
+        }
+        let text_security = style_at(i, 2);
+        let masked_by_css =
+            !text_security.is_empty() && !text_security.eq_ignore_ascii_case("none");
+        let desc = super::redact::FieldDescriptor {
+            type_: attrs.get("type").map(|s| (*s).to_owned()),
+            autocomplete: attrs.get("autocomplete").map(|s| (*s).to_owned()),
+            name: attrs.get("name").map(|s| (*s).to_owned()),
+            id: attrs.get("id").map(|s| (*s).to_owned()),
+            aria_label: attrs.get("aria-label").map(|s| (*s).to_owned()),
+            placeholder: attrs.get("placeholder").map(|s| (*s).to_owned()),
+            title: attrs.get("title").map(|s| (*s).to_owned()),
+            label_texts: labels.clone(),
+            value: (!live_val.is_empty()).then(|| live_val.clone()),
+            masked_by_css,
+        };
+        if super::redact::is_sensitive_field(&desc) {
+            sensitive_field[i] = true;
+            if live_val.len() >= 3 {
+                secrets.push(live_val.clone());
+            }
+        }
+        field_live_value.insert(i, live_val);
+        field_label_texts.insert(i, labels);
+    }
+
+    // Pass 3: emit visible closed-shadow elements (deduplicated, offset-applied, query-filtered).
+    let mut elements = Vec::new();
+    let mut admitted_backend_ids = Vec::new();
+    let mut seen_bids = std::collections::HashSet::new();
+    let mut emitted_total = 0usize;
+
+    let map_parent_bid = |node: usize| -> Option<u64> {
+        let p = parent_of(node);
+        if p < 0 || (p as usize) >= count {
+            return None;
+        }
+        let pu = p as usize;
+        let bid = backend_of(pu)?;
+        Some(if in_closed[pu] == 2 {
+            CLOSED_SHADOW_ID_OFFSET.saturating_add(bid)
+        } else {
+            bid
+        })
+    };
+
+    for i in 0..count {
+        if in_closed[i] != 2 || skip[i] || hidden_subtree[i] || !layout_of.contains_key(&i) {
+            continue;
+        }
+        let Some(raw_bid) = backend_of(i) else {
+            continue;
+        };
+        if !seen_bids.insert(raw_bid) {
+            continue;
+        }
+        let nt = node_types[i].as_u64().unwrap_or(0);
+        let offset_bid = CLOSED_SHADOW_ID_OFFSET.saturating_add(raw_bid);
+        let parent_bid = map_parent_bid(i);
+        let mut entry = if nt == 3 {
+            if field_of[i] >= 0 {
+                continue;
+            }
+            let raw_text = text_of_node(i);
+            let trimmed = raw_text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if trimmed.is_empty() {
+                continue;
+            }
+            json!({
+                "frameId": "main",
+                "backendNodeId": offset_bid,
+                "parentBackendNodeId": parent_bid,
+                "role": "text",
+                "text": trimmed,
+            })
+        } else if nt == 1 {
+            let Some(attrs) = attrs_cache.get(&i) else {
+                continue;
+            };
+            let tag = snapshot_str(
+                strings,
+                name_col.and_then(|a| a.get(i)).and_then(Value::as_i64),
+            )
+            .to_ascii_uppercase();
+            let input_type = attrs
+                .get("type")
+                .copied()
+                .unwrap_or("text")
+                .to_ascii_lowercase();
+            let user_modify = style_at(i, 3);
+            let editable = attrs.get("contenteditable").is_some_and(|&v| v != "false")
+                || user_modify.starts_with("read-write");
+            let is_button_input = tag == "INPUT"
+                && matches!(input_type.as_str(), "button" | "submit" | "reset" | "image");
+            let explicit_role = attrs
+                .get("role")
+                .and_then(|r| r.split_whitespace().next())
+                .map(str::to_ascii_lowercase);
+            let role = explicit_role.unwrap_or_else(|| match tag.as_str() {
+                "BUTTON" => "button".to_owned(),
+                "A" if attrs.contains_key("href") => "link".to_owned(),
+                "TEXTAREA" => "textbox".to_owned(),
+                "SELECT" => "combobox".to_owned(),
+                "INPUT" if is_button_input => "button".to_owned(),
+                "INPUT" if input_type == "checkbox" => "checkbox".to_owned(),
+                "INPUT" if input_type == "radio" => "radio".to_owned(),
+                "INPUT" if input_type == "search" => "searchbox".to_owned(),
+                "INPUT" if input_type == "number" => "spinbutton".to_owned(),
+                "INPUT" if input_type == "range" => "slider".to_owned(),
+                "INPUT" if input_type == "file" => "button".to_owned(),
+                "INPUT" => "textbox".to_owned(),
+                "IMG" => "img".to_owned(),
+                "CANVAS" => "canvas".to_owned(),
+                "DIALOG" => "dialog".to_owned(),
+                t if t.len() == 2
+                    && t.starts_with('H')
+                    && matches!(t.as_bytes()[1], b'1'..=b'6') =>
+                {
+                    "heading".to_owned()
+                }
+                _ if editable => "textbox".to_owned(),
+                _ => "generic".to_owned(),
+            });
+            let checked = input_checked.contains(&i)
+                || attrs.contains_key("checked")
+                || attrs.get("aria-checked").copied() == Some("true");
+            let selected = option_selected.contains(&i);
+            let states = closed_snapshot_states(attrs, checked, selected);
+
+            if is_field[i] {
+                let val = field_live_value.get(&i).map(String::as_str).unwrap_or("");
+                let kind = if editable && tag != "INPUT" {
+                    "contenteditable"
+                } else if tag == "TEXTAREA" {
+                    "textarea"
+                } else if tag == "SELECT" {
+                    "select"
+                } else {
+                    match input_type.as_str() {
+                        "text" | "password" | "email" | "number" | "tel" | "url" | "search"
+                        | "date" | "checkbox" | "radio" | "range" | "file" => input_type.as_str(),
+                        _ => "other",
+                    }
+                };
+                let mut e = json!({
+                    "frameId": "main",
+                    "backendNodeId": offset_bid,
+                    "parentBackendNodeId": parent_bid,
+                    "role": role,
+                    "field": {
+                        "kind": kind,
+                        "filled": if matches!(kind, "checkbox" | "radio") { checked } else { !val.is_empty() },
+                    }
+                });
+                if matches!(kind, "checkbox" | "radio") {
+                    e["field"]["checked"] = json!(checked);
+                }
+                if attrs.contains_key("required")
+                    || attrs.get("aria-required").copied() == Some("true")
+                {
+                    e["field"]["required"] = json!(true);
+                }
+                if sensitive_field[i] {
+                    e["sensitive"] = json!(true);
+                } else if let Some(label) = attrs
+                    .get("aria-label")
+                    .copied()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::trim)
+                    .map(str::to_owned)
+                    .or_else(|| field_label_texts.get(&i).and_then(|v| v.first()).cloned())
+                    .or_else(|| {
+                        attrs
+                            .get("placeholder")
+                            .or_else(|| attrs.get("title"))
+                            .copied()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.trim().to_owned())
+                    })
+                {
+                    e["name"] = json!(label);
+                }
+                if !states.is_empty() {
+                    e["states"] = json!(states);
+                }
+                e
+            } else if field_of[i] == -1 && role != "generic" {
+                let mut e = json!({
+                    "frameId": "main",
+                    "backendNodeId": offset_bid,
+                    "parentBackendNodeId": parent_bid,
+                    "role": role,
+                });
+                if let Some(label) = attrs
+                    .get("aria-label")
+                    .or_else(|| attrs.get("alt"))
+                    .or_else(|| attrs.get("title"))
+                    .copied()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    e["name"] = json!(label.trim());
+                }
+                if tag == "A"
+                    && let Some(&href) = attrs.get("href")
+                {
+                    e["href"] = json!(href);
+                }
+                if tag.len() == 2
+                    && tag.starts_with('H')
+                    && let Some(lvl) = tag.as_bytes()[1].checked_sub(b'0')
+                    && (1..=6).contains(&lvl)
+                {
+                    e["level"] = json!(lvl);
+                }
+                if !states.is_empty() {
+                    e["states"] = json!(states);
+                }
+                e
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+
+        emitted_total += 1;
+        if emitted_total > MAX_CLOSED_NODES {
+            return Err(());
+        }
+        if let Some(bounds) = bounds_at(i) {
+            entry["bounds"] = bounds;
+        }
+        if matches_observe_query(&entry, query) {
+            elements.push(entry);
+            admitted_backend_ids.push(raw_bid);
+        }
+    }
+
+    Ok(ClosedShadowObserveResult {
+        elements,
+        secrets,
+        admitted_backend_ids,
+    })
+}
+
+/// Resolves the CSS viewport center of a pierced closed-shadow node via Raw CDP.
+pub(crate) async fn closed_shadow_node_center(
+    handle: &TabHandle,
+    raw_backend_node_id: u64,
+) -> Result<(f64, f64), OpError> {
+    let _ = handle
+        .cdp(
+            "DOM.scrollIntoViewIfNeeded",
+            json!({"backendNodeId": raw_backend_node_id}),
+        )
+        .await;
+    let quads = handle
+        .cdp(
+            "DOM.getContentQuads",
+            json!({"backendNodeId": raw_backend_node_id}),
+        )
+        .await?;
+    let first = quads["quads"]
+        .as_array()
+        .and_then(|q| q.first())
+        .and_then(Value::as_array)
+        .ok_or(OpError::Failed)?;
+    let pts: Vec<f64> = first.iter().filter_map(Value::as_f64).collect();
+    let rect = quad_rect(&pts).ok_or(OpError::Failed)?;
+    Ok((
+        (rect.x + rect.width / 2.0).round(),
+        (rect.y + rect.height / 2.0).round(),
+    ))
+}
+
+/// Raw CDP closed shadow DOM observation for `direct_cdp` via `DOMSnapshot.captureSnapshot`:
+/// - Reads main frame document (`documents[0]`) ONLY (never pierces same-process iframes).
+/// - On sensitive/fenced/blocked/opaque origins: emits one `omitted: "closed_shadow"` per closed
+///   host with `CLOSED_SHADOW_ID_OFFSET` applied, leaking nothing.
+/// - On non-sensitive origins: pierces closed shadow trees with live snapshot values, computed
+///   visibility/CSS-masking, full `redact::is_sensitive_field` checking, and fail-closed limits.
+pub(crate) async fn closed_shadow_observe_elements(
+    handle: &TabHandle,
+    url: &str,
+    query: Option<&Value>,
+) -> Result<ClosedShadowObserveResult, OpError> {
+    let snapshot = handle
+        .cdp(
+            "DOMSnapshot.captureSnapshot",
+            json!({
+                "computedStyles": CLOSED_SNAPSHOT_STYLES,
+                "includeDOMRects": true,
+            }),
+        )
+        .await?;
+    let policy = (handle.browser.policy)();
+    parse_closed_shadow_snapshot(&snapshot, url, &policy.blocked_hosts, query)
+        .map_err(|()| OpError::Failed)
+}
+
 fn quad_rect(quad: &[f64]) -> Option<RedactionRect> {
     if quad.len() != 8 || quad.iter().any(|v| !v.is_finite()) {
         return None;

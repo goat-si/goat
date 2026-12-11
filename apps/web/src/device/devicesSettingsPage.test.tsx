@@ -122,10 +122,10 @@ const buttonNamed = (container: HTMLElement, name: string) =>
   [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name || b.getAttribute("aria-label") === name) ?? null;
 const isDisabled = (el: HTMLElement | null) => el !== null && (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("data-disabled"));
 
-describe("Settings › Devices in the sidebar and search", () => {
-  it("lists Devices as a first-class page in the sidebar and opens /settings/devices directly", () => {
+describe("Settings › Phone & Devices in the sidebar and search", () => {
+  it("lists Phone & Devices as a first-class page in the sidebar and opens /settings/devices directly", () => {
     const section = SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === SETTINGS_DEVICES_PATH);
-    expect(section?.label).toBe("Devices");
+    expect(section?.label).toBe("Phone & Devices");
     expect(section?.live).toBe(true);
     const opened: string[] = [];
     const container = document.createElement("div");
@@ -133,7 +133,7 @@ describe("Settings › Devices in the sidebar and search", () => {
     const root = createRoot(container);
     act(() => root.render(<SettingsNav path="/settings/general" onOpen={(path) => opened.push(path)} />));
     const button = container.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_DEVICES_PATH}"]`);
-    expect(button?.textContent).toContain("Devices");
+    expect(button?.textContent).toContain("Phone & Devices");
     expect(container.querySelector("[data-settings-jump]")).toBeNull();
     act(() => button?.click());
     expect(opened).toEqual([SETTINGS_DEVICES_PATH]);

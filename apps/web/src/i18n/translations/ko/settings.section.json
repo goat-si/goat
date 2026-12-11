@@ -5,6 +5,7 @@
   "settings.section.archivedThreads": "보관된 스레드",
   "settings.section.bots": "봇",
   "settings.section.botsChannels": "봇 및 채널",
+  "settings.section.browser": "브라우저",
   "settings.section.channels": "채널",
   "settings.section.computerUse": "컴퓨터 조작",
   "settings.section.developer": "개발자",
@@ -17,6 +18,7 @@
   "settings.section.memoryStorage": "메모리 및 저장소",
   "settings.section.notifications": "알림",
   "settings.section.permissions": "권한",
+  "settings.section.phoneDevices": "폰 · 디바이스",
   "settings.section.projects": "프로젝트",
   "settings.section.projectsGit": "프로젝트 및 Git",
   "settings.section.providers": "프로바이더",
@@ -27,5 +29,6 @@
   "settings.section.snapshots": "스냅샷",
   "settings.section.sourceControl": "소스 제어",
   "settings.section.storage": "저장 공간",
+  "settings.section.vaultSecrets": "볼트 · 시크릿",
   "settings.section.voice": "음성"
 }

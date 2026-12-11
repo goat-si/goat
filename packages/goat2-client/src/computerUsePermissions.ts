@@ -195,6 +195,7 @@ export type HostCapabilityField =
   | "remoteBots"
   | "remoteSecrets"
   | "remoteFleetRouting"
+  | "remoteUsageLedger"
   | "botModelPolicy"
   | "botTools"
   | "botWorkLedger"
@@ -233,6 +234,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteBots: null,
   remoteSecrets: null,
   remoteFleetRouting: null,
+  remoteUsageLedger: null,
   botModelPolicy: null,
   botTools: null,
   botWorkLedger: null,
@@ -366,6 +368,8 @@ export class HostCapabilityFeed {
       remoteSecrets: remote === null ? (errored ? false : null) : remote.remoteSecrets,
       // Fleet > Routing's Remote MCP Connect for another machine.
       remoteFleetRouting: remote === null ? (errored ? false : null) : remote.remoteFleetRouting,
+      // Usage > Tokens & cost for another machine and the whole fleet (query_usage machine / fleet).
+      remoteUsageLedger: remote === null ? (errored ? false : null) : remote.remoteUsageLedger,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).

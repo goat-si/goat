@@ -33,7 +33,7 @@ import {
 import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
 import { useComputerUseDriverInstall } from "./useComputerUseDriverInstall.ts";
 import { RemoteLiveAccessCard } from "./RemoteLiveAccessCard.tsx";
-import { AgentBrowserCard } from "./AgentBrowserCard.tsx";
+import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH } from "./SettingsPageShell.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
 import { SettingsScopeSentence } from "./settingsScope.tsx";
@@ -57,30 +57,32 @@ export { SETTINGS_COMPUTER_USE_PATH };
 type PermissionPane = GuidePane;
 
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
+  backgroundColor: "var(--surface-well)",
+  border: "1px solid var(--border-subtle)",
   borderRadius: 12,
-  padding: "16px 18px",
+  padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
-  gap: 12,
+  gap: 14,
 };
 
 const SECONDARY_BUTTON: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border-strong, #DADADA)",
-  borderRadius: 6,
+  backgroundColor: "var(--surface-well)",
+  border: "1px solid var(--border-bevel-inner)",
+  borderRadius: 8,
   cursor: "pointer",
-  padding: "5px 10px",
+  padding: "5px 11px",
   ...text(12, INK, 500),
 };
 
 export interface ComputerUseSettingsMainProps {
+  readonly onOpenBrowser?: () => void;
   readonly onOpenPermissions?: () => void;
   readonly onOpenThread?: (threadId: ThreadId) => void;
 }
 
 export function ComputerUseSettingsMain({
+  onOpenBrowser,
   onOpenPermissions,
   onOpenThread,
 }: ComputerUseSettingsMainProps = {}) {
@@ -479,8 +481,8 @@ export function ComputerUseSettingsMain({
         style={{
           boxSizing: "border-box",
           width: "100%",
-          maxWidth: 1180,
-          padding: "28px 36px 48px",
+          maxWidth: SETTINGS_SINGLE_COLUMN_MAX_WIDTH,
+          padding: "28px 28px 48px",
           display: "flex",
           flexDirection: "column",
           gap: 18,
@@ -545,7 +547,13 @@ export function ComputerUseSettingsMain({
         <SettingsScopeSentence compact />
 
         {/* Enable Computer Use master toggle card */}
-        <section aria-label={t("settings.computerUse.enable")} data-cua-toggle-card="" style={CARD_STYLE}>
+        <section
+          id="computer-use-toggle"
+          tabIndex={-1}
+          aria-label={t("settings.computerUse.enable")}
+          data-cua-toggle-card=""
+          style={CARD_STYLE}
+        >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -563,6 +571,9 @@ export function ComputerUseSettingsMain({
                 {effectiveEnabled
                   ? t("settings.computerUse.enabledDescription")
                   : t("settings.computerUse.disabledDescription")}
+              </p>
+              <p style={{ ...text(12, FAINT), margin: 0 }}>
+                {t("settings.computerUse.safetyNote")}
               </p>
             </div>
             <Toggle
@@ -587,26 +598,30 @@ export function ComputerUseSettingsMain({
         </section>
 
         {/* Cursor settings card (Show agent cursor, Name label, Window border, Reduce motion) */}
-        <ComputerUseCursorSettingsCard
-          hostSettings={hostSettings}
-          settingsStatus={settingsStatus}
-          unavailableReason={unavailableReason}
-          isRemoteScope={isRemoteScope}
-          scopeGeneration={scopeGeneration}
-          savePatch={savePatch}
-          onSettingsUpdated={setHostSettings}
-        />
+        <div id="computer-use-cursor" tabIndex={-1}>
+          <ComputerUseCursorSettingsCard
+            hostSettings={hostSettings}
+            settingsStatus={settingsStatus}
+            unavailableReason={unavailableReason}
+            isRemoteScope={isRemoteScope}
+            scopeGeneration={scopeGeneration}
+            savePatch={savePatch}
+            onSettingsUpdated={setHostSettings}
+          />
+        </div>
 
         {/* Strict input guards (cuaStrictInputGuards, host default on) */}
-        <ComputerUseInputGuardsCard
-          hostSettings={hostSettings}
-          settingsStatus={settingsStatus}
-          unavailableReason={unavailableReason}
-          scopeGeneration={scopeGeneration}
-          savePatch={savePatch}
-          onPatchSaved={(patch) => setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev))}
-          cardStyle={CARD_STYLE}
-        />
+        <div id="computer-use-input-guards" tabIndex={-1}>
+          <ComputerUseInputGuardsCard
+            hostSettings={hostSettings}
+            settingsStatus={settingsStatus}
+            unavailableReason={unavailableReason}
+            scopeGeneration={scopeGeneration}
+            savePatch={savePatch}
+            onPatchSaved={(patch) => setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev))}
+            cardStyle={CARD_STYLE}
+          />
+        </div>
 
         {/* Remote live access (devices, desktop, browser: off, view or control); only needs update_settings. */}
         <RemoteLiveAccessCard
@@ -623,18 +638,22 @@ export function ComputerUseSettingsMain({
           onSaved={(apply) => setLiveSettings((current) => (current ? apply(current) : current))}
         />
 
-        {/* Agent browser: agent access switch and blocked hosts, pushed live to both browsers (Track 6A-2). */}
-        <AgentBrowserCard
-          key={`agent-browser-${scopeGeneration}`}
-          hostSettings={hostSettings}
-          settingsStatus={settingsStatus}
-          unavailableReason={unavailableReason}
-          isAllEnvironments={isAllEnvironments}
-          scopeGeneration={scopeGeneration}
-          currentScopeGeneration={() => scopeGenRef.current}
-          savePatch={savePatch}
-          onSaved={(apply) => setLiveSettings((current) => (current ? apply(current) : current))}
-        />
+        {/* Quick cross-link to dedicated Settings > Browser page */}
+        {onOpenBrowser ? (
+          <section
+            aria-label={t("settings.computerUse.browserLinkTitle")}
+            data-cua-browser-link-card=""
+            style={{ ...CARD_STYLE, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: "1 1 240px" }}>
+              <span style={text(14, INK, 600)}>{t("settings.computerUse.browserLinkTitle")}</span>
+              <span style={text(12, MUTED)}>{t("settings.computerUse.browserLinkDescription")}</span>
+            </div>
+            <button type="button" onClick={onOpenBrowser} style={{ ...SECONDARY_BUTTON, flexShrink: 0 }}>
+              {t("settings.computerUse.browserLinkAction")}
+            </button>
+          </section>
+        ) : null}
 
         {remoteBlocked ? (
           <ComputerUseRemoteNoticeCard targetLabel={targetLabel} />
@@ -855,7 +874,7 @@ export function ComputerUseSettingsMain({
           ) : null}
 
           {!canRevealInFileManager ? (
-            <p style={{ ...text(11, FAINT), margin: 0 }}>
+            <p style={{ ...text(12, FAINT), margin: 0 }}>
               {!localHostMatchesDesktop
                 ? isMac
                   ? t("settings.computerUse.helper.finderNotMac")
@@ -877,39 +896,43 @@ export function ComputerUseSettingsMain({
         </section>
 
         {/* macOS Permissions Checklist OR Non-macOS Platform Readiness */}
-        <ComputerUsePlatformReadinessCard
-          platform={platform}
-          permissions={permissions}
-          permissionsCapability={permissionsCapability}
-          permissionsError={permissionsError}
-          actionError={actionError}
-          checkingNow={checkingNow}
-          helper={helper}
-          granteeLabel={granteeLabel}
-          openedGuidePane={openedGuidePane}
-          canOpenGuide={canOpenGuide}
-          canOpenSettings={canOpenSettings}
-          canRevealInFileManager={canRevealInFileManager}
-          canCopyClipboard={canCopyClipboard}
-          copiedCommandId={copiedCommandId}
-          cardStyle={CARD_STYLE}
-          secondaryButtonStyle={SECONDARY_BUTTON}
-          onRetryCheck={() => triggerCheckRef.current?.({ showBusy: true, force: true })}
-          onOpenGuide={handleOpenGuide}
-          onOpenSystemSettings={handleOpenSystemSettings}
-          onRevealHelper={handleRevealHelper}
-          onCopyCommand={handleCopyCommand}
-          driverInstall={{ phase: driverInstall.phase, targetLabel, onInstall: driverInstall.install }}
-        />
+        <div id="computer-use-permissions" tabIndex={-1}>
+          <ComputerUsePlatformReadinessCard
+            platform={platform}
+            permissions={permissions}
+            permissionsCapability={permissionsCapability}
+            permissionsError={permissionsError}
+            actionError={actionError}
+            checkingNow={checkingNow}
+            helper={helper}
+            granteeLabel={granteeLabel}
+            openedGuidePane={openedGuidePane}
+            canOpenGuide={canOpenGuide}
+            canOpenSettings={canOpenSettings}
+            canRevealInFileManager={canRevealInFileManager}
+            canCopyClipboard={canCopyClipboard}
+            copiedCommandId={copiedCommandId}
+            cardStyle={CARD_STYLE}
+            secondaryButtonStyle={SECONDARY_BUTTON}
+            onRetryCheck={() => triggerCheckRef.current?.({ showBusy: true, force: true })}
+            onOpenGuide={handleOpenGuide}
+            onOpenSystemSettings={handleOpenSystemSettings}
+            onRevealHelper={handleRevealHelper}
+            onCopyCommand={handleCopyCommand}
+            driverInstall={{ phase: driverInstall.phase, targetLabel, onInstall: driverInstall.install }}
+          />
+        </div>
 
         {/* Allowed Apps & Revoke */}
-        <ComputerUseAllowedAppsCard
-          key={remoteTarget?.nodeId ?? "local"}
-          {...(onOpenThread ? { onOpenThread } : {})}
-          isAllEnvironments={isAllEnvironments}
-          localLabel={localLabel}
-          machine={remoteTarget}
-        />
+        <div id="computer-use-allowed-apps" tabIndex={-1}>
+          <ComputerUseAllowedAppsCard
+            key={remoteTarget?.nodeId ?? "local"}
+            {...(onOpenThread ? { onOpenThread } : {})}
+            isAllEnvironments={isAllEnvironments}
+            localLabel={localLabel}
+            machine={remoteTarget}
+          />
+        </div>
           </>
         )}
       </div>

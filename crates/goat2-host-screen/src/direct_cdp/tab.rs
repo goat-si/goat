@@ -5,7 +5,7 @@ use super::guard::LoopbackGrants;
 use super::socks::EgressProxy;
 use super::transport::{CdpError, CdpTarget};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -114,6 +114,8 @@ pub(crate) struct TabEntry {
     pub(crate) emulation: Option<serde_json::Map<String, Value>>,
     /// Isolated world execution context for the current document, when created.
     pub(crate) world: Option<(String, i64)>,
+    /// Raw backendNodeIds of non-sensitive closed-shadow nodes admitted by the latest observe().
+    pub(crate) pierced_closed_nodes: HashSet<u64>,
     /// Serializes ops on this tab.
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     /// Woken on lifecycle and navigation events.

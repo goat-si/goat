@@ -260,6 +260,14 @@ remoteSecrets?: boolean,
  */
 remoteFleetRouting?: boolean,
 /**
+ * This host answers `query_usage` with `machine` (another Pen-linked machine's CLI token and
+ * cost ledger, read over Pen 2) or `fleet: true` (every reachable machine's ledger merged),
+ * with `value.usageLedgerScope` naming the machines the answer covers. Clients send
+ * `machine` or `fleet` only when this is true: an older host drops both and would answer
+ * with its own ledger. Omitted when false.
+ */
+remoteUsageLedger?: boolean,
+/**
  * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
  * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
  * the named Pen peer. Clients send those frames with `machine` only

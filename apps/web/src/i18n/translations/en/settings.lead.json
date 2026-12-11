@@ -2,6 +2,7 @@
   "settings.lead.about": "App version, updates, release notes, and open source licenses.",
   "settings.lead.appearance": "Theme, contrast, reading width, typography, and motion for this device.",
   "settings.lead.botsChannels": "Manage bots and messaging channels such as Slack, Telegram, and Discord.",
+  "settings.lead.browser": "Control how agents browse the web, block sensitive sites, and configure built-in browser preferences.",
   "settings.lead.developer": "Live connection state, build metadata, store counts, provider health, and redacted diagnostic snapshots.",
   "settings.lead.devices": "Simulators, emulators and physical devices on this machine, and whether agents may control them.",
   "settings.lead.general": "Display, reading, diff, sidebar, links, composer, snooze, worktree, and confirmation defaults.",

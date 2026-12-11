@@ -2,6 +2,7 @@
   "settings.lead.about": "应用版本、更新、发行说明和开源许可证。",
   "settings.lead.appearance": "此设备的主题、对比度、阅读宽度、字体和动效。",
   "settings.lead.botsChannels": "管理机器人以及 Slack、Telegram 和 Discord 等消息频道。",
+  "settings.lead.browser": "控制智能体如何浏览网页、屏蔽敏感网站，并配置内置浏览器和扩展连接。",
   "settings.lead.developer": "实时连接状态、构建信息、存储计数、提供方健康状况以及已脱敏的诊断快照。",
   "settings.lead.devices": "管理此计算机上的模拟器、仿真器、实体设备及代理控制权限。",
   "settings.lead.general": "显示、阅读、差异、侧边栏、链接、输入框、稍后提醒、工作树和确认的默认设置。",

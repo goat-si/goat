@@ -128,11 +128,7 @@ impl McpSurface {
                 }
             };
             return match links
-                .fetch_host_usage_for_member_with_refresh(
-                    &pen_node_id,
-                    &device_id,
-                    args.refresh.unwrap_or(false),
-                )
+                .fetch_host_usage_cached(&pen_node_id, &device_id, args.refresh.unwrap_or(false))
                 .await
             {
                 Ok(remote) => snapshot_response(&remote.snapshot, args.window),
@@ -177,10 +173,7 @@ impl McpSurface {
             return snapshot_response(&local_snapshot, args.window);
         }
 
-        // Pen fleet multi-host usage rollup: local + bounded concurrent Pen 2 peer fan-out.
-        const MAX_FANOUT_CONCURRENCY: usize = 8;
-        const MAX_FANOUT_REMOTES: usize = 32;
-        const FANOUT_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+        // Pen fleet multi-host usage rollup: local + bounded concurrent Pen 2 peer fan-out (PenLinks::fetch_fleet_usage).
 
         let local_machine = crate::api::WsHost::this_machine(&self.0).unwrap_or_else(|| {
             goat2_contracts::MachineRef {
@@ -203,52 +196,20 @@ impl McpSurface {
 
         let pen_links = self.mesh_state().pen_links_expect();
         if let Some(links) = pen_links {
-            let mut members: Vec<(String, String, String)> = links
-                .bound_members()
-                .into_iter()
-                .filter(|(_, device_id, _)| local_machine.node_id != *device_id)
-                .collect();
             // Fleet of 100 (docs/lanes/goat2_fleet_scale_100.md H10): the machines doing work fill the live slots.
-            crate::mcp::host_status::order_members_by_work(&mut members, |device_id| {
-                links.cached_host_status(device_id)
-            });
-            if members.len() > MAX_FANOUT_REMOTES {
-                omitted_hosts = members.len() - MAX_FANOUT_REMOTES;
-                members.truncate(MAX_FANOUT_REMOTES);
-            }
-            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_FANOUT_CONCURRENCY));
-            let deadline = tokio::time::Instant::now() + FANOUT_TOTAL_BUDGET;
-            let mut futures = Vec::with_capacity(members.len());
-            let refresh_peers = args.refresh.unwrap_or(false);
-            for (pen_node_id, device_id, name) in members {
-                let links = links.clone();
-                let sem = sem.clone();
-                futures.push(async move {
-                    let res = match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
-                        Ok(Ok(_permit)) => match tokio::time::timeout_at(
-                            deadline,
-                            links.fetch_host_usage_for_member_with_refresh(
-                                &pen_node_id,
-                                &device_id,
-                                refresh_peers,
-                            ),
-                        )
-                        .await
-                        {
-                            Ok(res) => res,
-                            Err(_) => Err(PeerStatusError::Unreachable(
-                                "environment.usage fleet fan-out budget exceeded".into(),
-                            )),
-                        },
-                        _ => Err(PeerStatusError::Unreachable(
-                            "environment.usage fleet fan-out budget exceeded".into(),
-                        )),
-                    };
-                    (device_id, name, res)
-                });
-            }
-            let results = futures_util::future::join_all(futures).await;
-            for (device_id, name, res) in results {
+            let fanout = links
+                .fetch_fleet_usage(
+                    &local_machine.node_id,
+                    args.refresh.unwrap_or(false),
+                    |members| {
+                        crate::mcp::host_status::order_members_by_work(members, |device_id| {
+                            links.cached_host_status(device_id)
+                        })
+                    },
+                )
+                .await;
+            omitted_hosts = fanout.omitted;
+            for (device_id, name, res) in fanout.answers {
                 let fallback_machine = goat2_contracts::MachineRef {
                     node_id: device_id.clone(),
                     name,

@@ -11,6 +11,7 @@ const ROLES: &[&str] = &[
     "banner",
     "blockquote",
     "button",
+    "canvas",
     "caption",
     "cell",
     "checkbox",
@@ -646,16 +647,21 @@ pub(crate) fn finalize_observation(
                     "mixed",
                     "disabled",
                     "expanded",
+                    "collapsed",
                     "pressed",
                     "selected",
                     "focused",
                     "pointer",
                     "occluded",
                     "offscreen",
+                    "readonly",
+                    "required",
+                    "invalid",
+                    "modal",
                 ]
                 .contains(s)
             })
-            .take(11)
+            .take(16)
             .collect();
         if !states.is_empty() {
             v["states"] = json!(states);

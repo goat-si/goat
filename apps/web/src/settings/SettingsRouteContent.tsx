@@ -12,6 +12,7 @@ import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_BROWSER_PATH,
   SETTINGS_COMPUTER_USE_PATH,
   SETTINGS_DEVICES_PATH,
   SETTINGS_FLEET_PATH,
@@ -20,6 +21,7 @@ import {
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
+  SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
   resolveSettingsRoute,
@@ -33,12 +35,13 @@ import { SettingsNav, settingsSection, settingsSectionDisplayLabel, type Setting
 import { GeneralSettingsMain } from "./GeneralSettingsPage.tsx";
 import { AccountSettingsMain } from "./AccountSettingsPage.tsx";
 import { AppearanceSettingsMain } from "./AppearanceSettingsPage.tsx";
+import { BrowserSettingsMain } from "./BrowserSettingsPage.tsx";
 import { ComputerUseSettingsMain } from "./ComputerUseSettingsPage.tsx";
 import { ProvidersSettingsMain } from "./ProvidersSettingsPage.tsx";
 import { BotsChannelsSettingsMain } from "./BotsChannelsSettingsPage.tsx";
 import { ProjectsGitSettingsMain } from "./ProjectsGitSettingsPage.tsx";
 import { MemoryStorageSettingsMain } from "./MemoryStorageSettingsPage.tsx";
-import { SecuritySystemSettingsMain } from "./SecuritySystemSettingsPage.tsx";
+import { SecuritySystemSettingsMain, VaultSecretsPage } from "./SecuritySystemSettingsPage.tsx";
 import { FleetSettingsMain } from "./FleetSettingsPage.tsx";
 import { MachinesSettingsMain } from "./MachinesSettingsPage.tsx";
 import { resolveLiveFleetHubCallbacks } from "../fleet/fleetControlClient.ts";
@@ -169,6 +172,7 @@ export function SettingsRouteContent({
   const settingsNav = (
     <SettingsNav
       path={activeSettingsPath}
+      currentSearch={ui.settingsSearch}
       memoryReviewPending={memoryReviewPending}
       returnControl={returnControl}
       onOpen={(path, hash) => navigateSettings(path, hash)}
@@ -288,6 +292,7 @@ export function SettingsRouteContent({
     case SETTINGS_COMPUTER_USE_PATH:
       page = (
         <ComputerUseSettingsMain
+          onOpenBrowser={() => navigateSettings(SETTINGS_BROWSER_PATH)}
           onOpenPermissions={() => navigateSettings(SETTINGS_SECURITY_SYSTEM_PATH, "#os-permissions", { tab: "os-permissions" })}
           onOpenThread={(threadId) => {
             const bot = rows.find((r) => r.threadId === threadId);
@@ -297,6 +302,12 @@ export function SettingsRouteContent({
           }}
         />
       );
+      break;
+    case SETTINGS_BROWSER_PATH:
+      page = <BrowserSettingsMain />;
+      break;
+    case SETTINGS_SECRETS_PATH:
+      page = <VaultSecretsPage />;
       break;
     case SETTINGS_SECURITY_SYSTEM_PATH: {
       const activeTab = (resolved.tab ?? "secrets") as SecuritySystemTab;

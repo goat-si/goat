@@ -21,6 +21,7 @@ import {
   readToolOutputImage,
   toolOutputImageBlocks,
 } from "@goat2/shared/toolOutput";
+import { findProjectLogoPath, type ProjectLogoEntry } from "@goat2/shared/projectFavicon";
 import * as Effect from "effect/Effect";
 import { decodeScopedTurnItemId } from "./threadProjection.ts";
 import {
@@ -317,6 +318,10 @@ export function createGoat2AssetUrl(
       );
   }
 
+  if (resource._tag === "project-favicon") {
+    return createGoat2ProjectLogoUrl(wire, resource);
+  }
+
   if (resource._tag === "workspace-file" || resource._tag === "media-file") {
     const cwd = getGoat2ThreadCwd(wire, resource.threadId);
     if (cwd === undefined) {
@@ -527,6 +532,55 @@ export function resolveGoat2SurfaceIconUrl(
       }),
       Effect.catch(() => Effect.succeed<Goat2SurfaceIconUrlResult>({ status: "unavailable" })),
     );
+}
+
+type ProjectFaviconResource = Extract<AssetResource, { readonly _tag: "project-favicon" }>;
+
+/**
+ * A project's repository logo (GOAT 2 project logo, owner 2026-12-11): the project's own `faviconPath` when it has one,
+ * otherwise the first standard logo file findProjectLogoPath finds through `workspace_list_entries`, minted with
+ * `workspace_asset_url`. Both host commands keep every path inside the workspace and out of its secrets, and the host
+ * serves SVG under a locked CSP to an <img>. No logo is a not-found error, so the client draws its folder icon.
+ */
+function createGoat2ProjectLogoUrl(
+  wire: Goat2Wire,
+  resource: ProjectFaviconResource,
+): Effect.Effect<AssetCreateUrlResult, AssetAccessError> {
+  const cwd = resource.cwd;
+  const listFolder = (directoryPath: string) =>
+    Effect.runPromise(
+      wire.command({ type: "workspace_list_entries", cwd, directoryPath }).pipe(
+        Effect.map((value) => {
+          const entries = (value as { readonly workspaceListing?: { readonly entries?: unknown } } | undefined)
+            ?.workspaceListing?.entries;
+          return Array.isArray(entries) ? (entries as ReadonlyArray<ProjectLogoEntry>) : null;
+        }),
+        Effect.catch(() => Effect.succeed(null)),
+      ),
+    );
+  const explicit = resource.path ? resolveSafeWorkspaceRelativePath(resource.path, cwd) : null;
+  const located: Effect.Effect<string | null> =
+    explicit !== null ? Effect.succeed(explicit) : Effect.promise(() => findProjectLogoPath(listFolder));
+  return located.pipe(
+    Effect.flatMap((relativePath) => {
+      if (relativePath === null) return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+      return wire.command({ type: "workspace_asset_url", cwd, relativePath }).pipe(
+        Effect.flatMap((value) => {
+          const asset = value?.assetUrl;
+          if (!asset) return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+          return Effect.succeed<AssetCreateUrlResult>({
+            relativeUrl: asset.relativeUrl,
+            expiresAt: asset.expiresAt,
+            sourcePath: relativePath,
+            ...parseAssetUrlMetadata(asset),
+          });
+        }),
+      );
+    }),
+    Effect.mapError((error) =>
+      error instanceof AssetWorkspaceAssetNotFoundError ? error : mapAssetError(resource, error),
+    ),
+  );
 }
 
 export const registerGoat2MediaMethods = () => ({

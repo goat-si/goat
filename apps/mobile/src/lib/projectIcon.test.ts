@@ -1,7 +1,7 @@
 import type { ProjectIconOverride } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { projectAutoMonogram, resolveProjectChipIcon } from "./projectIcon";
+import { resolveProjectChipIcon } from "./projectIcon";
 
 const project = (title: string, projectIcon?: ProjectIconOverride) => ({
   title,
@@ -38,45 +38,18 @@ describe("resolveProjectChipIcon", () => {
     ).toEqual({ kind: "monogram", text: "LP", color: "emerald" });
   });
 
-  it("uses the favicon, then a monogram of the title", () => {
+  it("uses the repository logo, else no project glyph: never a coloured monogram of the title (owner 2026-12-11)", () => {
     expect(resolveProjectChipIcon(project("t3code"), null, favicon)).toEqual({
       kind: "favicon",
       uri: "https://env.example/favicon.png",
     });
-    expect(resolveProjectChipIcon(project("Auto Monogram"), null, noFavicon)).toEqual({
-      kind: "monogram",
-      text: "AM",
-      color: "lime",
-    });
+    expect(resolveProjectChipIcon(project("Auto Monogram"), null, noFavicon)).toBeNull();
     expect(
       resolveProjectChipIcon(
         project("t3code"),
         null,
         () => "https://env.example/api/assets/project-favicon-missing",
       ),
-    ).toMatchObject({ kind: "monogram" });
-  });
-});
-
-describe("projectAutoMonogram", () => {
-  it("matches desktop's deriveProjectIdentity", () => {
-    const desktop = [
-      ["t3code", "T3", "teal"],
-      ["Auto Monogram", "AM", "lime"],
-      ["blitzdiff", "BF", "pink"],
-      ["uoalbumdotclub", "UB", "gray"],
-      ["  Tagium  ", "TM", "lime"],
-      ["Café Ünïcode", "CÜ", "fuchsia"],
-      ["web2 app", "W2", "emerald"],
-      ["健康顾问", "健", "yellow"],
-    ] as const;
-    for (const [title, text, color] of desktop) {
-      expect(projectAutoMonogram(title)).toEqual({ kind: "monogram", text, color });
-    }
-  });
-
-  it("leaves untitled projects to the folder icon, like desktop", () => {
-    expect(projectAutoMonogram("")).toBeNull();
-    expect(projectAutoMonogram("   ")).toBeNull();
+    ).toBeNull();
   });
 });

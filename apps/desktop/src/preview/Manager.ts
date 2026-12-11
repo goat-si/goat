@@ -12,7 +12,7 @@ import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers, type SessionLookup } from "./automation/AutomationDomHelpers.ts";
 import { createInPageRunner } from "./automation/AutomationPageWitness.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
-import { createAutomationPorts } from "./automation/AutomationPorts.ts";
+import { createAutomationPorts, parseThreadKey } from "./automation/AutomationPorts.ts";
 import type { AgentEgressOptions } from "./automation/egressGuard.ts";
 import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
 import {
@@ -86,7 +86,8 @@ export * from "./ManagerErrors.ts";
 export type PreviewManager = ReturnType<typeof createPreviewManager>;
 
 /** How long full accessibility mode stays on after an observe, so the next observe reuses the tree. */
-const ACCESSIBILITY_WARM_MS = 2_000;
+/** How long a tab's AX tree stays warm between observe calls before disabling Accessibility (reduces SPA thrash). */
+const ACCESSIBILITY_WARM_MS = 30_000;
 
 export const createPreviewManager = (
   port: PreviewPort,
@@ -201,6 +202,21 @@ export const createPreviewManager = (
     mustStayAwake,
   });
   const oopifRouter = createOopifRouter();
+  const MAX_RECENT_POPUP_DOWNLOAD_OWNERS = 32;
+  const recentPopupWebContentsByOpener = new Map<string, Set<number>>();
+  const recordPopupWebContents = (openerTabId: string, webContentsId: number): void => {
+    let set = recentPopupWebContentsByOpener.get(openerTabId);
+    if (!set) {
+      set = new Set<number>();
+      recentPopupWebContentsByOpener.set(openerTabId, set);
+    }
+    set.add(webContentsId);
+    while (set.size > MAX_RECENT_POPUP_DOWNLOAD_OWNERS) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  };
   const tabs = createTabLife({
     port,
     store,
@@ -209,6 +225,7 @@ export const createPreviewManager = (
     screencast,
     mainWindow: () => currentMainWindow,
     popupRegistry: createManagedPopupRegistry({
+      onRegister: (record) => recordPopupWebContents(record.openerTabId, record.webContents.id),
       onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
     }),
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
@@ -365,8 +382,20 @@ export const createPreviewManager = (
       } : {}),
       ...(options?.downloads ? {
         downloadsFor: (tabId: string) => {
+          const ids = new Set<number>();
           const webContentsId = store.get().get(tabId)?.webContentsId;
-          return webContentsId == null ? [] : (options.downloads?.() ?? []).filter((record) => record.webContentsId === webContentsId);
+          if (webContentsId != null) ids.add(webContentsId);
+          const ownPopup = tabs.getPopup(tabId);
+          if (ownPopup) ids.add(ownPopup.webContents.id);
+          for (const childPopup of tabs.listPopups(tabId)) {
+            ids.add(childPopup.webContents.id);
+          }
+          const recentPopups = recentPopupWebContentsByOpener.get(tabId);
+          if (recentPopups) {
+            for (const id of recentPopups) ids.add(id);
+          }
+          if (ids.size === 0) return [];
+          return (options.downloads?.() ?? []).filter((record) => record.webContentsId !== null && ids.has(record.webContentsId));
         },
       } : {}),
       getPopup: tabs.getPopup,
@@ -557,12 +586,29 @@ export const createPreviewManager = (
           const nodeCount = metrics.metrics?.find((metric) => metric.name === "Nodes")?.value ?? 0;
           if (nodeCount > MAX_OBSERVE_NODES) return "unavailable";
           const topUrl = wc.getURL();
-          const [snapshot, ax, frames, topCookies] = await Promise.all([
-            send("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
+          const [snapshot, ax, frames, topCookies, layoutMetrics] = await Promise.all([
+            send("DOMSnapshot.captureSnapshot", {
+              computedStyles: [...SNAPSHOT_STYLES],
+              includePaintOrder: true,
+              includeDOMRects: true,
+            }),
             send("Accessibility.getFullAXTree"),
             send("Page.getFrameTree"),
             readObservationCookies(send, topUrl),
+            send("Page.getLayoutMetrics").catch(() => null),
           ]);
+          const cssVp = (layoutMetrics as {
+            cssLayoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
+            layoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
+          } | null);
+          const vpObj = cssVp?.cssLayoutViewport ?? cssVp?.layoutViewport;
+          const viewport =
+            typeof vpObj?.clientWidth === "number" &&
+            typeof vpObj?.clientHeight === "number" &&
+            vpObj.clientWidth > 0 &&
+            vpObj.clientHeight > 0
+              ? { width: vpObj.clientWidth, height: vpObj.clientHeight }
+              : undefined;
           const frameTree = (frames as { frameTree?: FrameTreeNode } | null)?.frameTree;
           const rootFrameId = frameTree?.frame?.id;
           const mainAxNodes: AxNode[] = (((ax as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((node) =>
@@ -587,6 +633,7 @@ export const createPreviewManager = (
             cookies: mergedCookies,
             cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
+            ...(viewport !== undefined ? { viewport } : {}),
             ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree) } : {}),
           } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;
         } catch {
@@ -654,6 +701,7 @@ export const createPreviewManager = (
   const closeTab = async (tabId: string): Promise<void> => {
     clearAgentActivity(tabId);
     oopifRouter.clearTab(tabId);
+    recentPopupWebContentsByOpener.delete(tabId);
     annotation.tabClosed(tabId);
     detachFindListener(tabId);
     await tabs.closeTab(tabId);
@@ -670,6 +718,7 @@ export const createPreviewManager = (
     unsubscribeFindCleanup();
     for (const tabId of [...findAttachments.keys()]) detachFindListener(tabId);
     findResultListeners.clear();
+    recentPopupWebContentsByOpener.clear();
     automation.destroy();
     agentTabListeners.clear();
     await recordings.stopAllRecordings().catch(() => undefined);
@@ -781,7 +830,27 @@ export const createPreviewManager = (
         if (controller === "human") return false;
         if (automation.isAgentTab(tabId) || controller === "agent") return true;
       }
-      return tabs.listPopups().some((popup) => popup.hidden && popup.webContents.id === webContentsId);
+      const popup = tabs.listPopups().find((entry) => entry.webContents.id === webContentsId);
+      if (popup) {
+        if (popup.hidden) return true;
+        const opener = popup.openerTabId;
+        if (input.isExplicitHumanTakeover(opener) || store.get().get(opener)?.controller === "human") return false;
+        if (automation.isAgentTab(popup.tabId) || automation.isAgentTab(opener) || store.get().get(opener)?.controller === "agent") return true;
+      }
+      return false;
+    },
+    agentDownloadThreadId: (webContentsId: number): string | null => {
+      const tabId = store.tabIdForWebContents(webContentsId);
+      if (tabId !== null) {
+        const key = automation.agentThreadKey(tabId);
+        return key !== null ? (parseThreadKey(key)?.threadId ?? null) : null;
+      }
+      const popup = tabs.listPopups().find((entry) => entry.webContents.id === webContentsId);
+      if (popup) {
+        const key = automation.agentThreadKey(popup.tabId) ?? automation.agentThreadKey(popup.openerTabId);
+        return key !== null ? (parseThreadKey(key)?.threadId ?? null) : null;
+      }
+      return null;
     },
     listPopups: tabs.listPopups,
     getPopup: tabs.getPopup,

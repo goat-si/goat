@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "スマートフォンからこのコンピュータに接続できるようにする",
   "settings.devices.lanTimeout": "このコンピュータが時間内にこのネットワークでの接続の受け付けを開始しませんでした。もう一度「デバイスをペアリング」をお試しください。",
   "settings.devices.lastSeenAgo": "最終確認 {time}",
+  "settings.devices.overviewSubtitle": "iPhone、iPad、Android端末、シミュレータ、ペアリング済みモバイル機器を接続してスマホ操作を管理します。",
   "settings.devices.pairDevice": "デバイスをペアリング",
   "settings.devices.pairedAgo": "{time} にペアリング",
   "settings.devices.pairingCodeAria": "ペアリングコード",

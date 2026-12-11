@@ -1,0 +1,80 @@
+/* Calm Settings navigation, search, and interactive row transitions (MOTION-HOVER-01, KEYCAP-DEPTH-01). */
+
+[data-settings-nav] [data-settings-section] {
+  transition: background-color 90ms ease-out, color 90ms ease-out, border-color 90ms ease-out;
+}
+
+[data-settings-nav] [data-settings-section]:hover {
+  transition-duration: 0ms;
+}
+
+[data-settings-nav] [data-settings-section]:not([aria-current="page"]):hover {
+  background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
+  color: var(--fg-primary, var(--goat2-ink, #0D0D0D));
+}
+
+[data-settings-nav] [data-settings-section]:focus-visible,
+[data-settings-nav] [data-return-banner-back]:focus-visible,
+[data-settings-nav] [data-settings-search-result]:focus-visible,
+[data-settings-nav] [data-settings-quick-chip]:focus-visible {
+  outline: 2px solid var(--signal-needs, #0169CC);
+  outline-offset: -1px;
+}
+
+[data-settings-nav] [data-settings-search-box] {
+  transition: border-color 90ms ease-out, background-color 90ms ease-out;
+}
+
+[data-settings-nav] [data-settings-search-box]:focus-within {
+  border-color: var(--border-strong, var(--goat2-border-strong, #C4C4C8));
+  background-color: var(--surface-well, var(--goat2-surface, #FFFFFF));
+}
+
+[data-settings-nav] [data-settings-search-result] {
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+[data-settings-nav] [data-settings-search-result]:hover {
+  transition-duration: 0ms;
+  background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
+}
+
+[data-settings-nav] [data-settings-search-result][aria-selected="true"] {
+  background-color: var(--surface-row-selected, var(--goat2-row-selected, #EFEFF0));
+}
+
+[data-settings-nav] [data-settings-quick-chip] {
+  transition: background-color 90ms ease-out, border-color 90ms ease-out;
+}
+
+[data-settings-nav] [data-settings-quick-chip]:hover {
+  transition-duration: 0ms;
+  background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
+  border-color: var(--border-strong, var(--goat2-border-strong, #C4C4C8));
+}
+
+[data-settings-nav] [data-return-banner-back] {
+  transition: background-color 90ms cubic-bezier(0.22, 1, 0.36, 1), transform 30ms ease-out;
+}
+
+[data-settings-nav] [data-return-banner-back]:hover {
+  background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
+}
+
+[data-settings-nav] [data-return-banner-back]:active {
+  transform: scale(0.985);
+}
+
+[data-settings-page] [data-settings-disclosure]:hover {
+  background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-settings-nav] [data-settings-section],
+  [data-settings-nav] [data-settings-search-box],
+  [data-settings-nav] [data-settings-search-result],
+  [data-settings-nav] [data-settings-quick-chip],
+  [data-settings-nav] [data-return-banner-back] {
+    transition: none;
+  }
+}

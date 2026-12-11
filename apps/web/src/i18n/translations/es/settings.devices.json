@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "Permite que tu teléfono llegue a este equipo",
   "settings.devices.lanTimeout": "Este equipo no empezó a aceptar conexiones en esta red a tiempo. Vuelve a intentar vincular un dispositivo.",
   "settings.devices.lastSeenAgo": "Visto por última vez {time}",
+  "settings.devices.overviewSubtitle": "Conecta iPhone, iPad, dispositivos Android, simuladores y móviles emparejados.",
   "settings.devices.pairDevice": "Emparejar un dispositivo",
   "settings.devices.pairedAgo": "Emparejado {time}",
   "settings.devices.pairingCodeAria": "Código de emparejamiento",

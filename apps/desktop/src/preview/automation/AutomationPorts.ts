@@ -351,7 +351,7 @@ export function createAutomationPorts(deps: {
     ): Promise<AutomationReceipt> => {
       const reservation = threadLedger().reserve(requestId, fingerprint);
       if (reservation.kind !== "new") return reservation.receipt;
-      const touched = agentTabs.get(ref.tabId); if (touched) touched.lastEffectAt = now(); // the agent's latest action (download waits)
+      const touched = agentTabs.get(ref.tabId); if (touched) { const at = now(); touched.lastEffectAt = at; touched.lastEffectStartedAt = at; } // the agent's latest action (download waits)
       // Expired before anything ran: settled as refused, so a repeat of the id answers the same (P3-S relay).
       const expired = () => threadLedger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
       if (relayDeadlinePassed(requestId, deadlineAt)) return expired();
@@ -443,7 +443,8 @@ export function createAutomationPorts(deps: {
           return refused;
         }
         const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
-        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: now() };
+        const openAt = now();
+        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: openAt, lastEffectStartedAt: openAt };
         agentTabs.set(runtimeTabId, tab);
         const startedAt = deadlineClock();
         const attached = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve));
@@ -673,7 +674,7 @@ export function createAutomationPorts(deps: {
           undefined,
           focusClaim,
         );
-        const lease: CdpLease = {
+        let leaseEffectStarted = false; const lease: CdpLease = {
           leaseId,
           ref,
           async send(method, params, requestId) {
@@ -708,7 +709,7 @@ export function createAutomationPorts(deps: {
             const guardBlocked = collabGuards.checkMutationAllowed(ref.tabId, { allowDialogAnswer: method === "Page.handleJavaScriptDialog" });
             if (guardBlocked) return threadLedger().settle(requestId as string, guardBlocked) as AutomationRefusal;
             // Until this send settles (and noteHeld ran), a new lease on the tab waits: a press landing late is released first.
-            const inFlight = heldInput.beginFlight(ref.tabId); if (tab) tab.lastEffectAt = now();
+            const inFlight = heldInput.beginFlight(ref.tabId); if (tab) { const at = now(); tab.lastEffectAt = at; if (!leaseEffectStarted) { tab.lastEffectStartedAt = at; leaseEffectStarted = true; } }
             try {
               if (method === "Page.handleJavaScriptDialog" && deps.tabs.answerJavaScriptDialog) {
                 const answered = deps.tabs.answerJavaScriptDialog(ref.tabId, {
@@ -798,7 +799,7 @@ export function createAutomationPorts(deps: {
         const recheck = live(ref);
         if ("kind" in recheck) return recheck;
         const { draft: initialDraft, sensitiveValues: baseSensitiveValues } = buildObservationDraft({
-          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField,
+          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField, ...(sources.viewport ? { viewport: sources.viewport } : {}),
         });
         const stitched = typeof sources.stitchOopifs === "function" ? await sources.stitchOopifs(initialDraft) : null;
         let draft = stitched ? stitched.draft : initialDraft;
@@ -969,6 +970,7 @@ export function createAutomationPorts(deps: {
     epoch,
     portFor,
     isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
+    agentThreadKey: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.threadKey : null; },
     /** An agent tab that must not hibernate now; the guest of a tab that may is about to close (AutomationAgentTabSleep.ts). */
     keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
     noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),

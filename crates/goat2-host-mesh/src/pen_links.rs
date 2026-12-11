@@ -455,6 +455,9 @@ pub struct PenLinks {
     mux_dials: AtomicU64,
     mux_reuses: AtomicU64,
     lru_evictions: AtomicU64,
+    /// Peer usage ledgers read over /mesh/usage in the last [usage::PEER_USAGE_CACHE_TTL], keyed by
+    /// device id, so repeated Usage page reads do not dial every peer again (usage.rs).
+    usage_cache: Mutex<HashMap<String, usage::CachedPeerUsage>>,
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     /// Optional predicates for additional active local UI/phone clients (e.g. paired phone streams,
@@ -619,6 +622,7 @@ impl PenLinks {
             mux_dials: AtomicU64::new(0),
             mux_reuses: AtomicU64::new(0),
             lru_evictions: AtomicU64::new(0),
+            usage_cache: Mutex::new(HashMap::new()),
             peer_access: Mutex::new(None),
             active_client_checks: Mutex::new(Vec::new()),
             observer_count: Arc::new(AtomicUsize::new(0)),

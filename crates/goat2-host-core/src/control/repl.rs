@@ -5,7 +5,6 @@
 //! boundaries, and deterministic receipts without bypassing host permissions.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use axum::Router;
@@ -262,41 +261,30 @@ async fn post_run(
         );
     }
 
+    let bad = |st, code, msg: String| error_response(&state, &headers, st, code, msg, None, 0);
     if let Some(tid) = req.thread_id.as_deref() {
         if !is_valid_identifier(tid) {
-            return error_response(
-                &state,
-                &headers,
+            return bad(
                 StatusCode::BAD_REQUEST,
                 "invalid_argument",
-                "invalid threadId; expected ASCII letters, digits, '-', '_', '.', or ':'",
-                None,
-                0,
+                "invalid threadId; expected ASCII letters, digits, '-', '_', '.', or ':'".into(),
             );
         }
         if tid.starts_with(REPL_SESSION_PREFIX) {
-            return error_response(
-                &state,
-                &headers,
+            return bad(
                 StatusCode::BAD_REQUEST,
                 "invalid_argument",
-                "threadId cannot use the reserved 'repl-session:' prefix",
-                None,
-                0,
+                "threadId cannot use the reserved 'repl-session:' prefix".into(),
             );
         }
     }
     if let Some(sid) = req.session_id.as_deref()
         && !is_valid_identifier(sid)
     {
-        return error_response(
-            &state,
-            &headers,
+        return bad(
             StatusCode::BAD_REQUEST,
             "invalid_argument",
-            "invalid sessionId; expected ASCII letters, digits, '-', '_', '.', or ':'",
-            None,
-            0,
+            "invalid sessionId; expected ASCII letters, digits, '-', '_', '.', or ':'".into(),
         );
     }
 
@@ -304,56 +292,35 @@ async fn post_run(
         .timeout_ms
         .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
     if !(REPL_MIN_TIMEOUT_MS..=REPL_MAX_TIMEOUT_MS).contains(&timeout_ms) {
-        return error_response(
-            &state,
-            &headers,
+        return bad(
             StatusCode::BAD_REQUEST,
             "invalid_argument",
             format!("timeoutMs must be between {REPL_MIN_TIMEOUT_MS} and {REPL_MAX_TIMEOUT_MS} ms"),
-            None,
-            0,
         );
     }
 
-    let (session_id, lease_key, upload_roots) = if let Some(tid) = req.thread_id {
-        let thread_id = ThreadId::from(tid.as_str());
-        let Some(card) = state.host.inner.store.card(&thread_id) else {
-            return error_response(
-                &state,
-                &headers,
+    let (session_id, lease_key, upload_card) = if let Some(tid) = req.thread_id {
+        let Some(card) = state.host.inner.store.card(&ThreadId::from(tid.as_str())) else {
+            return bad(
                 StatusCode::NOT_FOUND,
                 "thread_not_found",
-                "specified threadId does not exist",
-                None,
-                0,
+                "specified threadId does not exist".into(),
             );
         };
         if card.kind != ThreadKind::User {
-            return error_response(
-                &state,
-                &headers,
+            return bad(
                 StatusCode::FORBIDDEN,
                 "unauthorized_thread",
-                "REPL thread binding is restricted to user threads",
-                None,
-                0,
+                "REPL thread binding is restricted to user threads".into(),
             );
         }
-        let roots: Vec<PathBuf> = crate::worktree::wiring::resolve_thread_cwd(&card)
-            .await
-            .ok()
-            .filter(|p| !p.trim().is_empty())
-            .map(PathBuf::from)
-            .into_iter()
-            .collect();
-        (tid.clone(), tid, roots)
-    } else if let Some(sid) = req.session_id {
-        let key = format!("{REPL_SESSION_PREFIX}{sid}");
-        (sid, key, Vec::new())
+        (tid.clone(), tid, Some(card))
     } else {
-        let sid = format!("repl-{}", uuid::Uuid::new_v4().simple());
+        let sid = req
+            .session_id
+            .unwrap_or_else(|| format!("repl-{}", uuid::Uuid::new_v4().simple()));
         let key = format!("{REPL_SESSION_PREFIX}{sid}");
-        (sid, key, Vec::new())
+        (sid, key, None)
     };
 
     if state.host.is_computer_use_emergency_stopped() {
@@ -393,6 +360,28 @@ async fn post_run(
             started.elapsed().as_millis().min(u64::MAX as u128) as u64,
         );
     }
+
+    let opts = &state.host.inner.opts;
+    let home = crate::screen::upload_guard::resolve_host_home(opts.skills_home_dir.as_deref());
+    let (cwd, scratch) = match upload_card.as_ref() {
+        Some(card) => (
+            crate::worktree::wiring::resolve_thread_cwd(card).await.ok(),
+            crate::core::actor::resolve_thread_scratch_dir(
+                card.workspace.as_ref(),
+                "",
+                home.as_deref(),
+                &opts.data_dir,
+            ),
+        ),
+        None => (None, None),
+    };
+    let upload_roots = crate::screen::upload_guard::resolve_for_thread(
+        &lease_key,
+        cwd.as_deref(),
+        scratch.as_deref(),
+        home.as_deref(),
+        &opts.data_dir,
+    );
 
     let landed_calls = ticket.landed_calls();
     let cell_actions = ticket.actions();

@@ -46,7 +46,7 @@ export interface AutomationLeapfrogPort {
   unrouteTab?(requestId: string, ref: AgentTabRef, pattern: string | undefined, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly routes?: number; readonly clearPending?: true }>;
 }
 
-interface LeapfrogTabRecord extends InspectTabRecord { readonly surfaceGeneration: number; readonly threadKey: string; readonly closed: boolean; lastEffectAt?: number }
+interface LeapfrogTabRecord extends InspectTabRecord { readonly surfaceGeneration: number; readonly threadKey: string; readonly closed: boolean; lastEffectAt?: number; lastEffectStartedAt?: number }
 
 export interface LeapfrogContext extends Omit<InspectContext, "live" | "requestEmulationClear" | "consoleErrorsOf"> {
   readonly live: (ref: AgentTabRef) => { readonly tab: LeapfrogTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal;
@@ -255,8 +255,8 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       while (true) {
         const checked = ctx.live(ref);
         if ("kind" in checked) return checked;
-        // Only a download this tab started after the agent's latest action on it, each answering one wait.
-        const since = (checked.tab.lastEffectAt ?? 0) - DOWNLOAD_START_GRACE_MS;
+        // Only a download this tab started after the agent's latest action began, each answering one wait.
+        const since = (checked.tab.lastEffectStartedAt ?? checked.tab.lastEffectAt ?? 0) - DOWNLOAD_START_GRACE_MS;
         const candidates = downloadsFor(ref.tabId)
           .filter((d) => d.startedAt >= since && !consumed.has(d.id))
           .filter((d) => query.filename === undefined || d.filename.toLowerCase().includes(query.filename.toLowerCase()))
@@ -265,10 +265,11 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
         const done = candidates.find((d) => d.state !== "progressing");
         if (done) {
           consumed.add(done.id);
+          const bytes = done.receivedBytes > 0 ? done.receivedBytes : done.state === "completed" && done.totalBytes > 0 ? done.totalBytes : 0;
           const download: DownloadInfo = {
             filename: done.filename,
             path: done.savePath.length <= MAX_PATH_CHARS ? done.savePath : "",
-            bytes: done.receivedBytes,
+            bytes,
             mimeType: done.mimeType.slice(0, 128),
             state: done.state,
             url: scrubLogUrl(done.url),

@@ -21,7 +21,7 @@ mod tabs;
 pub(crate) use self::tabs::is_blocked_cookie_evaluate_expression;
 #[doc(hidden)]
 pub mod test_support;
-pub(crate) mod upload_guard;
+pub mod upload_guard;
 pub mod win_sandbox;
 
 pub use binding_hints::{

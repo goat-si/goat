@@ -38,7 +38,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto("/?fake=1");
     await page.getByRole("button", { name: "Account and settings" }).click();
     await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-    await page.locator("[data-settings-nav]").getByRole("button", { name: "Devices", exact: true }).click();
+    await page.locator("[data-settings-nav]").getByRole("button", { name: "Phone & Devices", exact: true }).click();
     const pageRoot = page.locator('[data-settings-page="devices"]');
     await expect(pageRoot.getByRole("switch", { name: "Device support" })).toBeVisible();
     const agent = pageRoot.getByRole("switch", { name: "Allow agents to control devices" });
