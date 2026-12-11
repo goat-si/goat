@@ -34,9 +34,11 @@
 
   var el = lookupId(args.backendNodeId);
   if (!el) return "field_mismatch";
-  if (!el.tagName || el.tagName.toUpperCase() !== "INPUT") return "field_mismatch";
-  if ((el.getAttribute("type") || "").toLowerCase() !== "file") return "field_mismatch";
-  if (el.disabled === true) return "field_mismatch";
+  if (el.disabled === true || (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true")) {
+    return "disabled_input";
+  }
+  if (!el.tagName || el.tagName.toUpperCase() !== "INPUT") return "not_file_input";
+  if ((el.getAttribute("type") || "").toLowerCase() !== "file") return "not_file_input";
   if (args.fileCount > 1 && !el.multiple) return "params_not_allowed";
   return el;
 })

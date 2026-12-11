@@ -355,6 +355,10 @@ export const createPreviewManager = (
       isDestroyed: () => found.wc.isDestroyed(),
       isDevToolsOpened: () => found.wc.isDevToolsOpened(),
       send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
+      onMessage: (listener) => flattened.on("message", listener),
+      offMessage: (listener) => flattened.off("message", listener),
+      sendForFrame: (method, params, targetFrameId) =>
+        oopifRouter.sendForFrame(tabId, flattened, method, params, targetFrameId ?? frameId),
     };
   };
   const domHelpers = createAutomationDomHelpers(domSession);

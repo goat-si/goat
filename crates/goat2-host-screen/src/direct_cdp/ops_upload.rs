@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
 const MAX_UPLOAD_FILES: usize = 16;
+/// How long we wait for `Page.fileChooserOpened` after clicking a non-input upload trigger.
+const FILE_CHOOSER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 /// Upload calls whose staging is kept per tab; the oldest call's files go past this
 /// (uploadSecurity.ts MAX_STAGED_DIRS_PER_TAB counts calls).
 pub(crate) const MAX_STAGED_DIRS_PER_TAB: usize = 64;
@@ -33,6 +35,107 @@ async fn stage(files: Vec<String>, roots: Vec<PathBuf>) -> Option<Vec<StagedUplo
     .await
     .ok()
     .flatten()
+}
+
+fn keep_staged(handle: &TabHandle, staged: Vec<StagedUpload>) {
+    handle.with_tab(|t| {
+        t.uploads
+            .push_back(staged.into_iter().map(|upload| upload.dir).collect());
+        while t.uploads.len() > MAX_STAGED_DIRS_PER_TAB {
+            t.uploads.pop_front();
+        }
+    });
+}
+
+/// Deterministically intercepts `Page.fileChooserOpened` for non-`<input type="file">` triggers
+/// (buttons, labels, dropzones, or closed-shadow triggers). Always disarms interception on exit.
+async fn upload_via_file_chooser(
+    handle: &TabHandle,
+    target: &super::ops_input::Target,
+    staged: Vec<StagedUpload>,
+    file_count: usize,
+) -> Value {
+    let paths: Vec<String> = staged
+        .iter()
+        .map(|s| s.path.to_string_lossy().into_owned())
+        .collect();
+    let Some(changed) = handle.with_tab(|t| {
+        t.pending_file_chooser = None;
+        t.changed.clone()
+    }) else {
+        return refused("tab_closed");
+    };
+    if handle
+        .cdp(
+            "Page.setInterceptFileChooserDialog",
+            json!({"enabled": true}),
+        )
+        .await
+        .is_err()
+    {
+        return refused("unavailable");
+    }
+
+    let outcome = async {
+        super::ops_input::click_target_for_chooser(handle, target).await?;
+        let wait_until = (tokio::time::Instant::now() + FILE_CHOOSER_TIMEOUT).min(handle.deadline);
+        let ev = loop {
+            let notified = changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let snapshot = handle.with_tab(|t| (t.pending_file_chooser.take(), t.dialog.is_some()));
+            match snapshot {
+                Some((Some(ev), _)) => break ev,
+                Some((None, true)) => return Err(refused("field_mismatch")),
+                None => return Err(refused("tab_closed")),
+                Some((None, false)) => {}
+            }
+            if tokio::time::timeout_at(wait_until, notified).await.is_err() {
+                return Err(refused("field_mismatch"));
+            }
+        };
+        if ev.backend_node_id == 0 {
+            return Err(refused("field_mismatch"));
+        }
+        if file_count > 1 && ev.mode != "selectMultiple" {
+            return Err(refused("params_not_allowed"));
+        }
+        let target_session = ev.session_id.as_deref().unwrap_or(&handle.session_id);
+        let delivered = handle
+            .browser
+            .conn
+            .call(
+                Some(target_session),
+                "DOM.setFileInputFiles",
+                json!({"backendNodeId": ev.backend_node_id, "files": paths}),
+                handle.deadline,
+            )
+            .await;
+        if delivered.is_err() {
+            return Err(lost_channel());
+        }
+        keep_staged(handle, staged);
+        Ok(dispatched_ok(&handle.request_id, None))
+    }
+    .await;
+
+    // Always disarm file chooser interception with a short independent budget.
+    let disarm_until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let _ = handle
+        .browser
+        .conn
+        .call(
+            Some(&handle.session_id),
+            "Page.setInterceptFileChooserDialog",
+            json!({"enabled": false}),
+            disarm_until,
+        )
+        .await;
+    handle.with_tab(|t| t.pending_file_chooser = None);
+
+    match outcome {
+        Ok(v) | Err(v) => v,
+    }
 }
 
 /// Serves upload.
@@ -69,6 +172,9 @@ pub(crate) async fn run(
     if tokio::time::Instant::now() >= handle.deadline {
         return refused("expired");
     }
+    if node >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
+        return upload_via_file_chooser(handle, &target, staged, file_count).await;
+    }
     let Ok(context) = handle.world().await else {
         return refused("field_mismatch");
     };
@@ -92,12 +198,13 @@ pub(crate) async fn run(
     }
     let object_id = match (result["subtype"].as_str(), result["objectId"].as_str()) {
         (Some("node"), Some(object_id)) => object_id.to_owned(),
-        _ => {
-            return refused(match result["value"].as_str() {
-                Some("params_not_allowed") => "params_not_allowed",
-                _ => "field_mismatch",
-            });
-        }
+        _ => match result["value"].as_str() {
+            Some("not_file_input") => {
+                return upload_via_file_chooser(handle, &target, staged, file_count).await;
+            }
+            Some("params_not_allowed") => return refused("params_not_allowed"),
+            _ => return refused("field_mismatch"),
+        },
     };
     let paths: Vec<String> = staged
         .iter()
@@ -116,12 +223,6 @@ pub(crate) async fn run(
         return lost_channel();
     }
     // The browser reads the copies when the page asks for the files: keep them while the tab lives.
-    handle.with_tab(|t| {
-        t.uploads
-            .push_back(staged.into_iter().map(|upload| upload.dir).collect());
-        while t.uploads.len() > MAX_STAGED_DIRS_PER_TAB {
-            t.uploads.pop_front();
-        }
-    });
+    keep_staged(handle, staged);
     dispatched_ok(&handle.request_id, None)
 }

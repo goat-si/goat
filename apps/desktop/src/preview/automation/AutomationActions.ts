@@ -148,7 +148,7 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard" | "reload"> & {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "setSpecializedInputValue" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard" | "reload"> & {
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
@@ -216,6 +216,9 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       height: captured.height,
       ...(captured.cssWidth !== undefined ? { cssWidth: captured.cssWidth } : {}),
       ...(captured.cssHeight !== undefined ? { cssHeight: captured.cssHeight } : {}),
+      ...(captured.dpr !== undefined ? { dpr: captured.dpr } : {}),
+      ...(captured.pageScaleFactor !== undefined ? { pageScaleFactor: captured.pageScaleFactor } : {}),
+      ...(captured.visualViewport !== undefined ? { visualViewport: captured.visualViewport } : {}),
       mimeType: captured.mimeType ?? "image/png",
     };
   };
@@ -635,13 +638,39 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
-        const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files, options?.frameId);
+        const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files, options?.frameId, options?.deadlineAt);
         const mapped = mapDomStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
       } catch {
         ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "uploadFiles", ctx.now());
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
+      }
+    },
+
+    async setSpecializedInputValue(requestId, ref, backendNodeId, value, options) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || typeof value !== "string" || value.length > 65_536) {
+        return refusal("params_not_allowed", "setSpecializedInputValue requires a valid backendNodeId and bounded text.");
+      }
+      if (!ctx.tabs.setSpecializedInputValue) return { status: "not_specialized" as const };
+      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+        return refusal("expired", "The deadline passed before the browser acted.");
+      }
+      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+      if (blocked) return blocked;
+      try {
+        const status = await ctx.tabs.setSpecializedInputValue(ref.tabId, backendNodeId, value, options?.frameId);
+        if (status === "not_specialized") return { status: "not_specialized" as const };
+        const mapped = mapDomStatus(status, ref.tabId);
+        if (mapped) return mapped;
+        return {
+          status: "ok" as const,
+          receipt: { kind: "dispatched", requestId, ref, at: ctx.now() },
+        };
+      } catch {
+        return refusal("unavailable", "Specialized input value update failed.");
       }
     },
 

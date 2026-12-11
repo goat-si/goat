@@ -13,6 +13,7 @@ import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./S
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
+import { dispatchRichTextSteps, normalizeInputText } from "./ScreenTabRichInput.ts";
 import { evaluateTruncationFields } from "../preview/automation/AutomationEvaluateResult.ts";
 import {
   MAX_DRAG_POINTS,
@@ -71,18 +72,8 @@ export { serveTablessOp };
 export { serveOpenWithProfileOp } from "./ScreenTabLeapfrog.ts";
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
-  "open",
-  "close",
-  "navigate",
-  "history",
-  "reload",
-  "claim",
-  "keep",
-  "click",
-  "hover",
-  "type_text",
-  "press_key",
-  "scroll",
+  "open", "close", "navigate", "history", "reload", "claim", "keep",
+  "click", "hover", "type_text", "press_key", "scroll",
   "set_value",
   "drag",
   "select_text",
@@ -529,8 +520,10 @@ export async function serveExtendedTabOp(input: {
           const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, steps);
           if (clicked.kind !== "ok") return clicked;
         }
-        const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
-        return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
+        return dispatchRichTextSteps({
+          lease, text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+          sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
+        });
       });
       return noteFieldWrite(port, tabRef, editTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
@@ -692,38 +685,39 @@ export async function serveExtendedTabOp(input: {
     }
     case "set_value": {
       const target = parseTarget(request["target"]);
-      const text = request["text"];
-      if (!target || typeof text !== "string") return refused("params_not_allowed");
-      const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
-      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
+      const rawText = request["text"];
+      if (!target || typeof rawText !== "string") return refused("params_not_allowed");
+      const text = normalizeInputText(rawText);
+      const editTarget = target.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, editTarget, id); if (edited) return edited;
+      const verifyTarget = editTarget ?? (await resolveVerifyNode(port, tabRef, target));
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
+      // B6: specialized HTML inputs (date/time/datetime-local/month/week/color/range) use owner-realm value setter.
+      if (verifyTarget && typeof port.setSpecializedInputValue === "function") {
+        const spec = await port.setSpecializedInputValue(id, tabRef, verifyTarget.backendNodeId, text, {
+          ...(verifyTarget.frameId !== undefined ? { frameId: verifyTarget.frameId } : {}), deadlineAt: deadline,
+        });
+        if (isRefusal(spec)) return refused(spec.reason);
+        if (spec.status === "ok" && spec.receipt) {
+          return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome: receiptToOutcome(spec.receipt), hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
+        }
+      }
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
         if ("kind" in pt) return pt;
         const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, steps);
         if (clicked.kind !== "ok") return clicked;
-        const selAll = await sendEffectStep(
-          lease,
-          "Input.dispatchKeyEvent",
-          { type: "rawKeyDown", key: "a", commands: ["selectAll"] },
-          stepRequestId(id, "sa"),
-          steps,
-        );
+        const selAll = await sendEffectStep(lease, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", commands: ["selectAll"] }, stepRequestId(id, "sa"), steps);
         if ("kind" in selAll) return selAll;
-        const clearId = text.length === 0 ? id : stepRequestId(id, "db");
-        const cleared = await sendEffectStep(
-          lease,
-          "Input.dispatchKeyEvent",
-          { type: "rawKeyDown", key: "Backspace", commands: ["deleteBackward"] },
-          clearId,
-          steps,
-        );
+        const cleared = await sendEffectStep(lease, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Backspace", commands: ["deleteBackward"] }, text.length === 0 ? id : stepRequestId(id, "db"), steps);
         if ("kind" in cleared) return cleared;
         if (text.length === 0) return receiptToOutcome(cleared.receipt);
-        const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
-        return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
+        return dispatchRichTextSteps({
+          lease, text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+          sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
+        });
       });
       return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }

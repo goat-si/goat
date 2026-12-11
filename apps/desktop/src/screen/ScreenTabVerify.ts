@@ -374,7 +374,15 @@ export async function resolveTargetNode(
   return refused("params_not_allowed");
 }
 
-const screenshotScales = new WeakMap<AutomationPort, Map<string, { readonly generation: number; readonly scaleX: number; readonly scaleY: number }>>();
+interface ScreenshotScaleEntry {
+  readonly generation: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+}
+
+const screenshotScales = new WeakMap<AutomationPort, Map<string, ScreenshotScaleEntry>>();
 
 export function recordScreenshotScale(
   port: AutomationPort,
@@ -383,15 +391,26 @@ export function recordScreenshotScale(
   height: number,
   cssWidth?: number,
   cssHeight?: number,
+  visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number },
 ): void {
-  const scaleX = cssWidth !== undefined && cssWidth > 0 && width > 0 ? width / cssWidth : 1;
-  const scaleY = cssHeight !== undefined && cssHeight > 0 && height > 0 ? height / cssHeight : 1;
+  const effectiveCssWidth =
+    visualViewport && visualViewport.scale > 0 && visualViewport.scale !== 1 && visualViewport.width > 0
+      ? visualViewport.width
+      : cssWidth;
+  const effectiveCssHeight =
+    visualViewport && visualViewport.scale > 0 && visualViewport.scale !== 1 && visualViewport.height > 0
+      ? visualViewport.height
+      : cssHeight;
+  const scaleX = effectiveCssWidth !== undefined && effectiveCssWidth > 0 && width > 0 ? width / effectiveCssWidth : 1;
+  const scaleY = effectiveCssHeight !== undefined && effectiveCssHeight > 0 && height > 0 ? height / effectiveCssHeight : 1;
+  const offsetX = visualViewport && visualViewport.scale !== 1 ? visualViewport.offsetX : 0;
+  const offsetY = visualViewport && visualViewport.scale !== 1 ? visualViewport.offsetY : 0;
   let byTab = screenshotScales.get(port);
   if (!byTab) {
     byTab = new Map();
     screenshotScales.set(port, byTab);
   }
-  byTab.set(tabRef.tabId, { generation: tabRef.generation, scaleX, scaleY });
+  byTab.set(tabRef.tabId, { generation: tabRef.generation, scaleX, scaleY, offsetX, offsetY });
 }
 
 export function toCssPoint(
@@ -404,8 +423,17 @@ export function toCssPoint(
     (point.observationId !== undefined && point.regionId !== undefined);
   if (!isScreenshotPixel) return { x: point.x, y: point.y };
   const entry = screenshotScales.get(port)?.get(tabRef.tabId);
-  if (!entry || entry.generation !== tabRef.generation || (entry.scaleX === 1 && entry.scaleY === 1)) return { x: point.x, y: point.y };
-  return { x: Math.round(point.x / entry.scaleX), y: Math.round(point.y / entry.scaleY) };
+  if (
+    !entry ||
+    entry.generation !== tabRef.generation ||
+    (entry.scaleX === 1 && entry.scaleY === 1 && entry.offsetX === 0 && entry.offsetY === 0)
+  ) {
+    return { x: point.x, y: point.y };
+  }
+  return {
+    x: Math.round(point.x / entry.scaleX + entry.offsetX),
+    y: Math.round(point.y / entry.scaleY + entry.offsetY),
+  };
 }
 
 /** Linear-time wildcard matcher (`*` and `?`) with zero regex backtracking. */

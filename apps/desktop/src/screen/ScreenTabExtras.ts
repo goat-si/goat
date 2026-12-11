@@ -290,13 +290,23 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   });
   if (isRefusal(captured)) return refused(captured.reason);
   if (region === undefined) {
-    recordScreenshotScale(port, tabRef, captured.width, captured.height, captured.cssWidth, captured.cssHeight);
+    recordScreenshotScale(
+      port,
+      tabRef,
+      captured.width,
+      captured.height,
+      captured.cssWidth,
+      captured.cssHeight,
+      captured.visualViewport,
+    );
   }
   const pixelWidth = captured.width;
   const pixelHeight = captured.height;
   const cssWidth = captured.cssWidth ?? pixelWidth;
   const cssHeight = captured.cssHeight ?? pixelHeight;
   const scale = cssWidth > 0 ? Math.round((pixelWidth / cssWidth) * 1000) / 1000 : 1;
+  const dpr = captured.dpr ?? scale;
+  const pageScaleFactor = captured.pageScaleFactor ?? 1;
   const value = {
     mimeType: captured.mimeType,
     base64: Buffer.from(captured.png).toString("base64"),
@@ -307,6 +317,9 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
     cssWidth,
     cssHeight,
     scale,
+    dpr,
+    pageScaleFactor,
+    ...(captured.visualViewport !== undefined ? { visualViewport: captured.visualViewport } : {}),
   };
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
 }

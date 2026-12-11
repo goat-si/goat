@@ -287,3 +287,263 @@ async fn input_ops_drive_a_real_page() {
     );
     port.shutdown().await;
 }
+
+#[test]
+fn b6_screenshot_point_target_parsing() {
+    assert_eq!(
+        parse_target(Some(&json!({
+            "kind": "point",
+            "point": {"x": 400, "y": 300, "coordinateSpace": "screenshot"}
+        }))),
+        Some(Target::ScreenshotPoint(400.0, 300.0))
+    );
+    assert_eq!(
+        parse_target(Some(&json!({
+            "kind": "point",
+            "point": {"x": 400, "y": 300, "observationId": "obs-1", "regionId": "reg-1"}
+        }))),
+        Some(Target::ScreenshotPoint(400.0, 300.0))
+    );
+    assert_eq!(
+        parse_target(Some(&json!({
+            "kind": "point",
+            "point": {"x": 400, "y": 300, "coordinateSpace": "css"}
+        }))),
+        Some(Target::Point(400.0, 300.0))
+    );
+}
+
+const B6_PAGE: &str = r#"<html><body style="margin:0">
+<div id="rich" contenteditable="true" aria-label="Rich Editor"
+  style="position:absolute;left:10px;top:10px;width:260px;height:80px;border:1px solid #888">old</div>
+<p id="rich-log" style="position:absolute;left:10px;top:100px">-</p>
+
+<button id="upload-trigger" style="position:absolute;left:10px;top:140px;width:140px;height:36px">Upload via Button</button>
+<input id="hidden-file" type="file" style="display:none">
+<p id="upload-out" style="position:absolute;left:10px;top:185px">files:none</p>
+
+<select id="sel-disabled" disabled style="position:absolute;left:10px;top:220px">
+  <option value="a">A</option>
+</select>
+<select id="sel-opts" multiple style="position:absolute;left:120px;top:220px">
+  <option value="x">X</option>
+  <option value="y" disabled>Y</option>
+  <optgroup label="Disabled Group" disabled><option value="g">G</option></optgroup>
+  <option value="z">Z</option>
+</select>
+<p id="sel-out" style="position:absolute;left:10px;top:290px">-</p>
+
+<canvas id="board" width="200" height="100"
+  style="position:absolute;left:320px;top:10px;width:200px;height:100px;background:#eef"></canvas>
+<p id="canvas-out" style="position:absolute;left:320px;top:120px">canvas:none</p>
+
+<div id="lit-host" style="position:absolute;left:320px;top:160px;width:260px;height:80px">
+  <span>Slotted Light Text</span>
+</div>
+
+<script>
+const rich = document.getElementById('rich');
+const richKeys = [];
+rich.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    richKeys.push(e.key);
+    if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '\t'); }
+  }
+  document.getElementById('rich-log').textContent = 'keys:' + richKeys.join(',') + '|text:' + JSON.stringify(rich.innerText);
+});
+rich.addEventListener('input', () => {
+  document.getElementById('rich-log').textContent = 'keys:' + richKeys.join(',') + '|text:' + JSON.stringify(rich.innerText);
+});
+
+const hiddenFile = document.getElementById('hidden-file');
+document.getElementById('upload-trigger').addEventListener('click', () => hiddenFile.click());
+hiddenFile.addEventListener('change', () => {
+  const names = Array.from(hiddenFile.files || []).map((f) => f.name).join(',');
+  document.getElementById('upload-out').textContent = 'files:' + names;
+});
+
+const selOpts = document.getElementById('sel-opts');
+selOpts.addEventListener('change', () => {
+  const vals = Array.from(selOpts.selectedOptions).map((o) => o.value).join(',');
+  document.getElementById('sel-out').textContent = 'multi:' + vals;
+});
+
+const board = document.getElementById('board');
+board.addEventListener('click', (e) => {
+  document.getElementById('canvas-out').textContent = 'canvas:' + Math.round(e.clientX) + ',' + Math.round(e.clientY);
+});
+
+// Nested open shadow DOM with <slot> + fallback slot (Lit pattern)
+const host = document.getElementById('lit-host');
+const outer = host.attachShadow({ mode: 'open' });
+outer.innerHTML = '<div id="inner-host"><slot></slot></div><slot name="empty">Fallback Slot Text</slot>';
+const inner = outer.getElementById('inner-host').attachShadow({ mode: 'open' });
+inner.innerHTML = '<h3>Nested Shadow Heading</h3><slot></slot>';
+</script></body></html>"#;
+
+#[tokio::test]
+async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|_| {
+        ("text/html".to_owned(), Vec::new(), B6_PAGE.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+
+    // 1. Lit nested Shadow DOM + <slot> + fallback + <canvas> role in observe() and read_page().
+    let (_, obs_val) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+    let obs = obs_val.unwrap();
+    let els = obs["elements"].as_array().unwrap();
+    assert!(
+        els.iter().any(|e| e["role"] == "canvas"),
+        "expected canvas role in observe: {els:?}"
+    );
+    let read = page_text(&port, &tab).await;
+    assert!(read.contains("Nested Shadow Heading"), "{read}");
+    assert!(read.contains("Slotted Light Text"), "{read}");
+    assert!(read.contains("Fallback Slot Text"), "{read}");
+
+    // 2. ContentEditable rich editor: set_value replaces old text via real Enter/Tab + NFC Korean.
+    let nfd_korean: String = "한글".nfd().collect();
+    let rich_text = format!("alpha\n\t{nfd_korean}");
+    let set_res = send(
+        &port,
+        json!({"op": "set_value", "tabRef": tab, "target": selector("#rich"), "text": rich_text}),
+    )
+    .await;
+    assert!(
+        matches!(set_res, ScreenTabOutcome::Ok { .. }),
+        "{set_res:?}"
+    );
+    let after_rich = page_text(&port, &tab).await;
+    assert!(after_rich.contains("keys:Enter,Tab"), "{after_rich}");
+    assert!(after_rich.contains("한글"), "{after_rich}");
+
+    // 3. Page.fileChooserOpened deterministic button upload + single-file multi refusal.
+    let tmp = tempfile::tempdir().unwrap();
+    let f1 = tmp.path().join("report.txt");
+    let f2 = tmp.path().join("extra.txt");
+    std::fs::write(&f1, b"hello").unwrap();
+    std::fs::write(&f2, b"world").unwrap();
+    let roots = vec![tmp.path().to_path_buf()];
+
+    let multi_refused = match port
+        .send(
+            &thread(),
+            request(json!({
+                "op": "upload",
+                "tabRef": tab,
+                "target": selector("#upload-trigger"),
+                "files": [f1.to_string_lossy(), f2.to_string_lossy()],
+            })),
+            soon(),
+            &roots,
+        )
+        .await
+    {
+        crate::screen::relay::TabSend::Answered(o) => o,
+        other => panic!("not answered: {other:?}"),
+    };
+    assert_eq!(refusal(multi_refused), "params_not_allowed");
+
+    let single_ok = match port
+        .send(
+            &thread(),
+            request(json!({
+                "op": "upload",
+                "tabRef": tab,
+                "target": selector("#upload-trigger"),
+                "files": [f1.to_string_lossy()],
+            })),
+            soon(),
+            &roots,
+        )
+        .await
+    {
+        crate::screen::relay::TabSend::Answered(o) => o,
+        other => panic!("not answered: {other:?}"),
+    };
+    assert!(
+        matches!(single_ok, ScreenTabOutcome::Ok { .. }),
+        "{single_ok:?}"
+    );
+    assert!(read_until(&port, &tab, "files:report.txt").await);
+
+    // 4. Disabled <select> / <option> / <optgroup> refused; multi-select `values` succeeds.
+    assert_eq!(
+        refusal(
+            send(
+                &port,
+                json!({"op": "select", "tabRef": tab, "target": selector("#sel-disabled"), "value": "a"})
+            )
+            .await
+        ),
+        "field_mismatch"
+    );
+    assert_eq!(
+        refusal(
+            send(
+                &port,
+                json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "value": "y"})
+            )
+            .await
+        ),
+        "field_mismatch"
+    );
+    assert_eq!(
+        refusal(
+            send(
+                &port,
+                json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "value": "g"})
+            )
+            .await
+        ),
+        "field_mismatch"
+    );
+    let multi_sel = send(
+        &port,
+        json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "values": ["x", "z"]}),
+    )
+    .await;
+    assert!(
+        matches!(multi_sel, ScreenTabOutcome::Ok { .. }),
+        "{multi_sel:?}"
+    );
+    assert!(page_text(&port, &tab).await.contains("multi:x,z"));
+
+    // 5. Screenshot returns DPR/scale metadata and screenshot-space click maps onto canvas.
+    let (_, shot_val) = ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
+    let shot = shot_val.unwrap();
+    assert!(shot["pixelWidth"].as_u64().unwrap_or(0) > 0, "{shot}");
+    assert!(shot["cssWidth"].as_f64().unwrap_or(0.0) > 0.0, "{shot}");
+    assert!(shot["dpr"].as_f64().unwrap_or(0.0) > 0.0, "{shot}");
+    assert!(
+        shot["pageScaleFactor"].as_f64().unwrap_or(0.0) > 0.0,
+        "{shot}"
+    );
+    let scale = shot["scale"].as_f64().unwrap_or(1.0);
+    // Canvas sits at CSS (320..520, 10..110); click CSS (420, 60) via screenshot coordinates.
+    let click_canvas = send(
+        &port,
+        json!({
+            "op": "click",
+            "tabRef": tab,
+            "target": {
+                "kind": "point",
+                "point": {
+                    "x": (420.0 / scale).round() as i32,
+                    "y": (60.0 / scale).round() as i32,
+                    "coordinateSpace": "screenshot"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(
+        matches!(click_canvas, ScreenTabOutcome::Ok { .. }),
+        "{click_canvas:?}"
+    );
+    assert!(page_text(&port, &tab).await.contains("canvas:420,60"));
+
+    port.shutdown().await;
+}

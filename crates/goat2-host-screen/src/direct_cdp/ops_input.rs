@@ -40,6 +40,7 @@ pub(crate) enum Target {
     Ref(u64),
     Selector(String),
     Point(f64, f64),
+    ScreenshotPoint(f64, f64),
 }
 
 pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
@@ -56,7 +57,23 @@ pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
         "point" => {
             let p = raw.get("point")?;
             let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
-            (x.is_finite() && y.is_finite()).then_some(Target::Point(x, y))
+            if !(x.is_finite() && y.is_finite()) {
+                return None;
+            }
+            let is_screenshot = p.get("coordinateSpace").and_then(Value::as_str)
+                == Some("screenshot")
+                || (p
+                    .get("observationId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    && p.get("regionId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty()));
+            Some(if is_screenshot {
+                Target::ScreenshotPoint(x, y)
+            } else {
+                Target::Point(x, y)
+            })
         }
         _ => None,
     }
@@ -131,6 +148,7 @@ pub(crate) fn parse_role_selector_spec(
 }
 
 /// `role=button[name="Go"]` (compatibility helper returning string name when non-regex).
+#[cfg(test)]
 pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<String>)> {
     let (role, matcher) = parse_role_selector_spec(selector)?;
     let name = match matcher {
@@ -229,7 +247,7 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
                 Err(OpError::Closed) => Err(refused("tab_closed")),
             }
         }
-        Target::Point(..) => Err(refused("params_not_allowed")),
+        Target::Point(..) | Target::ScreenshotPoint(..) => Err(refused("params_not_allowed")),
     }
 }
 
@@ -239,8 +257,16 @@ async fn resolve_point(
     target: &Target,
     effect: &mut Effect,
 ) -> Result<(f64, f64), Value> {
-    if let Target::Point(x, y) = target {
-        return Ok((*x, *y));
+    match target {
+        Target::Point(x, y) => return Ok((*x, *y)),
+        Target::ScreenshotPoint(x, y) => {
+            let (sx, sy, ox, oy) = handle
+                .with_tab(|t| t.screenshot_scale)
+                .flatten()
+                .unwrap_or((1.0, 1.0, 0.0, 0.0));
+            return Ok(((*x * sx + ox).round(), (*y * sy + oy).round()));
+        }
+        _ => {}
     }
     let id = match resolve_node(handle, target).await {
         Ok(id) => id,
@@ -399,6 +425,56 @@ async fn click_at(
         }
     }
     clicked
+}
+
+/// Dispatches Unicode NFC-normalized text to rich editors (ProseMirror, Monaco, CodeMirror,
+/// ContentEditable) and standard inputs by turning `\n` into real `Enter` key events, `\t` into
+/// real `Tab` key events, and contiguous text/CJK runs into `Input.insertText`.
+async fn insert_rich_text(handle: &TabHandle, raw_text: &str) -> Result<(), OpError> {
+    let normalized: String = raw_text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .nfc()
+        .collect();
+    let mut buf = String::new();
+    for ch in normalized.chars() {
+        match ch {
+            '\n' => {
+                if !buf.is_empty() {
+                    dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
+                    buf.clear();
+                }
+                press_combo(handle, "Enter", &[]).await?;
+            }
+            '\t' => {
+                if !buf.is_empty() {
+                    dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
+                    buf.clear();
+                }
+                press_combo(handle, "Tab", &[]).await?;
+            }
+            _ => buf.push(ch),
+        }
+    }
+    if !buf.is_empty() {
+        dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
+    }
+    Ok(())
+}
+
+/// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
+pub(crate) async fn click_target_for_chooser(
+    handle: &TabHandle,
+    target: &Target,
+) -> Result<(), Value> {
+    let mut effect = Effect::default();
+    let (x, y) = resolve_point(handle, target, &mut effect).await?;
+    if expired(handle) {
+        return Err(effect.fail("expired"));
+    }
+    click_at(handle, x, y, "left", 1, &[])
+        .await
+        .map_err(|_| lost_channel())
 }
 
 fn text_param(request: &Map<String, Value>) -> Option<String> {
@@ -605,8 +681,8 @@ pub(crate) async fn run(
             if expired(handle) {
                 return effect.fail("expired");
             }
-            match handle.cdp("Input.insertText", json!({"text": text})).await {
-                Ok(_) => dispatched_ok(&handle.request_id, None),
+            match insert_rich_text(handle, &text).await {
+                Ok(()) => dispatched_ok(&handle.request_id, None),
                 Err(_) => lost_channel(),
             }
         }
@@ -673,23 +749,25 @@ pub(crate) async fn run(
             else {
                 return refused("params_not_allowed");
             };
-            if let Target::Point(x, y) = target {
+            let select_all = if cfg!(target_os = "macos") {
+                "meta"
+            } else {
+                "ctrl"
+            };
+            if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+                let (x, y) = match resolve_point(handle, &target, &mut effect).await {
+                    Ok(p) => p,
+                    Err(o) => return o,
+                };
                 if expired(handle) {
                     return refused("expired");
                 }
-                let select_all = if cfg!(target_os = "macos") {
-                    "meta"
-                } else {
-                    "ctrl"
-                };
                 let typed = async {
                     click_at(handle, x, y, "left", 1, &[]).await?;
                     press_combo(handle, "a", &[select_all.to_owned()]).await?;
                     press_combo(handle, "Backspace", &[]).await?;
                     if !text.is_empty() {
-                        handle
-                            .cdp("Input.insertText", json!({"text": text}))
-                            .await?;
+                        insert_rich_text(handle, &text).await?;
                     }
                     Ok::<(), OpError>(())
                 }
@@ -706,14 +784,42 @@ pub(crate) async fn run(
             if expired(handle) {
                 return refused("expired");
             }
-            match handle
-                .call_world(
-                    scripts::SET_VALUE_BY_ID_FN,
-                    &[json!({"backendNodeId": id, "text": text})],
-                )
-                .await
-            {
+            let normalized: String = text.nfc().collect();
+            let direct = if id >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
+                Ok(Value::String("rich_editor".to_owned()))
+            } else {
+                handle
+                    .call_world(
+                        scripts::SET_VALUE_BY_ID_FN,
+                        &[json!({"backendNodeId": id, "text": normalized})],
+                    )
+                    .await
+            };
+            match direct {
                 Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+                Ok(Value::String(s)) if s == "rich_editor" => {
+                    let (x, y) = match resolve_point(handle, &Target::Ref(id), &mut effect).await {
+                        Ok(p) => p,
+                        Err(o) => return o,
+                    };
+                    if expired(handle) {
+                        return effect.fail("expired");
+                    }
+                    let typed = async {
+                        click_at(handle, x, y, "left", 1, &[]).await?;
+                        press_combo(handle, "a", &[select_all.to_owned()]).await?;
+                        press_combo(handle, "Backspace", &[]).await?;
+                        if !text.is_empty() {
+                            insert_rich_text(handle, &text).await?;
+                        }
+                        Ok::<(), OpError>(())
+                    }
+                    .await;
+                    match typed {
+                        Ok(()) => dispatched_ok(&handle.request_id, None),
+                        Err(_) => lost_channel(),
+                    }
+                }
                 Ok(_) => refused("field_mismatch"),
                 Err(_) => lost_channel(),
             }
@@ -722,12 +828,27 @@ pub(crate) async fn run(
             let target = parse_target(request.get("target"));
             let value = request.get("value");
             let label = request.get("label");
+            let values: Option<Option<Vec<String>>> = match request.get("values") {
+                None => Some(None),
+                Some(raw) => raw
+                    .as_array()
+                    .filter(|a| !a.is_empty() && a.len() <= 64)
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|v| v.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .map(Some),
+            };
             let valid = |v: Option<&Value>| v.is_none_or(Value::is_string);
-            let Some(target) = target
-                .filter(|_| valid(value) && valid(label) && (value.is_some() || label.is_some()))
+            let (Some(target), Some(values)) =
+                (target.filter(|_| valid(value) && valid(label)), values)
             else {
                 return refused("params_not_allowed");
             };
+            if value.is_none() && label.is_none() && values.is_none() {
+                return refused("params_not_allowed");
+            }
             let id = match resolve_node(handle, &target).await {
                 Ok(id) => id,
                 Err(o) => return o,
@@ -735,7 +856,12 @@ pub(crate) async fn run(
             if expired(handle) {
                 return refused("expired");
             }
-            let args = json!({"backendNodeId": id, "value": value.cloned().unwrap_or(Value::Null), "label": label.cloned().unwrap_or(Value::Null)});
+            let args = json!({
+                "backendNodeId": id,
+                "value": value.cloned().unwrap_or(Value::Null),
+                "label": label.cloned().unwrap_or(Value::Null),
+                "values": values.map(Value::from).unwrap_or(Value::Null),
+            });
             match handle
                 .call_world(scripts::SELECT_OPTION_BY_ID_FN, &[args])
                 .await

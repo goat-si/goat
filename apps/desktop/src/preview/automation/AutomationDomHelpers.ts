@@ -6,6 +6,7 @@ import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
 import { probeClickTargetInIsolatedWorld, type ClickTargetState } from "./ClickTargetProbe.ts";
 import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
+import { setSpecializedInputViaCdp, uploadViaFileChooserIntercept } from "./FileChooserAndInputs.ts";
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -13,6 +14,9 @@ export interface LiveSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: DebuggerSend;
+  readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
+  readonly offMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
+  readonly sendForFrame?: (method: string, params?: Record<string, unknown>, targetFrameId?: string) => Promise<unknown>;
 }
 
 export type SessionLookup = (tabId: string, frameId?: string) => Promise<LiveSession | "devtools_open" | "unavailable" | null>;
@@ -174,19 +178,44 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       backendNodeId: number,
       files: ReadonlyArray<string>,
       frameId?: string,
+      deadlineAt?: number,
     ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       try {
         const described = (await found.send("DOM.describeNode", { backendNodeId })) as { node?: DescribedNode };
         const node = described.node;
+        if (
+          !node ||
+          getAttr(node.attributes, "disabled") !== null ||
+          getAttr(node.attributes, "aria-disabled")?.toLowerCase() === "true"
+        ) {
+          return "field_mismatch";
+        }
         const isFileInput =
-          node?.nodeName?.toUpperCase() === "INPUT" && getAttr(node.attributes, "type")?.toLowerCase() === "file";
-        if (!isFileInput) return "field_mismatch";
-        if (getAttr(node.attributes, "disabled") !== null) return "field_mismatch";
+          node.nodeName?.toUpperCase() === "INPUT" && getAttr(node.attributes, "type")?.toLowerCase() === "file";
+        if (!isFileInput) {
+          // B6: Non-<input type="file"> trigger (button, label, dropzone): intercept Page.fileChooserOpened.
+          return await uploadViaFileChooserIntercept(found, backendNodeId, files, deadlineAt);
+        }
         if (files.length > 1 && getAttr(node.attributes, "multiple") === null) return "params_not_allowed";
         await found.send("DOM.setFileInputFiles", { backendNodeId, files: [...files] });
         return "ok";
+      } catch {
+        return mapSessionError(found);
+      }
+    },
+
+    async setSpecializedInputValue(
+      tabId: string,
+      backendNodeId: number,
+      value: string,
+      frameId?: string,
+    ): Promise<"ok" | "not_specialized" | "field_mismatch" | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId, frameId);
+      if (found === null || typeof found === "string") return found;
+      try {
+        return await setSpecializedInputViaCdp(found, backendNodeId, value);
       } catch {
         return mapSessionError(found);
       }
@@ -208,6 +237,8 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         if (!objectId) return "unavailable";
         const fn = `function(targetValue, targetLabel, targetValues) {
           if (!this || this.tagName !== "SELECT") return "mismatch";
+          if (this.disabled) return "mismatch";
+          const isOptDisabled = (opt) => Boolean(opt.disabled || (typeof opt.closest === "function" && opt.closest("optgroup")?.disabled));
           const options = Array.from(this.options || []);
           const matchesWanted = (opt, wanted) => {
             if (opt.value === wanted) return true;
@@ -221,6 +252,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             for (const wanted of targetValues) {
               const foundOpt = options.find((opt) => matchesWanted(opt, wanted));
               if (!foundOpt) return "not_found";
+              if (isOptDisabled(foundOpt)) return "mismatch";
               matched.push(foundOpt);
             }
             if (this.multiple) {
@@ -243,6 +275,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             return false;
           });
           if (!match) return "not_found";
+          if (isOptDisabled(match)) return "mismatch";
           match.selected = true;
           this.value = match.value;
           this.dispatchEvent(new Event("input", { bubbles: true }));

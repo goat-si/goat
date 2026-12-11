@@ -41,3 +41,24 @@ Base: `f06fd3072ba` (`origin/goat2`)
 - `cargo fmt --check`: passed.
 - `python3 scripts/check-layers.py --manifests`: 54 crates, 0 violations.
 - `NOT RUN`: full cross-platform `scripts/ci-full.sh` (deferred to post-merge coordinator wave per repository rules).
+- **Landed**: PR #5276 squash-merged to `origin/goat2` at `552e2015e14` (all 25 Fast CI checks green, 0 P0 / 0 P1 across review R1–R4).
+
+## PR 2 — B6: Rich Editors / IME / NFC, Deterministic File Chooser, Canvas DPR & Lit Shadow DOM
+
+Base: `552e2015e14` (`origin/goat2`)
+
+### Implemented
+- **Rich editors (ProseMirror / Monaco / CodeMirror / ContentEditable) + IME / Unicode NFC**:
+  - `apps/desktop/src/screen/ScreenTabRichInput.ts`, `ScreenTabOps.ts`, `apps/desktop/src/preview/automation/AutomationPort.ts`, `AutomationPort.test.ts`: normalizes input text to Unicode NFC, converts `\r\n`/`\r` to `\n`, dispatches real `Enter` (`VK 13`) and `Tab` (`VK 9`) `Input.dispatchKeyEvent` sequences alongside `Input.insertText` runs, and admits `Input.imeSetComposition` on the closed CDP lease schema.
+  - `apps/desktop/src/preview/automation/FileChooserAndInputs.ts`, `AutomationDomHelpers.ts`, `AutomationActions.ts`, `AutomationPortsContract.ts`: adds owner-realm `HTMLInputElement.prototype` value setter + React `_valueTracker` reset + composed `input`/`change` events for specialized HTML inputs (`date`, `time`, `datetime-local`, `month`, `week`, `color`, `range`), and refuses disabled `<select>`, disabled `<option>`, and `<optgroup disabled>` with `field_mismatch`.
+  - `crates/goat2-host-screen/src/direct_cdp/ops_input.rs`, `js/set_value_by_id.js`, `js/select_option_by_id.js`: NFC-normalizes text and splits `\n`/`\t` into real `Enter`/`Tab` key events for `type_text` and `set_value` (including `contenteditable` `"rich_editor"` fallback), supports `<select multiple>` `values`, and refuses disabled `<select>`/`<option>`/`<optgroup>`.
+- **Deterministic `Page.fileChooserOpened` interception**:
+  - `apps/desktop/src/preview/automation/FileChooserAndInputs.ts`, `AutomationDomHelpers.ts`, `AutomationActions.ts`, `Manager.ts`: arms `Page.setInterceptFileChooserDialog({ enabled: true })`, clicks non-`<input type="file">` trigger center (after refusing missing/disabled triggers), awaits `Page.fileChooserOpened` (bounded to `min(3s, remaining)`), validates `mode === "selectMultiple"` for multi-file uploads, routes `DOM.setFileInputFiles` to the chooser's frame, and always disarms in `finally`.
+  - `crates/goat2-host-screen/src/direct_cdp/{tab.rs,browser.rs,events.rs,ops_upload.rs,js/file_input_by_id.js}`: handles `Page.fileChooserOpened` (main and child frame sessions), falls back from non-input triggers (and closed-shadow triggers) to deterministic file chooser interception while refusing disabled inputs/triggers and single-only multi uploads, and always disarms with an independent cleanup budget.
+- **Canvas DPR, pinch-zoom `visualViewport` scaling & mixed element/point drag**:
+  - `apps/desktop/src/preview/Screencast.ts`, `AutomationActions.ts`, `AutomationPort.ts`, `AutomationPortsContract.ts`, `apps/desktop/src/screen/{ScreenTabExtras.ts,ScreenTabVerify.ts}`: reads `cssVisualViewport`/`cssLayoutViewport` from `Page.getLayoutMetrics`, returns `dpr`, `pageScaleFactor`, and `visualViewport` metadata, and maps screenshot coordinates through both DPR scale and pinch-zoom viewport offset in `toCssPoint`.
+  - `crates/goat2-host-screen/src/direct_cdp/{ops.rs,ops_input.rs,ops_wait.rs}`: records `screenshot_scale` and returns `pixelWidth`, `pixelHeight`, `cssWidth`, `cssHeight`, `scale`, `dpr`, `pageScaleFactor`, and `visualViewport` from `screenshot()`; parses `Target::ScreenshotPoint` for `coordinateSpace: "screenshot"` / `observationId+regionId` and scales to CSS pixels in `ops_input.rs` and `ops_wait.rs`.
+  - `crates/goat2-screen-cell/src/prelude.js`: removes the artificial `sourceIsPoint !== targetIsPoint` guard in `tab.drag(...)` so mixed DOM-element <-> `<canvas>` coordinate drags route cleanly through the host.
+- **Lit / multi-level nested Shadow DOM + `<slot>` `tab.read()`**:
+  - `crates/goat2-host-screen/src/direct_cdp/js/observe.js`: replaces `document.createTreeWalker` with a composed-tree walker entering open `el.shadowRoot`, expanding `<slot>.assignedNodes({ flatten: true })` (including slot fallback content and bare slotted text nodes), root-aware label lookup, `canvas` role emission, and expanded `computeStates`.
+  - Verified Desktop `ObservationDraftBuilder.ts` + `serveReadPageOp` (`tab.read()`) across nested open Shadow DOM, `<slot>` light-DOM projection, and closed Shadow DOM.
