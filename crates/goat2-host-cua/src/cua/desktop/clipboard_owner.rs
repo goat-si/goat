@@ -19,7 +19,7 @@
 //! Every path that cannot prove ownership fails closed: an unreadable counter, a copy that did not
 //! move the counter, a copy that moved it by more than `MAX_COPY_CHANGE_DELTA`, or a new cell.
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod linux;
 
 /// Maximum forward clipboard sequence delta accepted for a single guarded copy/cut action

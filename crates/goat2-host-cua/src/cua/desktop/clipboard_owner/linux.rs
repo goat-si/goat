@@ -5,7 +5,7 @@
 //! `ext_data_control_manager_v1` or `zwlr_data_control_manager_v1`. Every unavailable, headless,
 //! or disconnected path fails closed with `None`.
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 pub(super) mod wayland_wire {
     use std::io::{self, Read, Write};
     use std::net::Shutdown;
@@ -843,7 +843,7 @@ pub(super) fn system_change_count() -> Option<i64> {
     platform::system_change_count()
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::wayland_wire::*;
     use std::io::Write;
