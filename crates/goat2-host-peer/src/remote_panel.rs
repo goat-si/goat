@@ -8,6 +8,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "workspace_list_entries",
     "workspace_read_file",
     "workspace_write_file",
+    "workspace_create_directory",
     "workspace_git_status",
     "workspace_search_entries",
     "workspace_search_contents",
@@ -173,6 +174,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::VcsRefreshUpstream { thread_id, .. }
         | ClientFrame::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
         ClientFrame::WorkspaceWriteFile { thread_id, .. }
+        | ClientFrame::WorkspaceCreateDirectory { thread_id, .. }
         | ClientFrame::TerminalOpen { thread_id, .. }
         | ClientFrame::TerminalOpenTui { thread_id, .. }
         | ClientFrame::TerminalList { thread_id, .. }
@@ -198,6 +200,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         ClientFrame::WorkspaceListEntries { machine, .. }
         | ClientFrame::WorkspaceReadFile { machine, .. }
         | ClientFrame::WorkspaceWriteFile { machine, .. }
+        | ClientFrame::WorkspaceCreateDirectory { machine, .. }
         | ClientFrame::WorkspaceAssetUrl { machine, .. }
         | ClientFrame::WorkspaceGitStatus { machine, .. }
         | ClientFrame::WorkspaceSearchEntries { machine, .. }

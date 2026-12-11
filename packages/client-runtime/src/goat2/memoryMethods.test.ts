@@ -4,7 +4,7 @@ import type { MemoryStatusSnapshot } from "@goat2/contracts-rs";
 import { GOAT2_MEMORY_METHODS, decodeGoat2MemoryStatus } from "@goat2/client/memory";
 import {
   forgetGoat2Memory,
-  getGoat2MemoryEffectivePrompt, listGoat2MemoryFiles, listGoat2MemoryHistoryRuns,
+  getGoat2MemoryEffectivePrompt, listGoat2MemoryExternalSources, listGoat2MemoryFiles, listGoat2MemoryHistoryRuns,
   readGoat2MemoryFile, removeGoat2MemoryFile, searchGoat2Memory, subscribeGoat2Memory, writeGoat2MemoryFile,
 } from "./memoryMethods.ts";
 import { goat2Methods } from "./session.ts";
@@ -14,6 +14,7 @@ import { makeGoat2Wire } from "./wire.ts";
 describe("phone Memory wire", () => {
   it("sends only the supported commands and returns their payloads", async () => {
     const payloads = {
+      memory_external_sources: { memoryExternalSources: { sources: [] } },
       memory_list_files: { memoryFiles: [{ path: "USER.md" }] },
       memory_read_file: { memoryFile: { path: "USER.md", content: "hello" } },
       memory_write_file: { memoryEdit: { path: "USER.md", revision: "r1" } },
@@ -30,6 +31,7 @@ describe("phone Memory wire", () => {
     const results = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const wire = yield* makeGoat2Wire(host.socket);
       return yield* Effect.all([
+        listGoat2MemoryExternalSources(wire),
         listGoat2MemoryFiles(wire, { prefix: "bots/", includeConflicts: false }),
         readGoat2MemoryFile(wire, { path: "USER.md", includeHistory: true }),
         writeGoat2MemoryFile(wire, { path: "USER.md", content: "hello", baseRevision: "" }),
@@ -46,6 +48,7 @@ describe("phone Memory wire", () => {
       const { reqId: _reqId, clientRequestId: _clientRequestId, ...rest } = frame;
       return rest;
     })).toEqual([
+      { type: "memory_external_sources" },
       { type: "memory_list_files", prefix: "bots/", includeConflicts: false },
       { type: "memory_read_file", path: "USER.md", includeHistory: true },
       { type: "memory_write_file", path: "USER.md", content: "hello", baseRevision: "" },
@@ -110,8 +113,9 @@ describe("phone Memory wire", () => {
   });
 
   it("registers the exact phone surface and no maintenance methods", () => {
-    expect(Object.keys(goat2Methods).filter((name) => name.startsWith("goat2.memory."))).toEqual(Object.values(GOAT2_MEMORY_METHODS));
+    expect(Object.keys(goat2Methods).filter((name) => name.startsWith("goat2.memory."))).toEqual(["goat2.memory.externalSources", ...Object.values(GOAT2_MEMORY_METHODS)]);
     for (const denied of [
+      "goat2.memory.externalSourceAdd", "goat2.memory.externalSourceRefresh", "goat2.memory.externalSourceRemove",
       "goat2.memory.syncNow", "goat2.memory.compact", "goat2.memory.rebuildIndex",
       "goat2.memory.dreamNow", "goat2.memory.cancelDream", "goat2.memory.revertRun", "goat2.memory.semanticAction",
     ]) expect(goat2Methods[denied]).toBeUndefined();

@@ -137,6 +137,15 @@ pub(super) fn topic_path_for_episodic(
     if let Some(page) = entry.bullets.iter().find_map(|b| facts.page_for_bullet(b)) {
         return page.to_owned();
     }
+    // Memory v3: people, organizations, non-coding work, procedures and commitments go to
+    // `entities/`, `work/`, `playbooks/` and `tasks/` instead of a concept page.
+    if let Some(route) = entry
+        .bullets
+        .iter()
+        .find_map(|b| goat2_memory::taxonomy::classify(b, &facts.taxonomy))
+    {
+        return route.path;
+    }
     topic_routing::concept_page_for_bullets(&entry.bullets)
 }
 
@@ -501,6 +510,33 @@ pub(super) fn render_current_item(out: &mut String, item: &CurrentItem, today: &
 }
 
 /// Renders a topic page from its sections; a page without frontmatter gets a generated one.
+/// Frontmatter `kind` of a page dreaming creates: the folder for v2 folders; for Memory v3 taxonomy
+/// folders the singular kind, and for `entities/` the classifier's entity kind of the first fact.
+fn new_page_kind(path: &str, parsed: &ParsedTopicSections) -> String {
+    let dir = path.split('/').next().unwrap_or("concept");
+    match goat2_memory::taxonomy::TaxonomyCategory::from_dir(dir) {
+        Some(goat2_memory::taxonomy::TaxonomyCategory::Entity) => parsed
+            .current_items
+            .iter()
+            .find_map(|item| {
+                let text = match item {
+                    CurrentItem::Claim(c) => c.text.as_str(),
+                    CurrentItem::RawLine(l) => l.trim().trim_start_matches("- "),
+                };
+                goat2_memory::taxonomy::classify(
+                    text,
+                    &goat2_memory::taxonomy::TaxonomyIndex::default(),
+                )
+                .and_then(|r| r.entity_kind)
+            })
+            .unwrap_or_else(|| "entity".to_owned()),
+        Some(goat2_memory::taxonomy::TaxonomyCategory::Work) => "work".to_owned(),
+        Some(goat2_memory::taxonomy::TaxonomyCategory::Playbook) => "playbook".to_owned(),
+        Some(goat2_memory::taxonomy::TaxonomyCategory::Task) => "tasks".to_owned(),
+        None => dir.to_owned(),
+    }
+}
+
 pub(super) fn render_topic_page(path: &str, parsed: &ParsedTopicSections, today: &str) -> String {
     let mut out = String::new();
     if parsed.frontmatter.is_empty() {
@@ -509,7 +545,7 @@ pub(super) fn render_topic_page(path: &str, parsed: &ParsedTopicSections, today:
             .next()
             .unwrap_or(path)
             .trim_end_matches(".md");
-        let kind = path.split('/').next().unwrap_or("concept");
+        let kind = new_page_kind(path, parsed);
         let page_id = crate::memory::extract::generate_entry_id(Utc::now());
         out.push_str(&format!(
             "---\nid: {page_id}\nkind: {kind}\ntitle: {title}\nupdated: {today}T00:00:00Z\nprovenance: user\n---\n\n"

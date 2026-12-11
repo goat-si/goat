@@ -10,10 +10,12 @@
  * - Zero raw JWTs, assertions, verifiers, or device codes in error messages or logs.
  */
 import type * as WebBrowser from "expo-web-browser";
-import { APP_SCHEMES, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
+import { APP_SCHEMES, MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
 
 export const DEFAULT_MOBILE_LOGIN_URL = "https://auth.trygoat.ai";
 export const ALLOWED_MOBILE_OAUTH_SCHEMES: ReadonlyArray<string> = APP_SCHEMES;
+/** Upper bound for waiting on Desktop approval, whatever expiry the machine reports. */
+export const MOBILE_APPROVAL_MAX_WAIT_MS = 10 * 60_000;
 const OAUTH_CALLBACK_HOST = "oauth";
 const OAUTH_CALLBACK_PATH = "/callback";
 
@@ -137,6 +139,34 @@ export function buildMobileOAuthRedirectUri(scheme: string = PRODUCTION_SCHEME):
     throw new Error(`Unsupported mobile OAuth redirect scheme: ${scheme}`);
   }
   return `${normalized}://${OAUTH_CALLBACK_HOST}${OAUTH_CALLBACK_PATH}`;
+}
+
+/**
+ * The URL scheme this build registered, read from the embedded Expo config (`Constants.expoConfig`). Hermes release
+ * bundles do not inline `process.env.APP_VARIANT`, so reading it at runtime always picked the production scheme and a
+ * Dev or Preview build sent its OAuth callback to the production app. Only GOAT's own schemes are accepted.
+ */
+export function resolveMobileOAuthScheme(
+  expoConfig: { readonly scheme?: string | readonly string[]; readonly extra?: { readonly appVariant?: unknown } } | null | undefined,
+): string {
+  const declared = expoConfig?.scheme;
+  const first = typeof declared === "string" ? declared : declared?.[0];
+  const scheme = first?.trim().toLowerCase();
+  if (scheme && ALLOWED_MOBILE_OAUTH_SCHEMES.includes(scheme)) return scheme;
+  const variant = expoConfig?.extra?.appVariant;
+  if (variant === "development") return MOBILE_APP_IDENTITY.development.scheme;
+  if (variant === "preview") return MOBILE_APP_IDENTITY.preview.scheme;
+  return PRODUCTION_SCHEME;
+}
+
+/**
+ * When to stop polling for Desktop approval: the request's own expiry, never later than
+ * `MOBILE_APPROVAL_MAX_WAIT_MS` after polling started (an unparseable or far-future expiry is bounded too).
+ */
+export function mobileApprovalPollDeadlineMs(expiresAt: string, startedAtMs: number): number {
+  const cap = startedAtMs + MOBILE_APPROVAL_MAX_WAIT_MS;
+  const parsed = Date.parse(expiresAt);
+  return Number.isFinite(parsed) ? Math.min(parsed, cap) : cap;
 }
 
 /** Validates that `uri` is strictly one of the allowlisted `<scheme>://oauth/callback` URIs. */
@@ -317,7 +347,13 @@ export function parseMobileOAuthCallback(
   if (errParam) {
     return { ok: false, error: sanitizeMobileAuthError(errParam, "Sign-in was declined.") };
   }
-  const code = (parsed.searchParams.get("code") ?? parsed.searchParams.get("handoff_code") ?? "").trim();
+  // auth.trygoat.ai's direct handoff returns `?state=&handoff=`; `code`/`handoff_code` stay accepted.
+  const code = (
+    parsed.searchParams.get("handoff") ??
+    parsed.searchParams.get("code") ??
+    parsed.searchParams.get("handoff_code") ??
+    ""
+  ).trim();
   if (!code) {
     return { ok: false, error: "OAuth callback did not include an authorization code." };
   }

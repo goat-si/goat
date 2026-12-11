@@ -3,7 +3,6 @@
 import {
   MEMORY_BOT_L1_MAX_CHARS,
   MEMORY_EPISODIC_SHARD_MAX_BYTES,
-  MEMORY_FOLDERS,
   MEMORY_HISTORY_GLOBAL_MAX_BYTES,
   MEMORY_L1_FILE_MAX_BYTES,
   MEMORY_L1_FILES,
@@ -58,6 +57,10 @@ export const NEW_PAGE_FOLDER_OPTIONS: readonly NewPageFolderOption[] = [
   { prefix: "sites/", label: "Sites", templateTitle: "Site or service" },
   { prefix: "agent/", label: "Agent", templateTitle: "Working agreement" },
   { prefix: "bots/", label: "Bots", templateTitle: "Bot memory" },
+  { prefix: "entities/", label: "Entities", templateTitle: "Entity name" },
+  { prefix: "work/", label: "Work", templateTitle: "Work name" },
+  { prefix: "playbooks/", label: "Playbooks", templateTitle: "Playbook name" },
+  { prefix: "tasks/", label: "Tasks", templateTitle: "Task name" },
 ];
 
 export interface EpisodicMonthGroup {
@@ -134,19 +137,20 @@ export interface MemoryPeerDisplay {
   readonly errorText: string | null;
 }
 
-const FOLDER_LABEL_KEYS: Readonly<Record<(typeof MEMORY_FOLDERS)[number], WebTranslationKey>> = {
-  "projects/": "settings.memory.tree.group.projects",
-  "machines/": "settings.memory.tree.group.machines",
-  "companies/": "settings.memory.tree.group.companies",
-  "concepts/": "settings.memory.tree.group.concepts",
-  "agent/": "settings.memory.tree.group.agent",
-  "people/": "settings.memory.tree.group.people",
-  "sites/": "settings.memory.tree.group.sites",
-  "bots/": "settings.memory.tree.group.bots",
-  "episodic/": "settings.memory.tree.group.episodic",
-  "threads/": "settings.memory.tree.group.threads",
-  "conflicts/": "settings.memory.tree.group.conflicts",
-};
+const MEMORY_GROUPS: readonly { id: string; prefix: string; paths: readonly string[]; label: WebTranslationKey }[] = [
+  { id: "people", prefix: "entities/", paths: ["entities/", "people/", "companies/"], label: "settings.memory.v3.people" },
+  { id: "projects", prefix: "projects/", paths: ["work/", "projects/"], label: "settings.memory.v3.workProjects" },
+  { id: "playbooks", prefix: "playbooks/", paths: ["playbooks/", "agent/"], label: "settings.memory.v3.playbooks" },
+  { id: "tasks", prefix: "tasks/", paths: ["tasks/"], label: "settings.memory.v3.tasks" },
+  { id: "episodic", prefix: "episodic/", paths: ["episodic/"], label: "settings.memory.v3.journal" },
+  { id: "external", prefix: "external/", paths: ["external/"], label: "settings.memory.v3.external" },
+  { id: "concepts", prefix: "concepts/", paths: ["concepts/"], label: "settings.memory.tree.group.concepts" },
+  { id: "sites", prefix: "sites/", paths: ["sites/"], label: "settings.memory.tree.group.sites" },
+  { id: "machines", prefix: "machines/", paths: ["machines/"], label: "settings.memory.tree.group.machines" },
+  { id: "bots", prefix: "bots/", paths: ["bots/"], label: "settings.memory.tree.group.bots" },
+  { id: "threads", prefix: "threads/", paths: ["threads/"], label: "settings.memory.tree.group.threads" },
+  { id: "conflicts", prefix: "conflicts/", paths: ["conflicts/"], label: "settings.memory.tree.group.conflicts" },
+];
 
 function normalizePath(path: string): string {
   return path.trim().replace(/^\.\/+/, "").replace(/^\/+/, "");
@@ -263,88 +267,36 @@ export function groupMemoryFiles(
   const scopedFiles = filterFilesByOverviewScope(files, scopeFilter);
   const l1Order = new Map<string, number>(MEMORY_L1_FILES.map((name, index) => [name, index]));
   const coreFiles: MemoryFileEntry[] = [];
-  const folderBuckets = new Map<string, MemoryFileEntry[]>();
+  const buckets = new Map(MEMORY_GROUPS.map((group) => [group.id, [] as MemoryFileEntry[]]));
   const otherFiles: MemoryFileEntry[] = [];
-
-  for (const folder of MEMORY_FOLDERS) {
-    folderBuckets.set(folder, []);
-  }
-
   for (const file of scopedFiles) {
-    const norm = normalizePath(file.path);
-    if (file.kind === "l1" || l1Order.has(norm)) {
+    const path = normalizePath(file.path);
+    // A bot's private pages stay with the bot regardless of their kind.
+    if (!path.startsWith("bots/") && (file.kind === "l1" || l1Order.has(path))) {
       coreFiles.push(file);
       continue;
     }
-    if (file.kind === "conflict" || norm.startsWith("conflicts/")) {
-      folderBuckets.get("conflicts/")?.push(file);
-      continue;
-    }
-    let matched = false;
-    for (const folder of MEMORY_FOLDERS) {
-      if (norm.startsWith(folder)) {
-        folderBuckets.get(folder)?.push(file);
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) otherFiles.push(file);
+    const group = path.startsWith("bots/") ? MEMORY_GROUPS.find((item) => item.id === "bots")
+      : file.kind === "conflict" ? MEMORY_GROUPS.find((item) => item.id === "conflicts")
+      : MEMORY_GROUPS.find((item) => item.paths.some((prefix) => path.startsWith(prefix)));
+    if (group) buckets.get(group.id)?.push(file);
+    else otherFiles.push(file);
   }
-
   const groups: MemoryTreeGroup[] = [];
-
-  if (coreFiles.length > 0) {
-    coreFiles.sort((a, b) => {
-      const aRank = l1Order.get(normalizePath(a.path)) ?? 99;
-      const bRank = l1Order.get(normalizePath(b.path)) ?? 99;
-      return aRank - bRank || a.path.localeCompare(b.path);
-    });
-    groups.push({
-      id: "core",
-      label: webT("settings.memory.tree.group.coreMemory"),
-      prefix: null,
-      files: coreFiles,
-      isConflictGroup: false,
-    });
+  if (coreFiles.length) {
+    coreFiles.sort((a, b) => (l1Order.get(normalizePath(a.path)) ?? 99) - (l1Order.get(normalizePath(b.path)) ?? 99) || a.path.localeCompare(b.path));
+    groups.push({ id: "core", label: webT("settings.memory.v3.me"), prefix: null, files: coreFiles, isConflictGroup: false });
   }
-
-  const conflictFiles = folderBuckets.get("conflicts/") ?? [];
-  if (conflictFiles.length > 0) {
-    conflictFiles.sort((a, b) => a.path.localeCompare(b.path));
-    groups.push({
-      id: "conflicts",
-      label: webT(FOLDER_LABEL_KEYS["conflicts/"]),
-      prefix: "conflicts/",
-      files: conflictFiles,
-      isConflictGroup: true,
-    });
-  }
-
-  for (const folder of MEMORY_FOLDERS) {
-    if (folder === "conflicts/") continue;
-    const bucket = folderBuckets.get(folder);
-    if (!bucket || bucket.length === 0) continue;
+  for (const group of MEMORY_GROUPS) {
+    const bucket = buckets.get(group.id) ?? [];
+    if (!bucket.length && (group.id !== "external" || scopeFilter.startsWith("bot:"))) continue;
     bucket.sort((a, b) => a.path.localeCompare(b.path));
-    groups.push({
-      id: folder.slice(0, -1),
-      label: webT(FOLDER_LABEL_KEYS[folder]),
-      prefix: folder,
-      files: bucket,
-      isConflictGroup: false,
-    });
+    groups.push({ id: group.id, label: webT(group.label), prefix: group.prefix, files: bucket, isConflictGroup: group.id === "conflicts" });
   }
-
-  if (otherFiles.length > 0) {
+  if (otherFiles.length) {
     otherFiles.sort((a, b) => a.path.localeCompare(b.path));
-    groups.push({
-      id: "other",
-      label: webT("settings.memory.tree.group.other"),
-      prefix: null,
-      files: otherFiles,
-      isConflictGroup: false,
-    });
+    groups.push({ id: "other", label: webT("settings.memory.tree.group.other"), prefix: null, files: otherFiles, isConflictGroup: false });
   }
-
   return groups;
 }
 

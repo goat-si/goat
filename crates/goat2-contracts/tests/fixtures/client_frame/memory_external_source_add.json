@@ -1,0 +1,7 @@
+{
+  "type": "memory_external_source_add",
+  "reqId": "req-mem-ext-2",
+  "clientRequestId": "creq-mem-ext-2",
+  "path": "/data/notes",
+  "label": "Notes"
+}

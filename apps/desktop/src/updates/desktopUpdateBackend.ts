@@ -890,6 +890,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     askInstall: options.askInstall,
     ...(options.hasLiveWindow !== undefined ? { hasLiveWindow: options.hasLiveWindow } : {}),
     cancelHandOff,
+    swapEscapeHatch: platform !== "win32",
     forceQuitAndRelaunch: async () => {
       if (options.forceQuitAndRelaunch !== undefined) {
         await options.forceQuitAndRelaunch();

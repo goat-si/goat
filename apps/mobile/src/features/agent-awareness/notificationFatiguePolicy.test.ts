@@ -1,7 +1,11 @@
 import { DEFAULT_HOST_NOTIFICATION_SETTINGS } from "@goat2/client/notifications";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createNotificationFatiguePolicy } from "./notificationFatiguePolicy";
+import {
+  botAttentionFatigueInput,
+  createNotificationFatiguePolicy,
+  shouldPostLocalAlert,
+} from "./notificationFatiguePolicy";
 
 describe("notificationFatiguePolicy", () => {
   it("coalesces rapid non-urgent alerts per thread and deduplicates duplicate eventIds", () => {
@@ -164,5 +168,45 @@ describe("notificationFatiguePolicy", () => {
     // Never repeats escalation for the same request.
     nowMs += 60_000;
     expect(policy.evaluatePendingEscalations()).toEqual([]);
+  });
+});
+
+describe("local GOAT Bot alerts and the fatigue policy (P9-3)", () => {
+  const event = (kind: "question" | "approval" | "sign_in" | "failed" | "finished", eventId: string, requestId?: string) => ({
+    environmentId: "env-1",
+    eventId,
+    botId: "main",
+    taskId: "task-1",
+    kind,
+    ...(requestId === undefined ? {} : { requestId }),
+  });
+
+  it("reads every ask as needs_you by its kind, with or without a request, and results as turn results", () => {
+    expect(botAttentionFatigueInput(event("approval", "ev-1", "req-1"))).toEqual({
+      eventId: "env-1:ev-1",
+      kind: "needs_you",
+      environmentId: "env-1",
+      threadId: "bot:main:task-1",
+      requestId: "req-1",
+    });
+    expect(botAttentionFatigueInput(event("question", "ev-2")).kind).toBe("needs_you");
+    expect(botAttentionFatigueInput(event("sign_in", "ev-3")).kind).toBe("needs_you");
+    expect(botAttentionFatigueInput(event("finished", "ev-4")).kind).toBe("turn_completed");
+    expect(botAttentionFatigueInput(event("failed", "ev-5")).kind).toBe("turn_failed");
+  });
+
+  it("posts asks close together even without request ids, and coalesces fast results", () => {
+    let nowMs = 5_000_000;
+    const policy = createNotificationFatiguePolicy({ now: () => nowMs });
+    const post = (input: ReturnType<typeof event>) => shouldPostLocalAlert(policy.evaluate(botAttentionFatigueInput(input)));
+    expect(post(event("question", "q-1"))).toBe(true);
+    nowMs += 1_000;
+    expect(post(event("question", "q-2"))).toBe(true);
+    expect(post(event("sign_in", "s-1"))).toBe(true);
+    // The same event again is a repeat.
+    expect(post(event("question", "q-2"))).toBe(false);
+    expect(post(event("finished", "f-1"))).toBe(true);
+    nowMs += 1_000;
+    expect(post(event("finished", "f-2"))).toBe(false);
   });
 });

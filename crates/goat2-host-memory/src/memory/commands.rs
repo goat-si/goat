@@ -8,6 +8,7 @@
 //! - `memory_sync_now`
 //! - `memory_compact`
 //! - `memory_rebuild_index`
+//! - `memory_external_sources` / `memory_external_source_add` / `_refresh` / `_remove`
 //! - `memory_dream_now`
 //! - `memory_cancel_dream`
 //! - `memory_dream_pending` / `memory_dream_resolve`
@@ -309,6 +310,66 @@ pub async fn rebuild_index(service: &MemoryService) -> CommandReply {
         memory_rebuild_index: Some(res),
         ..CommandValue::default()
     })
+}
+
+fn map_external_err(err: goat2_memory::external::ExternalError) -> CommandError {
+    let code = match err.code {
+        "external_sources_unsupported" => ErrorCode::FailedPrecondition,
+        "external_index_error" | "external_registry_corrupt" => ErrorCode::Internal,
+        "external_source_unknown" => ErrorCode::NotFound,
+        _ => ErrorCode::InvalidRequest,
+    };
+    CommandError {
+        code,
+        reason: err.code.to_owned(),
+        message: err.message,
+        retryable: false,
+        details: None,
+    }
+}
+
+fn external_value(res: goat2_contracts::MemoryExternalSourcesResult) -> CommandValue {
+    CommandValue {
+        memory_external_sources: Some(Box::new(res)),
+        ..CommandValue::default()
+    }
+}
+
+/// `memory_external_sources`: every registered external read-only folder.
+pub async fn external_sources(service: &MemoryService) -> CommandReply {
+    let res = service.external_sources().await.map_err(map_external_err)?;
+    Ok(external_value(res))
+}
+
+/// `memory_external_source_add`: validate fail-closed, register, index.
+pub async fn external_source_add(
+    service: &MemoryService,
+    path: String,
+    label: Option<String>,
+) -> CommandReply {
+    let res = service
+        .external_source_add(path, label)
+        .await
+        .map_err(map_external_err)?;
+    Ok(external_value(res))
+}
+
+/// `memory_external_source_refresh`: re-index one folder now.
+pub async fn external_source_refresh(service: &MemoryService, source_id: String) -> CommandReply {
+    let res = service
+        .external_source_refresh(source_id)
+        .await
+        .map_err(map_external_err)?;
+    Ok(external_value(res))
+}
+
+/// `memory_external_source_remove`: unregister and purge the cache (folder untouched).
+pub async fn external_source_remove(service: &MemoryService, source_id: String) -> CommandReply {
+    let res = service
+        .external_source_remove(source_id)
+        .await
+        .map_err(map_external_err)?;
+    Ok(external_value(res))
 }
 
 pub async fn dream_now(service: &MemoryService, dry_run: Option<bool>) -> CommandReply {

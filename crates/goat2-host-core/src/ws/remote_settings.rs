@@ -530,6 +530,18 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::MemoryRebuildIndex {
         client_request_id, ..
     }
+    | ClientFrame::MemoryExternalSources {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryExternalSourceAdd {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryExternalSourceRefresh {
+        client_request_id, ..
+    }
+    | ClientFrame::MemoryExternalSourceRemove {
+        client_request_id, ..
+    }
     | ClientFrame::MemoryDreamNow {
         client_request_id, ..
     }
@@ -825,7 +837,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 refuse_hidden_memory_overwrite(host, &filter, &own).await?;
                 run_filtered(host, &filter, own).await
             }
-            own @ (ClientFrame::MemoryListFiles { .. } | ClientFrame::MemoryReadFile { .. } | ClientFrame::MemorySearch { .. } | ClientFrame::MemoryForget { .. } | ClientFrame::MemorySyncNow { .. } | ClientFrame::MemoryCompact { .. } | ClientFrame::MemoryRebuildIndex { .. } | ClientFrame::MemoryDreamNow { .. } | ClientFrame::MemoryCancelDream { .. } | ClientFrame::MemoryDreamPending { .. } | ClientFrame::MemoryDreamResolve { .. } | ClientFrame::MemoryListHistoryRuns { .. } | ClientFrame::MemoryRevertRun { .. } | ClientFrame::MemoryRemoveFile { .. } | ClientFrame::MemorySemanticAction { .. } | ClientFrame::MemoryEffectivePrompt { .. }) => run_filtered(host, &filter, own).await,
+            own @ (ClientFrame::MemoryListFiles { .. } | ClientFrame::MemoryReadFile { .. } | ClientFrame::MemorySearch { .. } | ClientFrame::MemoryForget { .. } | ClientFrame::MemorySyncNow { .. } | ClientFrame::MemoryCompact { .. } | ClientFrame::MemoryRebuildIndex { .. } | ClientFrame::MemoryExternalSources { .. } | ClientFrame::MemoryExternalSourceAdd { .. } | ClientFrame::MemoryExternalSourceRefresh { .. } | ClientFrame::MemoryExternalSourceRemove { .. } | ClientFrame::MemoryDreamNow { .. } | ClientFrame::MemoryCancelDream { .. } | ClientFrame::MemoryDreamPending { .. } | ClientFrame::MemoryDreamResolve { .. } | ClientFrame::MemoryListHistoryRuns { .. } | ClientFrame::MemoryRevertRun { .. } | ClientFrame::MemoryRemoveFile { .. } | ClientFrame::MemorySemanticAction { .. } | ClientFrame::MemoryEffectivePrompt { .. }) => run_filtered(host, &filter, own).await,
             // Settings > Security & System > Secrets (MESH_CAP_UI_REMOTE_SECRETS): this machine's vault as
             // the person's own commands. A value typed at home is stored here only; every reply is metadata
             // (never the value), and every string of it passes the filter.

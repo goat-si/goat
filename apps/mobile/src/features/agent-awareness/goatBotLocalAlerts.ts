@@ -16,6 +16,11 @@ import { channelEnvironment } from "../../state/channels";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { postAndroidLocalAlert } from "./androidNotifications";
+import {
+  botAttentionFatigueInput,
+  evaluateMobileNotificationFatigue,
+  shouldPostLocalAlert,
+} from "./notificationFatiguePolicy";
 
 export function startMobileBotAttention(
   registry: AtomRegistry.AtomRegistry,
@@ -59,6 +64,21 @@ export function startMobileBotAttention(
                   return;
                 if (!(await Notifications.getPermissionsAsync()).granted || !active()) return;
                 if (AppState.currentState === "active" && focused(event)) return;
+                if (
+                  !shouldPostLocalAlert(
+                    evaluateMobileNotificationFatigue(
+                      botAttentionFatigueInput({
+                        environmentId,
+                        eventId: event.eventId,
+                        botId: event.botId,
+                        taskId: event.taskId,
+                        kind: event.kind,
+                        ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
+                      }),
+                    ),
+                  )
+                )
+                  return;
                 const data = {
                   kind: "goat-bot-attention",
                   environmentId,

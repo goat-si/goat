@@ -43,6 +43,7 @@ import {
   type FakeMemoryFile,
 } from "./fakeMemoryFixtures.ts";
 import type { ClientFrame, CommandError, CommandResult, CommandValue, FrameOf, HostFrame } from "./wire.ts";
+import { FakeExternalSources } from "./fakeExternalSources.ts";
 import { resolveFakeDreamReview } from "./fakeMemoryReview.ts";
 
 export { classifyMemoryFileKind };
@@ -53,33 +54,8 @@ export type MemorySceneKind =
   | "memory-full"
   | "memory-sync-degraded";
 
-export type MemoryCommandFrame = FrameOf<
-  ClientFrame,
-  | "memory_list_files"
-  | "memory_read_file"
-  | "memory_write_file"
-  | "memory_search"
-  | "memory_forget"
-  | "memory_sync_now"
-  | "memory_compact"
-  | "memory_rebuild_index"
->;
-
-export type MemoryV2CommandFrame = FrameOf<
-  ClientFrame,
-  | "memory_dream_now"
-  | "memory_cancel_dream"
-  | "memory_dream_pending"
-  | "memory_dream_resolve"
-  | "memory_turn_receipt"
-  | "memory_approve_pending_l1"
-  | "memory_reject_pending_l1"
-  | "memory_list_history_runs"
-  | "memory_revert_run"
-  | "memory_semantic_action"
-  | "memory_effective_prompt"
-  | "memory_remove_file"
->;
+import type { MemoryCommandFrame, MemoryV2CommandFrame } from "./fakeMemoryCommands.ts";
+export type { MemoryCommandFrame, MemoryV2CommandFrame } from "./fakeMemoryCommands.ts";
 
 const SEMANTIC_ACTIONS: ReadonlySet<string> = new Set<MemorySemanticActionKind>([
   "download", "unload", "prewarm", "rebuild",
@@ -105,6 +81,7 @@ export class FakeMemory {
   private readonly hooks: FakeMemoryHooks;
   private readonly subscribers = new Set<string>();
   private readonly files = new Map<string, FakeMemoryFile>();
+  private readonly externalSources = new FakeExternalSources();
   private readonly pendingSimulatedConflict = new Set<string>();
   private dreamReview: MemoryDreamPendingApproval | null = null;
   private readonly turnReceipts = new Map<string, TurnMemoryReceipt>();
@@ -339,6 +316,10 @@ export class FakeMemory {
       case "memory_sync_now": return this.handleSyncNow(frame);
       case "memory_compact": return this.handleCompact();
       case "memory_rebuild_index": return this.handleRebuildIndex();
+      case "memory_external_sources":
+      case "memory_external_source_add":
+      case "memory_external_source_refresh":
+      case "memory_external_source_remove": return this.externalSources.handle(frame, this.hooks.now());
       default: return this.handleExtendedCommand(frame);
     }
   }

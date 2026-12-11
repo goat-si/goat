@@ -6,7 +6,6 @@ import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import {
   type DesktopPreviewOpenLinkEvent,
-  FILL_PREVIEW_VIEWPORT,
   type PreviewForwardedShortcut,
   type ScopedThreadRef,
 } from "@goat2/contracts";
@@ -35,8 +34,6 @@ import { isBrowserSurfaceFocused } from "../lib/previewFocus";
 import { randomUUID } from "../lib/utils";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import {
-  type DesktopPreviewOverlay,
-  type Goat2ThreadBrowserState,
   applyPreviewDesktopState,
   openGoat2BrowserTab,
   readGoat2ThreadBrowser,
@@ -76,6 +73,9 @@ import { watchRemoteBrowserTabs } from "./remoteBrowserTabs";
 import { useShownBrowserTabs } from "./shownBrowserTabs";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
+// The hosted-tab lookup lives in hostedBrowserTabs.ts so preview cards use it without loading this host (Perf-R6).
+import { hostedBrowserTabs, openBrowserTabIds } from "./hostedBrowserTabs";
+export { useGoat2HostedBrowserTab, type Goat2HostedBrowserTab } from "./hostedBrowserTabs";
 
 const agentOwnedTabs = new Set<string>();
 const NO_CARDS = {};
@@ -136,42 +136,6 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
     forgetBrowserTabPoster(tabId);
   }
   useShownBrowserTabs.setState({ shown: next, requests, hibernated });
-}
-
-/** Preview resource ids of a thread's open Browser surfaces ("browser:<tabId>"). */
-function openBrowserTabIds(threadKey: string): ReadonlySet<string> {
-  const ref = parseScopedThreadKey(threadKey);
-  if (!ref) return new Set();
-  const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
-  return new Set(
-    state.surfaces.flatMap((surface) => (surface.kind === "preview" && surface.resourceId ? [surface.resourceId] : [])),
-  );
-}
-
-/** Every tab this window hosts, in a fixed non-display order so Electron preserves guest webviews. */
-function hostedBrowserTabs(
-  byThreadKey: Readonly<Record<string, Goat2ThreadBrowserState>>,
-  shown: ReadonlySet<string>,
-  openByThreadKey: (threadKey: string) => ReadonlySet<string>,
-) {
-  const tabs = Object.entries(byThreadKey).flatMap(([threadKey, state]) => {
-    const threadRef = parseScopedThreadKey(threadKey);
-    if (!threadRef) return [];
-    const open = openByThreadKey(threadKey);
-    return Object.values(state.tabs)
-      .map((tab) => ({ threadRef, tab, runtimeTabId: tab.runtimeTabId ?? goat2RuntimeTabId(threadRef, tab.tabId) }))
-      .filter(({ tab, runtimeTabId }) => shown.has(runtimeTabId) && open.has(tab.tabId))
-      .map((entry) => ({
-        ...entry,
-        viewport: state.viewportByTabId[entry.tab.tabId] ?? FILL_PREVIEW_VIEWPORT,
-        zoomFactor: state.desktopByTabId[entry.tab.tabId]?.zoomFactor ?? 1,
-        audioMuted: state.desktopByTabId[entry.tab.tabId]?.audioMuted ?? false,
-        colorScheme: state.desktopByTabId[entry.tab.tabId]?.colorScheme ?? "system",
-      }));
-  });
-  return tabs.toSorted((left, right) =>
-    left.runtimeTabId < right.runtimeTabId ? -1 : left.runtimeTabId > right.runtimeTabId ? 1 : 0,
-  );
 }
 
 /** Opens a guest link or popup as a new Browser tab of the same thread (preserving profileId). */
@@ -530,40 +494,6 @@ function useBrowserHostLifetime(): void {
 
 export function Goat2BrowserHost() {
   return <AppAtomRegistryProvider><Goat2BrowserHostContent /></AppAtomRegistryProvider>;
-}
-
-/** A browser tab this window draws, as a card can show it (GOAT 1 NativeBrowserPicture.tsx useHostedTab:47-72 @916b5ccc1b2). */
-export interface Goat2HostedBrowserTab {
-  readonly threadId: string;
-  readonly tabId: string;
-  readonly runtimeTabId: string;
-  readonly overlay: DesktopPreviewOverlay | null;
-}
-
-/**
- * The hosted webview of a thread's browser tab, found by the tab's id or its runtime id: null without the desktop
- * bridge, and null while the tab is not hosted here (not shown yet, closed, or hibernated), so a card never holds a
- * tab this window does not draw.
- */
-export function useGoat2HostedBrowserTab(threadId: string | undefined, tabId: string | undefined): Goat2HostedBrowserTab | null {
-  const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
-  const { shown, hibernated } = useShownBrowserTabs();
-  // Re-render when surfaces open or close: a tab closed in its thread's right panel is no longer hosted.
-  useRightPanelStore((state) => state.byThreadKey);
-  const entry = !previewBridge || !threadId || !tabId ? undefined : hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds).find(
-    (candidate) =>
-      candidate.threadRef.environmentId === GOAT2_ENVIRONMENT_ID &&
-      candidate.threadRef.threadId === threadId &&
-      (candidate.tab.tabId === tabId || candidate.runtimeTabId === tabId) &&
-      !hibernated.has(candidate.runtimeTabId),
-  );
-  if (!entry || !threadId) return null;
-  return {
-    threadId,
-    tabId: entry.tab.tabId,
-    runtimeTabId: entry.runtimeTabId,
-    overlay: byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId] ?? null,
-  };
 }
 
 /** The fields of hosted tabs' thread cards that the warmth decision reads, as one string ("" when no tab has a card). */

@@ -1021,7 +1021,20 @@ threadId: ThreadId,
 /**
  * The thread's machine; omitted for the current host.
  */
-machine?: MachineRef, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "surface_icon_url", reqId: string, clientRequestId: string, iconHash: string, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
+machine?: MachineRef, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "workspace_create_directory", reqId: string, clientRequestId: string, cwd: string,
+/**
+ * Resolve this thread's workspace instead of trusting the supplied cwd.
+ */
+threadId: ThreadId,
+/**
+ * The thread's machine; omitted for the current host.
+ */
+machine?: MachineRef, relativePath: string, } | { "type": "create_directory", reqId: string, clientRequestId: string, parentPath: string, name: string,
+/**
+ * Another machine of this fleet makes it (mesh capability
+ * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+ */
+machine?: MachineRef, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "surface_icon_url", reqId: string, clientRequestId: string, iconHash: string, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
 /**
  * Attachments to send with the text. One uploaded through `create_attachment_upload_url`
  * (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be
@@ -1322,6 +1335,42 @@ machine?: MachineRef, } | { "type": "memory_compact", reqId: string, clientReque
  * `host_status.remoteMemory`): that machine's memory store answers.
  */
 machine?: MachineRef, } | { "type": "memory_rebuild_index", reqId: string, clientRequestId: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
+machine?: MachineRef, } | { "type": "memory_external_sources", reqId: string, clientRequestId: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
+machine?: MachineRef, } | { "type": "memory_external_source_add", reqId: string, clientRequestId: string,
+/**
+ * Absolute folder path on the owning machine.
+ */
+path: string,
+/**
+ * Display label; defaults to the folder name.
+ */
+label?: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
+machine?: MachineRef, } | { "type": "memory_external_source_refresh", reqId: string, clientRequestId: string,
+/**
+ * Registered source id (`src-<hex>`).
+ */
+sourceId: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
+machine?: MachineRef, } | { "type": "memory_external_source_remove", reqId: string, clientRequestId: string,
+/**
+ * Registered source id (`src-<hex>`).
+ */
+sourceId: string,
 /**
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.

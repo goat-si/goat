@@ -2,7 +2,7 @@
 //! prewarm, embeddings through `with_ready_embedder` (8 recall-sized queries, then 1,200-character
 //! chunks, the memory chunker's size, in index batches of 32), unload; two cycles, RSS after each step.
 //!
-//! cargo run -p goat2-host-memory --example bekko_rss --release -- <data dir> <text dir> [chunks]
+//! cargo run -p goat2-host-memory --features semantic-onnx --example bekko_rss --release -- <data dir> <text dir> [chunks]
 //!
 //! <data dir> holds models/bekko-embedding-v1-a8m/<rev>/ as the host installs it (a copy of a host's
 //! data dir; the model files must be regular files); <text dir> is any folder of text/JSONL files

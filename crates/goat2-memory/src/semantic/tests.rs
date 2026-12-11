@@ -7,6 +7,42 @@ fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum()
 }
 
+/// The `default = [...]` entry of a manifest's `[features]` table.
+fn default_features(manifest: &str) -> Vec<String> {
+    let features = manifest
+        .split("\n[")
+        .find(|section| section.starts_with("features]"))
+        .expect("[features] table");
+    let line = features
+        .lines()
+        .find(|line| line.trim_start().starts_with("default ="))
+        .expect("default features entry");
+    let list = line.split_once('=').expect("default = [...]").1.trim();
+    list.trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').to_owned())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// ort links ONNX Runtime (`download-binaries`), which broke Linux CI for every crate that only
+/// needs the memory store; only goat2-host, the shipped binary, turns semantic-onnx on.
+#[test]
+fn semantic_onnx_is_opt_in_and_only_goat2_host_enables_it() {
+    let memory = include_str!("../../Cargo.toml");
+    assert!(
+        default_features(memory).is_empty(),
+        "goat2-memory default features must be empty, got {:?}",
+        default_features(memory)
+    );
+    let host = include_str!("../../../goat2-host/Cargo.toml");
+    assert!(
+        default_features(host).iter().any(|f| f == "semantic-onnx"),
+        "goat2-host must keep semantic-onnx on by default for the packaged app"
+    );
+}
+
 #[test]
 fn int8_quantization_preserves_cosine_within_0_02() {
     let embedder = DeterministicHashEmbedder::default();

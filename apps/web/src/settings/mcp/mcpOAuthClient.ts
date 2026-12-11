@@ -43,6 +43,8 @@ export interface McpOAuthStoreDeps {
   readonly openUrl: (url: string) => void;
   readonly pollMs?: number;
   readonly now?: () => number;
+  /** Another machine's servers (its node id): this host relays the sign-in, and that machine keeps the tokens. */
+  readonly machine?: string;
 }
 
 const ERROR_CODES: ReadonlySet<string> = new Set<McpOAuthErrorCode>([
@@ -109,6 +111,12 @@ export function safeAuthorizationUrl(raw: string): string | null {
 export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   const pollMs = deps.pollMs ?? 1_500;
   const now = deps.now ?? (() => Date.now());
+  // This host's own servers at /api/mcp/oauth/<op>; another machine's at /api/mcp/oauth/remote/<op>?machine=<nodeId>
+  // (an older host answers those 404, so the row stays hidden instead of acting on this machine).
+  const route = (baseUrl: string, op: "status" | "login" | "revoke") =>
+    deps.machine
+      ? `${baseUrl}/api/mcp/oauth/remote/${op}?machine=${encodeURIComponent(deps.machine)}`
+      : `${baseUrl}/api/mcp/oauth/${op}`;
   const listeners = new Set<() => void>();
   let snapshot: McpOAuthSnapshot = { phase: "idle", connections: {}, busy: null, failure: null };
   let unregisterReconciler: (() => void) | undefined;
@@ -159,7 +167,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     }
     if (snapshot.phase === "idle") set({ phase: "loading" });
     try {
-      const resp = await deps.fetch(`${config.baseUrl}/api/mcp/oauth/status`, {
+      const resp = await deps.fetch(route(config.baseUrl, "status"), {
         method: "GET",
         headers: headers(config.token, false),
       });
@@ -187,7 +195,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       const body: { server: string; clientId?: string } = { server };
       const trimmed = clientId?.trim();
       if (trimmed) body.clientId = trimmed;
-      const resp = await deps.fetch(`${config.baseUrl}/api/mcp/oauth/login`, {
+      const resp = await deps.fetch(route(config.baseUrl, "login"), {
         method: "POST",
         headers: headers(config.token, true),
         body: JSON.stringify(body),
@@ -220,7 +228,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     if (!config || snapshot.busy) return false;
     set({ busy: server, failure: null });
     try {
-      const resp = await deps.fetch(`${config.baseUrl}/api/mcp/oauth/revoke`, {
+      const resp = await deps.fetch(route(config.baseUrl, "revoke"), {
         method: "POST",
         headers: headers(config.token, true),
         body: JSON.stringify({ server }),
@@ -261,23 +269,28 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   };
 }
 
-let shared: McpOAuthStore | null = null;
+const shared = new Map<string, McpOAuthStore>();
 
 function openInBrowser(url: string): void {
   if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** The page-wide store, talking to this window's host. */
-export function sharedMcpOAuthStore(openUrl: (url: string) => void = openInBrowser): McpOAuthStore {
-  shared ??= createMcpOAuthStore({
+/** The page-wide store of this window's host's servers, or of another machine's (`machine`, its node id). */
+export function sharedMcpOAuthStore(openUrl: (url: string) => void = openInBrowser, machine?: string): McpOAuthStore {
+  const key = machine ?? "";
+  const existing = shared.get(key);
+  if (existing) return existing;
+  const store = createMcpOAuthStore({
     config: () => {
       const baseUrl = hostHttpBase();
       return baseUrl === null ? null : { baseUrl, token: hostAuthToken() ?? "" };
     },
     fetch: (input, init) => globalThis.fetch(input, init),
     openUrl: (url) => openUrl(url),
+    ...(machine ? { machine } : {}),
   });
-  return shared;
+  shared.set(key, store);
+  return store;
 }
 
 export function useMcpOAuth(store: McpOAuthStore): McpOAuthSnapshot {
