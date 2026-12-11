@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   canUnwrapPastedTextInline,
   estimatePastedTextTokens,
@@ -18,6 +18,8 @@ import { RefreshIcon } from "../components/ui/refresh-icon";
 import { formatAttachmentUploadProgress } from "../lib/attachmentUploadState";
 import type { ComposerUploadItem } from "../useComposerAttachmentUploads.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
+import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { formatLargePasteLabel, type LargePasteChip } from "./largePaste.ts";
 
 // Compact strip displaying collapsed `.txt` pasted-text chips above the composer editor.
@@ -26,6 +28,8 @@ import { formatLargePasteLabel, type LargePasteChip } from "./largePaste.ts";
 
 const PREVIEW_MAX_CHARS = 8_000;
 const DEFAULT_PASTED_TEXT_FILENAME = "pasted-text.txt";
+// Keyboard focus shows on every control of the strip, as on the chip's own toggle.
+const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 function copyTextSafe(text: string, onCopied: () => void): void {
   if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
@@ -53,6 +57,23 @@ export function LargePasteStrip(props: {
   } = props;
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const previewOpen = pastes.some((paste) => paste.id === previewId);
+
+  // PR-037: Escape with focus in the strip collapses the open preview and puts focus back on its chip (the escape stack's
+  // overlay tier, like the preview session cards). With no preview open, or a dialog or menu above, the key is not ours.
+  useEscapeLayer({
+    tier: "overlayPanel",
+    enabled: previewOpen,
+    claims: (event) =>
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      event.target instanceof Node && stripRef.current?.contains(event.target) === true && !escapeOwnedAbove(event.target),
+    onEscape: () => {
+      const toggle = stripRef.current?.querySelector<HTMLButtonElement>(`[data-large-paste-toggle="${CSS.escape(previewId ?? "")}"]`);
+      setPreviewId(null);
+      toggle?.focus();
+    },
+  });
 
   const pastedTextBytes = pastes.reduce((sum, item) => sum + item.byteLength, 0);
   const budget = summarizeComposerContextBudget({
@@ -78,7 +99,7 @@ export function LargePasteStrip(props: {
   }
 
   return (
-    <div data-composer-large-pastes="true" className="mb-2 flex flex-col gap-1.5">
+    <div ref={stripRef} data-composer-large-pastes="true" className="mb-2 flex flex-col gap-1.5">
       {pastes.length > 0 ? (
         <div
           className="flex flex-wrap items-center gap-1.5"
@@ -109,7 +130,8 @@ export function LargePasteStrip(props: {
               >
                 <button
                   type="button"
-                  className="inline-flex min-w-0 items-center gap-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  data-large-paste-toggle={paste.id}
+                  className={"inline-flex min-w-0 items-center gap-1.5 text-left hover:text-foreground " + FOCUS_RING}
                   aria-expanded={expanded}
                   aria-label={t(expanded ? "composer.hidePreview" : "composer.preview", {
                     label,
@@ -164,7 +186,7 @@ export function LargePasteStrip(props: {
                       <button
                         type="button"
                         data-large-paste-retry={paste.id}
-                        className="inline-flex size-4 items-center justify-center rounded text-destructive hover:bg-accent"
+                        className={"inline-flex size-4 items-center justify-center rounded text-destructive hover:bg-accent " + FOCUS_RING}
                         aria-label={t("composer.retryUpload", { name: fileName })}
                         onClick={() => onRetryUpload(upload.id)}
                       >
@@ -188,8 +210,8 @@ export function LargePasteStrip(props: {
                       aria-disabled={!canUnwrap || undefined}
                       className={
                         canUnwrap
-                          ? "shrink-0 rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                          : "shrink-0 cursor-not-allowed rounded px-1 text-xs text-muted-foreground/50"
+                          ? "shrink-0 rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING
+                          : "shrink-0 cursor-not-allowed rounded px-1 text-xs text-muted-foreground/50 " + FOCUS_RING
                       }
                       aria-label={
                         canUnwrap
@@ -210,7 +232,7 @@ export function LargePasteStrip(props: {
                   <button
                     type="button"
                     data-large-paste-remove={paste.id}
-                    className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                    className={"inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                     aria-label={t("composer.remove", { label })}
                     onClick={() => {
                       if (previewId === paste.id) setPreviewId(null);
@@ -272,7 +294,7 @@ export function LargePasteStrip(props: {
               <button
                 type="button"
                 data-large-paste-copy={activePreview.id}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                className={"inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                 aria-label={t("composer.pastedTextCopy")}
                 onClick={() =>
                   copyTextSafe(activePreview.text, () => setCopiedId(activePreview.id))
@@ -287,7 +309,12 @@ export function LargePasteStrip(props: {
               </button>
             </div>
           </div>
-          <pre className="max-h-48 overflow-y-auto px-2.5 py-1.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-muted-foreground">
+          {/* Focusable so a keyboard can scroll a long paste; Escape from here collapses it too. */}
+          <pre
+            tabIndex={0}
+            aria-label={activePreviewFileName}
+            className={"max-h-48 overflow-y-auto rounded-b-md px-2.5 py-1.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-muted-foreground " + FOCUS_RING}
+          >
             {activePreview.text.length > PREVIEW_MAX_CHARS
               ? `${activePreview.text.slice(0, PREVIEW_MAX_CHARS)}…`
               : activePreview.text}
