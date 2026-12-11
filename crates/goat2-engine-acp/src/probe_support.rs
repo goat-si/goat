@@ -45,6 +45,21 @@ pub fn provider_probe_environment(env: &mut BTreeMap<String, String>) {
     }
 }
 
+/// Folders under the home folder where a provider CLI installed by hand usually lands, first to
+/// last: the vendor installers' `~/.local/bin`, an npm global prefix a person set up without root,
+/// Volta, pnpm and Bun. An app started outside a terminal often lacks them on its PATH, so a CLI a
+/// person just installed there is looked for in them too.
+pub const USER_BIN_DIRS: &[&str] = &[
+    ".local/bin",
+    ".npm-global/bin",
+    ".volta/bin",
+    ".local/share/pnpm",
+    ".bun/bin",
+];
+
+/// Machine-wide folders Homebrew (Apple silicon, then Intel and Linux) links CLIs into.
+pub const SYSTEM_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+
 /// v1 `resolveProviderProbeTimeoutMs` (snapshotProbe.ts:50-61): `GOAT_<PROVIDER>_PROBE_TIMEOUT_MS`
 /// only extends the default, and never past a signed 32-bit millisecond delay.
 pub fn resolve_provider_probe_timeout(

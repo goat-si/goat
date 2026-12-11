@@ -198,7 +198,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // Every thread command of this view names the card's machine: a bare id resolves to a local thread with the same
   // id first (HostClient), and with the machine an older host refuses instead of acting here.
   const threadMachine = card?.machine ? { machine: card.machine } : {};
-  const run = async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
+  // run and the setup actions below keep one identity: they are called from handlers only, and a fresh closure per render
+  // (React Compiler cannot cache values that live across the hooks below) re-rendered the composer on every streamed delta.
+  const run = useStableCallback(async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
     setError(null);
     // A write forwarded to a remote thread's machine whose outcome is unknown is retried with the same request key, so
     // the owner's dedupe answers it instead of applying it twice (remote_dispatch ui_thread_control).
@@ -207,31 +209,31 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       : await client.command(body, clientRequestId);
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
-  };
+  });
   // P5-W Retry: one retry_thread per failed preparation run until the host answers (v1 retryingWorkspacePreparationRunIds,
   // useWorktreeSetup.ts:142-148); a second click while it is in flight sends nothing.
   const retryingPreparation = useRef(new Set<string>());
-  const retryPreparation = (runId: string) => {
+  const retryPreparation = useStableCallback((runId: string) => {
     if (!card || retryingPreparation.current.has(runId)) return;
     retryingPreparation.current.add(runId);
     void run({ type: "retry_thread", threadId: card.id, ...threadMachine }).finally(() => retryingPreparation.current.delete(runId));
-  };
-  const skipSetup = async (expectedRunId: string) => {
+  });
+  const skipSetup = useStableCallback(async (expectedRunId: string) => {
     if (!card || remoteLocked) throw new Error(webT("worktree.setupRefusal.unavailable"));
     // The thread's machine travels with the skip, so a local thread with the same id never takes it (light check P2).
     const retry = await run({ ...setupSkipCommand(card.id, expectedRunId), ...threadMachine });
     if (!retry.ok) throw new Error((retry.error?.message ? localizeHostError(retry.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
-  };
+  });
   // Approve & Run: the thread's host records the shown digest only if the script or hook still hashes to it, then
   // retries. A remote thread's approval names its machine, which takes it from an owner-trusted peer only; on a host
   // that does not forward it the card keeps its "open it on its host" guidance (setupApproveAvailable).
   const canApproveSetup = card ? setupApproveAvailable(card, { remoteLocked, remoteWorktreeScripts }) : false;
   const canCancelSetup = card ? setupCancelAvailable(card, { canDelete: Boolean(onDeleteThread), remoteDeleteArchive }) : false;
-  const approveSetup = async (expectedRunId: string, expectedDigest: string) => {
+  const approveSetup = useStableCallback(async (expectedRunId: string, expectedDigest: string) => {
     if (!card || !canApproveSetup) throw new Error(webT("worktree.setupRefusal.unavailable"));
     const approved = await run({ ...setupApproveCommand(card.id, expectedRunId, expectedDigest), ...threadMachine });
     if (!approved.ok) throw new Error((approved.error?.message ? localizeHostError(approved.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
-  };
+  });
   const { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange } = useThreadModelSelection({ card, newTarget, providerEntries });
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
@@ -286,6 +288,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   });
   // Unlogged messages (outbox), admitted inputs and steers handed to the running turn, and the timeline's pending
   // bubbles for them, cached on their inputs (useThreadPendingTimeline.ts).
+  // Stable: the dock is a new value on every keystroke, and a closure over it re-rendered the whole timeline per key.
+  const setComposerDraftFromTimeline = useStableCallback((text: string) => {
+    dock.onInput(text);
+    requestAnimationFrame(() => {
+      inputRef.current?.focusAtEnd();
+    });
+  });
+  const openAgentsPanel = useStableCallback((selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey));
+  const cancelSetup = useStableCallback(async () => { onDeleteThread?.(); });
+  const loadOlder = useStableCallback(() => { if (viewId !== null) client.readOlder(viewId); });
   const { handoff, outbox, hasActiveOutbox, pending } = useThreadPendingTimeline({
     card,
     viewId,
@@ -604,6 +616,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, card, inputRef, refs);
   const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, runningPrimary, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
+  // One identity for the composer's change and send handlers: the dock and submit are new values on every render, and fresh
+  // handlers re-rendered the whole composer on every streamed delta.
+  const changeDraft = useStableCallback((text: string) => { dock.onInput(text); workspaceCommands.refresh(); });
+  const submitFromComposer = useStableCallback((opts?: { readonly alternateModifier?: boolean }) => void submit(opts));
   // While a turn runs, a single circular primary action slot switches between Send (when sendable draft content
   // exists and the turn is not stopping, steering/queuing while Esc remains active) and Stop (empty or stopping).
   const hasRunningDraft =
@@ -620,10 +636,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       canSend={canSend}
       sendAriaLabel={sendLabels.ariaLabel}
       sendTitle={sendLabels.title}
-      onSend={(opts) => void submit(opts)}
+      onSend={submitFromComposer}
       stop={effectiveStopButton}
     />
   );
+  // The timeline's older-history control, cached on what it shows: built inline in the timeline's props it was new on every
+  // streamed delta and re-rendered the history control and every row reading it.
+  const timelineHistory = { hasOlder: thread.hasOlder, loading: view ? view.pageReqId !== null : false, error: view?.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: loadOlder };
+  // The banner stack reads the view's lines and running items only: keyed on the view object it rebuilt on every streamed delta.
+  const viewLines = view ? view.lines : null;
+  const bannerRunning = fenced || !view ? NO_RUNNING : view.running;
   const sendButton = toMain
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{primaryActionButton}</div>
     : primaryActionButton;
@@ -660,17 +682,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             {...(splitPane && card.kind === "bot" ? { rowsFilter: botChatRows } : {})}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
-            onSetComposerDraft={(text) => {
-              dock.onInput(text);
-              requestAnimationFrame(() => {
-                inputRef.current?.focusAtEnd();
-              });
-            }}
+            onSetComposerDraft={setComposerDraftFromTimeline}
             botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
-            {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
+            {...(sideChatOf === undefined ? { onOpenAgentsPanel: openAgentsPanel } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
-            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => { if (viewId !== null) client.readOlder(viewId); } }}
+            history={timelineHistory}
             pending={pending}
             firstSeen={fenced ? undefined : view.firstSeen}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
@@ -678,7 +695,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             // A thread on another machine retries there when this host forwards its commands (remoteThreadCommands;
             // goat2-host-peer thread_commands.rs forwards retry_thread with skipSetup/expectedRunId), as GOAT 1 offers
             // Retry on every environment it is connected to (TimelineWorkEntryRow.tsx:329-340 @ 916b5ccc1b2).
-            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onApproveSetup={canApproveSetup ? approveSetup : null} onCancelSetup={canCancelSetup && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
+            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onApproveSetup={canApproveSetup ? approveSetup : null} onCancelSetup={canCancelSetup && onDeleteThread ? cancelSetup : null} setupWorkspace={card.workspace ?? undefined}
             composerArea={composerAreaNode} />
           </div>
         </V1Boundary>
@@ -734,13 +751,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             ) : undefined
           }
           bannerDock={
-            card && view ? (
+            card && viewLines ? (
               <V1ThreadComposerBannerStack
                 threadId={threadKey(card.id, card.machine)}
                 card={card}
                 cards={effectiveCards}
-                lines={view.lines}
-                runningItems={fenced ? NO_RUNNING : view.running}
+                lines={viewLines}
+                runningItems={bannerRunning}
                 agents={agents.entries}
                 isRunning={running}
                 fenced={fenced}
@@ -787,7 +804,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftThreadId ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
-            onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }} onSubmit={(opts) => void submit(opts)}
+            onChange={editing !== null ? setEditingDraft : changeDraft} onSubmit={submitFromComposer}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}

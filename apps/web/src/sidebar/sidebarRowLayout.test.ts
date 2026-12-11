@@ -2,13 +2,22 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { getSidebarRowLayout, hydrateSidebarRowLayoutFromStorage, resolveSidebarRowVariant, setSidebarRowLayout, SIDEBAR_ROW_LAYOUT_STORAGE_KEY, useSidebarRowLayout } from "./sidebarRowLayout.ts";
+import { getSidebarRowLayout, hydrateSidebarRowLayoutFromStorage, resolveEffectiveSidebarRows, resolveSidebarRowVariant, setSidebarRowLayout, SIDEBAR_ROW_LAYOUT_STORAGE_KEY, useSidebarRowLayout } from "./sidebarRowLayout.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => { localStorage.clear(); setSidebarRowLayout("two-line"); });
 
 describe("sidebar row layout", () => {
+  it("follows an agent's sidebarRowLayout only while the person keeps the default", () => {
+    expect(resolveEffectiveSidebarRows("two-line", "slim")).toEqual({ layout: "one-line", detailLine: false });
+    expect(resolveEffectiveSidebarRows("two-line", "compact")).toEqual({ layout: "auto", detailLine: false });
+    expect(resolveEffectiveSidebarRows("two-line", "card")).toEqual({ layout: "two-line", detailLine: true });
+    expect(resolveEffectiveSidebarRows("two-line", null)).toEqual({ layout: "two-line", detailLine: false });
+    expect(resolveEffectiveSidebarRows("two-line", "three-line")).toEqual({ layout: "two-line", detailLine: false });
+    expect(resolveEffectiveSidebarRows("one-line", "card")).toEqual({ layout: "one-line", detailLine: false });
+    expect(resolveEffectiveSidebarRows("auto", "slim")).toEqual({ layout: "auto", detailLine: false });
+  });
   for (const section of ["priority", "pinned", "active", "settled", "snoozed"] as const) {
     for (const parent of [undefined, "card", "slim"] as const) {
       it(`${section}, parent ${parent ?? "none"}: resolves all layouts`, () => {

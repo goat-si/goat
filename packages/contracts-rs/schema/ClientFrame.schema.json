@@ -14,6 +14,112 @@
       ],
       "type": "string"
     },
+    "AppearanceThemeAction": {
+      "description": "The person's appearance action on `update_appearance` `themeAction`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keep the theme under review `generation` (optionally saving it as a custom theme). A stale\ngeneration changes nothing.",
+          "properties": {
+            "generation": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "keep",
+              "type": "string"
+            },
+            "saveAs": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AppearanceThemeSaveAs"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Undo the theme under review `generation`. A stale generation changes nothing.",
+          "properties": {
+            "generation": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "revert",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Go back to a history entry; the current appearance goes into history first.",
+          "properties": {
+            "kind": {
+              "const": "restore",
+              "type": "string"
+            },
+            "snapshotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "snapshotId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Default look: no environment theme, no palette, no layout; the current one goes into history.",
+          "properties": {
+            "kind": {
+              "const": "resetToDefault",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AppearanceThemeSaveAs": {
+      "additionalProperties": false,
+      "description": "Name for the copy `keep` saves into `customThemes` (Save preset).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
     "ApprovedFallback": {
       "description": "One pre-approved backup model of a bot (`BotProfile.approvedFallbacks`, in the order tried).\nAn entry on another provider than the bot's own carries the person's consent.",
       "properties": {
@@ -7438,6 +7544,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "themeAction": {
+          "$ref": "#/$defs/AppearanceThemeAction",
+          "description": "Keep, undo, restore or reset ([crate::AppearanceThemeAction]); sent only when\n`host_status.appearanceReview` is true. A phone may send this field and nothing else."
         },
         "themeId": {
           "type": [

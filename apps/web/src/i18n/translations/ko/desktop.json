@@ -156,6 +156,7 @@
   "desktop.rectObject": "rect는 x, y, width, height가 있는 객체여야 해요",
   "desktop.rectUnknown": "알 수 없는 rect 필드예요: {key}",
   "desktop.reload": "새로고침",
+  "desktop.resetAppearance": "모양을 기본값으로 재설정",
   "desktop.residencyKeep": "백그라운드에서 계속 실행",
   "desktop.residencyNotice": "GOAT가 메뉴 막대에서 계속 실행 중이에요 · 설정에서 변경",
   "desktop.residencyQuit": "종료",

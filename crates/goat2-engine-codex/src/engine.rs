@@ -285,6 +285,14 @@ struct Owned {
     /// Non-hold `TurnCompleted` outcome deferred while one or more in-flight `turn/steer` RPCs
     /// for this turn are still awaiting an answer, so `SteerUpdated` always precedes `TurnFinished`.
     pending_finish: Option<TurnOutcome>,
+    /// The Codex turn of the run that already completed a non-empty final answer. Codex can close
+    /// such a turn with a second, empty `final_answer` message; it is no item (v1
+    /// CodexAdapterV2.ts:4800-4830 emits a later final answer only when it has text), so it never
+    /// replaces the answer the host keeps for the run.
+    answered_turn: Option<String>,
+    /// Agent messages of this turn that streamed non-blank text: a blank completion of one of them
+    /// still goes out, so the host ends that live stream (and keeps no answer from a blank item).
+    streamed_text: HashSet<String>,
 }
 
 enum DispatchPhase {

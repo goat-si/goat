@@ -3,7 +3,13 @@
 // Markdown, never text scraped back out of the rendered page.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
-import { createBotNotifyDeduper, createBotResultWatermarks, userMessageIdForRequest, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import {
+  createBotNotifyDeduper,
+  createBotResultWatermarks,
+  isBotNoReplyPlaceholder,
+  userMessageIdForRequest,
+  type BotResultWatermarkSeed,
+} from "../host/botNotifyDedup.ts";
 
 export interface BotAnswer {
   /** The answer's message id; v1 rows carry it (or the item id) as data-message-id. */
@@ -29,6 +35,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
     resultWatermarks.observe(line);
     if (line.type === "user.notified") {
       if (isHostNotice(line)) continue;
+      if (line.kind === "result" && isBotNoReplyPlaceholder(line.text)) continue;
       if (!deduper.acceptUserNotified(line.runId, line.kind, line.text)) continue;
       const key = `notify:${line.seq}`;
       byKey.set(key, { key, ids: [key], text: line.text, at: line.at });
@@ -37,6 +44,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
     const item = line.item;
     if (item.type !== "assistant_message" || item.streaming) continue;
+    if (isBotNoReplyPlaceholder(item.text)) continue;
     // The run's turn-closing chatter after its delivered result is not an answer (botNotifyDedup.ts).
     if (resultWatermarks.hides(line.runId)) continue;
     if (!deduper.acceptAssistantMessage(line.runId, item.text)) continue;

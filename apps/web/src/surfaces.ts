@@ -1,5 +1,6 @@
 export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./components/ui/alert.tsx";
 import { lazy } from "react";
+import { mountAppearanceGuard as mountAppearanceGuardFn } from "./appearance/AppearanceGuard.tsx";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
@@ -107,6 +108,7 @@ import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as us
 import {
   useSidebarActivityShortcutLabel as useSidebarActivityShortcutLabelHook,
   useSidebarActivityToggle as useSidebarActivityToggleHook,
+  useRailJumpShortcutLabels as useRailJumpShortcutLabelsHook,
 } from "./components/sidebar/SidebarViewToggles.tsx";
 import { SidebarResizeHandle as ResizeHandle } from "./sidebar/SidebarResizeHandle.tsx";
 import { RailMorePopover as MorePopover } from "./sidebar/RailMorePopover.tsx";
@@ -196,6 +198,7 @@ export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderB
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useSidebarActivityToggle: typeof Api.useSidebarActivityToggle = useSidebarActivityToggleHook;
 export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShortcutLabel = useSidebarActivityShortcutLabelHook;
+export const useRailJumpShortcutLabels: typeof Api.useRailJumpShortcutLabels = useRailJumpShortcutLabelsHook;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
 export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
@@ -312,6 +315,10 @@ export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (ev
       ...(event.code !== undefined ? { code: event.code } : {}),
       ...(event.repeat !== undefined ? { repeat: event.repeat } : {}),
       ...(event.target !== undefined ? { target: event.target } : {}),
+      // Keep the AltGr guard (matchesKeybindingShortcut): German AltGr+7 types "{" and must not run Ctrl+Alt+7.
+      ...(typeof event.getModifierState === "function"
+        ? { getModifierState: (key: "AltGraph") => event.getModifierState?.(key) === true }
+        : {}),
     },
     context,
   );
@@ -321,6 +328,7 @@ export const unmodifiedKeybindingCommands: typeof Api.unmodifiedKeybindingComman
 export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
+export const mountAppearanceGuard: typeof Api.mountAppearanceGuard = mountAppearanceGuardFn;
 export const connectKeybindingsHost: typeof Api.connectKeybindingsHost = connectKeybindingsHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
 export const V1TooltipProvider: typeof Api.V1TooltipProvider = RawTooltipProvider;

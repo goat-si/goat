@@ -38,7 +38,7 @@
       "description": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)"
     },
     "react-effect-hooks": {
-      "max": 141,
+      "max": 139,
       "description": "Unjustified React effect hooks in apps/web (goat/react-effect-budget)"
     },
     "manual-memo-directives": {
@@ -46,7 +46,7 @@
       "description": "React Compiler memo directives in apps/web (goat/no-manual-memo)"
     },
     "manual-memo-hooks": {
-      "max": 37,
+      "max": 25,
       "description": "Manual useMemo/useCallback calls in apps/web (goat/no-manual-memo)"
     },
     "native-title-tooltips": {

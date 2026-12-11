@@ -5,6 +5,7 @@ import {
   flushGoat2PendingPersistence,
   setDefaultGoat2ShellCursorPersistence,
   setDefaultGoat2ThreadCursorPersistence,
+  setHydrationSchedulingEnabled,
   type Goat2ShellCursorPersistence,
   type Goat2ThreadCursorPersistence,
 } from "@goat2/client-runtime/connection";
@@ -56,6 +57,15 @@ import {
   setMobileGovernorCommandSink,
 } from "./governor-instance";
 import {
+  MAX_PERSISTED_THREAD_BASELINES,
+  MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES,
+  isBotThreadBaseline,
+  parseThreadBaselineIndex,
+  serializeThreadBaselineIndex,
+  touchThreadBaselineIndex,
+  type ThreadBaselineIndexEntry,
+} from "./thread-baseline-retention";
+import {
   MAX_ACTIVE_MOBILE_SOCKETS,
   type GovernedMachineRef,
   type MobileMachineInterestLevel,
@@ -105,7 +115,7 @@ const THREAD_BASELINE_INDEX_KEY = "goat2:thread-baseline-index";
 export const MAX_SHELL_BASELINE_BYTES = MAX_SHELL_COLD_INDEX_BYTES;
 export const LEGACY_MAX_SHELL_BASELINE_BYTES = 512 * 1024;
 export const MAX_THREAD_BASELINE_BYTES = 256 * 1024;
-export const MAX_PERSISTED_THREAD_BASELINES = 20;
+export { MAX_PERSISTED_THREAD_BASELINES, MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES };
 
 const RETAINED_META_DATE_FIELDS = [
   "createdAt",
@@ -121,6 +131,10 @@ const RETAINED_META_DATE_FIELDS = [
 ] as const;
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
+
+// The phone tracks the machine a person is looking at: its cached shell decodes and resumes
+// first, the other paired machines one at a time after it.
+setHydrationSchedulingEnabled(true);
 
 type PersistedCardCursor = NonNullable<Parameters<Goat2ShellCursorPersistence["saveCursor"]>[1]>;
 type PersistedShellBaseline = NonNullable<
@@ -325,23 +339,25 @@ function parsePersistedThreadBaseline(
   }
 }
 
-function readThreadBaselineLruIndex(kv: HotShellKvStore): Array<string> {
+function readThreadBaselineLruIndex(kv: HotShellKvStore): Array<ThreadBaselineIndexEntry> {
   try {
-    const raw = kv.getStringSync(THREAD_BASELINE_INDEX_KEY);
-    if (raw === null || raw.trim() === "") return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+    return parseThreadBaselineIndex(
+      kv.getStringSync(THREAD_BASELINE_INDEX_KEY),
+      MAX_THREAD_BASELINE_BYTES,
+    );
   } catch {
     return [];
   }
 }
 
-function writeThreadBaselineLruIndex(kv: HotShellKvStore, index: ReadonlyArray<string>): void {
+function writeThreadBaselineLruIndex(
+  kv: HotShellKvStore,
+  index: ReadonlyArray<ThreadBaselineIndexEntry>,
+): void {
   if (index.length === 0) {
     kv.deleteKeySync(THREAD_BASELINE_INDEX_KEY);
   } else {
-    kv.setStringSync(THREAD_BASELINE_INDEX_KEY, JSON.stringify(index));
+    kv.setStringSync(THREAD_BASELINE_INDEX_KEY, serializeThreadBaselineIndex(index));
   }
 }
 
@@ -376,20 +392,27 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
 } {
   const removeThreadFromIndex = (threadKey: string): void => {
     const current = readThreadBaselineLruIndex(kv);
-    const next = current.filter((item) => item !== threadKey);
+    const next = current.filter((item) => item.key !== threadKey);
     if (next.length !== current.length) {
       writeThreadBaselineLruIndex(kv, next);
     }
   };
 
-  const touchThreadInIndex = (threadKey: string): void => {
-    const next = readThreadBaselineLruIndex(kv).filter((item) => item !== threadKey);
-    next.push(threadKey);
-    while (next.length > MAX_PERSISTED_THREAD_BASELINES) {
-      const evicted = next.shift();
-      if (evicted === undefined) break;
-      kv.deleteKeySync(`${THREAD_BASELINE_KEY_PREFIX}${evicted}`);
-      kv.deleteKeySync(`${THREAD_CURSOR_KEY_PREFIX}${evicted}`);
+  // Bot conversations stay; ordinary threads are an LRU; all of them fit one byte budget.
+  const touchThreadInIndex = (threadKey: string, threadId: string, bytes?: number): void => {
+    const current = readThreadBaselineLruIndex(kv);
+    const known = current.find((item) => item.key === threadKey);
+    // An open of a thread with no stored baseline records nothing.
+    if (bytes === undefined && known === undefined) return;
+    if (bytes === undefined && current[current.length - 1]?.key === threadKey) return;
+    const { index: next, evicted } = touchThreadBaselineIndex(current, {
+      key: threadKey,
+      bytes: bytes ?? known!.bytes,
+      bot: isBotThreadBaseline(threadId),
+    });
+    for (const evictedKey of evicted) {
+      kv.deleteKeySync(`${THREAD_BASELINE_KEY_PREFIX}${evictedKey}`);
+      kv.deleteKeySync(`${THREAD_CURSOR_KEY_PREFIX}${evictedKey}`);
     }
     writeThreadBaselineLruIndex(kv, next);
   };
@@ -536,11 +559,16 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
         kv.setStringSync(key, JSON.stringify(cursor));
       }
     },
-    loadBaseline: (environmentId, threadId) =>
-      parsePersistedThreadBaseline(
-        kv.getStringSync(`${THREAD_BASELINE_KEY_PREFIX}${environmentId}:${threadId}`),
+    loadBaseline: (environmentId, threadId) => {
+      const threadKey = `${environmentId}:${threadId}`;
+      const baseline = parsePersistedThreadBaseline(
+        kv.getStringSync(`${THREAD_BASELINE_KEY_PREFIX}${threadKey}`),
         threadId,
-      ),
+      );
+      // Opening a thread counts as use for the LRU.
+      if (baseline !== null) touchThreadInIndex(threadKey, threadId);
+      return baseline;
+    },
     saveBaseline: (environmentId, threadId, baseline) => {
       const threadKey = `${environmentId}:${threadId}`;
       const baselineKey = `${THREAD_BASELINE_KEY_PREFIX}${threadKey}`;
@@ -561,11 +589,10 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
         return;
       }
       const encoded = JSON.stringify(serializeThreadBaseline(baseline));
-      const exceeds =
-        encoded.length * 3 > MAX_THREAD_BASELINE_BYTES &&
-        (encoded.length > MAX_THREAD_BASELINE_BYTES ||
-          utf8ByteLength(encoded) > MAX_THREAD_BASELINE_BYTES);
-      if (exceeds) {
+      // Exact bytes for the total budget; past the per-thread cap the length is enough.
+      const bytes =
+        encoded.length > MAX_THREAD_BASELINE_BYTES ? encoded.length : utf8ByteLength(encoded);
+      if (bytes > MAX_THREAD_BASELINE_BYTES) {
         kv.deleteKeySync(cursorKey);
         if (!oversizedThreadsCleared.has(threadKey)) {
           kv.deleteKeySync(baselineKey);
@@ -576,7 +603,7 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
       }
       oversizedThreadsCleared.delete(threadKey);
       kv.setStringSync(baselineKey, encoded);
-      touchThreadInIndex(threadKey);
+      touchThreadInIndex(threadKey, threadId, bytes);
     },
   };
 

@@ -17,9 +17,24 @@ import { artifactFilename } from "./artifactDownload.ts";
 import { downloadArtifactPng, serializeRenderedSvg } from "./artifactPng.ts";
 import { openArtifactSourceThread, openInArtifacts, requestArtifactRevision } from "./navigation.ts";
 import { clearArtifactPaletteTarget, setArtifactPaletteTarget, type ArtifactPaletteAction } from "./artifactPalette.ts";
+import { ArtifactCanvas } from "./ArtifactCanvas.tsx";
+import { artifactCodeLanguage, artifactLineCount, comparesVisually } from "./artifactPresentation.ts";
 import "./artifacts.css";
 
 export type ArtifactViewerTab = "preview" | "code" | "diff";
+/** Preview width of an HTML artifact: the pane's own width, or a phone's (390 px) centered in it. */
+export type ArtifactViewport = "desktop" | "mobile";
+/** How Compare shows two versions: changed lines, or both previews side by side (kinds with a preview). */
+export type ArtifactCompareMode = "lines" | "visual";
+
+const KIND_LABEL_KEYS = {
+  html: "artifacts.filterKind.html",
+  markdown: "artifacts.filterKind.markdown",
+  svg: "artifacts.filterKind.svg",
+  mermaid: "artifacts.filterKind.mermaid",
+  chart_json: "artifacts.filterKind.chart_json",
+  code: "artifacts.filterKind.code",
+} as const;
 
 function newRequestKey(): string {
   return "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
@@ -31,17 +46,6 @@ export function fenced(text: string, language: string): string {
   for (const run of text.match(/\x60+/g) ?? []) longest = Math.max(longest, run.length);
   const fence = "\x60".repeat(longest + 1);
   return fence + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + fence;
-}
-
-export function codeLanguage(kind: string): string {
-  switch (kind) {
-    case "html": return "html";
-    case "markdown": return "markdown";
-    case "svg": return "xml";
-    case "mermaid": return "mermaid-source";
-    case "chart_json": return "json";
-    default: return "";
-  }
 }
 
 /** What the Preview tab draws for a kind that is not a frame (P1-C: the shell draws every kind but html). */
@@ -127,6 +131,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   // Retry after the owning machine was out of reach: every read runs again.
   const [attempt, setAttempt] = useState(0);
   const [tab, setTab] = useState<ArtifactViewerTab>("preview");
+  const [viewport, setViewport] = useState<ArtifactViewport>("desktop");
+  const [compareMode, setCompareMode] = useState<ArtifactCompareMode>("lines");
   const [base, setBase] = useState<number | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [pinning, setPinning] = useState(false);
@@ -324,6 +330,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     setBusy(true);
     const answer = await saveArtifactToWorkspace(client, artifact, { threadId: current.threadId, path: workspacePath, version: shown, overwrite: replace }, workspaceKey.current);
     setBusy(false);
+    // The path the file landed at stays in the viewer's notice row. A toast was tried and dropped: it sat over the
+    // header's More menu for its whole lifetime (e2e/artifacts-lifecycle.spec.ts "confirms workspace overwrite").
     if (answer.ok) { setNotice(webT("artifacts.actions.savedWorkspace", { path: answer.value.path })); setWorkspacePath(null); setOverwrite(false); workspaceKey.current = null; }
     else if (answer.reason === "file_exists") { setOverwrite(true); workspaceKey.current = null; }
     else setNotice(answer.message);
@@ -364,12 +372,30 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const pinnedVersions = new Set(versions.filter((v) => v.pinned).map((v) => v.version));
 
+  // The Code view's language (a code artifact's comes from its title), and the two ways Compare can read.
+  const language = artifactCodeLanguage(kind, current.title);
+  const visualCompare = compareMode === "visual" && comparesVisually(kind);
+  /** One version as the reader sees it (Compare and the canvas): the drawing, or the chat renderer's Markdown. */
+  const previewBody = (version: number, source: string): ReactNode => {
+    if (kind === "svg") return <img className="artifact-svg" alt={current.title} src={svgDataUrl(source)} draggable={false} />;
+    return <div className="artifact-preview-text" data-artifact-text="">{props.renderMarkdown(previewMarkdown(kind, source) ?? source)}</div>;
+  };
+  const sortedVersions = (versions.length > 0 ? versions.map((v) => v.version) : shown !== null ? [shown] : []).toSorted((a, b) => a - b);
+  const shownIndex = shown === null ? -1 : sortedVersions.indexOf(shown);
+  const olderVersion = shownIndex > 0 ? sortedVersions[shownIndex - 1] ?? null : null;
+  const newerVersion = shownIndex >= 0 ? sortedVersions[shownIndex + 1] ?? null : null;
+  const codeText = text !== null && !("error" in text) ? text.text : null;
+
   let body: ReactNode;
   // Nothing of this version is here yet and its machine is out of reach: say so instead of an error or a blank frame.
   if (offline && (detail === null || (wantText && text !== null && "error" in text))) body = offlineState;
   else if (shown === null) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if (tab === "preview" && framed) {
-    body = <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />;
+    body = (
+      <div className="artifact-viewport" data-artifact-viewport="" data-viewport={viewport}>
+        <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />
+      </div>
+    );
   } else if (tab === "code" && draft) {
     // One toolbar (the conflict and its recovery on the left, Cancel and Save on the right), the latest text when the
     // person asked for it, then the draft filling the rest of the body.
@@ -392,20 +418,33 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   } else if (!text) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if ("error" in text) body = <div className="artifact-viewer-empty" role="alert">{text.error}</div>;
   else if (tab === "diff") {
-    body = diffBase === null
-      ? <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.noOlderVersion")}</div>
-      : !baseText ? <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>
-      : "error" in baseText ? <div className="artifact-viewer-empty" role="alert">{baseText.error}</div>
-      : <ArtifactDiffView oldText={baseText.text} newText={text.text} oldVersion={diffBase} newVersion={shown} />;
-  } else if (tab === "preview" && kind === "svg") {
-    body = <div className="artifact-viewer-scroll artifact-viewer-svg"><img alt={current.title} src={svgDataUrl(text.text)} /></div>;
+    if (diffBase === null) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.noOlderVersion")}</div>;
+    else if (!baseText) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
+    else if ("error" in baseText) body = <div className="artifact-viewer-empty" role="alert">{baseText.error}</div>;
+    else if (visualCompare) {
+      // Both versions as the reader sees them, older on the left; each pane scrolls on its own.
+      const pane = (side: "old" | "new", version: number, source: string) => (
+        <section className="artifact-compare-pane" data-artifact-compare-pane={side} aria-label={webT("artifacts.viewer.version", { version })}>
+          <header className="artifact-compare-pane-head">
+            <span className="artifact-version-chip">{webT("artifacts.viewer.version", { version })}</span>
+            {version === latest ? <span className="artifact-compare-pane-note">{webT("artifacts.viewer.latestMark")}</span> : null}
+          </header>
+          <div className="artifact-compare-pane-body">{previewBody(version, source)}</div>
+        </section>
+      );
+      body = <div className="artifact-compare" data-artifact-compare="">{pane("old", diffBase, baseText.text)}{pane("new", shown, text.text)}</div>;
+    }
+    else body = <ArtifactDiffView oldText={baseText.text} newText={text.text} oldVersion={diffBase} newVersion={shown} />;
+  } else if (tab === "preview" && (kind === "svg" || kind === "mermaid")) {
+    body = <ArtifactCanvas label={current.title}>{previewBody(shown, text.text)}</ArtifactCanvas>;
   } else {
     const markdown = tab === "preview" ? previewMarkdown(kind, text.text) : null;
-    body = (
+    body = tab === "code" || kind === "code" || markdown === null ? (
       <div className="artifact-viewer-scroll" data-artifact-text="">
-        {tab === "code" && shown !== null ? <div className="artifact-code-bar"><button className="artifact-action artifact-ghost" type="button" data-artifact-edit="" onClick={() => { setDraft({ text: text.text, base: shown }); setConflict(false); }}>{webT("artifacts.actions.edit")}</button></div> : null}
-        {props.renderMarkdown(markdown ?? fenced(text.text, codeLanguage(kind)))}
+        <div className="artifact-code" data-artifact-code="" data-language={language}>{props.renderMarkdown(fenced(text.text, language === "mermaid" ? "mermaid-source" : language))}</div>
       </div>
+    ) : (
+      <div className="artifact-viewer-scroll" data-artifact-text="">{props.renderMarkdown(markdown)}</div>
     );
   }
 
@@ -429,17 +468,27 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
               {renameError ? <span role="alert" data-artifact-rename-error="">{renameError}</span> : null}
             </form>
           )}
-          <label className="artifact-version-picker">
-            <span className="artifact-sr-only">{webT("artifacts.viewer.versionAria")}</span>
-            <select data-artifact-version-picker="" value={shown ?? ""} onChange={(e) => setSelected(Number(e.target.value) === latest ? null : Number(e.target.value))}>
-              {(versions.length > 0 ? versions.map((v) => v.version) : shown !== null ? [shown] : []).map((v) => (
-                <option key={v} value={v}>
-                  {webT("artifacts.viewer.version", { version: v }) +
-                    (pinnedVersions.has(v) ? " · " + webT("artifacts.viewer.pinnedMark") : "")}
-                </option>
-              ))}
-            </select>
-          </label>
+          <span className="artifact-kind-badge" data-artifact-kind-badge="">{kind in KIND_LABEL_KEYS ? webT(KIND_LABEL_KEYS[kind as keyof typeof KIND_LABEL_KEYS]) : kind}</span>
+          {/* Version stepper: older and newer around the picker, so v1 -> v2 -> v3 is one click each way. */}
+          <span className="artifact-version-stepper" data-artifact-version-stepper="">
+            <button type="button" className="artifact-version-step" data-artifact-version-step="older" aria-label={webT("artifacts.viewer.olderVersion")} disabled={olderVersion === null} onClick={() => { if (olderVersion !== null) setSelected(olderVersion === latest ? null : olderVersion); }}>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
+            </button>
+            <label className="artifact-version-picker">
+              <span className="artifact-sr-only">{webT("artifacts.viewer.versionAria")}</span>
+              <select data-artifact-version-picker="" value={shown ?? ""} onChange={(e) => setSelected(Number(e.target.value) === latest ? null : Number(e.target.value))}>
+                {(versions.length > 0 ? versions.map((v) => v.version) : shown !== null ? [shown] : []).map((v) => (
+                  <option key={v} value={v}>
+                    {webT(v === latest ? "artifacts.viewer.versionLatest" : "artifacts.viewer.version", { version: v }) +
+                      (pinnedVersions.has(v) ? " · " + webT("artifacts.viewer.pinnedMark") : "")}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" className="artifact-version-step" data-artifact-version-step="newer" aria-label={webT("artifacts.viewer.newerVersion")} disabled={newerVersion === null} onClick={() => { if (newerVersion !== null) setSelected(newerVersion === latest ? null : newerVersion); }}>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            </button>
+          </span>
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <span className="artifact-header-spacer" />
           <div className="artifact-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
@@ -488,13 +537,36 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           </div></details>
           {props.actions}
         </div>
-        {tab === "diff" && older.length > 0 ? <div className="artifact-viewer-controls">
+        {/* The view's own controls, one slim row: the HTML width, the source's language and Edit, or what Compare reads. */}
+        {tab === "preview" && framed && shown !== null ? <div className="artifact-viewer-toolbar" data-artifact-toolbar="preview">
+          <div className="artifact-segmented artifact-segmented-small" role="radiogroup" aria-label={webT("artifacts.viewer.viewportAria")}>
+            {(["desktop", "mobile"] as const).map((option) => (
+              <button key={option} type="button" role="radio" aria-checked={viewport === option} className="artifact-segment" data-artifact-viewport-option={option} onClick={() => setViewport(option)}>
+                {webT(option === "desktop" ? "artifacts.viewer.viewportDesktop" : "artifacts.viewer.viewportMobile")}
+              </button>
+            ))}
+          </div>
+        </div> : null}
+        {tab === "code" && !draft && codeText !== null && shown !== null ? <div className="artifact-viewer-toolbar" data-artifact-toolbar="code">
+          <span className="artifact-language-pill" data-artifact-code-language="">{language}</span>
+          <span className="artifact-toolbar-meta" data-artifact-line-count="">{artifactLineCount(codeText) === 1 ? webT("artifacts.viewer.lineCountOne") : webT("artifacts.viewer.lineCount", { count: artifactLineCount(codeText) })}</span>
+          <span className="artifact-header-spacer" />
+          <button className="artifact-action artifact-ghost" type="button" data-artifact-edit="" onClick={() => { setDraft({ text: codeText, base: shown }); setConflict(false); }}>{webT("artifacts.actions.edit")}</button>
+        </div> : null}
+        {tab === "diff" && older.length > 0 ? <div className="artifact-viewer-toolbar" data-artifact-toolbar="diff">
             <label className="artifact-version-picker">
               <span className="artifact-sr-only">{webT("artifacts.viewer.compareAria")}</span>
               <select data-artifact-diff-base="" value={diffBase ?? ""} onChange={(e) => setBase(Number(e.target.value))}>
                 {older.map((v) => <option key={v} value={v}>{webT("artifacts.viewer.compareWith", { version: v })}</option>)}
               </select>
             </label>
+            {comparesVisually(kind) ? <div className="artifact-segmented artifact-segmented-small" role="radiogroup" aria-label={webT("artifacts.viewer.compareModeAria")}>
+              {(["lines", "visual"] as const).map((mode) => (
+                <button key={mode} type="button" role="radio" aria-checked={compareMode === mode} className="artifact-segment" data-artifact-compare-mode={mode} onClick={() => setCompareMode(mode)}>
+                  {webT(mode === "lines" ? "artifacts.viewer.compareLines" : "artifacts.viewer.compareVisual")}
+                </button>
+              ))}
+            </div> : null}
         </div> : null}
         {/* An older version: one quiet row says so and offers both ways out (back to the latest, or restore this one). */}
         {shown !== null && shown < latest ? <div className="artifact-viewer-banner" data-artifact-version-banner="">

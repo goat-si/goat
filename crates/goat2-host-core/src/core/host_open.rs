@@ -82,6 +82,12 @@ impl Host {
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
+        // An agent theme left under review when the host stopped: revert it if its deadline passed,
+        // otherwise revert it when it does (no window needs to be open).
+        if let Err(error) = appearance.settle_review() {
+            tracing::warn!(%error, "appearance review could not be settled at start");
+        }
+        appearance.arm_review_timer();
         let initial_settings = settings.get();
         let _ = std::fs::create_dir_all(&opts.data_dir);
         let persistent_environment_id =

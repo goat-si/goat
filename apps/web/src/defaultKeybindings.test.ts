@@ -76,6 +76,8 @@ describe("GOAT 2 default keybindings", () => {
     expect(keyOf("thread.steerQueuedMessage")).toEqual(["mod+shift+enter"]);
     expect(keyOf("thread.jump.1")).toEqual(["mod+1"]);
     expect(keyOf("thread.jump.9")).toEqual(["mod+9"]);
+    // Owner 2026-12-12: Cmd+1..9 is the inner sidebar; the far-left rail moved to Cmd+Option+1..9 (Ctrl+Alt off macOS).
+    for (let n = 1; n <= 9; n += 1) expect(keyOf(`rail.jump.${n}`)).toEqual([`mod+alt+${n}`]);
     // Multiplexer panes (Part 1): split, new and close in the terminal, the right panel's new and close.
     expect(keyOf("terminal.split")).toEqual(["mod+d"]);
     expect(keyOf("terminal.close")).toEqual(["mod+w"]);
@@ -89,13 +91,20 @@ describe("GOAT 2 default keybindings", () => {
   it("count about 35 commands in the global core", () => {
     const core = new Set(
       DEFAULT_KEYBINDINGS.filter((rule) => !isFeatureScoped(rule.when)).map((rule) =>
-        /^thread\.jump\.\d$/.test(rule.command) ? "thread.jump.N" : rule.command,
+        /^(thread|rail)\.jump\.\d$/.test(rule.command) ? rule.command.replace(/\d$/, "N") : rule.command,
       ),
     );
     expect(core.size).toBeGreaterThanOrEqual(30);
     // #4246 added bot.previous, bot.next, thread.rename (41); keyboard shortcuts alignment adds settings.open and shortcuts.help (43);
-    // Artifacts adds artifacts.open on mod+alt+l (44).
-    expect(core.size).toBe(44);
+    // Artifacts adds artifacts.open on mod+alt+l (44); the far-left rail's rail.jump.N on mod+alt+1..9 (45).
+    expect(core.size).toBe(45);
+  });
+
+  it("binds no other default to the rail's mod+alt+1..9 or to macOS's screenshot chords outside the usage page", () => {
+    for (const rule of DEFAULT_KEYBINDINGS) {
+      if (/^mod\+alt\+[1-9]$/.test(rule.key)) expect(rule.command).toMatch(/^rail\.jump\.[1-9]$/);
+      if (rule.key === "mod+shift+3" || rule.key === "mod+shift+4") expect(rule.when).toBe("usagePageOpen");
+    }
   });
 
   it("has zero conflicting default chords on macOS, Windows, and Linux", () => {

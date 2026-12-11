@@ -168,6 +168,8 @@ export interface CatalogItem {
   /** added: the person already added it (its badge says so in the language shown). */
   key: string; name: string; blurb: string; badge: string; added: boolean; section: "mac" | "more";
   icon: { driver: string } | { url: string }; action: CatalogAction; cloud: boolean; installed: boolean;
+  /** A built-in provider the host checked and found not installed: checking again finds a CLI installed since. */
+  recheck?: true;
 }
 
 export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>,
@@ -198,12 +200,12 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
         action: { kind: "enable", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: true });
     } else if (base.setup?.canInstall) {
       items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.oneClick"), added: false, section: "more", icon: { driver: e.driver },
-        action: { kind: "install", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false });
+        action: { kind: "install", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false, recheck: true });
     } else {
       // How to get it, in the row itself (the disabled Add only carries it as a tooltip).
       const hint = webT("providers.catalog.installThenRefresh", { name });
       items.push({ key: e.driver, name, blurb: blurb ? `${blurb} ${hint}` : hint, badge: webT("providers.badge.notInstalled"), added: false, section: "more", icon: { driver: e.driver },
-        action: { kind: "none", reason: hint }, cloud: false, installed: false });
+        action: { kind: "none", reason: hint }, cloud: false, installed: false, recheck: true });
     }
   }
   // Local kinds the host does not report: its build lacks the driver (lane E lists only built-in drivers).

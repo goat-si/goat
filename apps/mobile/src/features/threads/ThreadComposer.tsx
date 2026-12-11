@@ -11,6 +11,9 @@ import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { resolveMobileLayoutTokens } from "../../lib/hostAppearance";
+
+const DEFAULT_LAYOUT_TOKENS = resolveMobileLayoutTokens(undefined);
 import { threadContextsOutsideEnvironment } from "@goat2/shared/composerContextReferences";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
@@ -130,7 +133,8 @@ export const THREAD_COMPOSER_BOTTOM_GUTTER = 6;
 
 export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps) {
   const project = useProject(scopeProjectRef(props.environmentId, props.selectedThread.projectId));
-  const { themeVariables: materialTheme } = useAppearancePreferences();
+  // layoutTokens: agent layout slots; only the attach button and the voice control may be hidden.
+  const { themeVariables: materialTheme, layoutTokens = DEFAULT_LAYOUT_TOKENS } = useAppearancePreferences();
   const composerPanel = materialTheme["--color-composer-panel"];
   const navigation = useNavigation();
   const foregroundColor = useUniwindTheme()["--color-foreground"];
@@ -778,7 +782,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               compact
               hidden={showsCompactDictation}
             >
-              <ComposerAttachmentButton
+              {layoutTokens.hideAttach ? null : <ComposerAttachmentButton
                 size={hasSidebarTabBar ? "large" : "regular"}
                 disabled={isSubmissionLocked}
                 supportsFiles={Boolean(
@@ -795,7 +799,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         })
                     : undefined
                 }
-              />
+              />}
               <Animated.View
                 className="min-w-0 flex-1"
                 onLayout={compactEditor.onEditorLayout}
@@ -981,14 +985,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 style={compactEditor.isWide ? { flex: 1, justifyContent: "flex-end" } : undefined}
               >
                 {modelControl}
-                <ComposerDictationStartAction
-                  size={hasSidebarTabBar ? "large" : "regular"}
-                  state={voiceInput.state}
-                  isAvailable={voiceInput.isAvailable}
-                  disabled={isSubmissionLocked}
-                  onStart={voiceInput.start}
-                  onCancel={voiceInput.cancel}
-                />
+                {layoutTokens.hideVoice ? null : (
+                  <ComposerDictationStartAction
+                    size={hasSidebarTabBar ? "large" : "regular"}
+                    state={voiceInput.state}
+                    isAvailable={voiceInput.isAvailable}
+                    disabled={isSubmissionLocked}
+                    onStart={voiceInput.start}
+                    onCancel={voiceInput.cancel}
+                  />
+                )}
                 {showStopAction ? (
                   <ComposerActionButton
                     size={hasSidebarTabBar ? "large" : "regular"}

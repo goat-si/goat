@@ -704,12 +704,16 @@ vi.mock("@legendapp/list/react-native", async () => {
       ListEmptyComponent?: ReactNode;
       ListFooterComponent?: ReactNode;
       ref?: { current: unknown };
+      refreshing?: boolean;
+      onRefresh?: () => void;
     }) => {
       list.props = props;
       if (props.ref)
         props.ref.current = { scrollToIndex: list.scrollToIndex, scrollToEnd: list.scrollToEnd };
       return (
         <>
+          {/* The native refresh control's spinner, drawn while a pull runs. */}
+          {props.refreshing ? <span role="progressbar">Refreshing</span> : null}
           {props.data?.length ? null : props.ListEmptyComponent}
           {props.data?.map((item) =>
             list.unmounted.has(item.id) ? null : (
@@ -773,6 +777,8 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0, top: 0 }),
 }));
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
+// A custom avatar loads over the Pen HTTP tunnel, whose module graph loads Expo's native runtime.
+vi.mock("./useMobileBotAvatarUri", () => ({ useMobileBotAvatarUri: () => null }));
 vi.mock("../settings/SettingsMemoryEntryPoints", () => ({ MemoryReportLink: () => null }));
 vi.mock("../workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => workspaceDetail.select,

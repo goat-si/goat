@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "Артефакты: Открыть Studio",
+  "shortcuts.command.railJump": "Панель: перейти к пункту {number}",
   "shortcuts.command.settingsOpen": "Настройки: Открыть",
   "shortcuts.command.shortcutsHelp": "Сочетания клавиш: Показать памятку",
   "shortcuts.help.builtin.browserHardReload": "Жесткая перезагрузка страницы браузера",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "Треды",
   "shortcuts.help.paletteAction": "Памятка по сочетаниям клавиш",
   "shortcuts.help.searchPlaceholder": "Поиск сочетаний клавиш",
-  "shortcuts.help.title": "Сочетания клавиш"
+  "shortcuts.help.title": "Сочетания клавиш",
+  "shortcuts.railJump.palette": "Перейти: {name}"
 }

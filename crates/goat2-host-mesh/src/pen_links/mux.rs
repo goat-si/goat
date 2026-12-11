@@ -223,6 +223,8 @@ impl PenLinks {
                 }
             }
         }
+        // A pooled stream is something for the idle reaper to age out: arm its timer (Perf-R7).
+        self.work_wake.notify_one();
         let evicted_count = evicted_conns.iter().filter(|c| !c.is_closed()).count();
         drop(evicted_conns);
         if evicted_count > 0 {
