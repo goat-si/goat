@@ -582,7 +582,14 @@ fn optional_v1_rule_gating_toggles_cleanly() {
     assert!(visuals_render.contains("fenced `live-html`"));
     assert!(!visuals_render.contains("html.preview"));
     let visuals_preview = orchestration(|p| matches!(p, "html.preview" | "html.render"));
-    assert!(visuals_preview.contains("NEVER call `html.preview` by default"));
+    // html.preview's opt-in rule lives in the html.render guide and description (served on
+    // demand), so a listed html.preview adds nothing to the resident prompt.
+    assert_eq!(
+        visuals_preview,
+        orchestration(|p| p == "html.render"),
+        "a listed html.preview must not change the resident visuals rule"
+    );
+    assert!(!visuals_preview.contains("html.preview"));
     assert!(
         !visuals_preview.contains("check an HTML page (or path) with `html.preview`, then publish"),
         "legacy mandatory preview rule must be removed"
@@ -592,28 +599,22 @@ fn optional_v1_rule_gating_toggles_cleanly() {
 #[test]
 fn visuals_rule_is_resident_and_the_spec_lives_in_the_html_render_guide() {
     // R1-L2: one resident rule; the 2.3 KB spec moved to html.render's guide (goat_describe).
-    let with_preview = format!("{RULE_VISUALS}{RULE_VISUALS_PREVIEW}");
-    for (rule, preview) in [(with_preview.as_str(), true), (RULE_VISUALS, false)] {
-        assert!(rule.len() <= 520, "visuals rule grew to {} B", rule.len());
-        for needle in [
-            "table -> `mermaid` -> `chart-json`",
-            "(`chart-json` shape, tokens, kit, CSP)",
-            "fenced `live-html` fragment",
-            "`html.render` for local workspace images",
-            "one pass, never external visualizer skills, HTML files or URLs",
-            "goat_describe {path:\"html.render\"}",
-        ] {
-            assert!(
-                rule.contains(needle),
-                "visuals rule lost `{needle}`: {rule}"
-            );
-        }
-        assert_eq!(
-            rule.contains("NEVER call `html.preview` by default"),
-            preview
+    let rule = RULE_VISUALS;
+    assert!(rule.len() <= 520, "visuals rule grew to {} B", rule.len());
+    for needle in [
+        "table -> `mermaid` -> `chart-json`",
+        "(`chart-json` shape, tokens, kit, CSP)",
+        "fenced `live-html` fragment",
+        "`html.render` for local workspace images",
+        "one pass, never external visualizer skills, HTML files or URLs",
+        "goat_describe {path:\"html.render\"}",
+    ] {
+        assert!(
+            rule.contains(needle),
+            "visuals rule lost `{needle}`: {rule}"
         );
-        assert_eq!(rule.contains("html.preview"), preview);
     }
+    assert!(!rule.contains("html.preview"));
     let guide = goat2_host_mcp_catalog::entry("html.render").expect("html.render")["guide"]
         .as_str()
         .expect("html.render guide")
@@ -657,7 +658,8 @@ fn visuals_rule_is_resident_and_the_spec_lives_in_the_html_render_guide() {
         crate::mcp::listed,
     );
     assert!(!composed.contains("## Inline Live Visuals"));
-    assert!(composed.contains(&format!("{RULE_VISUALS}{RULE_VISUALS_PREVIEW}")));
+    assert!(composed.contains(RULE_VISUALS));
+    assert!(!composed.contains("NEVER call `html.preview` by default"));
     assert!(!orchestration(|_| false).contains("- Visuals:"));
 }
 
