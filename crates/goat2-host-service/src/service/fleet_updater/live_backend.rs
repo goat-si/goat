@@ -40,6 +40,7 @@ impl LiveFleetBackend {
             // probe is reported as a timeout and remains retryable in the update dialog.
             command_timeout: Duration::from_secs(45),
             version_cache: Mutex::new(HashMap::new()),
+            updater_fence: true,
         }
     }
 
@@ -95,6 +96,15 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_update_wait(mut self, wait: Duration) -> Self {
         self.update_wait = wait;
+        self
+    }
+
+    /// Stops consulting this process's server updater fence (tests only): parallel tests that claim
+    /// it would otherwise refuse an unrelated fixture's updates.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn without_updater_fence(mut self) -> Self {
+        self.updater_fence = false;
         self
     }
 
@@ -413,7 +423,7 @@ impl LiveFleetBackend {
 
     /// Refuses an update while this machine's own server updater may still restart it.
     pub(super) fn refuse_while_restarting(&self) -> Result<(), String> {
-        if crate::service::auto_update::server_updater_running() {
+        if self.updater_fence && crate::service::auto_update::server_updater_running() {
             return Err(
                 "a GOAT 2 server update is still running on this machine and will restart it; check again once it is back"
                     .to_owned(),

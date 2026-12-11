@@ -68,15 +68,7 @@ interface LibraryRowSpec {
 }
 
 const MEMORY_TAXONOMY_ROWS: ReadonlyArray<LibraryRowSpec> = [
-  { id: "episodic", icon: "folder.fill", title: "episodic", subtitle: "3 files" },
-  { id: "projects", icon: "folder.fill", title: "projects", subtitle: "12 files" },
-  { id: "people", icon: "folder.fill", title: "people" },
-  { id: "agent", icon: "folder.fill", title: "agent" },
-  { id: "concepts", icon: "folder.fill", title: "concepts" },
-  { id: "bots", icon: "folder.fill", title: "bots", subtitle: "Per-bot MEMORY.md" },
-  { id: "routines", icon: "folder.fill", title: "routines" },
-  { id: "MEMORY.md", icon: "doc.text", title: "MEMORY.md", subtitle: "4 minutes ago" },
-  { id: "USER.md", icon: "doc.text", title: "USER.md" },
+  ...["me", "people", "work", "playbooks", "tasks", "journal", "external", "concepts", "sites", "machines", "bots", "threads", "conflicts"].map((id) => ({ id, icon: "folder.fill" as const, title: id })),
 ];
 
 const DEMO_FILES_ROWS: ReadonlyArray<LibraryRowSpec> = [
@@ -112,6 +104,9 @@ const DEMO_FILES_ROWS: ReadonlyArray<LibraryRowSpec> = [
  */
 export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void }) {
   const gt = useSafeGT();
+  const memoryLabels: Readonly<Record<string, string>> = {
+    me: gt("Me"), people: gt("People & Orgs"), work: gt("Work & Projects"), playbooks: gt("Playbooks"), tasks: gt("Tasks"), journal: gt("Journal"), external: gt("External Sources"), concepts: gt("Concepts"), sites: gt("Sites"), machines: gt("Machines"), bots: gt("Bots"), threads: gt("Threads"), conflicts: gt("Conflicts"),
+  };
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const workspace = useWorkspaceState();
@@ -470,14 +465,14 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               <Pressable
                 key={row.id}
                 accessibilityRole="button"
-                accessibilityLabel={row.title}
+                accessibilityLabel={segment === "memory" ? memoryLabels[row.id] ?? row.title : row.title}
                 onPress={() => openSettings(navigation, "SettingsEnvironments")}
                 className="min-h-[54px] flex-row items-center gap-3.5 border-b border-border py-2.5 active:bg-row-hover"
               >
                 <SymbolView name={row.icon} size={18} tintColorClassName="accent-icon" />
                 <View className="min-w-0 flex-1">
                   <Text numberOfLines={1} className="font-goat-medium text-[16px] text-foreground">
-                    {row.title}
+                    {segment === "memory" ? memoryLabels[row.id] ?? row.title : row.title}
                   </Text>
                   {row.subtitle ? (
                     <Text numberOfLines={1} className="text-[12px] text-foreground-muted">

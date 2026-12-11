@@ -112,6 +112,11 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
                 source_id: Some("msg-101".into()),
                 provenance: None,
                 client_request_id: None,
+                category: None,
+                subject: None,
+                entity_kind: None,
+                due: None,
+                status: None,
             },
         )
         .await
@@ -134,6 +139,11 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
                 source_id: Some("msg-102".into()),
                 provenance: None,
                 client_request_id: None,
+                category: None,
+                subject: None,
+                entity_kind: None,
+                due: None,
+                status: None,
             },
         )
         .await
@@ -243,6 +253,11 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
                 source_id: None,
                 provenance: None,
                 client_request_id: None,
+                category: None,
+                subject: None,
+                entity_kind: None,
+                due: None,
+                status: None,
             },
         )
         .await
@@ -343,6 +358,11 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
                 source_id: None,
                 provenance: None,
                 client_request_id: None,
+                category: None,
+                subject: None,
+                entity_kind: None,
+                due: None,
+                status: None,
             },
         )
         .await
@@ -411,6 +431,11 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
                 source_id: None,
                 provenance: None,
                 client_request_id: None,
+                category: None,
+                subject: None,
+                entity_kind: None,
+                due: None,
+                status: None,
             },
         )
         .await

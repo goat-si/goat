@@ -3,7 +3,7 @@
 // identity_read / identity_set through a real HostClient over a scripted transport.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, beforeAll } from "vitest";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -11,7 +11,9 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { FirstRunIdentityGate } from "./FirstRunIdentityGate.tsx";
+import { FirstRunIdentityGate, prefetchFirstRunIdentityViews } from "./FirstRunIdentityGate.tsx";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => prefetchFirstRunIdentityViews(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

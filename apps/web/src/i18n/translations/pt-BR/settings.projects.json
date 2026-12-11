@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "Nome do novo projeto",
   "settings.projects.add.nameOptionalLabel": "Nome do projeto (opcional)",
   "settings.projects.add.nameOptionalPlaceholder": "Derivado do nome da pasta",
+  "settings.projects.add.newFolder": "Nova pasta",
   "settings.projects.add.suggestionsAria": "Sugestões de pastas",
   "settings.projects.add.title": "Adicionar projeto",
   "settings.projects.add.titleAria": "Título do novo projeto",

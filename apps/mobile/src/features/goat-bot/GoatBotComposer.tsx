@@ -8,9 +8,11 @@ import Animated, { FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { ComposerActionButton } from "../../components/ComposerToolbar";
 import { useSafeGT } from "../../i18n/safeGT";
+import { MOBILE_COMPOSER } from "../../lib/designTokens";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { ComposerEditor, type ComposerEditorHandle } from "../../native/GoatComposerEditor";
+import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
@@ -196,6 +198,9 @@ export function GoatBotComposer(props: {
     // The native editor takes the caret once the new text has committed.
     requestAnimationFrame(() => inputRef.current?.setSelection(placed));
   };
+  const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
+  const composerChrome = hasSidebarTabBar ? MOBILE_COMPOSER.large : MOBILE_COMPOSER.regular;
+  const controlSize = hasSidebarTabBar ? "large" : "regular";
   return (
     <Animated.View
       className="gap-2 px-[12px]"
@@ -226,10 +231,10 @@ export function GoatBotComposer(props: {
       <ComposerSurface
         animateLayout={false}
         style={{
-          borderRadius: 27,
+          borderRadius: composerChrome.borderRadius,
           borderCurve: "circular",
           overflow: "hidden",
-          paddingVertical: 2,
+          paddingVertical: composerChrome.paddingVertical,
         }}
       >
         {props.attachments.length > 0 ? (
@@ -324,6 +329,7 @@ export function GoatBotComposer(props: {
               )}
               <View className="shrink-0 flex-row items-center">
                 <ComposerDictationStartAction
+                  size={controlSize}
                   state={voice.state}
                   isAvailable={voiceAvailable}
                   disabled={!props.editable}
@@ -331,6 +337,7 @@ export function GoatBotComposer(props: {
                   onCancel={voice.cancel}
                 />
                 <ComposerActionButton
+                  size={controlSize}
                   accessibilityLabel="Send message"
                   icon="arrow.up"
                   variant="primary"
@@ -346,11 +353,15 @@ export function GoatBotComposer(props: {
           collapsable={false}
           importantForAccessibility={presented ? "auto" : "no-hide-descendants"}
           pointerEvents={presented ? "auto" : "none"}
-          style={{ position: "absolute", bottom: 2, left: 0, right: 0 }}
+          style={{ position: "absolute", bottom: composerChrome.paddingVertical, left: 0, right: 0 }}
         >
           <ComposerDictationToolbar showsDictation={presented} visible={presented}>
             <View className="h-[44px] flex-row items-center">
-              <ComposerDictationCancelAction presentation={presentation} onCancel={voice.cancel} />
+              <ComposerDictationCancelAction
+                size={controlSize}
+                presentation={presentation}
+                onCancel={voice.cancel}
+              />
               <ComposerDictationStatus
                 audioLevels={voice.audioLevels}
                 elapsedSeconds={voice.elapsedSeconds}
@@ -360,6 +371,7 @@ export function GoatBotComposer(props: {
               />
               <View className="shrink-0 flex-row items-center">
                 <ComposerDictationPrimaryAction
+                  size={controlSize}
                   state={voice.state}
                   presentation={presentation}
                   isAvailable={voiceAvailable}
@@ -370,6 +382,7 @@ export function GoatBotComposer(props: {
                 />
                 {presentation.showsSend ? (
                   <ComposerActionButton
+                    size={controlSize}
                     accessibilityLabel="Send message"
                     icon="arrow.up"
                     variant="primary"

@@ -113,7 +113,7 @@ for (const mode of ["Light", "Dark"] as const) {
     await expect.poll(() => bg("[data-workspace-bg], [data-card]")).toBe(hexToRgb(palette.sidebar));
     await expect.poll(() => bg('[data-goat2-composer] [data-slot="composer-host"]')).toBe(hexToRgb(palette.surface));
     // The slots reach the painted composer: voice hidden, attach still there, docked corners square.
-    await expect(page.locator("[data-goat2-composer] [data-composer-voice]").first()).toBeHidden();
+    await expect(page.locator("[data-goat2-composer] [data-composer-voice-control]").first()).toBeHidden();
     await expect(page.locator("[data-goat2-composer] [data-composer-attach]").first()).toBeVisible();
     await expect
       .poll(() => page.locator('[data-goat2-composer] [data-slot="composer-host"]').first().evaluate((el) => getComputedStyle(el).borderBottomLeftRadius))

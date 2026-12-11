@@ -31,6 +31,47 @@ pub enum MemoryFileKind {
     Episodic,
     Conflict,
     Tombstone,
+    /// `entities/<slug>.md` (Memory v3): a person, organization, school, course, service or place.
+    Entity,
+    /// `work/<slug>.md` (Memory v3): a non-coding project, class, contract or life project.
+    Work,
+    /// `playbooks/<slug>.md` (Memory v3): a recurring procedure or service usage rule.
+    Playbook,
+    /// `tasks/<slug>.md` (Memory v3): a ledger of commitments and action items.
+    Task,
+    /// A file from an external read-only markdown folder (`external/<sourceId>/<relPath>`); never
+    /// a file of the memory store itself.
+    External,
+}
+
+/// Where `memory.remember` files a user-scope fact (Memory v3 taxonomy).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryCategory {
+    /// The host classifies the fact against `TAXONOMY.md`; unclassified facts go to `MEMORY.md`.
+    #[default]
+    Auto,
+    /// `MEMORY.md` (operating rules and lasting preferences), the pre-v3 target.
+    Rules,
+    /// `entities/<subject>.md`.
+    Entity,
+    /// `work/<subject>.md`.
+    Work,
+    /// `playbooks/<subject>.md`.
+    Playbook,
+    /// `tasks/<list>.md` (`tasks/open.md` by default).
+    Task,
+}
+
+/// State of a task item in `tasks/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryTaskStatus {
+    Open,
+    Done,
+    Cancelled,
 }
 
 /// Effective access ceiling for memory tools (`None < Read < ReadWrite`).
@@ -108,6 +149,11 @@ pub struct MemoryFileEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub summary: Option<String>,
+    /// Frontmatter `kind` of an `entities/` page (`person`, `org`, `school`, `course`, `service`,
+    /// `place`, ...), so clients can filter people and organizations without reading each file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entity_kind: Option<String>,
 }
 
 /// One historical revision of a memory file.
@@ -164,6 +210,88 @@ pub struct MemorySearchHit {
     pub score: i64,
     pub revision: String,
     pub updated_at: String,
+    /// Set on hits from an external read-only markdown folder (`kind: external`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_source: Option<MemoryExternalSourceRef>,
+}
+
+/// Provenance of a search hit from an external read-only markdown folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSourceRef {
+    pub source_id: String,
+    pub label: String,
+}
+
+/// State of one external read-only markdown folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryExternalSourceState {
+    /// Indexed; search and recall read it.
+    Ready,
+    /// An index pass is running.
+    Indexing,
+    /// The last pass failed (see `error`); earlier rows stay searchable.
+    Error,
+    /// The folder is gone, moved, or no longer passes validation; its rows are not searched.
+    Missing,
+}
+
+/// Files an index pass left out, by reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSkipCounts {
+    /// Over the per-file size cap.
+    pub too_large: u32,
+    /// The secret scanner fired; the file is never indexed.
+    pub secret: u32,
+    /// Inside a hidden, credential or system folder.
+    pub denied: u32,
+    /// Symlinks (never followed).
+    pub symlink: u32,
+    /// Not UTF-8 text, or failed the open-handle identity check.
+    pub unreadable: u32,
+    /// Forgotten with `memory.forget`.
+    pub forgotten: u32,
+    /// The file or byte cap stopped the walk early.
+    pub truncated: bool,
+}
+
+/// One registered external read-only markdown folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSourceStatus {
+    pub id: String,
+    pub label: String,
+    /// Absolute folder path on the machine that owns the memory store.
+    pub path: String,
+    pub added_at: String,
+    pub state: MemoryExternalSourceState,
+    pub file_count: u32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub indexed_bytes: u64,
+    #[serde(default)]
+    pub skipped: MemoryExternalSkipCounts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_indexed_at: Option<String>,
+    /// Stable error code of the last failed pass or validation (`external_source_*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// Every registered external folder, answered by each external source command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSourcesResult {
+    #[serde(default)]
+    pub sources: Vec<MemoryExternalSourceStatus>,
+    /// False on hosts that cannot read external folders safely (non-Unix); add is refused there.
+    pub supported: bool,
 }
 
 /// Result of searching the memory store.
@@ -204,6 +332,10 @@ pub struct MemoryRememberResult {
     pub revision: String,
     pub scope: MemoryScope,
     pub replaced: bool,
+    /// Taxonomy folder the fact was filed under (absent for project and thread scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<MemoryCategory>,
 }
 
 /// Result of forgetting a memory target and emitting a tombstone.
@@ -219,6 +351,11 @@ pub struct MemoryForgetResult {
     pub purged_ops: u32,
     pub removed_conflicts: u32,
     pub noop: bool,
+    /// External read-only files (`external/<sourceId>/<relPath>`) dropped from memory search; the
+    /// files themselves are never changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub external_untouched: Vec<String>,
 }
 
 /// Result of resetting a single bot's durable memory (`bots/<botId>/*`).

@@ -24,12 +24,12 @@ export const SPLIT_DETAIL_MIN_WIDTH = 320;
 export const SPLIT_SIDEBAR_MIN_WIDTH = 280;
 const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
 
-const DUO_PORTRAIT_SIDEBAR_WIDTH = 350;
+const DUO_PORTRAIT_SIDEBAR_WIDTH = 300;
 
 export const AUXILIARY_PANE_MIN_CONTENT_WIDTH = 960;
 export const CHAT_CONTENT_MAX_WIDTH = 960;
-// Limit Android reading width for wide foldables and keyboard-open split views.
-export const ANDROID_READING_MAX_WIDTH = 640;
+// Limit Android reading width on wide foldables and tablets for comfortable desktop-parity prose lines.
+export const ANDROID_READING_MAX_WIDTH = 760;
 // min-h-8 uses the 14px rem configured in metro.config.js.
 export const THREAD_WORK_ROW_MIN_HEIGHT = 28;
 
@@ -120,12 +120,16 @@ export function deriveLayout(input: {
   readonly height: number;
   readonly platform?: string;
   readonly leadingWidth?: number;
+  readonly horizontalSafeArea?: number;
   readonly nativeMetrics?: NativeLayoutMetrics | null;
   readonly nativeWorkspace?: boolean;
 }): Layout {
   const { width, height } = input;
   const metrics = input.nativeMetrics;
-  const usableWidth = width - (metrics?.safeArea.left ?? 0) - (metrics?.safeArea.right ?? 0);
+  const resolvedHorizontalSafeArea = metrics
+    ? metrics.safeArea.left + metrics.safeArea.right
+    : Math.max(0, input.horizontalSafeArea ?? 0);
+  const usableWidth = Math.max(0, width - resolvedHorizontalSafeArea);
   const isAndroidFoldablePath = !metrics && input.platform === "android";
   const leadingWidth = input.leadingWidth ?? 0;
   // UIKit retains split columns below the generic tablet breakpoint. Native
@@ -190,6 +194,8 @@ export function deriveLayout(input: {
         )
       : SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH;
   const sidebarRatio = isCompactAndroidFoldable ? 0.3 : isAndroidFoldablePath ? 0.34 : 0.32;
+  const isDuoLandscape =
+    metrics?.hasHinge === true && metrics.verticalBarEdge !== "none" && width > height;
   return {
     variant: "split",
     usesSplitView: true,
@@ -199,7 +205,9 @@ export function deriveLayout(input: {
       (portraitDuo
         ? Math.min(DUO_PORTRAIT_SIDEBAR_WIDTH, usableWidth - INSPECTOR_MIN_MAIN_WIDTH)
         : clamp(
-            Math.round((isAndroidFoldablePath ? usableWidth : width) * sidebarRatio),
+            Math.round(
+              (isAndroidFoldablePath || isDuoLandscape ? usableWidth : width) * sidebarRatio,
+            ),
             minSidebar,
             maxSidebar,
           )),
@@ -222,15 +230,23 @@ export function alignListPaneToHinge(input: {
   readonly hinge: VerticalHinge | null;
   readonly viewportWidth: number;
   readonly leadingWidth: number;
+  readonly leftInset?: number;
+  readonly rightInset?: number;
   readonly minSidebarWidth?: number;
 }): Layout {
   const { layout, hinge } = input;
   if (!hinge || !layout.usesSplitView) return layout;
   const minSidebarWidth = input.minSidebarWidth ?? SPLIT_SIDEBAR_MIN_WIDTH;
+  const leftInset = Math.max(0, input.leftInset ?? 0);
+  const rightInset = Math.max(0, input.rightInset ?? 0);
+  // Keep listPaneWidth in the measured root coordinate system so leadingWidth + listPaneWidth === hinge.x.
   const listPaneWidth = hinge.x - input.leadingWidth;
+  const usableListWidth = hinge.x - Math.max(input.leadingWidth, leftInset);
+  const usableDetailWidth = input.viewportWidth - rightInset - hinge.x - hinge.width;
   if (
     listPaneWidth < minSidebarWidth ||
-    input.viewportWidth - hinge.x - hinge.width < SPLIT_DETAIL_MIN_WIDTH
+    usableListWidth < minSidebarWidth ||
+    usableDetailWidth < SPLIT_DETAIL_MIN_WIDTH
   ) {
     return layout;
   }

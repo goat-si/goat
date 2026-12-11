@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useBrowserSurfaceStore } from "../browser/browserSurfaceStore.ts";
-import type { Goat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
+import type { Goat2HostedBrowserTab } from "../browser/hostedBrowserTabs.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 
 vi.mock("../browser/BrowserSurfaceSlot", () => ({

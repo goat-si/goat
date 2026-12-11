@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import type { DirectoryBrowse, Project, ThreadCard } from "@goat2/contracts-rs";
 import { openCommandPalette } from "../commandPaletteBus";
 import { toastManager } from "../components/ui/toast";
@@ -19,6 +19,9 @@ import { GOAT2_SCRATCH_PROJECT_ID, readNewThreadDraft, setGoat2HostProjects } fr
 import { clearPalettePortStateForTests } from "./palettePort";
 import type { HostThreadSearcher } from "./search";
 import { V1CommandPalette, type V1CommandPaletteProps } from "./V1CommandPalette";
+import { OpenCommandPaletteDialog } from "../components/CommandPalette";
+// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+beforeAll(() => OpenCommandPaletteDialog.preload(), 30_000);
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -543,6 +546,51 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     expect(openProjectFolder).toHaveBeenCalledWith("/Users/dev/Developer/new-app", { createIfMissing: true, title: "new-app" });
     expect(openNewThread).toHaveBeenCalledTimes(1);
     expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+  });
+
+  it("offers New folder for a typed name no folder has, makes it in the browsed folder and browses into it", async () => {
+    const browse = vi.fn(async (partialPath: string): Promise<DirectoryBrowse> =>
+      partialPath === "~/new-app/"
+        ? { parentPath: "/Users/dev/new-app", entries: [] }
+        : { parentPath: "/Users/dev", entries: [{ name: "Developer", fullPath: "/Users/dev/Developer" }] },
+    );
+    const createDirectory = vi.fn(async (parentPath: string, name: string) => ({ name, fullPath: parentPath + "/" + name }));
+    renderPalette({ browse, createDirectory });
+    await act(async () => {
+      openCommandPalette({ open: "add-project" });
+    });
+    const palette = document.querySelector('[data-testid="command-palette"]')!;
+    const localFolderOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Local folder"),
+    ) as HTMLElement;
+    await act(async () => {
+      localFolderOption.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const input = palette.querySelector("input")!;
+    await act(async () => {
+      setInputValue(input, "~/Developer");
+    });
+    const options = () => Array.from(palette.querySelectorAll('[role="option"]')).map((el) => el.textContent ?? "");
+    expect(options().some((text) => text.includes("New folder"))).toBe(false);
+    await act(async () => {
+      setInputValue(input, "~/new-app");
+    });
+    const newFolder = Array.from(palette.querySelectorAll<HTMLElement>('[role="option"]')).find((el) =>
+      el.textContent?.includes("New folder “new-app”"),
+    );
+    expect(newFolder).toBeDefined();
+    expect(newFolder!.textContent).toContain("/Users/dev");
+    // The made folder is browsed into once its listing is in.
+    await act(async () => {
+      newFolder!.click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(createDirectory).toHaveBeenCalledWith("/Users/dev", "new-app");
+    // A browse navigation remounts the input.
+    expect(palette.querySelector("input")!.value).toBe("~/new-app/");
+    expect(browse).toHaveBeenCalledWith("~/new-app/", "/Users/dev/goat-app");
   });
 
   it("switches live appearance mode (System / Light / Dark) through lifted CommandPaletteThemeItems", async () => {

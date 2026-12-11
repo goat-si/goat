@@ -28,6 +28,11 @@ import {
 } from "./phoneAlerts";
 import { promptForNotificationsOnce, type PromptOutcome } from "./notificationPermissionPrompt";
 import { machinePushesToThisPhone } from "./penPushRuntime";
+import {
+  botAttentionFatigueInput,
+  evaluateMobileNotificationFatigue,
+  shouldPostLocalAlert,
+} from "./notificationFatiguePolicy";
 
 const localAlertsOn = (registry: AtomRegistry.AtomRegistry) => {
   const preferences = registry.get(mobilePreferencesAtom);
@@ -159,6 +164,21 @@ export function startMobileBotAttention(
                 if (!localAlertsOn(registry)) return;
                 if (!(await Notifications.getPermissionsAsync()).granted || !active()) return;
                 if (AppState.currentState === "active" && focused(event)) return;
+                if (
+                  !shouldPostLocalAlert(
+                    evaluateMobileNotificationFatigue(
+                      botAttentionFatigueInput({
+                        environmentId,
+                        eventId: event.eventId,
+                        botId: event.botId,
+                        taskId: event.taskId,
+                        kind: event.kind,
+                        ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
+                      }),
+                    ),
+                  )
+                )
+                  return;
                 const data = {
                   kind: "goat-bot-attention",
                   environmentId,

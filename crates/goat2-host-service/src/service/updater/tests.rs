@@ -2,6 +2,23 @@ use super::*;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
+#[cfg(unix)]
+#[test]
+fn health_check_accepts_a_tagged_target_version() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("host");
+    fs::write(
+        &binary,
+        "#!/bin/sh\nprintf '%s\\n' '{\"version\":\"2.1.0\"}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(cli::default_binary_health_check(&binary, "2.1.0").is_ok());
+    assert!(cli::default_binary_health_check(&binary, "2.1.1").is_err());
+    assert!(cli::default_binary_health_check(&binary, "goat2-v2.1.0").is_ok());
+}
+
 fn generate_test_key(key_id: &str) -> (Ed25519KeyPair, TrustedSigningKey) {
     let rng = SystemRandom::new();
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();

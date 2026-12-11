@@ -249,6 +249,9 @@
       "client:code_join_start": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
+      "client:create_directory": {
+        "mobile": "tracked:#5382"
+      },
       "client:create_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
@@ -350,6 +353,15 @@
       "client:memory_rebuild_index": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
+      "client:memory_external_source_add": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): registering local folders is a desktop Settings > Memory action"
+      },
+      "client:memory_external_source_refresh": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): registering local folders is a desktop Settings > Memory action"
+      },
+      "client:memory_external_source_remove": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): registering local folders is a desktop Settings > Memory action"
+      },
       "client:memory_reject_pending_l1": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
@@ -436,6 +448,9 @@
       },
       "client:work_stall_wait": {
         "mobile": "tracked:baseline"
+      },
+      "client:workspace_create_directory": {
+        "mobile": "tracked:#5382"
       },
       "client:write_bot_notes": {
         "desktop": "na: the web reads and edits a bot's notes as its Markdown file bots/<botId>/MEMORY.md (the canonical notes file, crates/goat2-host-memory/src/memory/bot_notes.rs) in Settings > Memory's Bots group (memory_list_files, memory_read_file, memory_write_file; apps/web/src/settings/memory/memoryViewModel.ts); the line-by-line notes reads are the phone runtime's view of the same file",

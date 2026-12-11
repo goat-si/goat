@@ -175,6 +175,64 @@ afterEach(() => {
 });
 
 describe("useTimelineFollow", () => {
+  it("keeps follow released while find is open and resumes it on close only at the end", () => {
+    const hook = mountHook({ threadKey: "find-open", suspended: false });
+    const { scroller, viewport } = hook.attachRealViewport({
+      scrollTop: 1200,
+      scrollHeight: 2000,
+      clientHeight: 800,
+    });
+    expect(hook.current.liveFollowEnabled).toBe(true);
+    // Find opens (a releasing command) and its first jump leaves the end.
+    hook.rerender({ threadKey: "find-open", suspended: true });
+    act(() => viewport.navigate({ releasesFollow: true }));
+    act(() => {
+      scroller.setMetrics({ scrollTop: 200 });
+      hook.current.handleIsAtEndChange(false);
+    });
+    expect(hook.current.liveFollowEnabled).toBe(false);
+    // A later jump lands at the live end, and an older page then moves the rows without a gesture.
+    act(() => {
+      scroller.setMetrics({ scrollTop: 1200 });
+      hook.current.handleIsAtEndChange(true);
+    });
+    expect(hook.current.liveFollowEnabled).toBe(false);
+    act(() => {
+      scroller.setMetrics({ scrollTop: 200 });
+      hook.current.handleIsAtEndChange(false);
+    });
+    // Closing find away from the end leaves the reader there.
+    hook.rerender({ threadKey: "find-open", suspended: false });
+    expect(hook.current.liveFollowEnabled).toBe(false);
+    // Closing find at the end resumes following the live end.
+    hook.rerender({ threadKey: "find-open", suspended: true });
+    act(() => {
+      scroller.setMetrics({ scrollTop: 1200 });
+      hook.current.handleIsAtEndChange(true);
+    });
+    expect(hook.current.liveFollowEnabled).toBe(false);
+    hook.rerender({ threadKey: "find-open", suspended: false });
+    expect(hook.current.liveFollowEnabled).toBe(true);
+  });
+
+  it("leaves the next thread's opening follow alone when find closes because another thread opened", () => {
+    const hook = mountHook({ threadKey: "find-thread-a", suspended: false });
+    const { scroller, viewport } = hook.attachRealViewport({
+      scrollTop: 1200,
+      scrollHeight: 2000,
+      clientHeight: 800,
+    });
+    hook.rerender({ threadKey: "find-thread-a", suspended: true });
+    act(() => viewport.navigate({ releasesFollow: true }));
+    act(() => {
+      scroller.setMetrics({ scrollTop: 200 });
+      hook.current.handleIsAtEndChange(false);
+    });
+    // Thread B opens (its position not restored yet, so the scroll node still reads thread A's place).
+    hook.rerender({ threadKey: "find-thread-b", suspended: false });
+    expect(hook.current.liveFollowEnabled).toBe(true);
+  });
+
   it("releases follow on upward keyboard navigation when scrollTop > 0, and ignores scrollTop === 0 or editable textarea", () => {
     const hook = mountHook({
       threadKey: "hook-key-up",

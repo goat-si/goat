@@ -180,6 +180,7 @@ fn invariant_4_true_permanent_forget_salted_shingles_runs_and_revert_blocking() 
     // Also store in MEMORY.md, bots/ops-bot/MEMORY.md, and today's episodic `.md` shard.
     store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: secret_fact.to_owned(),
             memory_id: Some("home-addr".to_owned()),

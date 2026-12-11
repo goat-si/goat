@@ -255,14 +255,15 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
     expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
 
-    // Overview tree: L1 files (with TAXONOMY filing badge), Projects, Machines, Companies, Bots, Recent notes
+    // Overview tree: L1 files (with TAXONOMY filing badge), Work & Projects, Machines, People & Orgs
+    // (Memory v3 files legacy companies/ and people/ there), Bots, Recent notes
     expect(container.textContent).toContain("USER.md");
     expect(container.textContent).toContain("MEMORY.md");
     expect(container.textContent).toContain("TAXONOMY.md");
     expect(container.querySelector("[data-memory-filing-tag]")).not.toBeNull();
     expect(container.textContent).toContain("Projects");
     expect(container.textContent).toContain("Machines");
-    expect(container.textContent).toContain("Companies");
+    expect(container.textContent).toContain("People & Orgs");
     expect(container.textContent).toContain("Bots");
     expect(container.textContent).toContain("User Preferences");
 
