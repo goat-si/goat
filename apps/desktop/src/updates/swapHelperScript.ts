@@ -373,7 +373,7 @@ export const SWAP_HELPER_SCRIPT = [
   '  log "update renamed into place"',
   "  sweep_stray_singleton_holder",
   'elif [ "$ex_rc" -ne 2 ]; then',
-  '  log "pre-swap TOCTOU or signed-tree integrity check failed; installed app left unchanged"; discard; relaunch; exit 1',
+  '  log "pre-swap TOCTOU or signed-tree integrity check failed (code $ex_rc); installed app left unchanged"; discard; relaunch; exit 1',
   "else",
   '  log "no atomic exchange for this app folder; installed app left unchanged"; discard; relaunch; exit 1',
   "fi",

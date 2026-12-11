@@ -1,7 +1,10 @@
 import { execFile as nodeExecFile } from "node:child_process";
-import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { rawFs } from "./rawFs.ts";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
+
+// Real files only: the Electron ASAR hook would turn app.asar into a folder (rawFs.ts).
+const { lstat, readdir, readFile, realpath, rm } = rawFs;
 
 /**
  * Cleanup of what earlier update attempts left behind on disk: disk images still attached from the update cache or
