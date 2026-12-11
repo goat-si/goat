@@ -1241,6 +1241,12 @@ impl SubagentTracker {
             SubagentSessionEvent::State {
                 child_session_id,
                 status,
+                result,
+                ..
+            } => self.child_state(flavor, &child_session_id, status, result, turn, out),
+            SubagentSessionEvent::Metadata {
+                child_session_id,
+                status,
                 title,
                 result,
                 ..

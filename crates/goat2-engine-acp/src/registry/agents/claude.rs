@@ -134,13 +134,24 @@ pub fn extract_claude_subagent_session_event(params: &Value) -> Option<SubagentS
                     )
                 }
             };
-            Some(SubagentSessionEvent::State {
-                child_session_id: child,
-                parent_session_id: session.map(str::to_owned),
-                status,
-                title,
-                result,
-            })
+            if title.is_none()
+                && let Some(status) = status
+            {
+                Some(SubagentSessionEvent::State {
+                    child_session_id: child,
+                    parent_session_id: session.map(str::to_owned),
+                    status,
+                    result,
+                })
+            } else {
+                Some(SubagentSessionEvent::Metadata {
+                    child_session_id: child,
+                    parent_session_id: session.map(str::to_owned),
+                    status,
+                    title,
+                    result,
+                })
+            }
         }
         "session_message" => {
             let child = session?;
@@ -236,7 +247,7 @@ mod tests {
     fn child_state_and_delegation_events() {
         let state = |state: Value| json!({"sessionId": "root", "update": {"sessionUpdate": "subagent_update", "sessionId": "child", "state": state}});
         let event = |s| match extract_claude_subagent_session_event(&state(s)).unwrap() {
-            SubagentSessionEvent::State { status, result, .. } => (status.unwrap(), result),
+            SubagentSessionEvent::State { status, result, .. } => (status, result),
             other => panic!("{other:?}"),
         };
         assert_eq!(

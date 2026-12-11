@@ -1594,43 +1594,43 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
     let inputs_with = |id: &str, name: &str, mime: &str| {
         vec![EngineInput {
             input_id: InputId::from("in-1"),
+            kind: goat2_engine_api::EngineInputKind::Prompt,
             text: "Please inspect this attachment".into(),
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
             attachments: vec![goat2_contracts::ChatAttachment {
                 id: id.into(),
                 kind: goat2_contracts::ChatAttachmentType::File,
                 name: name.into(),
                 mime_type: mime.into(),
                 size_bytes: 128,
+                blob: None,
             }],
-            source: goat2_contracts::InputSource::User,
         }]
     };
+    let make_shared = |path: PathBuf| {
+        test_shared_with(
+            Some(Arc::new(move |_, _| Some(path.clone()))),
+            Some(init.clone()),
+        )
+        .0
+    };
 
-    let empty_err = shared_prompt::build_prompt_blocks_with_resolver(
-        &inputs_with("a-empty", "empty.wav", "audio/wav"),
-        None,
-        &init,
-        |_| Some(empty_audio.clone()),
-    )
-    .expect_err("empty audio attachment must fail instead of silently dropping");
+    let empty_err = make_shared(empty_audio)
+        .prompt_blocks(&inputs_with("a-empty", "empty.wav", "audio/wav"), None)
+        .expect_err("empty audio attachment must fail instead of silently dropping");
     assert!(empty_err.contains("empty.wav"), "{empty_err}");
 
-    let pdf_err = shared_prompt::build_prompt_blocks_with_resolver(
-        &inputs_with("a-pdf", "broken.pdf", "application/pdf"),
-        None,
-        &init,
-        |_| Some(bad_pdf.clone()),
-    )
-    .expect_err("invalid PDF attachment must fail instead of silently dropping");
+    let pdf_err = make_shared(bad_pdf)
+        .prompt_blocks(&inputs_with("a-pdf", "broken.pdf", "application/pdf"), None)
+        .expect_err("invalid PDF attachment must fail instead of silently dropping");
     assert!(pdf_err.contains("broken.pdf"), "{pdf_err}");
 
-    let huge_err = shared_prompt::build_prompt_blocks_with_resolver(
-        &inputs_with("a-huge", "huge.mp3", "audio/mpeg"),
-        None,
-        &init,
-        |_| Some(huge_audio.clone()),
-    )
-    .expect_err("oversized audio attachment must fail instead of silently dropping");
+    let huge_err = make_shared(huge_audio)
+        .prompt_blocks(&inputs_with("a-huge", "huge.mp3", "audio/mpeg"), None)
+        .expect_err("oversized audio attachment must fail instead of silently dropping");
     assert!(huge_err.contains("huge.mp3"), "{huge_err}");
 }
 

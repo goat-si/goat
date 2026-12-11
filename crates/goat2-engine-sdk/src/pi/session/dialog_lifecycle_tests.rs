@@ -1638,15 +1638,14 @@ async fn dropped_interrupt_clears_abort_pending_via_guard() {
 
 #[tokio::test]
 async fn unowned_wake_buffer_compacts_deltas_and_adopts_settled_output() {
-    let (session, mut outbound) = test_session();
+    let (session, mut outbound, mut events) = test_session_with_events();
     session.shared.lock().await.turn = None;
     let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let (event_tx, mut events) = mpsc::unbounded_channel();
     let task = tokio::spawn(pump(
         in_rx,
         VecDeque::new(),
         session.shared.clone(),
-        event_tx,
+        session.events.clone(),
         session.client.clone(),
     ));
     in_tx
@@ -1719,14 +1718,14 @@ async fn unowned_wake_buffer_compacts_deltas_and_adopts_settled_output() {
         .start_continuation(
             &key,
             Vec::new(),
-            &TurnSettings {
-                model: "m".into(),
-                provider_options: None,
-                runtime_mode: RuntimeMode::FullAccess,
-                interaction_mode: None,
-                sandbox_network_access: false,
-                cwd: "/tmp".into(),
-            },
+            &TurnSettings::new(
+                goat2_contracts::ModelSelection {
+                    instance_id: goat2_contracts::ProviderInstanceId::new("pi"),
+                    model: "m".into(),
+                    options: None,
+                },
+                RuntimeMode::FullAccess,
+            ),
         )
         .await;
     assert!(
@@ -1758,7 +1757,7 @@ async fn unowned_wake_buffer_compacts_deltas_and_adopts_settled_output() {
     {
         match ev {
             EngineEvent::ItemCompleted { item, .. } => {
-                if let goat2_contracts::TurnItemBody::AssistantMessage { text } = item.body
+                if let goat2_contracts::TurnItemBody::AssistantMessage { text, .. } = item.body
                     && text.contains("final wake output")
                 {
                     saw_final_text = true;

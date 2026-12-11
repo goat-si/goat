@@ -385,6 +385,14 @@ pub enum SubagentSessionEvent {
     State {
         child_session_id: String,
         parent_session_id: Option<String>,
+        status: TurnItemStatus,
+        result: Option<String>,
+    },
+    /// Optional title/description metadata update (with optional status transition) from a
+    /// `subagent_update` frame where `title`/`description` is present or `state` is omitted/null.
+    Metadata {
+        child_session_id: String,
+        parent_session_id: Option<String>,
         status: Option<TurnItemStatus>,
         title: Option<String>,
         result: Option<String>,

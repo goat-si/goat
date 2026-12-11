@@ -3,9 +3,20 @@
 use super::*;
 
 pub(super) fn test_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
+    test_shared_with(None, None)
+}
+
+pub(super) fn test_shared_with(
+    resolver: Option<AttachmentResolver>,
+    init_info: Option<InitializeInfo>,
+) -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
     let (events, rx) = mpsc::unbounded_channel();
     let session_id = OnceLock::new();
     session_id.set("sess-1".into()).unwrap();
+    let init = OnceLock::new();
+    if let Some(info) = init_info {
+        let _ = init.set(info);
+    }
     let shared = Arc::new(Shared {
         flavor: Arc::new(crate::agents::grok::Grok::default()),
         provider_instance_key: "test".into(),
@@ -21,7 +32,7 @@ pub(super) fn test_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent
             extra_roots: Vec::new(),
         }),
         session_id,
-        init: OnceLock::new(),
+        init,
         conn: OnceLock::new(),
         child: tokio::sync::Mutex::new(None),
         pgid: OnceLock::new(),
@@ -34,7 +45,7 @@ pub(super) fn test_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent
         any_turn_started: AtomicBool::new(true),
         exited: AtomicBool::new(false),
         timeouts: AcpTimeouts::default(),
-        resolver: None,
+        resolver,
         attachment_files: Mutex::new(Vec::new()),
         skill_read_roots: Vec::new(),
         shutdown_tx: Mutex::new(None),
