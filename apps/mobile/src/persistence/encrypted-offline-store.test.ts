@@ -176,4 +176,44 @@ describe("encrypted offline store", () => {
     await store.reinstate(ENV);
     expect(await store.load(ENV)).toEqual({ kind: "empty", floorMs: 2_000 });
   });
+
+  it("serializes wipes so a stale inactive write never clears a revocation", async () => {
+    const files = new Map<string, string>();
+    const gate = Promise.withResolvers<void>();
+    const reachedGate = Promise.withResolvers<void>();
+    let gated = true;
+    const store = makeEncryptedOfflineStore({
+      files: {
+        read: async (n) => files.get(n) ?? null,
+        write: async (n, c) => {
+          if (gated && n === tombstoneFileName(ENV)) {
+            gated = false;
+            reachedGate.resolve();
+            await gate.promise;
+          }
+          files.set(n, c);
+        },
+        remove: async (n) => void files.delete(n),
+      },
+      keys: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+      randomBytes: async (n) => new Uint8Array(n),
+    });
+    // forgetting the machine reads no tombstone and stalls on its first write...
+    const forget = store.wipe(ENV, "environment-removed", 1_000, { active: false });
+    await reachedGate.promise;
+    // ...while the machine's 4401 revocation arrives
+    const revoke = store.wipe(ENV, "ws-4401", 1_001, { active: true });
+    // give the revocation every microtask turn it needs to finish if nothing holds it back
+    let revoked = false;
+    void revoke.then(() => {
+      revoked = true;
+    });
+    for (let turn = 0; turn < 100 && !revoked; turn += 1) await Promise.resolve();
+    gate.resolve();
+    await Promise.all([forget, revoke]);
+    expect(await store.load(ENV)).toEqual({
+      kind: "tombstoned",
+      tombstone: { reason: "ws-4401", atMs: 1_001, active: true },
+    });
+  });
 });

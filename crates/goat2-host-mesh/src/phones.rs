@@ -118,6 +118,10 @@ pub struct StoredPhone {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PhonesFile {
     phones: Vec<StoredPhone>,
+    /// Removed phones the offline trust store has not tombstoned yet (neither its journal nor its
+    /// database took them): saved with the removal itself, retried at load and with every removal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    offline_unrevoked: Vec<String>,
 }
 
 enum Store {
@@ -450,11 +454,13 @@ impl Phones {
         // a list written by an older build may be 0644: the phones' keys are owner-only from here on
         owner_only(&path);
         owner_only(&gen_path);
+        let mut offline_unrevoked = Vec::new();
         let (list, store) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<PhonesFile>(&bytes) {
                 Ok(file)
                     if file.phones.len() <= MAX_PHONES && file.phones.iter().all(valid_stored) =>
                 {
+                    offline_unrevoked = file.offline_unrevoked;
                     (
                         file.phones,
                         Store::File {
@@ -512,6 +518,17 @@ impl Phones {
         phones
             .own_list
             .store(own_list, std::sync::atomic::Ordering::SeqCst);
+        if !offline_unrevoked.is_empty() {
+            *phones
+                .offline_unrevoked
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = offline_unrevoked;
+            if phones.tombstone_offline_trust_with_retry(Vec::new(), now_ms())
+                && let Err(e) = phones.save()
+            {
+                tracing::warn!(%e, "phones.json still names offline revocations that have landed; they are applied again harmlessly");
+            }
+        }
         phones
     }
 
@@ -862,6 +879,10 @@ impl Phones {
         }
         if !removed {
             // nothing left to drop here; still say so while the node has not taken the last list
+            // or an earlier removal's offline revocation has not landed
+            if !tombstoned {
+                return Err(RemoveError::NotSaved);
+            }
             return if self.resending.load(std::sync::atomic::Ordering::SeqCst) {
                 Err(RemoveError::NotRevokedAtNode)
             } else {
@@ -1521,8 +1542,15 @@ impl Phones {
             }
             Store::File { phones, .. } => phones,
         };
+        let phones = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let offline_unrevoked = self
+            .offline_unrevoked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let file = PhonesFile {
-            phones: self.list.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            phones,
+            offline_unrevoked,
         };
         let bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
         write_atomic(path, &bytes)?;

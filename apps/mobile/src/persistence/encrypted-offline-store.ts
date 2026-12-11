@@ -176,6 +176,20 @@ export function makeEncryptedOfflineStore(deps: {
   readonly randomBytes: (count: number) => Promise<Uint8Array>;
 }): EncryptedOfflineStore {
   const { files, keys } = deps;
+  // One operation per environment at a time: every tombstone read-modify-write sees the last one.
+  const queues = new Map<string, Promise<unknown>>();
+  const exclusive = <A>(environmentId: string, run: () => Promise<A>): Promise<A> => {
+    const next = (queues.get(environmentId) ?? Promise.resolve()).then(run, run);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    queues.set(environmentId, tail);
+    void tail.then(() => {
+      if (queues.get(environmentId) === tail) queues.delete(environmentId);
+    });
+    return next;
+  };
   const readRecord = async (environmentId: string) =>
     parseTombstone(await files.read(tombstoneFileName(environmentId)));
   const deleteSecrets = (environmentId: string) =>
@@ -198,7 +212,7 @@ export function makeEncryptedOfflineStore(deps: {
     if (record?.active) throw new OfflineStoreRefusedError(publicTombstone(record));
     return record;
   };
-  return {
+  const methods: EncryptedOfflineStore = {
     load: async (environmentId) => {
       const record = await settle(environmentId);
       if (record?.active) return { kind: "tombstoned", tombstone: publicTombstone(record) };
@@ -266,6 +280,15 @@ export function makeEncryptedOfflineStore(deps: {
         JSON.stringify({ ...record, active: false }),
       );
     },
+  };
+  return {
+    load: (id) => exclusive(id, () => methods.load(id)),
+    ensureDek: (id) => exclusive(id, () => methods.ensureDek(id)),
+    save: (id, sealed) => exclusive(id, () => methods.save(id, sealed)),
+    wipe: (id, reason, atMs, options) =>
+      exclusive(id, () => methods.wipe(id, reason, atMs, options)),
+    tombstone: (id) => exclusive(id, () => methods.tombstone(id)),
+    reinstate: (id) => exclusive(id, () => methods.reinstate(id)),
   };
 }
 

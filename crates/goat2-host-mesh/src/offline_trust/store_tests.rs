@@ -518,3 +518,63 @@ async fn phone_removal_retries_a_revocation_neither_file_took() {
     let store = open(&db, dek(1), Limits::default()).unwrap();
     assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| t.active));
 }
+
+#[test]
+fn a_replay_forgets_only_what_it_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("o.sqlite");
+    let journal = dir.path().join("offline-trust.pending-revocations.json");
+    std::fs::write(&journal, br#"{"phone-a":1800000000010}"#).unwrap();
+    // another caller journals phone-b between the replay's read and its commit, then fails
+    super::tombstone::replay_pending_with_for_test(&path, || {
+        std::fs::write(
+            &journal,
+            br#"{"phone-a":1800000000010,"phone-b":1800000000020}"#,
+        )
+        .unwrap();
+    })
+    .unwrap();
+    let left: std::collections::BTreeMap<String, u64> =
+        serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+    assert_eq!(
+        left.into_iter().collect::<Vec<_>>(),
+        vec![("phone-b".to_owned(), T0 + 20)]
+    );
+    let store = open(&path, dek(1), Limits::default()).unwrap();
+    for device in [DEVICE, "phone-b"] {
+        assert!(
+            store.tombstone(device).unwrap().is_some_and(|t| t.active),
+            "{device}"
+        );
+    }
+    assert!(!journal.exists());
+}
+
+#[tokio::test]
+async fn a_revocation_no_file_took_is_saved_with_the_removal_and_retried_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(crate::phones::Phones::load(dir.path()));
+    phones.add_phone_for_test(DEVICE, &"A".repeat(43));
+    let db = db_path(dir.path());
+    let journal = db.with_file_name("offline-trust.pending-revocations.json");
+    std::fs::create_dir_all(&db).unwrap();
+    std::fs::create_dir_all(&journal).unwrap();
+    assert!(phones.remove(&[DEVICE.to_owned()]).await.is_err());
+    // still failing: a retry says so instead of reporting success
+    assert!(phones.remove(&[]).await.is_err());
+    drop(phones);
+    let saved = std::fs::read_to_string(dir.path().join("mesh").join("phones.json")).unwrap();
+    assert!(
+        saved.contains("offline_unrevoked") && saved.contains(DEVICE),
+        "{saved}"
+    );
+    std::fs::remove_dir(&db).unwrap();
+    std::fs::remove_dir(&journal).unwrap();
+
+    // a restart lands it
+    let _phones = crate::phones::Phones::load(dir.path());
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| t.active));
+    let saved = std::fs::read_to_string(dir.path().join("mesh").join("phones.json")).unwrap();
+    assert!(!saved.contains("offline_unrevoked"), "{saved}");
+}

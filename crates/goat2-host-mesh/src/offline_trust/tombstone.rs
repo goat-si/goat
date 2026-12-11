@@ -170,10 +170,54 @@ fn revoke_in(conn: &Connection, revocations: &PendingRevocations) -> Result<usiz
     Ok(wiped)
 }
 
-/// Commits the journal plus `extra` to the database, then empties the journal.
+/// One journal reader or writer at a time: threads of this process (the mutex) and other processes
+/// (an exclusive lock on \`offline-trust.pending-revocations.lock\`), held while the guard lives.
+struct JournalGuard {
+    _thread: std::sync::MutexGuard<'static, ()>,
+    _file: std::fs::File,
+}
+
+static JOURNAL_THREADS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_journal(db: &Path) -> std::io::Result<JournalGuard> {
+    let thread = JOURNAL_THREADS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(dir) = db.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(db.with_file_name("offline-trust.pending-revocations.lock"))?;
+    file.lock()?;
+    Ok(JournalGuard {
+        _thread: thread,
+        _file: file,
+    })
+}
+
+/// Commits the journal plus `extra` to the database, then forgets from the journal only what it
+/// committed: a revocation journaled meanwhile (by another caller) stays for that caller or the next
+/// open.
 fn apply_pending(conn: &Connection, db: &Path, extra: &PendingRevocations) -> Result<usize> {
+    apply_pending_with(conn, db, extra, || {})
+}
+
+fn apply_pending_with(
+    conn: &Connection,
+    db: &Path,
+    extra: &PendingRevocations,
+    after_read: impl FnOnce(),
+) -> Result<usize> {
     let journal = pending_path(db);
-    let mut all = read_pending(&journal)?;
+    let mut all = {
+        let _guard = lock_journal(db)?;
+        read_pending(&journal)?
+    };
+    after_read();
     for (id, at) in extra {
         let e = all.entry(id.clone()).or_insert(*at);
         *e = (*e).max(*at);
@@ -184,8 +228,18 @@ fn apply_pending(conn: &Connection, db: &Path, extra: &PendingRevocations) -> Re
     let tx = conn.unchecked_transaction()?;
     let wiped = revoke_in(&tx, &all)?;
     tx.commit()?;
-    write_pending(&journal, &PendingRevocations::new())?;
+    let _guard = lock_journal(db)?;
+    let mut left = read_pending(&journal)?;
+    left.retain(|id, at| all.get(id).is_none_or(|committed| *at > *committed));
+    write_pending(&journal, &left)?;
     Ok(wiped)
+}
+
+/// Tests: the journal replay with a step between its read and its commit (a concurrent caller).
+#[cfg(test)]
+pub(super) fn replay_pending_with_for_test(db: &Path, after_read: impl FnOnce()) -> Result<usize> {
+    let conn = open_connection(db)?;
+    apply_pending_with(&conn, db, &PendingRevocations::new(), after_read)
 }
 
 /// Opening the store: commits journaled revocations first; an error keeps the store closed.
@@ -208,13 +262,16 @@ pub fn revoke_devices(path: &Path, device_ids: &[String], now_ms: u64) -> Result
         return Ok(0);
     }
     let journal = pending_path(path);
-    let journaled = read_pending(&journal).and_then(|mut map| {
-        for (id, at) in &extra {
-            let v = map.entry(id.clone()).or_insert(*at);
-            *v = (*v).max(*at);
-        }
-        write_pending(&journal, &map).map_err(Into::into)
-    });
+    let journaled = lock_journal(path)
+        .map_err(OfflineTrustError::from)
+        .and_then(|_guard| {
+            let mut map = read_pending(&journal)?;
+            for (id, at) in &extra {
+                let v = map.entry(id.clone()).or_insert(*at);
+                *v = (*v).max(*at);
+            }
+            write_pending(&journal, &map).map_err(Into::into)
+        });
     if let Err(e) = journaled {
         tracing::warn!(%e, "offline revocations could not be journaled; committing them directly");
     }
