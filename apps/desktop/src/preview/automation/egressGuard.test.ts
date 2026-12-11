@@ -510,4 +510,76 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
     assert.equal(postDisposeImds.cancel, true, "lingering SW in an agent session must still be blocked");
     assert.ok(blocked.length >= 9);
   });
+
+  it("B4 R1-P1-9: uses Chromium session.resolveHost when available so worker DNS matches the session resolver", async () => {
+    const resolvedHosts: string[] = [];
+    let onBeforeRequestListener:
+      | ((
+          details: Electron.OnBeforeRequestListenerDetails,
+          callback: (response: Electron.CallbackResponse) => void,
+        ) => void)
+      | null = null;
+
+    const session = {
+      webRequest: {
+        onBeforeRequest: (listener: typeof onBeforeRequestListener) => {
+          onBeforeRequestListener = listener;
+        },
+        onBeforeRedirect: () => {},
+        onCompleted: () => {},
+        onErrorOccurred: () => {},
+      },
+      resolveHost: async (host: string) => {
+        resolvedHosts.push(host);
+        if (host === "rebind-chromium.test") {
+          return { endpoints: [{ address: "169.254.169.254" }] };
+        }
+        return { endpoints: [{ address: "93.184.216.34" }] };
+      },
+    };
+    const agentWc = {
+      id: 401,
+      session,
+      getURL: () => "https://example.com/app",
+      on: () => {},
+      off: () => {},
+    };
+    const blocked: Array<{ url: string; reason: string }> = [];
+    const dispose = attachAgentEgressGuard(agentWc, {
+      isAgent: () => true,
+      onBlocked: (url, reason) => blocked.push({ url, reason }),
+    });
+    const runReq = (details: Partial<Electron.OnBeforeRequestListenerDetails>) =>
+      new Promise<Electron.CallbackResponse>((resolve) => {
+        onBeforeRequestListener!(
+          {
+            id: 1,
+            url: "https://example.com/",
+            method: "GET",
+            resourceType: "xhr",
+            referrer: "",
+            timestamp: Date.now(),
+            ...details,
+          } as Electron.OnBeforeRequestListenerDetails,
+          resolve,
+        );
+      });
+
+    const rebindRes = await runReq({
+      id: 10,
+      url: "https://rebind-chromium.test/latest/meta-data/",
+      referrer: "https://example.com/",
+    });
+    assert.equal(rebindRes.cancel, true, "Chromium session.resolveHost private IP must block worker request");
+
+    const publicRes = await runReq({
+      id: 11,
+      url: "https://public-chromium.test/api",
+      referrer: "https://example.com/",
+    });
+    assert.equal(publicRes.cancel, undefined, "Chromium session.resolveHost public IP must be allowed");
+    assert.deepEqual(resolvedHosts, ["rebind-chromium.test", "public-chromium.test"]);
+    assert.equal(blocked.length, 1);
+    dispose();
+  });
 });

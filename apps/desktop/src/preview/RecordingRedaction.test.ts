@@ -363,13 +363,79 @@ describe("prepareRecordingRedaction", () => {
     const initialApply = cdp.helperCalls.find((call) => call.method === "apply");
     assert.deepEqual(initialApply?.args[0], { show: [1], mask: [0], maskAllText: false });
 
-    // A secret filled mid-recording must be masked on subsequent clearRound and navigation admit().
+    // A secret filled mid-recording must trigger an immediate remask (apply(..., true)) of
+    // already-shown fields/texts AND stay masked on subsequent clearRound.
+    liveSecrets.push("ordinary");
     liveSecrets.push("late-secret-beta-5678");
     held.startHold();
     await run(clock, 500);
+    const remaskApply = cdp.helperCalls.find((call) => call.method === "apply" && call.args[1] === true);
+    assert.ok(remaskApply, "mid-recording filledSecrets growth must trigger apply(decision, true) remask");
+    assert.deepEqual(
+      remaskApply?.args[0],
+      { show: [], mask: [0], maskAllText: false },
+      "previously-shown field 'ordinary' must be removed from show on remask",
+    );
     const clearCall = cdp.helperCalls.find((call) => call.method === "clear");
     assert.deepEqual(clearCall?.args[0], { show: [1], unmask: [1] });
     await held.cleanup();
+  });
+
+  it("B4 R1-P1-3: decideLive never clears split-secret spans piece-by-piece when groupTexts form a secret", () => {
+    const decision = decideLive(
+      {
+        fields: [],
+        texts: [
+          {
+            index: 0,
+            texts: ["sk-"],
+            groupTexts: [
+              { text: "sk-", own: true },
+              { text: "live0123456789abcdefXYZ" },
+            ],
+          },
+          {
+            index: 1,
+            texts: ["live0123456789abcdefXYZ"],
+            groupTexts: [
+              { text: "sk-" },
+              { text: "live0123456789abcdefXYZ", own: true },
+            ],
+          },
+          {
+            index: 2,
+            texts: ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"],
+            groupTexts: [
+              { text: "Bearer" },
+              {
+                text: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+                leadingSep: " ",
+                own: true,
+              },
+            ],
+          },
+          {
+            index: 3,
+            texts: ["my"],
+            groupTexts: [
+              { text: "my", own: true },
+              { text: "secret", leadingSep: " " },
+              { text: "pass", leadingSep: " " },
+            ],
+          },
+          {
+            index: 4,
+            texts: ["Hello"],
+            groupTexts: [
+              { text: "Hello", own: true },
+              { text: "sk-live0123456789abcdefXYZ", leadingSep: " " },
+            ],
+          },
+        ],
+      },
+      { filledSecrets: ["my secret pass"] },
+    );
+    assert.deepEqual(decision.unmask, [4], "split-secret spans stay masked while unrelated sibling may clear");
   });
 
   it("B4: bounds hung CDP send commands with a timeout so tick() cannot deadlock", async () => {

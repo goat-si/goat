@@ -9,8 +9,9 @@
 pub(super) mod wayland_wire {
     use std::io::{self, Read, Write};
     use std::os::unix::net::UnixStream;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     pub(super) const WL_DISPLAY_ID: u32 = 1;
@@ -214,11 +215,95 @@ pub(super) mod wayland_wire {
         Some(stream)
     }
 
+    pub(super) type SyncWaiter = Arc<Mutex<Option<(u32, mpsc::SyncSender<Option<i64>>)>>>;
+
+    /// Handle to a running Wayland data-control watcher that performs a synchronous
+    /// `wl_display.sync` round-trip before returning the clipboard selection counter so no
+    /// pending compositor selection event can be missed.
+    pub(super) struct WaylandSyncClient {
+        write_stream: Arc<Mutex<UnixStream>>,
+        inflight: SyncWaiter,
+        sync_lock: Mutex<()>,
+        next_cb_id: AtomicU32,
+        alive: Arc<AtomicBool>,
+    }
+
+    impl WaylandSyncClient {
+        pub(super) fn spawn(bound: UnixStream, initial: i64) -> Option<Self> {
+            let writer = bound.try_clone().ok()?;
+            let write_stream = Arc::new(Mutex::new(writer));
+            let inflight: SyncWaiter = Arc::new(Mutex::new(None));
+            let counter = Arc::new(AtomicI64::new(initial));
+            let alive = Arc::new(AtomicBool::new(true));
+
+            let loop_writer = write_stream.clone();
+            let loop_inflight = inflight.clone();
+            let loop_alive = alive.clone();
+            std::thread::Builder::new()
+                .name("cua-clipboard-wayland".into())
+                .spawn(move || {
+                    run_event_loop(bound, loop_writer, loop_inflight, counter, loop_alive);
+                })
+                .ok()?;
+
+            Some(Self {
+                write_stream,
+                inflight,
+                sync_lock: Mutex::new(()),
+                next_cb_id: AtomicU32::new(100),
+                alive,
+            })
+        }
+
+        pub(super) fn sync_count(&self, timeout: Duration) -> Option<i64> {
+            if !self.alive.load(Ordering::Acquire) {
+                return None;
+            }
+            let _serial = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.alive.load(Ordering::Acquire) {
+                return None;
+            }
+            let cb_id = self
+                .next_cb_id
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    Some(if cur >= 0x00FF_FF00 { 100 } else { cur + 1 })
+                })
+                .unwrap_or(100);
+            let (tx, rx) = mpsc::sync_channel::<Option<i64>>(1);
+            {
+                let mut slot = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                *slot = Some((cb_id, tx));
+            }
+            let write_ok = {
+                let mut stream = self.write_stream.lock().unwrap_or_else(|e| e.into_inner());
+                send_msg(&mut stream, WL_DISPLAY_ID, 0, &cb_id.to_ne_bytes()).is_ok()
+            };
+            if !write_ok {
+                let mut slot = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                *slot = None;
+                self.alive.store(false, Ordering::Release);
+                return None;
+            }
+            match rx.recv_timeout(timeout) {
+                Ok(Some(val)) => Some(val),
+                _ => {
+                    let mut slot = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                    *slot = None;
+                    self.alive.store(false, Ordering::Release);
+                    None
+                }
+            }
+        }
+    }
+
     /// Reads selection events from a bound Wayland data-control stream, incrementing `counter` on
-    /// every clipboard `selection` event (opcode 1) and destroying unused `data_offer` objects
-    /// without ever calling `receive`. Sets `alive = false` when the compositor finishes or drops.
+    /// every clipboard `selection` event (opcode 1), destroying unused `data_offer` objects
+    /// without ever calling `receive`, and answering `wl_callback::done` sync barriers with the
+    /// up-to-date counter. Sets `alive = false` when the compositor finishes or drops.
     pub(super) fn run_event_loop(
         mut stream: UnixStream,
+        write_stream: Arc<Mutex<UnixStream>>,
+        inflight: SyncWaiter,
         counter: Arc<AtomicI64>,
         alive: Arc<AtomicBool>,
     ) {
@@ -231,7 +316,8 @@ pub(super) mod wayland_wire {
                     0 => {
                         // data_offer(id): destroy offer without reading its MIME payload.
                         if let Some(offer_id) = read_u32(&payload, 0) {
-                            let _ = send_msg(&mut stream, offer_id, 1, &[]);
+                            let mut writer = write_stream.lock().unwrap_or_else(|e| e.into_inner());
+                            let _ = send_msg(&mut writer, offer_id, 1, &[]);
                         }
                     }
                     1 => {
@@ -244,9 +330,19 @@ pub(super) mod wayland_wire {
                     }
                     _ => {}
                 }
+            } else if op == 0 {
+                let mut slot = inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.as_ref().is_some_and(|(cb_id, _)| *cb_id == obj)
+                    && let Some((_, tx)) = slot.take()
+                {
+                    let _ = tx.send(Some(counter.load(Ordering::Acquire)));
+                }
             }
         }
         alive.store(false, Ordering::Release);
+        if let Some((_, tx)) = inflight.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = tx.send(None);
+        }
     }
 }
 
@@ -256,14 +352,26 @@ mod platform {
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::sync::mpsc;
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     use super::wayland_wire;
 
-    struct ActiveWatcher {
-        counter: Arc<AtomicI64>,
-        alive: Arc<AtomicBool>,
+    const SYNC_TIMEOUT: Duration = Duration::from_millis(250);
+
+    enum ActiveWatcher {
+        Wayland(wayland_wire::WaylandSyncClient),
+        X11(x11_fixes::X11SyncClient),
+    }
+
+    impl ActiveWatcher {
+        fn sync_count(&self) -> Option<i64> {
+            match self {
+                Self::Wayland(w) => w.sync_count(SYNC_TIMEOUT),
+                Self::X11(x) => x.sync_count(SYNC_TIMEOUT),
+            }
+        }
     }
 
     struct WatcherState {
@@ -298,15 +406,7 @@ mod platform {
         let socket = wayland_socket_path()?;
         let stream = UnixStream::connect(socket).ok()?;
         let bound = wayland_wire::handshake_and_bind(stream)?;
-        let counter = Arc::new(AtomicI64::new(initial));
-        let alive = Arc::new(AtomicBool::new(true));
-        let thread_counter = counter.clone();
-        let thread_alive = alive.clone();
-        std::thread::Builder::new()
-            .name("cua-clipboard-wayland".into())
-            .spawn(move || wayland_wire::run_event_loop(bound, thread_counter, thread_alive))
-            .ok()?;
-        Some(ActiveWatcher { counter, alive })
+        wayland_wire::WaylandSyncClient::spawn(bound, initial).map(ActiveWatcher::Wayland)
     }
 
     mod x11_fixes {
@@ -328,11 +428,72 @@ mod platform {
         type Pending = unsafe extern "C" fn(*mut Display) -> c_int;
         type NextEvent = unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int;
         type Flush = unsafe extern "C" fn(*mut Display) -> c_int;
+        type Sync = unsafe extern "C" fn(*mut Display, c_int) -> c_int;
         type XFixesQueryExtension =
             unsafe extern "C" fn(*mut Display, *mut c_int, *mut c_int) -> c_int;
         type XFixesSelectSelectionInput = unsafe extern "C" fn(*mut Display, Window, Atom, c_ulong);
 
         const XFIXES_SELECTION_NOTIFY_MASK: c_ulong = 0x7;
+
+        pub(super) struct X11SyncClient {
+            wake_fd: c_int,
+            sync_tx: Mutex<mpsc::SyncSender<mpsc::SyncSender<Option<i64>>>>,
+            sync_lock: Mutex<()>,
+            alive: Arc<AtomicBool>,
+        }
+
+        impl X11SyncClient {
+            pub(super) fn sync_count(&self, timeout: Duration) -> Option<i64> {
+                if !self.alive.load(Ordering::Acquire) {
+                    return None;
+                }
+                let _serial = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if !self.alive.load(Ordering::Acquire) {
+                    return None;
+                }
+                let (reply_tx, reply_rx) = mpsc::sync_channel::<Option<i64>>(1);
+                {
+                    let tx = self.sync_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    if tx.send(reply_tx).is_err() {
+                        self.alive.store(false, Ordering::Release);
+                        return None;
+                    }
+                }
+                let one: u64 = 1;
+                let wrote = unsafe {
+                    libc::write(
+                        self.wake_fd,
+                        (&one as *const u64).cast::<c_void>(),
+                        std::mem::size_of::<u64>(),
+                    )
+                };
+                if wrote < 0 {
+                    self.alive.store(false, Ordering::Release);
+                    return None;
+                }
+                match reply_rx.recv_timeout(timeout) {
+                    Ok(Some(val)) => Some(val),
+                    _ => {
+                        self.alive.store(false, Ordering::Release);
+                        None
+                    }
+                }
+            }
+        }
+
+        impl Drop for X11SyncClient {
+            fn drop(&mut self) {
+                self.alive.store(false, Ordering::Release);
+                let one: u64 = 1;
+                let _ = unsafe {
+                    libc::write(
+                        self.wake_fd,
+                        (&one as *const u64).cast::<c_void>(),
+                        std::mem::size_of::<u64>(),
+                    )
+                };
+            }
+        }
 
         #[repr(C)]
         struct XEventBuf {
@@ -350,6 +511,7 @@ mod platform {
             pending: Pending,
             next_event: NextEvent,
             flush: Flush,
+            sync: Sync,
             fixes_query: XFixesQueryExtension,
             fixes_select: XFixesSelectSelectionInput,
         }
@@ -398,6 +560,7 @@ mod platform {
                 let pending = dlsym(x11, c"XPending")?;
                 let next_event = dlsym(x11, c"XNextEvent")?;
                 let flush = dlsym(x11, c"XFlush")?;
+                let sync = dlsym(x11, c"XSync")?;
                 let fixes_query = dlsym(fixes, c"XFixesQueryExtension")?;
                 let fixes_select = dlsym(fixes, c"XFixesSelectSelectionInput")?;
                 unsafe {
@@ -421,6 +584,7 @@ mod platform {
                         pending: std::mem::transmute(pending),
                         next_event: std::mem::transmute(next_event),
                         flush: std::mem::transmute(flush),
+                        sync: std::mem::transmute(sync),
                         fixes_query: std::mem::transmute(fixes_query),
                         fixes_select: std::mem::transmute(fixes_select),
                     })
@@ -436,18 +600,24 @@ mod platform {
                 return None;
             }
             let lib = Lib::load()?;
+            let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            if wake_fd < 0 {
+                return None;
+            }
             let counter = Arc::new(AtomicI64::new(initial));
             let alive = Arc::new(AtomicBool::new(true));
             let thread_counter = counter.clone();
             let thread_alive = alive.clone();
-            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(0);
-            std::thread::Builder::new()
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(0);
+            let (sync_tx, sync_rx) = mpsc::sync_channel::<mpsc::SyncSender<Option<i64>>>(4);
+            let spawned = std::thread::Builder::new()
                 .name("cua-clipboard-x11".into())
                 .spawn(move || {
                     let display = unsafe { (lib.open_display)(std::ptr::null()) };
                     if display.is_null() {
                         let _ = ready_tx.send(false);
                         thread_alive.store(false, Ordering::Release);
+                        unsafe { libc::close(wake_fd) };
                         return;
                     }
                     OUR_DISPLAYS
@@ -479,6 +649,7 @@ mod platform {
                                 drop(Box::from_raw(lost));
                             }
                         }
+                        unsafe { libc::close(wake_fd) };
                         return;
                     }
                     unsafe {
@@ -487,18 +658,27 @@ mod platform {
                     }
                     if ready_tx.send(true).is_err() {
                         thread_alive.store(false, Ordering::Release);
+                        unsafe {
+                            (lib.close_display)(display);
+                            drop(Box::from_raw(lost));
+                            libc::close(wake_fd);
+                        }
                         return;
                     }
                     let fd = unsafe { (lib.connection_number)(display) };
-                    let mut pfd = libc::pollfd {
-                        fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    loop {
-                        if unsafe { (*lost).load(Ordering::Acquire) } {
-                            break;
-                        }
+                    let mut pfds = [
+                        libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                        libc::pollfd {
+                            fd: wake_fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                    ];
+                    let drain_events = |display: *mut Display, lost: *const AtomicBool| {
                         while unsafe { (lib.pending)(display) } > 0 {
                             let mut ev = XEventBuf {
                                 event_type: 0,
@@ -508,27 +688,66 @@ mod platform {
                                 (lib.next_event)(display, (&mut ev as *mut XEventBuf).cast());
                             }
                             if unsafe { (*lost).load(Ordering::Acquire) } {
-                                break;
+                                return false;
                             }
                             if ev.event_type == event_base {
                                 thread_counter.fetch_add(1, Ordering::AcqRel);
                             }
                         }
-                        if unsafe { (*lost).load(Ordering::Acquire) } {
+                        !unsafe { (*lost).load(Ordering::Acquire) }
+                    };
+                    loop {
+                        if !thread_alive.load(Ordering::Acquire)
+                            || unsafe { (*lost).load(Ordering::Acquire) }
+                        {
                             break;
                         }
-                        let rc = unsafe { libc::poll(&mut pfd, 1, 250) };
+                        if !drain_events(display, lost) {
+                            break;
+                        }
+                        let mut sync_failed = false;
+                        while let Ok(reply_tx) = sync_rx.try_recv() {
+                            unsafe {
+                                (lib.sync)(display, 0);
+                            }
+                            if !drain_events(display, lost) {
+                                let _ = reply_tx.send(None);
+                                sync_failed = true;
+                                break;
+                            }
+                            let _ = reply_tx.send(Some(thread_counter.load(Ordering::Acquire)));
+                        }
+                        if sync_failed || !thread_alive.load(Ordering::Acquire) {
+                            break;
+                        }
+                        pfds[0].revents = 0;
+                        pfds[1].revents = 0;
+                        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, 250) };
                         if rc < 0 {
                             let err = std::io::Error::last_os_error();
                             if err.kind() != std::io::ErrorKind::Interrupted {
                                 break;
                             }
                         }
-                        if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                        if (pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
+                        {
                             break;
+                        }
+                        if (pfds[1].revents & libc::POLLIN) != 0 {
+                            let mut buf: u64 = 0;
+                            let _ = unsafe {
+                                libc::read(
+                                    wake_fd,
+                                    (&mut buf as *mut u64).cast::<c_void>(),
+                                    std::mem::size_of::<u64>(),
+                                )
+                            };
                         }
                     }
                     thread_alive.store(false, Ordering::Release);
+                    while let Ok(reply_tx) = sync_rx.try_recv() {
+                        let _ = reply_tx.send(None);
+                    }
                     OUR_DISPLAYS
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -539,11 +758,23 @@ mod platform {
                             drop(Box::from_raw(lost));
                         }
                     }
-                })
-                .ok()?;
+                    unsafe { libc::close(wake_fd) };
+                });
+            if spawned.is_err() {
+                unsafe { libc::close(wake_fd) };
+                return None;
+            }
             match ready_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(true) => Some(ActiveWatcher { counter, alive }),
-                _ => None,
+                Ok(true) => Some(ActiveWatcher::X11(X11SyncClient {
+                    wake_fd,
+                    sync_tx: Mutex::new(sync_tx),
+                    sync_lock: Mutex::new(()),
+                    alive,
+                })),
+                _ => {
+                    alive.store(false, Ordering::Release);
+                    None
+                }
             }
         }
     }
@@ -558,8 +789,8 @@ mod platform {
         });
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(active) = guard.watcher.as_ref() {
-            if active.alive.load(Ordering::Acquire) {
-                return Some(active.counter.load(Ordering::Acquire));
+            if let Some(count) = active.sync_count() {
+                return Some(count);
             }
             guard.watcher = None;
             guard.next_epoch = guard.next_epoch.saturating_add(EPOCH_STEP);
@@ -574,10 +805,15 @@ mod platform {
         let started = start_wayland_watcher(initial).or_else(|| x11_fixes::start(initial));
         match started {
             Some(active) => {
-                let value = active.counter.load(Ordering::Acquire);
-                guard.watcher = Some(active);
-                guard.last_failed_at = None;
-                Some(value)
+                if let Some(value) = active.sync_count() {
+                    guard.watcher = Some(active);
+                    guard.last_failed_at = None;
+                    Some(value)
+                } else {
+                    guard.next_epoch = guard.next_epoch.saturating_add(EPOCH_STEP);
+                    guard.last_failed_at = Some(Instant::now());
+                    None
+                }
             }
             None => {
                 guard.last_failed_at = Some(Instant::now());
@@ -679,9 +915,11 @@ mod tests {
         });
 
         let bound = handshake_and_bind(client_sock).expect("handshake succeeds");
+        let writer = Arc::new(std::sync::Mutex::new(bound.try_clone().unwrap()));
+        let inflight = Arc::new(std::sync::Mutex::new(None));
         let counter = Arc::new(AtomicI64::new(100));
         let alive = Arc::new(AtomicBool::new(true));
-        run_event_loop(bound, counter.clone(), alive.clone());
+        run_event_loop(bound, writer, inflight, counter.clone(), alive.clone());
         server.join().unwrap();
 
         assert_eq!(counter.load(Ordering::Acquire), 102);
@@ -689,6 +927,60 @@ mod tests {
             !alive.load(Ordering::Acquire),
             "finished event must fail closed"
         );
+    }
+
+    #[test]
+    fn wayland_sync_flushes_pending_selection_before_returning_count() {
+        let (client_sock, mut server_sock) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            let _ = read_next_event(&mut server_sock).unwrap();
+            let _ = read_next_event(&mut server_sock).unwrap();
+            let mut seat_global = Vec::new();
+            seat_global.extend_from_slice(&10u32.to_ne_bytes());
+            seat_global.extend_from_slice(&encode_wl_string("wl_seat"));
+            seat_global.extend_from_slice(&7u32.to_ne_bytes());
+            send(&mut server_sock, WL_REGISTRY_ID, 0, &seat_global);
+            let mut mgr_global = Vec::new();
+            mgr_global.extend_from_slice(&11u32.to_ne_bytes());
+            mgr_global.extend_from_slice(&encode_wl_string("ext_data_control_manager_v1"));
+            mgr_global.extend_from_slice(&1u32.to_ne_bytes());
+            send(&mut server_sock, WL_REGISTRY_ID, 0, &mgr_global);
+            send(&mut server_sock, WL_SYNC_CB_ID, 0, &0u32.to_ne_bytes());
+            for _ in 0..4 {
+                let _ = read_next_event(&mut server_sock).unwrap();
+            }
+            send(
+                &mut server_sock,
+                WL_SYNC_AFTER_BIND_ID,
+                0,
+                &0u32.to_ne_bytes(),
+            );
+
+            // Wait for sync request #1, emit a pending external selection right BEFORE answering done.
+            let (obj, op, payload) = read_next_event(&mut server_sock).unwrap();
+            assert_eq!((obj, op), (WL_DISPLAY_ID, 0));
+            let cb_id = read_u32(&payload, 0).unwrap();
+            send(
+                &mut server_sock,
+                DATA_CONTROL_DEV_ID,
+                1,
+                &0u32.to_ne_bytes(),
+            );
+            send(&mut server_sock, cb_id, 0, &0u32.to_ne_bytes());
+
+            // Wait for sync request #2, then send finished without done -> must fail closed (None).
+            let (obj2, op2, _) = read_next_event(&mut server_sock).unwrap();
+            assert_eq!((obj2, op2), (WL_DISPLAY_ID, 0));
+            send(&mut server_sock, DATA_CONTROL_DEV_ID, 2, &[]);
+        });
+
+        let bound = handshake_and_bind(client_sock).expect("handshake succeeds");
+        let client = WaylandSyncClient::spawn(bound, 50).expect("spawn watcher");
+        // Must observe the pending selection event (51), never the stale 50.
+        assert_eq!(client.sync_count(Duration::from_secs(1)), Some(51));
+        // Compositor finished -> must fail closed as None.
+        assert_eq!(client.sync_count(Duration::from_secs(1)), None);
+        server.join().unwrap();
     }
 
     #[test]

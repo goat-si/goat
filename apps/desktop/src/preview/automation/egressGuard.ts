@@ -479,9 +479,17 @@ export interface GuardableWebRequest {
   onErrorOccurred?(listener: ((details: Electron.OnErrorOccurredListenerDetails) => void) | null): void;
 }
 
+export interface GuardableSession {
+  readonly webRequest?: GuardableWebRequest | undefined;
+  resolveHost?(
+    host: string,
+    options?: { readonly cacheUsage?: "allowed" | "staleAllowed" | "disallowed" },
+  ): Promise<{ readonly endpoints: ReadonlyArray<{ readonly address: string; readonly family?: string }> }>;
+}
+
 export interface GuardableWebContents {
   readonly id?: number;
-  readonly session?: { readonly webRequest?: GuardableWebRequest | undefined } | undefined;
+  readonly session?: GuardableSession | undefined;
   isDestroyed?(): boolean;
   getURL?(): string;
   on(event: "will-redirect" | "will-navigate", listener: (event: { preventDefault(): void }, url: string) => void): unknown;
@@ -554,12 +562,27 @@ function resolveEntryAllowedLoopback(entry: SessionGuardEntry): string | null {
   return canonicalLoopbackOrigin(safeGetUrl(entry.wc, entry.options.fallbackOriginUrl));
 }
 
-function ensureSessionDispatcher(session: object, webRequest: GuardableWebRequest): SessionEgressDispatcher {
+function createSessionHostLookup(session: GuardableSession): EgressHostLookupFn | undefined {
+  if (typeof session.resolveHost !== "function") return undefined;
+  const resolveHost = session.resolveHost.bind(session);
+  return async (hostname: string): Promise<ReadonlyArray<{ readonly address: string; readonly family: number }>> => {
+    const resolved = await resolveHost(hostname, { cacheUsage: "allowed" });
+    return (resolved?.endpoints ?? [])
+      .filter((ep) => typeof ep?.address === "string" && ep.address.length > 0)
+      .map((ep) => ({
+        address: ep.address,
+        family: ep.family === "ipv6" ? 6 : ep.family === "ipv4" ? 4 : NodeNet.isIP(ep.address) || 4,
+      }));
+  };
+}
+
+function ensureSessionDispatcher(session: GuardableSession, webRequest: GuardableWebRequest): SessionEgressDispatcher {
   let dispatcher = sessionDispatchers.get(session);
   if (dispatcher) return dispatcher;
 
   const entries = new Map<number, SessionGuardEntry>();
   const redirectFrom = new Map<number, string>();
+  const sessionLookup = createSessionHostLookup(session);
   dispatcher = { entries, redirectFrom, everHadAgent: false, lastAgentOptions: undefined };
   sessionDispatchers.set(session, dispatcher);
 
@@ -650,7 +673,7 @@ function ensureSessionDispatcher(session: object, webRequest: GuardableWebReques
         currentUrl: "",
         prevHopUrl,
         isExplicitMainFrameNav: false,
-        lookup: refOptions?.lookup,
+        lookup: refOptions?.lookup ?? sessionLookup,
         failClosedOnDnsError: refOptions?.failClosedOnDnsError ?? true,
       })
         .then((verdict) => {
@@ -688,7 +711,7 @@ function ensureSessionDispatcher(session: object, webRequest: GuardableWebReques
       currentUrl,
       prevHopUrl,
       isExplicitMainFrameNav: entry.options.isExplicitAgentNav?.(details.url) === true,
-      lookup: entry.options.lookup,
+      lookup: entry.options.lookup ?? sessionLookup,
       failClosedOnDnsError: entry.options.failClosedOnDnsError ?? true,
     })
       .then((verdict) => {

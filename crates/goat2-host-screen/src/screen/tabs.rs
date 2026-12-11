@@ -177,6 +177,7 @@ pub(super) struct TabCallReply {
 
 /// One host/relayed tab call. Returns the reply body, landing flag, and any reserved site-note
 /// delivery origin awaiting frame write confirmation.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn call_with_delivery(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
@@ -184,6 +185,8 @@ pub(super) async fn call_with_delivery(
     frame: &Value,
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
+    clipboard_paste_engine: Option<&dyn super::app_port::AppEngine>,
+    is_clipboard_paste: bool,
 ) -> TabCallReply {
     let mut delivered_site_note_origin = None;
     let (body, may_have_landed) = call_impl(
@@ -193,6 +196,8 @@ pub(super) async fn call_with_delivery(
         frame,
         tabs,
         images,
+        clipboard_paste_engine,
+        is_clipboard_paste,
         &mut delivered_site_note_origin,
     )
     .await;
@@ -212,10 +217,11 @@ pub(super) async fn call(
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
 ) -> (Value, bool) {
-    let reply = call_with_delivery(port, ctx, method, frame, tabs, images).await;
+    let reply = call_with_delivery(port, ctx, method, frame, tabs, images, None, false).await;
     (reply.body, reply.may_have_landed)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call_impl(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
@@ -223,6 +229,8 @@ async fn call_impl(
     frame: &Value,
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
+    clipboard_paste_engine: Option<&dyn super::app_port::AppEngine>,
+    is_clipboard_paste: bool,
     delivered_site_note_origin: &mut Option<String>,
 ) -> (Value, bool) {
     // A person turned agent browser use off (Settings switch or the browser skill): refuse before
@@ -562,6 +570,29 @@ async fn call_impl(
             ..
         }
     );
+    if is_clipboard_paste {
+        // Re-check clipboard ownership right before handing the paste request to the tab port so
+        // an external clipboard write between admission and dispatch never pastes the person's
+        // clipboard. Missing engine fails closed.
+        let still_owned = match clipboard_paste_engine {
+            Some(app) => app.cell_owns_clipboard(&thread, ctx.cell_id).await,
+            None => false,
+        };
+        if !still_owned {
+            return (
+                json!({
+                    "error": {
+                        "code": "permission_denied",
+                        "detail": "clipboard_paste_blocked",
+                        "message": "Paste would insert the person's clipboard. Copy within this cell first, or use type() to insert text.",
+                        "effectStarted": false,
+                        "nothingSent": true,
+                    }
+                }),
+                false,
+            );
+        }
+    }
     let effecting = method.effecting();
     let effective_upload_roots = staged_upload_roots.as_deref().unwrap_or(ctx.upload_roots);
     let ok = match send_and_unwrap_with_upload_roots(

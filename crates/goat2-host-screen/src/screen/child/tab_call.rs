@@ -170,33 +170,37 @@ impl CellState<'_> {
             None
         };
         let clipboard_chord = classify_tab_clipboard_chord(method, &frame);
-        if clipboard_chord == Some(TabClipboardChord::Paste)
-            && let Some(app_engine) = engine.as_ref()
-            && !app_engine.cell_owns_clipboard(&thread_id, cell_id).await
-        {
-            actions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .note_tab(method);
-            let err_obj = json!({
-                "code": "permission_denied",
-                "detail": "clipboard_paste_blocked",
-                "message": "Paste would insert the person's clipboard. Copy within this cell first, or use type() to insert text.",
-                "effectStarted": false,
-                "nothingSent": true,
-            });
-            record_screen_call(actions, &frame, &json!({"error": err_obj}), call_started);
-            send_frame(
-                input,
-                &json!({
-                    "t": "reply",
-                    "cellId": cell_id,
-                    "callId": frame["callId"],
-                    "error": err_obj,
-                }),
-            )
-            .await?;
-            return Ok(Flow::Continue);
+        let is_clipboard_paste = clipboard_chord == Some(TabClipboardChord::Paste);
+        if is_clipboard_paste {
+            let owns_clipboard = match engine.as_ref() {
+                Some(app_engine) => app_engine.cell_owns_clipboard(&thread_id, cell_id).await,
+                None => false,
+            };
+            if !owns_clipboard {
+                actions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note_tab(method);
+                let err_obj = json!({
+                    "code": "permission_denied",
+                    "detail": "clipboard_paste_blocked",
+                    "message": "Paste would insert the person's clipboard. Copy within this cell first, or use type() to insert text.",
+                    "effectStarted": false,
+                    "nothingSent": true,
+                });
+                record_screen_call(actions, &frame, &json!({"error": err_obj}), call_started);
+                send_frame(
+                    input,
+                    &json!({
+                        "t": "reply",
+                        "cellId": cell_id,
+                        "callId": frame["callId"],
+                        "error": err_obj,
+                    }),
+                )
+                .await?;
+                return Ok(Flow::Continue);
+            }
         }
         let call_id = frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
         let copy_before = if clipboard_chord == Some(TabClipboardChord::Copy) {
@@ -310,6 +314,8 @@ impl CellState<'_> {
                 &frame,
                 bindings,
                 images,
+                engine.as_deref(),
+                is_clipboard_paste,
             ) => outcome,
         };
         drop(vault_permit);
@@ -592,5 +598,254 @@ mod tests {
             "owned paste reply: {}",
             replies[2]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn d2_tab_call_refuses_paste_when_app_engine_is_missing() {
+        use goat2_contracts::screen_relay::{ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest};
+        use screen::relay::{
+            TabPort as _, TabRelay,
+            fake::{FakeDesktop, tab},
+        };
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let relay = Arc::new(TabRelay::with_credential(screen::relay::new_credential()));
+        relay.set_environment("env".into());
+        let thread = "thread-no-engine";
+        let thread_key = relay
+            .thread_key(&goat2_contracts::ThreadId::new(thread))
+            .unwrap();
+        let tab_ref_wire = tab(thread_key.as_str(), "tab-no-engine", 1);
+        let sent = Arc::new(AtomicUsize::new(0));
+        let sent_for_desktop = sent.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::PressKey { tab_ref, .. } => {
+                sent_for_desktop.fetch_add(1, Ordering::SeqCst);
+                Some(ScreenTabOutcome::Ok {
+                    tab_ref: Some(tab_ref.clone()),
+                    value: ScreenRelayValue::new(json!({ "ok": true })),
+                    truncated: false,
+                    receipt: None,
+                })
+            }
+            _ => None,
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tab-clipboard-no-engine.sh");
+        static HINTS: screen::ScreenBindingHints = screen::ScreenBindingHints::EMPTY;
+        let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+        let minted_ref = screen::tabs::seed_tab_for_child_test(
+            &bindings,
+            thread,
+            "run",
+            "turn",
+            "tab-no-engine",
+            tab_ref_wire,
+            Some("https://example.com"),
+        );
+        let script = format!(
+            "#!/bin/sh\n\
+             echo '{{\"t\":\"hello\",\"version\":1}}'\n\
+             read boot\n\
+             echo '{{\"t\":\"ready\",\"version\":1}}'\n\
+             read cell\n\
+             echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"press_key\",\"targetRef\":{minted_ref},\"args\":[{{\"targetRef\":{minted_ref},\"key\":\"v\",\"modifiers\":[\"ctrl\"]}}]}}'\n\
+             IFS= read -r r1\n\
+             printf '%s\\n' \"$r1\" >> \"$0.replies\"\n\
+             echo '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":null}}'\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        child.set_browser_policy(Arc::new(screen::browser_policy::AllowAllBrowserPolicy));
+        let tab_port: Arc<dyn screen::relay::TabPort> = relay;
+        let out = child
+            .run_with_engine(
+                CellRequest {
+                    brain_deadline: None,
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: screen::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                    binding_hints: &HINTS,
+                    upload_roots: &[],
+                },
+                thread,
+                None,
+                Some(tab_port),
+                None,
+                bindings,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(out.frame["status"], "completed");
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            0,
+            "missing AppEngine must fail closed and never dispatch paste"
+        );
+        assert_eq!(replies[0]["error"]["code"], "permission_denied");
+        assert_eq!(replies[0]["error"]["detail"], "clipboard_paste_blocked");
+        assert_eq!(replies[0]["error"]["nothingSent"], true);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn d2_tab_call_rechecks_clipboard_ownership_right_before_relay_dispatch() {
+        use goat2_contracts::screen_relay::{ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest};
+        use screen::relay::{
+            TabPort as _, TabRelay,
+            fake::{FakeDesktop, tab},
+        };
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FlippingOwnershipEngine {
+            checks: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl screen::app_port::AppEngine for FlippingOwnershipEngine {
+            async fn readiness(
+                &self,
+                _thread: &goat2_contracts::ThreadId,
+            ) -> screen::app_port::AppReadiness {
+                screen::app_port::AppReadiness::Ready
+            }
+            async fn call(
+                &self,
+                _ctx: screen::app_port::AppCallCtx,
+                _method: screen::app_port::AppMethod,
+                _args: Value,
+            ) -> Result<screen::app_port::AppReply, screen::app_port::AppError> {
+                unreachable!("only tab paste is exercised")
+            }
+            async fn cell_owns_clipboard(
+                &self,
+                _thread: &goat2_contracts::ThreadId,
+                _cell_id: &str,
+            ) -> bool {
+                // First check (admission) sees owned=true; second check (pre-dispatch) sees
+                // an external clipboard write revoked ownership.
+                self.checks.fetch_add(1, Ordering::SeqCst) == 0
+            }
+        }
+
+        let relay = Arc::new(TabRelay::with_credential(screen::relay::new_credential()));
+        relay.set_environment("env".into());
+        let thread = "thread-toctou";
+        let thread_key = relay
+            .thread_key(&goat2_contracts::ThreadId::new(thread))
+            .unwrap();
+        let tab_ref_wire = tab(thread_key.as_str(), "tab-toctou", 1);
+        let sent = Arc::new(AtomicUsize::new(0));
+        let sent_for_desktop = sent.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::PressKey { tab_ref, .. } => {
+                sent_for_desktop.fetch_add(1, Ordering::SeqCst);
+                Some(ScreenTabOutcome::Ok {
+                    tab_ref: Some(tab_ref.clone()),
+                    value: ScreenRelayValue::new(json!({ "ok": true })),
+                    truncated: false,
+                    receipt: None,
+                })
+            }
+            _ => None,
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tab-clipboard-toctou.sh");
+        static HINTS: screen::ScreenBindingHints = screen::ScreenBindingHints::EMPTY;
+        let engine = Arc::new(FlippingOwnershipEngine {
+            checks: AtomicUsize::new(0),
+        });
+        let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+        let minted_ref = screen::tabs::seed_tab_for_child_test(
+            &bindings,
+            thread,
+            "run",
+            "turn",
+            "tab-toctou",
+            tab_ref_wire,
+            Some("https://example.com"),
+        );
+        let script = format!(
+            "#!/bin/sh\n\
+             echo '{{\"t\":\"hello\",\"version\":1}}'\n\
+             read boot\n\
+             echo '{{\"t\":\"ready\",\"version\":1}}'\n\
+             read cell\n\
+             echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"press_key\",\"targetRef\":{minted_ref},\"args\":[{{\"targetRef\":{minted_ref},\"key\":\"v\",\"modifiers\":[\"meta\"]}}]}}'\n\
+             IFS= read -r r1\n\
+             printf '%s\\n' \"$r1\" >> \"$0.replies\"\n\
+             echo '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":null}}'\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        child.set_browser_policy(Arc::new(screen::browser_policy::AllowAllBrowserPolicy));
+        let tab_port: Arc<dyn screen::relay::TabPort> = relay;
+        let out = child
+            .run_with_engine(
+                CellRequest {
+                    brain_deadline: None,
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: screen::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                    binding_hints: &HINTS,
+                    upload_roots: &[],
+                },
+                thread,
+                Some(engine.clone()),
+                Some(tab_port),
+                None,
+                bindings,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(out.frame["status"], "completed");
+        assert_eq!(
+            engine.checks.load(Ordering::SeqCst),
+            2,
+            "both admission and pre-dispatch checks must run"
+        );
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            0,
+            "lost ownership before dispatch must send nothing to TabPort"
+        );
+        assert_eq!(replies[0]["error"]["code"], "permission_denied");
+        assert_eq!(replies[0]["error"]["detail"], "clipboard_paste_blocked");
+        assert_eq!(replies[0]["error"]["nothingSent"], true);
     }
 }

@@ -25,6 +25,7 @@ export interface CollectedText {
   readonly index: number;
   readonly text: string;
   readonly groupId?: number;
+  readonly leadingSep?: string;
   readonly maskedByCss?: boolean;
 }
 
@@ -63,10 +64,18 @@ export interface FrameVerification {
 
 export type LiveFieldCandidate = CollectedField;
 
+export interface LiveTextGroupSegment {
+  readonly text: string;
+  readonly leadingSep?: string;
+  readonly own?: boolean;
+}
+
 export interface LiveTextCandidate {
   readonly index: number;
   /** Every text node the masked element would show again, each checked on its own. */
   readonly texts: ReadonlyArray<string>;
+  /** Full inline block text run when this element shares a block with sibling text nodes. */
+  readonly groupTexts?: ReadonlyArray<LiveTextGroupSegment>;
   readonly maskedByCss?: boolean;
 }
 

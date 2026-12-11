@@ -12,7 +12,7 @@ export const matchesFilledSecret = (text: string, filledSecrets: ReadonlyArray<s
 };
 
 /** Marks every node in an inline text run whose UTF-16 span overlaps a secret across split text nodes. */
-const markSplitSecretNodes = (
+export const markSplitSecretNodes = (
   run: ReadonlyArray<CollectedText>,
   filledSecrets: ReadonlyArray<string> | undefined,
   masked: Set<number>,
@@ -22,7 +22,13 @@ const markSplitSecretNodes = (
   const ends: number[] = [];
   let offset = 0;
   let combined = "";
-  for (const item of run) {
+  for (let i = 0; i < run.length; i += 1) {
+    const item = run[i];
+    if (!item) continue;
+    if (i > 0 && item.leadingSep) {
+      combined += item.leadingSep;
+      offset += item.leadingSep.length;
+    }
     starts.push(offset);
     combined += item.text;
     offset += item.text.length;

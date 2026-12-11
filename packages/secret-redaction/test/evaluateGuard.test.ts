@@ -71,6 +71,32 @@ describe("B3 (BD-216): checkBlockedEvaluateExpression", () => {
       "performance.getEntries()",
       "performance.getEntriesByType('resource')",
       "performance[`get${'Entries'}`]()",
+      // R1 P1-1: object aliasing, general dynamic property keys, DOM host refs, reflection dynamic keys, dynamic eval
+      "const d = document; d.cookie",
+      "const d = document; const k = 'cookie'; d[k]",
+      "const w = window; const k = 'localStorage'; w[k].getItem('t')",
+      "const n = navigator; const k = 'credentials'; n[k].get({ password: true })",
+      "const p = performance; const k = 'getEntries'; p[k]()",
+      "((d) => d.cookie)(document)",
+      "(function(w, k) { return w[k]; })(window, 'localStorage')",
+      "const k = 'cookie'; Reflect.get(document, k)",
+      "const k = 'localStorage'; Object.getOwnPropertyDescriptor(window, k)",
+      "const d = document; const k = 'cookie'; Reflect.get(d, k)",
+      "const k = 'cookie'; document.__lookupGetter__(k)",
+      "el.ownerDocument.cookie",
+      "const d = el.ownerDocument; d.cookie",
+      "iframe.contentWindow.localStorage.getItem('t')",
+      "const w = iframe.contentWindow; w['localStorage']",
+      "with (document) { cookie }",
+      "({ d: document }).d.cookie",
+      "[document][0].cookie",
+      "const [d] = [document]; d.cookie",
+      "(() => document)().cookie",
+      "const { document: d } = window; d.cookie",
+      "const { ...rest } = window; rest",
+      "eval('document.cookie')",
+      "Function('return document.cookie')()",
+      "({}).constructor.constructor('return document.cookie')()",
     ];
 
     for (const expr of blocked) {
@@ -92,6 +118,11 @@ describe("B3 (BD-216): checkBlockedEvaluateExpression", () => {
       "`${Object.getOwnPropertyDescriptor(window, 'innerWidth')?.value}`",
       "Reflect.get({ cookieBanner: true }, 'cookieBanner')",
       "const { title } = document; title",
+      // R1 P2-1: harmless local object properties and benign aliases/indexing
+      "const cfg = { localStorage: false, caches: [] }; cfg.localStorage || cfg.caches.length",
+      "const d = document; d.title",
+      "window[0]",
+      "const items = document.querySelectorAll('li'); items[i].textContent",
     ];
 
     for (const expr of allowed) {

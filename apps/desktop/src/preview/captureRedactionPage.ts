@@ -14,8 +14,8 @@
 //   and renders opaque #808080 boxes inside a single fixed, pointer-events:none, closed-ShadowRoot
 //   overlay attached to document.documentElement, synced on rAF/scroll/resize.
 
-import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, RedactionRect } from "./captureRedactionTypes.ts";
-export type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, RedactionRect };
+import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect } from "./captureRedactionTypes.ts";
+export type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect };
 
 /** Installs the helper as globalThis[key] in the isolated world. Returns true once installed. */
 export function captureRedactionPage(
@@ -65,7 +65,7 @@ export function captureRedactionPage(
   let liveTexts: Element[] = [];
   let liveTextSnapshots: string[] = [];
   /** Candidates main kept masked, by their snapshot then: offered again only once they change. */
-  const declined = new WeakMap<Element, string>();
+  let declined = new WeakMap<Element, string>();
   let holdFrame = 0;
 
   let overlayHost: HTMLDivElement | null = null;
@@ -209,15 +209,16 @@ export function captureRedactionPage(
     return false;
   };
   const INLINE_DISPLAYS = new Set(["inline", "inline-block", "inline-flex", "inline-grid", "inline-table", "contents", "ruby", "ruby-text", "ruby-base"]);
-  const blockContainerOf = (text: Text): Node | null => {
-    let cur: Element | null = text.parentElement ?? (text.parentNode instanceof ShadowRoot ? text.parentNode.host : null);
+  const blockContainerOf = (node: Node): Node | null => {
+    let cur: Element | null =
+      node instanceof Element ? node : node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
     for (let hops = 0; cur && hops < 64; hops += 1) {
       let display = "";
       try { if (typeof getComputedStyle === "function") display = String(getComputedStyle(cur)?.display ?? "").trim().toLowerCase(); } catch { display = ""; }
       if (!INLINE_DISPLAYS.has(display)) return cur;
       cur = cur.parentElement ?? (cur.parentNode instanceof ShadowRoot ? cur.parentNode.host : null);
     }
-    return text.parentNode;
+    return node.parentNode;
   };
   const valueOf = (element: Element): string => {
     if (element instanceof HTMLSelectElement) {
@@ -257,6 +258,25 @@ export function captureRedactionPage(
       if (parent instanceof Element && isSkippedElement(parent)) continue;
       if ((node.nodeValue ?? "").trim().length === 0) continue;
       if (visit(node as Text) === false) return;
+    }
+  };
+  const eachTextWithSep = (root: Node, visit: (text: Text, leadingSep: string, block: Node | null) => boolean | void) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let prevBlock: Node | null = null;
+    let pendingSep = "";
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentNode;
+      if (parent instanceof Element && isSkippedElement(parent)) continue;
+      const raw = node.nodeValue ?? "";
+      const block = blockContainerOf(node);
+      if (block !== prevBlock) { prevBlock = block; pendingSep = ""; }
+      if (raw.trim().length === 0) {
+        if (pendingSep.length < 16) pendingSep = (pendingSep + raw).slice(0, 16);
+        continue;
+      }
+      const sep = pendingSep;
+      pendingSep = "";
+      if (visit(node as Text, sep, block) === false) return;
     }
   };
 
@@ -628,17 +648,25 @@ export function captureRedactionPage(
     ].join("\u0000");
   const textsUnder = (element: Element): string[] => {
     const found: string[] = [];
-    eachText(element, (text) => {
-      found.push(text.nodeValue ?? "");
-    });
+    eachText(element, (text) => { found.push(text.nodeValue ?? ""); });
     for (const root of roots)
       if (root instanceof ShadowRoot && root.host === element)
-        eachText(root, (text) => {
-          found.push(text.nodeValue ?? "");
-        });
+        eachText(root, (text) => { found.push(text.nodeValue ?? ""); });
     return found;
   };
-
+  const liveTextSnapshot = (element: Element): { readonly found: string[]; readonly groupTexts?: LiveTextGroupSegment[]; readonly snapshot: string } => {
+    const found = textsUnder(element);
+    const block = blockContainerOf(element) ?? element;
+    const segs: LiveTextGroupSegment[] = [];
+    eachTextWithSep(block, (text, leadingSep) => {
+      const own = typeof element.contains === "function" ? element.contains(text) : text.parentNode === element;
+      segs.push({ text: text.nodeValue ?? "", ...(leadingSep ? { leadingSep } : {}), ...(own ? { own: true } : {}) });
+    });
+    const groupTexts = segs.length >= 2 ? segs : undefined;
+    const groupSnap = groupTexts ? groupTexts.map((s) => (s.leadingSep ?? "") + s.text).join("\u0001") : "";
+    const snapshot = (hasTextSecurityMask(element) ? "1\u0000" : "0\u0000") + found.join("\u0000") + "\u0002" + groupSnap;
+    return { found, ...(groupTexts ? { groupTexts } : {}), snapshot };
+  };
   const onViewportEvent = () => {
     if (isLive) syncOverlay();
     else if (captureFrozen !== null) viewportShiftedSinceFreeze = true;
@@ -722,13 +750,17 @@ export function captureRedactionPage(
       for (const element of maskedElements) {
         if (used > budget) break;
         if (!element.isConnected) continue;
-        const found = textsUnder(element);
-        const maskedByCss = hasTextSecurityMask(element);
-        const snapshot = (maskedByCss ? "1\u0000" : "0\u0000") + found.join("\u0000");
+        const { found, groupTexts, snapshot } = liveTextSnapshot(element);
         if (declined.get(element) === snapshot) continue;
         used += encoder.encode(snapshot).length;
         if (used > budget) break;
-        textCandidates.push({ index: liveTexts.length, texts: found, ...(maskedByCss ? { maskedByCss: true } : {}) });
+        const maskedByCss = hasTextSecurityMask(element);
+        textCandidates.push({
+          index: liveTexts.length,
+          texts: found,
+          ...(groupTexts ? { groupTexts } : {}),
+          ...(maskedByCss ? { maskedByCss: true } : {}),
+        });
         liveTexts.push(element);
         liveTextSnapshots.push(snapshot);
       }
@@ -740,26 +772,18 @@ export function captureRedactionPage(
       liveFields.forEach((element, index) => {
         const snapshot = fieldSnapshot(element);
         if (snapshot !== liveFieldSnapshots[index] || shownElements.has(element)) return;
-        if (!show.has(index)) {
-          declined.set(element, snapshot);
-          return;
-        }
+        if (!show.has(index)) { declined.set(element, snapshot); return; }
         declined.delete(element);
         shownElements.add(element);
         shownValues.set(element, valueOf(element));
       });
       liveTexts.forEach((element, index) => {
-        const snapshot = (hasTextSecurityMask(element) ? "1\u0000" : "0\u0000") + textsUnder(element).join("\u0000");
+        const { snapshot } = liveTextSnapshot(element);
         if (snapshot !== liveTextSnapshots[index] || !maskedElements.has(element)) return;
-        if (!unmask.has(index)) {
-          declined.set(element, snapshot);
-          return;
-        }
+        if (!unmask.has(index)) { declined.set(element, snapshot); return; }
         declined.delete(element);
         maskedElements.delete(element);
-        eachText(element, (text) => {
-          maskedTextNodes.delete(text);
-        });
+        eachText(element, (text) => { maskedTextNodes.delete(text); });
       });
       liveFields = [];
       liveTexts = [];
@@ -778,26 +802,17 @@ export function captureRedactionPage(
       let prevBlock: Node | null = null;
       for (const root of roots) {
         prevBlock = null;
-        eachText(root, (text) => {
+        eachTextWithSep(root, (text, leadingSep, block) => {
           const value = text.nodeValue ?? "";
-          const size = encoder.encode(value).length;
-          if (used + size > budget) {
-            overflow = true;
-            return false;
-          }
+          const size = encoder.encode(value).length + leadingSep.length;
+          if (used + size > budget) { overflow = true; return false; }
           used += size;
-          const block = blockContainerOf(text);
-          if (block !== prevBlock) {
-            groupId += 1;
-            prevBlock = block;
-          }
-          const parentEl =
-            text.parentElement ?? (text.parentNode instanceof ShadowRoot ? text.parentNode.host : null);
+          if (block !== prevBlock) { groupId += 1; prevBlock = block; }
+          const parentEl = text.parentElement ?? (text.parentNode instanceof ShadowRoot ? text.parentNode.host : null);
           const maskedByCss = hasTextSecurityMask(parentEl);
           collected.push({
-            index: texts.length,
-            text: value,
-            groupId,
+            index: texts.length, text: value, groupId,
+            ...(leadingSep ? { leadingSep } : {}),
             ...(maskedByCss ? { maskedByCss: true } : {}),
           });
           texts.push(text);
@@ -809,51 +824,39 @@ export function captureRedactionPage(
         fields: fields.map((element, index) => {
           const maskedByCss = hasTextSecurityMask(element);
           return {
-            index,
-            type: fieldTypeOf(element),
-            autocomplete: element.getAttribute("autocomplete"),
-            name: element.getAttribute("name"),
-            id: element.id || null,
-            ariaLabel: element.getAttribute("aria-label"),
-            placeholder: element.getAttribute("placeholder"),
-            title: element.getAttribute("title"),
-            label: labelTextOf(element),
-            value: fieldValues[index] ?? "",
-            ...(maskedByCss ? { maskedByCss: true } : {}),
+            index, type: fieldTypeOf(element), autocomplete: element.getAttribute("autocomplete"),
+            name: element.getAttribute("name"), id: element.id || null,
+            ariaLabel: element.getAttribute("aria-label"), placeholder: element.getAttribute("placeholder"),
+            title: element.getAttribute("title"), label: labelTextOf(element),
+            value: fieldValues[index] ?? "", ...(maskedByCss ? { maskedByCss: true } : {}),
           };
         }),
-        texts: collected,
-        used,
-        overflow,
+        texts: collected, used, overflow,
       };
     },
-    apply: (decision: FrameDecision): boolean => {
-      captureFrozen = null;
-      domMutatedSinceFreeze = false;
-      viewportShiftedSinceFreeze = false;
+    apply: (decision: FrameDecision, remask = false): boolean => {
+      captureFrozen = null; domMutatedSinceFreeze = false; viewportShiftedSinceFreeze = false;
+      if (remask) {
+        const showSet = new Set(decision.show);
+        fields.forEach((element, index) => {
+          if (!showSet.has(index)) { shownElements.delete(element); shownValues.delete(element); }
+        });
+        declined = new WeakMap();
+      }
       for (const index of decision.show) {
         const element = fields[index];
         if (!element || changedFields.has(element) || valueOf(element) !== fieldValues[index]) continue;
         shownElements.add(element);
         shownValues.set(element, fieldValues[index] ?? "");
       }
-      for (const index of decision.mask) {
-        const text = texts[index];
-        if (text) maskText(text);
-      }
+      for (const index of decision.mask) { const text = texts[index]; if (text) maskText(text); }
       if (decision.maskAllText) {
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
-      if (isLive) {
-        ensureOverlayTopmost(true);
-        syncOverlay();
-      } else {
-        resumeAnimations();
-        captureFrozen = null;
-        domMutatedSinceFreeze = false;
-        viewportShiftedSinceFreeze = false;
-        animDriftedSinceFreeze = false;
+      if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else {
+        resumeAnimations(); captureFrozen = null; domMutatedSinceFreeze = false;
+        viewportShiftedSinceFreeze = false; animDriftedSinceFreeze = false;
       }
       return true;
     },

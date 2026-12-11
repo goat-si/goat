@@ -173,31 +173,49 @@ pub fn paste_still_owned(owned: i64, now: Option<i64>) -> bool {
     now == Some(owned)
 }
 
-/// How long a sent copy may take to reach the clipboard, and how often the counter is read.
+/// How long a sent copy may take to reach the clipboard, how often the counter is read, and the
+/// bounded burst window within which multi-representation writes must quiet down after the first
+/// sequence increment.
 pub const COPY_SETTLE_TIMEOUT_MS: u64 = 600;
 pub const COPY_SETTLE_POLL_MS: u64 = 20;
+pub const COPY_BURST_WINDOW_MS: u64 = 100;
 
-/// Reads the counter until it moves away from `before` and stabilizes across one quiet poll, or
-/// until the settle deadline expires. The target app writes the clipboard when it handles the copy
-/// (and multi-representation apps may advance the counter 2..=4 times across consecutive ticks).
+/// Reads the counter until it moves away from `before` and stabilizes across one quiet poll within
+/// a bounded multi-representation burst window (`COPY_BURST_WINDOW_MS`), or fails closed (`None`)
+/// if the counter overflows `MAX_COPY_CHANGE_DELTA`, moves backwards, or is still changing when the
+/// burst window or settle deadline expires.
 pub async fn settle_copy(counter: &dyn PasteboardChangeCount, before: Option<i64>) -> Option<i64> {
     let before = before?;
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_millis(COPY_SETTLE_TIMEOUT_MS);
-    let mut moved_to: Option<i64> = None;
+    let mut moved: Option<(i64, tokio::time::Instant)> = None;
     loop {
         let now = counter.change_count()?;
-        if let Some(prev) = moved_to {
-            if now == prev || tokio::time::Instant::now() >= deadline {
+        if now < before {
+            return None;
+        }
+        if now.saturating_sub(before) > MAX_COPY_CHANGE_DELTA {
+            return None;
+        }
+        let t = tokio::time::Instant::now();
+        if let Some((prev, first_moved_at)) = moved {
+            if now == prev {
                 return Some(now);
             }
-            moved_to = Some(now);
+            let burst_deadline =
+                first_moved_at + std::time::Duration::from_millis(COPY_BURST_WINDOW_MS);
+            if t >= deadline || t >= burst_deadline {
+                // Counter is still moving past the bounded burst window: ambiguous/racing writer.
+                return None;
+            }
+            moved = Some((now, first_moved_at));
         } else if now != before {
-            if tokio::time::Instant::now() >= deadline {
-                return Some(now);
+            if t >= deadline {
+                // Counter moved only at the very deadline without a quiet confirmation poll.
+                return None;
             }
-            moved_to = Some(now);
-        } else if tokio::time::Instant::now() >= deadline {
+            moved = Some((now, t));
+        } else if t >= deadline {
             return Some(now);
         }
         tokio::time::sleep(std::time::Duration::from_millis(COPY_SETTLE_POLL_MS)).await;
@@ -276,6 +294,23 @@ mod tests {
             Some(12),
         ]));
         assert_eq!(settle_copy(&counter, Some(10)).await, Some(12));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_copy_fails_closed_when_counter_keeps_moving_or_exceeds_delta() {
+        // Exceeding MAX_COPY_CHANGE_DELTA (+5) fails closed immediately.
+        let overflow = Scripted(std::sync::Mutex::new(vec![Some(10), Some(15)]));
+        assert_eq!(settle_copy(&overflow, Some(10)).await, None);
+
+        // Racing writer that moves again after the burst window without quieting fails closed.
+        let racing = Scripted(std::sync::Mutex::new(vec![
+            Some(11),
+            Some(12),
+            Some(13),
+            Some(14),
+            Some(15),
+        ]));
+        assert_eq!(settle_copy(&racing, Some(10)).await, None);
     }
 
     #[test]

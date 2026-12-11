@@ -5,6 +5,8 @@
 // unicode/hex escapes, string concatenation, folded and dynamic template `${...}`
 // interpolations, reflection, prototype lookup, and destructuring.
 
+import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
+
 export type EvaluateGuardVerdict =
   | { readonly blocked: true; readonly reason: string }
   | { readonly blocked: false };
@@ -12,328 +14,13 @@ export type EvaluateGuardVerdict =
 const COOKIE_BLOCK_REASON =
   "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).";
 
-type EvalTok =
-  | { readonly kind: "ident"; readonly value: string }
-  | { readonly kind: "str"; readonly value: string }
-  | {
-      readonly kind:
-        | "dot"
-        | "optDot"
-        | "lBracket"
-        | "rBracket"
-        | "lParen"
-        | "rParen"
-        | "lBrace"
-        | "rBrace"
-        | "eq"
-        | "plus"
-        | "tmplStart"
-        | "tmplExprStart"
-        | "tmplExprEnd"
-        | "tmplEnd"
-        | "other";
-    };
-
-function decodeJsEscapes(raw: string): string {
-  return raw
-    .replace(/\\u\{([0-9A-Fa-f]{1,6})\}/g, (match, hex: string) => {
-      const cp = parseInt(hex, 16);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-    })
-    .replace(/\\u([0-9A-Fa-f]{4})/g, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\x([0-9A-Fa-f]{2})/g, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-}
-
-function isIdentStart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    ch === "_" ||
-    ch === "$"
-  );
-}
-
-function isIdentPart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return isIdentStart(ch) || (code >= 48 && code <= 57);
-}
-
-function collapseStringConcat(input: EvalTok[]): { readonly tokens: EvalTok[]; readonly changed: boolean } {
-  const out: EvalTok[] = [];
-  let changed = false;
-  let idx = 0;
-  while (idx < input.length) {
-    const cur = input[idx] as EvalTok;
-    if (cur.kind === "str") {
-      let combined = cur.value;
-      idx += 1;
-      while (idx + 1 < input.length && input[idx]?.kind === "plus") {
-        const rhs = input[idx + 1];
-        if (rhs?.kind === "str") {
-          combined += rhs.value;
-          idx += 2;
-          changed = true;
-        } else {
-          break;
-        }
-      }
-      out.push({ kind: "str", value: combined });
-    } else {
-      out.push(cur);
-      idx += 1;
-    }
-  }
-  return { tokens: out, changed };
-}
-
-/** Folds innermost constant-only template literals (e.g. `` `${'coo'}kie` `` -> `"cookie"`). */
-function foldConstantTemplates(input: EvalTok[]): { readonly tokens: EvalTok[]; readonly changed: boolean } {
-  const out: EvalTok[] = [];
-  let changed = false;
-  let i = 0;
-  while (i < input.length) {
-    if (input[i]?.kind === "tmplStart") {
-      // Find matching tmplEnd only if no nested tmplStart lies inside.
-      let j = i + 1;
-      let hasNested = false;
-      while (j < input.length && input[j]?.kind !== "tmplEnd") {
-        if (input[j]?.kind === "tmplStart") {
-          hasNested = true;
-          break;
-        }
-        j += 1;
-      }
-      if (!hasNested && j < input.length && input[j]?.kind === "tmplEnd") {
-        let constant = true;
-        let combined = "";
-        let k = i + 1;
-        while (k < j) {
-          const tok = input[k] as EvalTok;
-          if (tok.kind === "str") {
-            combined += tok.value;
-            k += 1;
-          } else if (tok.kind === "tmplExprStart") {
-            k += 1;
-            if (k < j && input[k]?.kind === "tmplExprEnd") {
-              k += 1;
-            } else if (
-              k + 1 < j &&
-              input[k]?.kind === "str" &&
-              input[k + 1]?.kind === "tmplExprEnd"
-            ) {
-              combined += (input[k] as { readonly kind: "str"; readonly value: string }).value;
-              k += 2;
-            } else {
-              constant = false;
-              break;
-            }
-          } else {
-            constant = false;
-            break;
-          }
-        }
-        if (constant) {
-          out.push({ kind: "str", value: combined });
-          changed = true;
-          i = j + 1;
-          continue;
-        }
-      }
-    }
-    out.push(input[i] as EvalTok);
-    i += 1;
-  }
-  return { tokens: out, changed };
-}
-
-function tokenizeJsForCookieGuard(expression: string): EvalTok[] {
-  const raw: EvalTok[] = [];
-  const len = expression.length;
-  const templateBraceStack: number[] = [];
-  let braceDepth = 0;
-  let i = 0;
-
-  const scanTemplateChunk = (): void => {
-    let buf = "";
-    while (i < len) {
-      const ch = expression[i] as string;
-      if (ch === "\\" && i + 1 < len) {
-        buf += ch + (expression[i + 1] as string);
-        i += 2;
-        continue;
-      }
-      if (ch === "$" && expression[i + 1] === "{") {
-        raw.push({ kind: "str", value: decodeJsEscapes(buf) });
-        raw.push({ kind: "tmplExprStart" });
-        templateBraceStack.push(braceDepth);
-        braceDepth += 1;
-        i += 2;
-        return;
-      }
-      i += 1;
-      if (ch === "`") {
-        raw.push({ kind: "str", value: decodeJsEscapes(buf) });
-        raw.push({ kind: "tmplEnd" });
-        return;
-      }
-      buf += ch;
-    }
-    raw.push({ kind: "str", value: decodeJsEscapes(buf) });
-    raw.push({ kind: "tmplEnd" });
-  };
-
-  while (i < len) {
-    const ch = expression[i] as string;
-    const next = expression[i + 1];
-
-    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < len && expression[i] !== "\n" && expression[i] !== "\r") i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i + 1 < len && !(expression[i] === "*" && expression[i + 1] === "/")) i += 1;
-      i = Math.min(len, i + 2);
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      const quote = ch;
-      i += 1;
-      let buf = "";
-      while (i < len) {
-        const c = expression[i] as string;
-        if (c === "\\" && i + 1 < len) {
-          buf += c + (expression[i + 1] as string);
-          i += 2;
-          continue;
-        }
-        i += 1;
-        if (c === quote) break;
-        buf += c;
-      }
-      raw.push({ kind: "str", value: decodeJsEscapes(buf) });
-      continue;
-    }
-    if (ch === "`") {
-      i += 1;
-      raw.push({ kind: "tmplStart" });
-      scanTemplateChunk();
-      continue;
-    }
-    if (ch === "{") {
-      braceDepth += 1;
-      raw.push({ kind: "lBrace" });
-      i += 1;
-      continue;
-    }
-    if (ch === "}") {
-      if (
-        templateBraceStack.length > 0 &&
-        braceDepth > 0 &&
-        templateBraceStack[templateBraceStack.length - 1] === braceDepth - 1
-      ) {
-        templateBraceStack.pop();
-        braceDepth -= 1;
-        i += 1;
-        raw.push({ kind: "tmplExprEnd" });
-        scanTemplateChunk();
-        continue;
-      }
-      if (braceDepth > 0) braceDepth -= 1;
-      raw.push({ kind: "rBrace" });
-      i += 1;
-      continue;
-    }
-    if (isIdentStart(ch) || ch === "\\") {
-      let buf = "";
-      while (i < len) {
-        const c = expression[i] as string;
-        if (c === "\\" && i + 1 < len && (expression[i + 1] === "u" || expression[i + 1] === "x")) {
-          buf += c + (expression[i + 1] as string);
-          i += 2;
-          if (i < len && expression[i] === "{") {
-            while (i < len && expression[i] !== "}") {
-              buf += expression[i] as string;
-              i += 1;
-            }
-            if (i < len) {
-              buf += "}";
-              i += 1;
-            }
-          }
-          continue;
-        }
-        if (isIdentPart(c)) {
-          buf += c;
-          i += 1;
-        } else {
-          break;
-        }
-      }
-      if (buf.length > 0) {
-        raw.push({ kind: "ident", value: decodeJsEscapes(buf) });
-      } else {
-        i += 1;
-        raw.push({ kind: "other" });
-      }
-      continue;
-    }
-    if (ch === "?" && next === ".") {
-      raw.push({ kind: "optDot" });
-      i += 2;
-      continue;
-    }
-    switch (ch) {
-      case ".":
-        raw.push({ kind: "dot" });
-        break;
-      case "[":
-        raw.push({ kind: "lBracket" });
-        break;
-      case "]":
-        raw.push({ kind: "rBracket" });
-        break;
-      case "(":
-        raw.push({ kind: "lParen" });
-        break;
-      case ")":
-        raw.push({ kind: "rParen" });
-        break;
-      case "=":
-        raw.push({ kind: "eq" });
-        break;
-      case "+":
-        raw.push({ kind: "plus" });
-        break;
-      default:
-        raw.push({ kind: "other" });
-        break;
-    }
-    i += 1;
-  }
-
-  let tokens = raw;
-  for (let pass = 0; pass < 8; pass += 1) {
-    const c1 = collapseStringConcat(tokens);
-    const c2 = foldConstantTemplates(c1.tokens);
-    tokens = c2.tokens;
-    if (!c1.changed && !c2.changed) break;
-  }
-  return collapseStringConcat(tokens).tokens;
-}
-
 const GLOBAL_HOSTS: ReadonlySet<string> = new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
 const BLOCKED_GLOBALS: ReadonlySet<string> = new Set([
   "cookieStore",
   "localStorage",
   "sessionStorage",
   "indexedDB",
+  "caches",
 ]);
 const BLOCKED_GLOBAL_PROPS: ReadonlySet<string> = new Set([
   "cookieStore",
@@ -347,6 +34,7 @@ const BLOCKED_PERF_METHODS: ReadonlySet<string> = new Set([
   "getEntriesByType",
   "getEntriesByName",
 ]);
+const CREDENTIALS_SET: ReadonlySet<string> = new Set(["credentials"]);
 const BLOCKED_REFLECT_PROPS: ReadonlySet<string> = new Set([
   "cookie",
   "cookieStore",
@@ -359,7 +47,6 @@ const BLOCKED_REFLECT_PROPS: ReadonlySet<string> = new Set([
   "getEntriesByType",
   "getEntriesByName",
 ]);
-const OBFUSCATED_KEY_IDENTS: ReadonlySet<string> = new Set(["fromCharCode", "fromCodePoint", "atob"]);
 const REFLECT_METHODS: ReadonlySet<string> = new Set(["get", "set", "getOwnPropertyDescriptor"]);
 const DOC_PROTOTYPE_TARGETS: ReadonlySet<string> = new Set(["document", "Document", "HTMLDocument"]);
 const SENSITIVE_PROTO_TARGETS: ReadonlySet<string> = new Set([
@@ -373,6 +60,19 @@ const SENSITIVE_PROTO_TARGETS: ReadonlySet<string> = new Set([
 const GET_PROTOTYPE_OF_METHODS: ReadonlySet<string> = new Set(["getPrototypeOf"]);
 const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptor"]);
 const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptors"]);
+
+type HostKind = "doc" | "global" | "nav" | "perf";
+
+interface SensitiveAliases {
+  readonly doc: Set<string>;
+  readonly global: Set<string>;
+  readonly nav: Set<string>;
+  readonly perf: Set<string>;
+  readonly docProps: Set<string>;
+  readonly globalProps: Set<string>;
+  readonly navProps: Set<string>;
+  readonly perfProps: Set<string>;
+}
 
 function isDot(tok: EvalTok | undefined): boolean {
   return tok?.kind === "dot" || tok?.kind === "optDot";
@@ -393,8 +93,8 @@ function isStr(tok: EvalTok | undefined, value: string): boolean {
 function findMatchingDelimEnd(
   tokens: ReadonlyArray<EvalTok>,
   openPos: number,
-  openKind: "lParen" | "lBracket",
-  closeKind: "rParen" | "rBracket",
+  openKind: "lParen" | "lBracket" | "lBrace",
+  closeKind: "rParen" | "rBracket" | "rBrace",
 ): number {
   if (tokens[openPos]?.kind !== openKind) return -1;
   let depth = 0;
@@ -417,51 +117,401 @@ function findMatchingBracketEnd(tokens: ReadonlyArray<EvalTok>, openBracket: num
   return findMatchingDelimEnd(tokens, openBracket, "lBracket", "rBracket");
 }
 
-function sliceHasDynamicKeyObfuscation(tokens: ReadonlyArray<EvalTok>, start: number, end: number): boolean {
+function splitTopLevelArgs(
+  tokens: ReadonlyArray<EvalTok>,
+  openParen: number,
+): ReadonlyArray<{ readonly start: number; readonly end: number }> | null {
+  const close = findMatchingParenEnd(tokens, openParen);
+  if (close === -1) return null;
+  const args: Array<{ readonly start: number; readonly end: number }> = [];
+  let depth = 0;
+  let segStart = openParen + 1;
+  for (let i = openParen + 1; i < close - 1; i += 1) {
+    const k = tokens[i]?.kind;
+    if (k === "lParen" || k === "lBracket" || k === "lBrace") depth += 1;
+    else if (k === "rParen" || k === "rBracket" || k === "rBrace") depth = Math.max(0, depth - 1);
+    else if (k === "comma" && depth === 0) {
+      args.push({ start: segStart, end: i });
+      segStart = i + 1;
+    }
+  }
+  if (segStart < close - 1) args.push({ start: segStart, end: close - 1 });
+  return args;
+}
+
+function matchSimpleMemberName(tokens: ReadonlyArray<EvalTok>, pos: number): { readonly name: string; readonly next: number } | null {
+  if (isDot(tokens[pos])) {
+    const m = tokens[pos + 1];
+    if (m?.kind === "ident") return { name: m.value, next: pos + 2 };
+    return null;
+  }
+  const p = skipOptDot(tokens, pos);
+  if (tokens[p]?.kind === "lBracket" && tokens[p + 1]?.kind === "str" && tokens[p + 2]?.kind === "rBracket") {
+    return { name: (tokens[p + 1] as { readonly kind: "str"; readonly value: string }).value, next: p + 3 };
+  }
+  return null;
+}
+
+function classifyHostExpr(
+  tokens: ReadonlyArray<EvalTok>,
+  start: number,
+  end: number,
+  aliases: SensitiveAliases,
+): HostKind | null {
+  let pos = start;
+  while (pos < end && tokens[pos]?.kind === "lParen") {
+    const close = findMatchingParenEnd(tokens, pos);
+    if (close !== -1 && close === end) {
+      pos += 1;
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  if (pos >= end) return null;
+  // Unwrap sequence expression `(0, document)` -> inspect last top-level comma segment
+  let depth = 0;
+  let lastComma = -1;
+  for (let i = pos; i < end; i += 1) {
+    const k = tokens[i]?.kind;
+    if (k === "lParen" || k === "lBracket" || k === "lBrace") depth += 1;
+    else if (k === "rParen" || k === "rBracket" || k === "rBrace") depth = Math.max(0, depth - 1);
+    else if (k === "comma" && depth === 0) lastComma = i;
+  }
+  if (lastComma !== -1) return classifyHostExpr(tokens, lastComma + 1, end, aliases);
+
+  const first = tokens[pos];
+  let kind: HostKind | null = null;
+  let cur = pos;
+  if (first?.kind === "ident") {
+    if (aliases.doc.has(first.value)) {
+      kind = "doc";
+      cur = pos + 1;
+    } else if (aliases.global.has(first.value)) {
+      kind = "global";
+      cur = pos + 1;
+    } else if (aliases.nav.has(first.value)) {
+      kind = "nav";
+      cur = pos + 1;
+    } else if (aliases.perf.has(first.value)) {
+      kind = "perf";
+      cur = pos + 1;
+    } else if (first.value === "Document" || first.value === "HTMLDocument") {
+      const m = matchSimpleMemberName(tokens, pos + 1);
+      if (m?.name === "prototype") {
+        kind = "doc";
+        cur = m.next;
+      }
+    } else if (first.value === "Navigator") {
+      const m = matchSimpleMemberName(tokens, pos + 1);
+      if (m?.name === "prototype") {
+        kind = "nav";
+        cur = m.next;
+      }
+    } else if (first.value === "Performance") {
+      const m = matchSimpleMemberName(tokens, pos + 1);
+      if (m?.name === "prototype") {
+        kind = "perf";
+        cur = m.next;
+      }
+    } else if (first.value === "Object" || first.value === "Reflect") {
+      const protoParen = matchMethodAfter(tokens, pos + 1, GET_PROTOTYPE_OF_METHODS);
+      if (protoParen !== -1) {
+        const close = findMatchingParenEnd(tokens, protoParen);
+        if (close !== -1 && close <= end) {
+          const inner = classifyHostExpr(tokens, protoParen + 1, close - 1, aliases);
+          if (inner !== null) {
+            kind = inner;
+            cur = close;
+          } else if (sliceMentionsAnyIdent(tokens, protoParen + 1, close - 1, DOC_PROTOTYPE_TARGETS)) {
+            kind = "doc";
+            cur = close;
+          }
+        }
+      }
+    }
+  }
+  // Follow chained property accesses from `kind`, or tail `.ownerDocument` / `.contentWindow` on any chain.
+  if (kind !== null) {
+    while (cur < end) {
+      const m = matchSimpleMemberName(tokens, cur);
+      if (!m) return null;
+      if (m.name === "__proto__") {
+        cur = m.next;
+      } else if (kind === "global" && m.name === "document") {
+        kind = "doc";
+        cur = m.next;
+      } else if (kind === "global" && m.name === "navigator") {
+        kind = "nav";
+        cur = m.next;
+      } else if (kind === "global" && m.name === "performance") {
+        kind = "perf";
+        cur = m.next;
+      } else if (kind === "global" && GLOBAL_HOSTS.has(m.name)) {
+        cur = m.next;
+      } else if (aliases.docProps.has(m.name)) {
+        kind = "doc";
+        cur = m.next;
+      } else if (aliases.globalProps.has(m.name)) {
+        kind = "global";
+        cur = m.next;
+      } else if (aliases.navProps.has(m.name)) {
+        kind = "nav";
+        cur = m.next;
+      } else if (aliases.perfProps.has(m.name)) {
+        kind = "perf";
+        cur = m.next;
+      } else {
+        return null;
+      }
+    }
+    return kind;
+  }
+  // Check if expression ends with a known host-yielding property (e.g. `el.ownerDocument`, `iframe.contentWindow`).
+  if (end >= pos + 2 && isDot(tokens[end - 2]) && tokens[end - 1]?.kind === "ident") {
+    const tail = (tokens[end - 1] as { readonly kind: "ident"; readonly value: string }).value;
+    if (aliases.docProps.has(tail)) return "doc";
+    if (aliases.globalProps.has(tail)) return "global";
+    if (aliases.navProps.has(tail)) return "nav";
+    if (aliases.perfProps.has(tail)) return "perf";
+  }
+  return null;
+}
+
+function addAlias(aliases: SensitiveAliases, kind: HostKind, name: string, asProp: boolean): boolean {
+  const target = asProp
+    ? kind === "doc"
+      ? aliases.docProps
+      : kind === "global"
+        ? aliases.globalProps
+        : kind === "nav"
+          ? aliases.navProps
+          : aliases.perfProps
+    : kind === "doc"
+      ? aliases.doc
+      : kind === "global"
+        ? aliases.global
+        : kind === "nav"
+          ? aliases.nav
+          : aliases.perf;
+  if (target.has(name)) return false;
+  target.add(name);
+  return true;
+}
+
+function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): number {
+  let depth = 0;
+  let i = start;
+  while (i < tokens.length) {
+    const k = tokens[i]?.kind;
+    if (k === "lParen" || k === "lBracket" || k === "lBrace") depth += 1;
+    else if (k === "rParen" || k === "rBracket" || k === "rBrace") {
+      if (depth === 0) break;
+      depth -= 1;
+    } else if (depth === 0 && (k === "comma" || k === "other" || k === "colon" || k === "eq" || k === "arrow")) {
+      break;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function collectParamIdents(tokens: ReadonlyArray<EvalTok>): ReadonlyArray<string> {
+  const params: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok?.kind === "arrow") {
+      if (i > 0 && tokens[i - 1]?.kind === "ident") {
+        params.push((tokens[i - 1] as { readonly kind: "ident"; readonly value: string }).value);
+      } else if (i > 0 && tokens[i - 1]?.kind === "rParen") {
+        let depth = 1;
+        let j = i - 2;
+        while (j >= 0 && depth > 0) {
+          if (tokens[j]?.kind === "rParen") depth += 1;
+          else if (tokens[j]?.kind === "lParen") depth -= 1;
+          else if (depth === 1 && tokens[j]?.kind === "ident") {
+            params.push((tokens[j] as { readonly kind: "ident"; readonly value: string }).value);
+          }
+          j -= 1;
+        }
+      }
+    } else if (isIdent(tok, "function")) {
+      const pStart = tokens[i + 1]?.kind === "lParen" ? i + 1 : tokens[i + 2]?.kind === "lParen" ? i + 2 : -1;
+      if (pStart !== -1) {
+        const pEnd = findMatchingParenEnd(tokens, pStart);
+        if (pEnd !== -1) {
+          for (let j = pStart + 1; j < pEnd - 1; j += 1) {
+            if (tokens[j]?.kind === "ident") {
+              params.push((tokens[j] as { readonly kind: "ident"; readonly value: string }).value);
+            }
+          }
+        }
+      }
+    }
+  }
+  return params;
+}
+
+function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): SensitiveAliases {
+  const aliases: SensitiveAliases = {
+    doc: new Set(["document"]),
+    global: new Set(GLOBAL_HOSTS),
+    nav: new Set(["navigator"]),
+    perf: new Set(["performance"]),
+    docProps: new Set(["ownerDocument", "contentDocument"]),
+    globalProps: new Set(["contentWindow", "defaultView", "opener"]),
+    navProps: new Set(),
+    perfProps: new Set(),
+  };
+  const fnParams = collectParamIdents(tokens);
+
+  for (let pass = 0; pass < 6; pass += 1) {
+    let changed = false;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i] as EvalTok;
+      // 1. Assignment: `x = <host>` or `.prop = <host>`
+      if (tok.kind === "eq" && i > 0 && tokens[i - 1]?.kind === "ident") {
+        const lhsName = (tokens[i - 1] as { readonly kind: "ident"; readonly value: string }).value;
+        const asProp = i >= 2 && isDot(tokens[i - 2]);
+        const rhsEnd = findExprEnd(tokens, i + 1);
+        const kind = classifyHostExpr(tokens, i + 1, rhsEnd, aliases);
+        if (kind !== null && addAlias(aliases, kind, lhsName, asProp)) changed = true;
+      }
+      // 2. Object literal property: `{ d: document }`
+      if (tok.kind === "colon" && i > 0 && (tokens[i - 1]?.kind === "ident" || tokens[i - 1]?.kind === "str")) {
+        const propName = (tokens[i - 1] as { readonly kind: "ident" | "str"; readonly value: string }).value;
+        const rhsEnd = findExprEnd(tokens, i + 1);
+        const kind = classifyHostExpr(tokens, i + 1, rhsEnd, aliases);
+        if (kind !== null && addAlias(aliases, kind, propName, true)) changed = true;
+      }
+      // 3. Array destructuring: `[d] = [document]`
+      if (tok.kind === "lBracket") {
+        const bEnd = findMatchingBracketEnd(tokens, i);
+        if (bEnd !== -1 && tokens[bEnd]?.kind === "eq" && tokens[bEnd + 1]?.kind === "lBracket") {
+          const rhsEnd = findMatchingBracketEnd(tokens, bEnd + 1);
+          if (rhsEnd !== -1) {
+            const rhsKind = classifyHostExpr(tokens, bEnd + 2, rhsEnd - 1, aliases);
+            if (rhsKind !== null) {
+              for (let j = i + 1; j < bEnd - 1; j += 1) {
+                if (tokens[j]?.kind === "ident") {
+                  if (addAlias(aliases, rhsKind, (tokens[j] as { readonly kind: "ident"; readonly value: string }).value, false)) {
+                    changed = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      // 4. Object destructuring aliasing: `const { document: d } = window`
+      if (tok.kind === "lBrace") {
+        const braceEnd = findMatchingDelimEnd(tokens, i, "lBrace", "rBrace");
+        if (braceEnd !== -1 && tokens[braceEnd]?.kind === "eq") {
+          const rhsEnd = findExprEnd(tokens, braceEnd + 1);
+          const rhsKind = classifyHostExpr(tokens, braceEnd + 1, rhsEnd, aliases);
+          if (rhsKind === "global") {
+            for (let j = i + 1; j < braceEnd - 1; j += 1) {
+              const keyTok = tokens[j];
+              if (keyTok?.kind !== "ident" && keyTok?.kind !== "str") continue;
+              const targetKind: HostKind | null =
+                keyTok.value === "document"
+                  ? "doc"
+                  : keyTok.value === "navigator"
+                    ? "nav"
+                    : keyTok.value === "performance"
+                      ? "perf"
+                      : GLOBAL_HOSTS.has(keyTok.value)
+                        ? "global"
+                        : null;
+              if (targetKind !== null && tokens[j + 1]?.kind === "colon" && tokens[j + 2]?.kind === "ident") {
+                const aliasName = (tokens[j + 2] as { readonly kind: "ident"; readonly value: string }).value;
+                if (addAlias(aliases, targetKind, aliasName, false)) changed = true;
+              }
+            }
+          }
+        }
+      }
+      // 5. Function/arrow call passing a sensitive host as argument: `((d) => d.cookie)(document)`
+      if (tok.kind === "lParen" && fnParams.length > 0) {
+        const args = splitTopLevelArgs(tokens, i);
+        if (args) {
+          for (const arg of args) {
+            const kind = classifyHostExpr(tokens, arg.start, arg.end, aliases);
+            if (kind !== null) {
+              for (const p of fnParams) {
+                if (addAlias(aliases, kind, p, false)) changed = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  return aliases;
+}
+
+function sliceMentionsAnyIdent(
+  tokens: ReadonlyArray<EvalTok>,
+  start: number,
+  end: number,
+  targets: ReadonlySet<string>,
+): boolean {
   for (let i = start; i < end; i += 1) {
-    const tok = tokens[i];
-    if (tok?.kind === "tmplStart") return true;
-    if (tok?.kind === "ident" && OBFUSCATED_KEY_IDENTS.has(tok.value)) return true;
-  }
-  return false;
-}
-
-function parenArgsContainAnyStr(
-  tokens: ReadonlyArray<EvalTok>,
-  openParen: number,
-  targets: ReadonlySet<string>,
-): boolean {
-  const end = findMatchingParenEnd(tokens, openParen);
-  if (end === -1) return false;
-  for (let i = openParen + 1; i < end - 1; i += 1) {
-    const tok = tokens[i];
-    if (tok?.kind === "str" && targets.has(tok.value)) return true;
-  }
-  return false;
-}
-
-function parenArgsContainAnyIdent(
-  tokens: ReadonlyArray<EvalTok>,
-  openParen: number,
-  targets: ReadonlySet<string>,
-): boolean {
-  const end = findMatchingParenEnd(tokens, openParen);
-  if (end === -1) return false;
-  for (let i = openParen + 1; i < end - 1; i += 1) {
     const tok = tokens[i];
     if (tok?.kind === "ident" && targets.has(tok.value)) return true;
   }
   return false;
 }
 
-function parenArgsHaveObfuscatedSensitiveLookup(tokens: ReadonlyArray<EvalTok>, openParen: number): boolean {
-  const end = findMatchingParenEnd(tokens, openParen);
-  if (end === -1) return false;
-  return (
-    (parenArgsContainAnyIdent(tokens, openParen, SENSITIVE_PROTO_TARGETS) ||
-      parenArgsContainAnyIdent(tokens, openParen, GLOBAL_HOSTS)) &&
-    sliceHasDynamicKeyObfuscation(tokens, openParen + 1, end - 1)
-  );
+function sliceMentionsSensitiveTarget(
+  tokens: ReadonlyArray<EvalTok>,
+  start: number,
+  end: number,
+  aliases: SensitiveAliases,
+): boolean {
+  for (let i = start; i < end; i += 1) {
+    const tok = tokens[i];
+    if (tok?.kind !== "ident") continue;
+    if (
+      SENSITIVE_PROTO_TARGETS.has(tok.value) ||
+      aliases.doc.has(tok.value) ||
+      aliases.global.has(tok.value) ||
+      aliases.nav.has(tok.value) ||
+      aliases.perf.has(tok.value) ||
+      aliases.docProps.has(tok.value) ||
+      aliases.globalProps.has(tok.value) ||
+      aliases.navProps.has(tok.value) ||
+      aliases.perfProps.has(tok.value)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sliceContainsAnyStr(
+  tokens: ReadonlyArray<EvalTok>,
+  start: number,
+  end: number,
+  targets: ReadonlySet<string>,
+): boolean {
+  for (let i = start; i < end; i += 1) {
+    const tok = tokens[i];
+    if (tok?.kind === "str" && targets.has(tok.value)) return true;
+  }
+  return false;
+}
+
+function isSafeConstStringSlice(
+  tokens: ReadonlyArray<EvalTok>,
+  start: number,
+  end: number,
+  blocked: ReadonlySet<string>,
+): boolean {
+  if (end !== start + 1) return false;
+  const tok = tokens[start];
+  return tok?.kind === "str" && !blocked.has(tok.value);
 }
 
 /** Matches `.cookie`, `['cookie']`, or any non-constant dynamic bracket indexing (`document[expr]`). */
@@ -479,24 +529,35 @@ function matchesDocumentSensitiveMemberAccess(tokens: ReadonlyArray<EvalTok>, po
   return true;
 }
 
+/**
+ * Matches `.name`, `['name']`, or (when `blockDynamic` is true) ANY non-constant dynamic bracket
+ * access such as `window[k]` or `navigator[key]`. Numeric literal indices (`window[0]`) are allowed
+ * only when `allowNumericIndex` is true.
+ */
 function matchesMemberInSet(
   tokens: ReadonlyArray<EvalTok>,
   pos: number,
   names: ReadonlySet<string>,
-  blockDynamicObfuscation: boolean,
+  blockDynamic: boolean,
+  allowNumericIndex = false,
 ): boolean {
   if (isDot(tokens[pos])) {
     const m = tokens[pos + 1];
     if (m?.kind === "ident" && names.has(m.value)) return true;
+    return false;
   }
   const p = skipOptDot(tokens, pos);
   if (tokens[p]?.kind !== "lBracket") return false;
   const end = findMatchingBracketEnd(tokens, p);
-  if (end === -1) return blockDynamicObfuscation;
-  if (end === p + 3 && tokens[p + 1]?.kind === "str") {
-    return names.has((tokens[p + 1] as { readonly kind: "str"; readonly value: string }).value);
+  if (end === -1) return blockDynamic;
+  const inner = tokens[p + 1];
+  if (end === p + 3 && inner?.kind === "str") {
+    return names.has(inner.value);
   }
-  return blockDynamicObfuscation && sliceHasDynamicKeyObfuscation(tokens, p + 1, end - 1);
+  if (allowNumericIndex && end === p + 3 && inner?.kind === "num") {
+    return false;
+  }
+  return blockDynamic;
 }
 
 function matchMethodAfter(
@@ -516,50 +577,21 @@ function matchMethodAfter(
   return -1;
 }
 
-function isDocumentLikeRhs(tokens: ReadonlyArray<EvalTok>, rhs: number): boolean {
-  const rhsTok = tokens[rhs];
-  if (isIdent(rhsTok, "document")) return true;
-  if (
-    rhsTok?.kind === "ident" &&
-    GLOBAL_HOSTS.has(rhsTok.value) &&
-    isDot(tokens[rhs + 1]) &&
-    isIdent(tokens[rhs + 2], "document")
-  ) {
-    return true;
-  }
-  if (
-    (isIdent(rhsTok, "Document") || isIdent(rhsTok, "HTMLDocument")) &&
-    isDot(tokens[rhs + 1]) &&
-    isIdent(tokens[rhs + 2], "prototype")
-  ) {
-    return true;
-  }
-  if (isIdent(rhsTok, "Object") || isIdent(rhsTok, "Reflect")) {
-    const protoParen = matchMethodAfter(tokens, rhs + 1, GET_PROTOTYPE_OF_METHODS);
-    if (protoParen !== -1 && parenArgsContainAnyIdent(tokens, protoParen, DOC_PROTOTYPE_TARGETS)) {
-      return true;
-    }
-  }
+function matchesGlobalSensitiveChain(tokens: ReadonlyArray<EvalTok>, pos: number): boolean {
+  if (matchesMemberInSet(tokens, pos, BLOCKED_GLOBAL_PROPS, true, true)) return true;
+  const m = matchSimpleMemberName(tokens, pos);
+  if (!m) return false;
+  if (m.name === "document" && matchesDocumentSensitiveMemberAccess(tokens, m.next)) return true;
+  if (m.name === "navigator" && matchesMemberInSet(tokens, m.next, CREDENTIALS_SET, true)) return true;
+  if (m.name === "performance" && matchesMemberInSet(tokens, m.next, BLOCKED_PERF_METHODS, true)) return true;
   return false;
 }
 
-function isGlobalLikeRhs(tokens: ReadonlyArray<EvalTok>, rhs: number): boolean {
-  const tok = tokens[rhs];
-  return tok?.kind === "ident" && GLOBAL_HOSTS.has(tok.value);
-}
-
-function isHostOrProtoRhs(tokens: ReadonlyArray<EvalTok>, rhs: number, instance: string, ctor: string): boolean {
-  const tok = tokens[rhs];
-  if (isIdent(tok, instance)) return true;
-  if (
-    tok?.kind === "ident" &&
-    GLOBAL_HOSTS.has(tok.value) &&
-    isDot(tokens[rhs + 1]) &&
-    isIdent(tokens[rhs + 2], instance)
-  ) {
-    return true;
-  }
-  return isIdent(tok, ctor) && isDot(tokens[rhs + 1]) && isIdent(tokens[rhs + 2], "prototype");
+function isSensitiveHostMemberBlocked(tokens: ReadonlyArray<EvalTok>, pos: number, kind: HostKind): boolean {
+  if (kind === "doc") return matchesDocumentSensitiveMemberAccess(tokens, pos);
+  if (kind === "global") return matchesGlobalSensitiveChain(tokens, pos);
+  if (kind === "nav") return matchesMemberInSet(tokens, pos, CREDENTIALS_SET, true);
+  return matchesMemberInSet(tokens, pos, BLOCKED_PERF_METHODS, true);
 }
 
 /**
@@ -572,46 +604,82 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
     return { blocked: false };
   }
   const tokens = tokenizeJsForCookieGuard(expression);
+  const aliases = collectSensitiveAliases(tokens);
+
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;
+    const precededByDot = i > 0 && isDot(tokens[i - 1]);
 
-    // 1. Direct cookieStore / localStorage / sessionStorage / indexedDB / standalone caches
-    if (tok.kind === "ident" && BLOCKED_GLOBALS.has(tok.value)) {
+    // 1. Standalone blocked globals (not local object properties like `cfg.localStorage` or `{ localStorage: false }`).
+    if (
+      tok.kind === "ident" &&
+      BLOCKED_GLOBALS.has(tok.value) &&
+      !precededByDot &&
+      tokens[i + 1]?.kind !== "colon"
+    ) {
       return { blocked: true, reason: COOKIE_BLOCK_REASON };
     }
-    if (tok.kind === "ident" && tok.value === "caches" && (i === 0 || !isDot(tokens[i - 1]))) {
+
+    // 2. Dynamic code execution smuggling (`eval(...)`, `Function(...)`, `.constructor(...)`).
+    if (tok.kind === "ident" && (tok.value === "eval" || tok.value === "Function") && !precededByDot) {
+      if (tokens[i + 1]?.kind === "lParen") return { blocked: true, reason: COOKIE_BLOCK_REASON };
+    }
+    if (tok.kind === "ident" && tok.value === "constructor" && precededByDot && tokens[i + 1]?.kind === "lParen") {
       return { blocked: true, reason: COOKIE_BLOCK_REASON };
     }
-    if (tok.kind === "ident" && GLOBAL_HOSTS.has(tok.value)) {
-      if (matchesMemberInSet(tokens, i + 1, BLOCKED_GLOBAL_PROPS, true)) {
+
+    // 3. `with (...)` statement referencing any sensitive host/alias.
+    if (tok.kind === "ident" && tok.value === "with" && !precededByDot && tokens[i + 1]?.kind === "lParen") {
+      const wEnd = findMatchingParenEnd(tokens, i + 1);
+      if (wEnd === -1 || sliceMentionsSensitiveTarget(tokens, i + 2, wEnd - 1, aliases)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
 
-    // 2. Storage.prototype
-    if (tok.kind === "ident" && tok.value === "Storage") {
+    // 4. Global hosts, global aliases, and global-yielding properties (`.contentWindow`, `.defaultView`, etc.).
+    if (
+      tok.kind === "ident" &&
+      ((!precededByDot && aliases.global.has(tok.value)) || (precededByDot && aliases.globalProps.has(tok.value)))
+    ) {
+      if (matchesGlobalSensitiveChain(tokens, i + 1)) {
+        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      }
       if (
-        (isDot(tokens[i + 1]) && isIdent(tokens[i + 2], "prototype")) ||
-        (tokens[i + 1]?.kind === "lBracket" && isStr(tokens[i + 2], "prototype"))
+        isDot(tokens[i + 1]) &&
+        isIdent(tokens[i + 2], "eval") &&
+        tokens[i + 3]?.kind === "lParen"
       ) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
 
-    // 3. navigator.credentials / Navigator.prototype.credentials
-    if (tok.kind === "ident" && tok.value === "navigator") {
-      if (matchesMemberInSet(tokens, i + 1, new Set(["credentials"]), true)) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
-      }
-    }
-    if (tok.kind === "ident" && tok.value === "Navigator" && isDot(tokens[i + 1]) && isIdent(tokens[i + 2], "prototype")) {
-      if (matchesMemberInSet(tokens, i + 3, new Set(["credentials"]), true)) {
+    // 5. Storage.prototype / Storage[dynamic]
+    if (tok.kind === "ident" && tok.value === "Storage" && !precededByDot) {
+      if (matchesMemberInSet(tokens, i + 1, new Set(["prototype"]), true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
 
-    // 4. performance.getEntries* / Performance.prototype.getEntries*
-    if (tok.kind === "ident" && tok.value === "performance") {
+    // 6. navigator / Navigator.prototype / nav aliases / navProps
+    if (
+      tok.kind === "ident" &&
+      ((!precededByDot && aliases.nav.has(tok.value)) || (precededByDot && aliases.navProps.has(tok.value)))
+    ) {
+      if (matchesMemberInSet(tokens, i + 1, CREDENTIALS_SET, true)) {
+        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      }
+    }
+    if (tok.kind === "ident" && tok.value === "Navigator" && isDot(tokens[i + 1]) && isIdent(tokens[i + 2], "prototype")) {
+      if (matchesMemberInSet(tokens, i + 3, CREDENTIALS_SET, true)) {
+        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      }
+    }
+
+    // 7. performance / Performance.prototype / perf aliases / perfProps
+    if (
+      tok.kind === "ident" &&
+      ((!precededByDot && aliases.perf.has(tok.value)) || (precededByDot && aliases.perfProps.has(tok.value)))
+    ) {
       if (matchesMemberInSet(tokens, i + 1, BLOCKED_PERF_METHODS, true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
@@ -622,8 +690,11 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
       }
     }
 
-    // 5. document.cookie / document['cookie'] / document[dynamic] / document.__proto__.cookie
-    if (tok.kind === "ident" && tok.value === "document") {
+    // 8. document / doc aliases / docProps / Document.prototype / HTMLDocument.prototype / ['document']
+    if (
+      tok.kind === "ident" &&
+      ((!precededByDot && aliases.doc.has(tok.value)) || (precededByDot && aliases.docProps.has(tok.value)))
+    ) {
       if (matchesDocumentSensitiveMemberAccess(tokens, i + 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
@@ -631,82 +702,135 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
-
-    // 6. Document.prototype.cookie / HTMLDocument.prototype[...]
     if (tok.kind === "ident" && (tok.value === "Document" || tok.value === "HTMLDocument")) {
       if (isDot(tokens[i + 1]) && isIdent(tokens[i + 2], "prototype") && matchesDocumentSensitiveMemberAccess(tokens, i + 3)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
-
-    // 7. ['document'].cookie / ['document'][...]
     if (tok.kind === "lBracket" && isStr(tokens[i + 1], "document") && tokens[i + 2]?.kind === "rBracket") {
       if (matchesDocumentSensitiveMemberAccess(tokens, i + 3)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
     }
 
-    // 8. Object.getPrototypeOf(document)... / Reflect.getPrototypeOf(document)...
+    // 9. Parenthesized / array-wrapped / IIFE-returned sensitive host expressions:
+    // `(0, document).cookie`, `[document][0].cookie`, `(() => document)().cookie`
+    if (tok.kind === "lParen") {
+      const close = findMatchingParenEnd(tokens, i);
+      if (close !== -1) {
+        const innerKind = classifyHostExpr(tokens, i + 1, close - 1, aliases);
+        if (innerKind !== null && isSensitiveHostMemberBlocked(tokens, close, innerKind)) {
+          return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        }
+        // `(() => document)().cookie` or `(function(){ return document; })()[k]`
+        if (tokens[close]?.kind === "lParen") {
+          const callEnd = findMatchingParenEnd(tokens, close);
+          if (callEnd !== -1 && sliceMentionsSensitiveTarget(tokens, i + 1, close - 1, aliases)) {
+            if (
+              matchesDocumentSensitiveMemberAccess(tokens, callEnd) ||
+              matchesMemberInSet(tokens, callEnd, BLOCKED_REFLECT_PROPS, true)
+            ) {
+              return { blocked: true, reason: COOKIE_BLOCK_REASON };
+            }
+          }
+        }
+      }
+    }
+    if (tok.kind === "lBracket") {
+      const close = findMatchingBracketEnd(tokens, i);
+      if (close !== -1 && tokens[close]?.kind === "lBracket") {
+        const idxEnd = findMatchingBracketEnd(tokens, close);
+        if (idxEnd !== -1) {
+          const innerKind = classifyHostExpr(tokens, i + 1, close - 1, aliases);
+          if (innerKind !== null && isSensitiveHostMemberBlocked(tokens, idxEnd, innerKind)) {
+            return { blocked: true, reason: COOKIE_BLOCK_REASON };
+          }
+        }
+      }
+    }
+
+    // 10. Object.getPrototypeOf(...) / Reflect.getPrototypeOf(...)
     if (tok.kind === "ident" && (tok.value === "Object" || tok.value === "Reflect")) {
       const protoPos = matchMethodAfter(tokens, i + 1, GET_PROTOTYPE_OF_METHODS);
-      if (protoPos !== -1 && parenArgsContainAnyIdent(tokens, protoPos, DOC_PROTOTYPE_TARGETS)) {
+      if (protoPos !== -1) {
         const afterParen = findMatchingParenEnd(tokens, protoPos);
-        if (afterParen !== -1 && matchesDocumentSensitiveMemberAccess(tokens, afterParen)) {
+        if (
+          afterParen !== -1 &&
+          sliceMentionsSensitiveTarget(tokens, protoPos + 1, afterParen - 1, aliases) &&
+          (matchesDocumentSensitiveMemberAccess(tokens, afterParen) ||
+            matchesMemberInSet(tokens, afterParen, BLOCKED_REFLECT_PROPS, true))
+        ) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
       }
     }
 
-    // 9. Reflect.get/set/getOwnPropertyDescriptor(..., 'cookie' | 'localStorage' | ...)
+    // 11. Reflect.get/set/getOwnPropertyDescriptor & Object.getOwnPropertyDescriptor(s)
     if (tok.kind === "ident" && tok.value === "Reflect") {
       const parenPos = matchMethodAfter(tokens, i + 1, REFLECT_METHODS);
-      if (
-        parenPos !== -1 &&
-        (parenArgsContainAnyStr(tokens, parenPos, BLOCKED_REFLECT_PROPS) ||
-          parenArgsHaveObfuscatedSensitiveLookup(tokens, parenPos))
-      ) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      if (parenPos !== -1) {
+        const args = splitTopLevelArgs(tokens, parenPos);
+        if (!args) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        const targetArg = args[0];
+        const keyArg = args[1];
+        if (keyArg && sliceContainsAnyStr(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS)) {
+          return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        }
+        if (
+          targetArg &&
+          sliceMentionsSensitiveTarget(tokens, targetArg.start, targetArg.end, aliases) &&
+          (!keyArg || !isSafeConstStringSlice(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS))
+        ) {
+          return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        }
       }
     }
-
-    // 10. Object.getOwnPropertyDescriptor(...) & Object.getOwnPropertyDescriptors(...)
     if (tok.kind === "ident" && tok.value === "Object") {
       const descPos = matchMethodAfter(tokens, i + 1, GET_OWN_PROP_DESC_METHODS);
-      if (
-        descPos !== -1 &&
-        (parenArgsContainAnyStr(tokens, descPos, BLOCKED_REFLECT_PROPS) ||
-          parenArgsHaveObfuscatedSensitiveLookup(tokens, descPos))
-      ) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      if (descPos !== -1) {
+        const args = splitTopLevelArgs(tokens, descPos);
+        if (!args) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        const targetArg = args[0];
+        const keyArg = args[1];
+        if (keyArg && sliceContainsAnyStr(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS)) {
+          return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        }
+        if (
+          targetArg &&
+          sliceMentionsSensitiveTarget(tokens, targetArg.start, targetArg.end, aliases) &&
+          (!keyArg || !isSafeConstStringSlice(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS))
+        ) {
+          return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        }
       }
       const descsPos = matchMethodAfter(tokens, i + 1, GET_OWN_PROP_DESCS_METHODS);
-      if (descsPos !== -1 && parenArgsContainAnyIdent(tokens, descsPos, SENSITIVE_PROTO_TARGETS)) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      if (descsPos !== -1) {
+        const afterParen = findMatchingParenEnd(tokens, descsPos);
+        if (afterParen === -1 || sliceMentionsSensitiveTarget(tokens, descsPos + 1, afterParen - 1, aliases)) {
+          return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        }
       }
     }
 
-    // 11. __lookupGetter__ / __lookupSetter__
+    // 12. __lookupGetter__ / __lookupSetter__
     if (tok.kind === "ident" && (tok.value === "__lookupGetter__" || tok.value === "__lookupSetter__")) {
-      if (
-        parenArgsContainAnyStr(tokens, i + 1, BLOCKED_REFLECT_PROPS) ||
-        (tokens[i + 1]?.kind === "lParen" &&
-          (() => {
-            const end = findMatchingParenEnd(tokens, i + 1);
-            return end !== -1 && sliceHasDynamicKeyObfuscation(tokens, i + 2, end - 1);
-          })())
-      ) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      if (tokens[i + 1]?.kind === "lParen") {
+        const args = splitTopLevelArgs(tokens, i + 1);
+        const keyArg = args?.[0];
+        if (!args || !keyArg || !isSafeConstStringSlice(tokens, keyArg.start, keyArg.end, BLOCKED_REFLECT_PROPS)) {
+          return { blocked: true, reason: COOKIE_BLOCK_REASON };
+        }
       }
     }
 
-    // 12. Object destructuring: const { cookie } = document, const { localStorage } = window, etc.
+    // 13. Object destructuring: const { cookie } = document/alias, const { localStorage } = window/alias, etc.
     if (tok.kind === "lBrace") {
       let depth = 1;
       let sawCookie = false;
       let sawGlobalBlocked = false;
       let sawCredentials = false;
       let sawPerf = false;
-      let sawDynamicComputedKey = false;
+      let sawDynamicOrRest = false;
       let j = i + 1;
       while (j < tokens.length && depth > 0) {
         const cur = tokens[j] as EvalTok;
@@ -717,8 +841,10 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
         } else if (cur.kind === "lBracket") {
           const bEnd = findMatchingBracketEnd(tokens, j);
           if (bEnd === -1 || !(bEnd === j + 3 && tokens[j + 1]?.kind === "str")) {
-            sawDynamicComputedKey = true;
+            sawDynamicOrRest = true;
           }
+        } else if (cur.kind === "dot" && tokens[j + 1]?.kind === "dot" && tokens[j + 2]?.kind === "dot") {
+          sawDynamicOrRest = true;
         } else if (cur.kind === "ident" || cur.kind === "str") {
           if (cur.value === "cookie") sawCookie = true;
           if (BLOCKED_GLOBAL_PROPS.has(cur.value)) sawGlobalBlocked = true;
@@ -728,17 +854,18 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
         j += 1;
       }
       if (tokens[j]?.kind === "rBrace" && tokens[j + 1]?.kind === "eq") {
-        const rhs = j + 2;
-        if ((sawCookie || sawDynamicComputedKey) && isDocumentLikeRhs(tokens, rhs)) {
+        const rhsEnd = findExprEnd(tokens, j + 2);
+        const rhsKind = classifyHostExpr(tokens, j + 2, rhsEnd, aliases);
+        if (rhsKind === "doc" && (sawCookie || sawDynamicOrRest)) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
-        if ((sawGlobalBlocked || sawDynamicComputedKey) && isGlobalLikeRhs(tokens, rhs)) {
+        if (rhsKind === "global" && (sawGlobalBlocked || sawDynamicOrRest)) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
-        if ((sawCredentials || sawDynamicComputedKey) && isHostOrProtoRhs(tokens, rhs, "navigator", "Navigator")) {
+        if (rhsKind === "nav" && (sawCredentials || sawDynamicOrRest)) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
-        if ((sawPerf || sawDynamicComputedKey) && isHostOrProtoRhs(tokens, rhs, "performance", "Performance")) {
+        if (rhsKind === "perf" && (sawPerf || sawDynamicOrRest)) {
           return { blocked: true, reason: COOKIE_BLOCK_REASON };
         }
       }
