@@ -845,9 +845,14 @@ let unmodifiedIndex: {
  * not evaluated. The index is rebuilt only when the resolved keybindings change (a new resolvedCache), and the call
  * reads no DOM, so the window keydown path can skip plain typing without resolving it.
  */
-export function unmodifiedKeybindingCommands(
-  event: Pick<ShortcutEventLike, "key" | "code" | "shiftKey" | "altKey" | "metaKey" | "ctrlKey">,
-): ReadonlyArray<KeybindingCommand> {
+export function unmodifiedKeybindingCommands(event: {
+  readonly key: string;
+  readonly code?: string | undefined;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+}): ReadonlyArray<KeybindingCommand> {
   const keybindings = getResolvedKeybindings();
   if (unmodifiedIndex?.source !== keybindings) {
     const byKey = new Map<string, KeybindingCommand[]>();
@@ -862,7 +867,8 @@ export function unmodifiedKeybindingCommands(
   }
   if (unmodifiedIndex.byKey.size === 0) return NO_COMMANDS;
   let found: KeybindingCommand[] | null = null;
-  for (const key of resolveEventKeys(event)) {
+  // resolveEventKeys reads code with ?. (an absent code and an undefined one are the same to it).
+  for (const key of resolveEventKeys(event as ShortcutEventLike)) {
     const commands = unmodifiedIndex.byKey.get(key);
     if (commands) (found ??= []).push(...commands);
   }

@@ -107,43 +107,14 @@ function currentPlatform(): string {
   return typeof navigator === "undefined" ? "" : navigator.platform;
 }
 
-// Every focus context resolveDailyShortcut can pass a lookup (modelPickerOpen undefined reads as false), so a lookup
-// without unmodifiedKeyCommands still finds a bare key whose when clause holds in any of them.
-type LookupContext = Parameters<DailyShortcutLookup["resolveCommand"]>[1];
-let probeContexts: { readonly platform: string; readonly contexts: ReadonlyArray<LookupContext> } | null = null;
-function lookupProbeContexts(platform: string): ReadonlyArray<LookupContext> {
-  if (probeContexts?.platform === platform) return probeContexts.contexts;
-  const contexts: LookupContext[] = [];
-  for (const terminalFocus of [false, true]) {
-    for (const editableFocus of [false, true]) {
-      for (const modelPickerOpen of [false, true]) {
-        contexts.push(Object.freeze({ platform, terminalFocus, editableFocus, modelPickerOpen }));
-      }
-    }
-  }
-  probeContexts = { platform, contexts };
-  return contexts;
-}
-
 // Whether resolveDailyShortcut turns a lookup command into an action at all: asked of the resolver itself (no focus,
 // no overlay, a running turn), so the answer follows its switch. Commands it ignores (usage.cost on the plain c key,
 // files.pageDown) can never make a plain key a daily shortcut.
 const PROBE_EVENT: ShortcutKeyEventLike = { key: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
 const PROBE_CONTEXT: DailyShortcutContext = {
-  platform: "",
-  inTerminal: false,
-  inEditable: false,
-  inNonComposerInput: false,
-  inContentEditable: false,
-  inSideChat: false,
-  inBrowserSurface: false,
-  inKeybindingCapture: false,
-  hasOverlay: false,
-  modelPickerOpen: false,
-  shortcutsHelpOpen: false,
-  hasOtherOverlay: false,
-  inExpandedCombobox: false,
-  canStopTurn: true,
+  platform: "", inTerminal: false, inEditable: false, inNonComposerInput: false, inContentEditable: false,
+  inSideChat: false, inBrowserSurface: false, inKeybindingCapture: false, hasOverlay: false, modelPickerOpen: false,
+  shortcutsHelpOpen: false, hasOtherOverlay: false, inExpandedCombobox: false, canStopTurn: true,
 };
 const dailyCommandCache = new Map<string, boolean>();
 export function isDailyShortcutCommand(command: string): boolean {
@@ -177,8 +148,15 @@ export function mayMatchDailyShortcutEvent(
     }
     return false;
   }
-  for (const context of lookupProbeContexts(platform)) {
-    const command = lookup.resolveCommand(event, context);
+  // Without the index (forwarded menu commands, test lookups) ask every focus context resolveDailyShortcut can pass
+  // (modelPickerOpen undefined reads as false), so a bare key whose when clause holds in any of them still passes.
+  for (let bits = 0; bits < 8; bits += 1) {
+    const command = lookup.resolveCommand(event, {
+      platform,
+      terminalFocus: (bits & 1) !== 0,
+      editableFocus: (bits & 2) !== 0,
+      modelPickerOpen: (bits & 4) !== 0,
+    });
     if (command !== null && isDailyShortcutCommand(command)) return true;
   }
   return false;

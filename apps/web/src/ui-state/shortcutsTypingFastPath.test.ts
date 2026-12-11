@@ -22,6 +22,7 @@ function keyEvent(key: string, patch: Partial<ShortcutKeyEventLike> = {}): Dispa
 }
 
 function deps(lookup: DailyShortcutLookup, patch: { mode?: UiState["mode"]; cards?: Record<string, unknown>; threadId?: string } = {}) {
+  const command = vi.fn(async (_command: unknown) => ({ ok: true as const, value: undefined }));
   return {
     state: {
       ui: { ...DEFAULT_UI, mode: patch.mode ?? "threads", threadId: patch.threadId ?? null } as UiState,
@@ -31,7 +32,8 @@ function deps(lookup: DailyShortcutLookup, patch: { mode?: UiState["mode"]; card
       cards: (patch.cards ?? {}) as never,
       projects: [],
     },
-    client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
+    client: { command } as never,
+    command,
     setUi: vi.fn(),
     toggleSidebar: vi.fn(),
     toggleShortcutsHelp: vi.fn(),
@@ -108,7 +110,7 @@ describe("dispatchDailyShortcut plain typing fast path", () => {
     const escDeps = deps(liveDailyShortcutLookup, { cards: { t1: card }, threadId: "t1" });
     const esc = keyEvent("Escape", { target: input });
     expect(dispatchDailyShortcut(esc, escDeps)).toBe(true);
-    expect(escDeps.client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t1" });
+    expect(escDeps.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t1" });
     const sidebarDeps = deps(liveDailyShortcutLookup);
     expect(dispatchDailyShortcut(keyEvent("ㅠ", { metaKey: true, code: "KeyB", isComposing: true, target: input }), sidebarDeps)).toBe(true);
     expect(sidebarDeps.toggleSidebar).toHaveBeenCalledTimes(1);
