@@ -602,6 +602,26 @@ impl AppEngine for RoutingAppEngine {
             .on_turn_ended(session_key, turn_rank, reason)
             .await;
     }
+
+    async fn begin_cell_clipboard_copy(&self, thread: &ThreadId, cell_id: &str) -> Option<i64> {
+        self.local.begin_cell_clipboard_copy(thread, cell_id).await
+    }
+
+    async fn finish_cell_clipboard_copy(
+        &self,
+        thread: &ThreadId,
+        cell_id: &str,
+        before: Option<i64>,
+        succeeded: bool,
+    ) {
+        self.local
+            .finish_cell_clipboard_copy(thread, cell_id, before, succeeded)
+            .await;
+    }
+
+    async fn cell_owns_clipboard(&self, thread: &ThreadId, cell_id: &str) -> bool {
+        self.local.cell_owns_clipboard(thread, cell_id).await
+    }
 }
 
 #[cfg(test)]

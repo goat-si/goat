@@ -1,4 +1,7 @@
-//! The cookie guard for `evaluate`: a small JS tokenizer that refuses expressions reading `document.cookie`.
+//! The evaluate guard for `evaluate` and `waitForFunction`: an O(N) JS tokenizer that refuses
+//! expressions reading or modifying browser cookies, Web Storage, IndexedDB, Cache Storage,
+//! `navigator.credentials`, or `performance.getEntries*` (including template-literal and dynamic
+//! bracket obfuscation).
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum EvalTok {
@@ -14,8 +17,44 @@ pub(super) enum EvalTok {
     RBrace,
     Eq,
     Plus,
+    TmplStart,
+    TmplExprStart,
+    TmplExprEnd,
+    TmplEnd,
     Other,
 }
+
+const GLOBAL_HOSTS: &[&str] = &["window", "self", "globalThis", "top", "parent", "frames"];
+const BLOCKED_GLOBALS: &[&str] = &["cookieStore", "localStorage", "sessionStorage", "indexedDB"];
+const BLOCKED_GLOBAL_PROPS: &[&str] = &[
+    "cookieStore",
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "caches",
+];
+const BLOCKED_PERF_METHODS: &[&str] = &["getEntries", "getEntriesByType", "getEntriesByName"];
+const BLOCKED_REFLECT_PROPS: &[&str] = &[
+    "cookie",
+    "cookieStore",
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "caches",
+    "credentials",
+    "getEntries",
+    "getEntriesByType",
+    "getEntriesByName",
+];
+const OBFUSCATED_KEY_IDENTS: &[&str] = &["fromCharCode", "fromCodePoint", "atob"];
+const SENSITIVE_PROTO_TARGETS: &[&str] = &[
+    "document",
+    "Document",
+    "HTMLDocument",
+    "Storage",
+    "Navigator",
+    "Performance",
+];
 
 pub(super) fn decode_js_escapes(raw: &str) -> String {
     let bytes = raw.as_bytes();
@@ -67,6 +106,92 @@ pub(super) fn decode_js_escapes(raw: &str) -> String {
     out
 }
 
+fn collapse_string_concat(mut input: Vec<EvalTok>) -> (Vec<EvalTok>, bool) {
+    let mut tokens: Vec<EvalTok> = Vec::with_capacity(input.len());
+    let mut changed = false;
+    let mut idx = 0;
+    while idx < input.len() {
+        if let EvalTok::Str(first) = &input[idx] {
+            let mut combined = first.clone();
+            idx += 1;
+            while idx + 1 < input.len() && input[idx] == EvalTok::Plus {
+                if let EvalTok::Str(next) = &input[idx + 1] {
+                    combined.push_str(next);
+                    idx += 2;
+                    changed = true;
+                } else {
+                    break;
+                }
+            }
+            tokens.push(EvalTok::Str(combined));
+        } else {
+            tokens.push(std::mem::replace(&mut input[idx], EvalTok::Other));
+            idx += 1;
+        }
+    }
+    (tokens, changed)
+}
+
+fn fold_constant_templates(mut input: Vec<EvalTok>) -> (Vec<EvalTok>, bool) {
+    let mut out: Vec<EvalTok> = Vec::with_capacity(input.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == EvalTok::TmplStart {
+            let mut j = i + 1;
+            let mut has_nested = false;
+            while j < input.len() && input[j] != EvalTok::TmplEnd {
+                if input[j] == EvalTok::TmplStart {
+                    has_nested = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !has_nested && j < input.len() && input[j] == EvalTok::TmplEnd {
+                let mut constant = true;
+                let mut combined = String::new();
+                let mut k = i + 1;
+                while k < j {
+                    match &input[k] {
+                        EvalTok::Str(s) => {
+                            combined.push_str(s);
+                            k += 1;
+                        }
+                        EvalTok::TmplExprStart => {
+                            k += 1;
+                            if k < j && input[k] == EvalTok::TmplExprEnd {
+                                k += 1;
+                            } else if k + 1 < j
+                                && let EvalTok::Str(s) = &input[k]
+                                && input[k + 1] == EvalTok::TmplExprEnd
+                            {
+                                combined.push_str(s);
+                                k += 2;
+                            } else {
+                                constant = false;
+                                break;
+                            }
+                        }
+                        _ => {
+                            constant = false;
+                            break;
+                        }
+                    }
+                }
+                if constant {
+                    out.push(EvalTok::Str(combined));
+                    changed = true;
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(std::mem::replace(&mut input[i], EvalTok::Other));
+        i += 1;
+    }
+    (out, changed)
+}
+
 pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
     let chars: Vec<char> = expression.chars().collect();
     let len = chars.len();
@@ -76,7 +201,6 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
     let mut i = 0;
 
     let scan_template_chunk = |i: &mut usize,
-                               is_head: bool,
                                raw_tokens: &mut Vec<EvalTok>,
                                template_brace_stack: &mut Vec<usize>,
                                brace_depth: &mut usize| {
@@ -90,7 +214,8 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
                 continue;
             }
             if c == '$' && *i + 1 < len && chars[*i + 1] == '{' {
-                raw_tokens.push(EvalTok::Other);
+                raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
+                raw_tokens.push(EvalTok::TmplExprStart);
                 template_brace_stack.push(*brace_depth);
                 *brace_depth += 1;
                 *i += 2;
@@ -98,16 +223,14 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
             }
             *i += 1;
             if c == '`' {
-                if is_head {
-                    raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
-                } else {
-                    raw_tokens.push(EvalTok::Other);
-                }
+                raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
+                raw_tokens.push(EvalTok::TmplEnd);
                 return;
             }
             buf.push(c);
         }
-        raw_tokens.push(EvalTok::Other);
+        raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
+        raw_tokens.push(EvalTok::TmplEnd);
     };
 
     while i < len {
@@ -154,9 +277,9 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
         }
         if ch == '`' {
             i += 1;
+            raw_tokens.push(EvalTok::TmplStart);
             scan_template_chunk(
                 &mut i,
-                true,
                 &mut raw_tokens,
                 &mut template_brace_stack,
                 &mut brace_depth,
@@ -174,9 +297,9 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
                 template_brace_stack.pop();
                 brace_depth -= 1;
                 i += 1;
+                raw_tokens.push(EvalTok::TmplExprEnd);
                 scan_template_chunk(
                     &mut i,
-                    false,
                     &mut raw_tokens,
                     &mut template_brace_stack,
                     &mut brace_depth,
@@ -244,28 +367,16 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
         i += 1;
     }
 
-    // Collapse adjacent string concatenations (`'coo' + 'kie'` -> `'cookie'`).
-    let mut tokens: Vec<EvalTok> = Vec::with_capacity(raw_tokens.len());
-    let mut idx = 0;
-    while idx < raw_tokens.len() {
-        if let EvalTok::Str(first) = &raw_tokens[idx] {
-            let mut combined = first.clone();
-            idx += 1;
-            while idx + 1 < raw_tokens.len() && raw_tokens[idx] == EvalTok::Plus {
-                if let EvalTok::Str(next) = &raw_tokens[idx + 1] {
-                    combined.push_str(next);
-                    idx += 2;
-                } else {
-                    break;
-                }
-            }
-            tokens.push(EvalTok::Str(combined));
-        } else {
-            tokens.push(std::mem::replace(&mut raw_tokens[idx], EvalTok::Other));
-            idx += 1;
+    let mut tokens = raw_tokens;
+    for _ in 0..8 {
+        let (t1, c1) = collapse_string_concat(tokens);
+        let (t2, c2) = fold_constant_templates(t1);
+        tokens = t2;
+        if !c1 && !c2 {
+            break;
         }
     }
-    tokens
+    collapse_string_concat(tokens).0
 }
 
 pub(super) fn is_dot(tok: Option<&EvalTok>) -> bool {
@@ -280,45 +391,78 @@ pub(super) fn skip_opt_dot(tokens: &[EvalTok], pos: usize) -> usize {
     }
 }
 
-pub(super) fn find_matching_paren_end(tokens: &[EvalTok], open_paren: usize) -> Option<usize> {
-    if tokens.get(open_paren) != Some(&EvalTok::LParen) {
+fn find_matching_delim_end(
+    tokens: &[EvalTok],
+    open_pos: usize,
+    open_tok: &EvalTok,
+    close_tok: &EvalTok,
+) -> Option<usize> {
+    if tokens.get(open_pos) != Some(open_tok) {
         return None;
     }
     let mut depth = 0usize;
-    for (offset, tok) in tokens[open_paren..].iter().enumerate() {
-        match tok {
-            EvalTok::LParen => depth += 1,
-            EvalTok::RParen => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(open_paren + offset + 1);
-                }
+    for (offset, tok) in tokens[open_pos..].iter().enumerate() {
+        if tok == open_tok {
+            depth += 1;
+        } else if tok == close_tok {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(open_pos + offset + 1);
             }
-            _ => {}
         }
     }
     None
 }
 
-pub(super) fn paren_args_contain_str(tokens: &[EvalTok], open_paren: usize, target: &str) -> bool {
+pub(super) fn find_matching_paren_end(tokens: &[EvalTok], open_paren: usize) -> Option<usize> {
+    find_matching_delim_end(tokens, open_paren, &EvalTok::LParen, &EvalTok::RParen)
+}
+
+fn find_matching_bracket_end(tokens: &[EvalTok], open_bracket: usize) -> Option<usize> {
+    find_matching_delim_end(tokens, open_bracket, &EvalTok::LBracket, &EvalTok::RBracket)
+}
+
+fn slice_has_dynamic_key_obfuscation(tokens: &[EvalTok]) -> bool {
+    tokens.iter().any(|tok| match tok {
+        EvalTok::TmplStart => true,
+        EvalTok::Ident(id) => OBFUSCATED_KEY_IDENTS.contains(&id.as_str()),
+        _ => false,
+    })
+}
+
+fn paren_args_contain_any_str(tokens: &[EvalTok], open_paren: usize, targets: &[&str]) -> bool {
     let Some(end) = find_matching_paren_end(tokens, open_paren) else {
         return false;
     };
     tokens[open_paren + 1..end - 1]
         .iter()
-        .any(|tok| matches!(tok, EvalTok::Str(s) if s == target))
+        .any(|tok| matches!(tok, EvalTok::Str(s) if targets.contains(&s.as_str())))
 }
 
-pub(super) fn paren_args_contain_doc_ident(tokens: &[EvalTok], open_paren: usize) -> bool {
+fn paren_args_contain_any_ident(tokens: &[EvalTok], open_paren: usize, targets: &[&str]) -> bool {
     let Some(end) = find_matching_paren_end(tokens, open_paren) else {
         return false;
     };
-    tokens[open_paren + 1..end - 1].iter().any(|tok| {
-        matches!(
-            tok,
-            EvalTok::Ident(id) if matches!(id.as_str(), "document" | "Document" | "HTMLDocument")
-        )
-    })
+    tokens[open_paren + 1..end - 1]
+        .iter()
+        .any(|tok| matches!(tok, EvalTok::Ident(id) if targets.contains(&id.as_str())))
+}
+
+fn paren_args_have_obfuscated_sensitive_lookup(tokens: &[EvalTok], open_paren: usize) -> bool {
+    let Some(end) = find_matching_paren_end(tokens, open_paren) else {
+        return false;
+    };
+    (paren_args_contain_any_ident(tokens, open_paren, SENSITIVE_PROTO_TARGETS)
+        || paren_args_contain_any_ident(tokens, open_paren, GLOBAL_HOSTS))
+        && slice_has_dynamic_key_obfuscation(&tokens[open_paren + 1..end - 1])
+}
+
+pub(super) fn paren_args_contain_doc_ident(tokens: &[EvalTok], open_paren: usize) -> bool {
+    paren_args_contain_any_ident(
+        tokens,
+        open_paren,
+        &["document", "Document", "HTMLDocument"],
+    )
 }
 
 pub(super) fn matches_cookie_member_access(tokens: &[EvalTok], pos: usize) -> bool {
@@ -328,9 +472,45 @@ pub(super) fn matches_cookie_member_access(tokens: &[EvalTok], pos: usize) -> bo
         return true;
     }
     let p = skip_opt_dot(tokens, pos);
-    tokens.get(p) == Some(&EvalTok::LBracket)
-        && matches!(tokens.get(p + 1), Some(EvalTok::Str(s)) if s == "cookie")
-        && tokens.get(p + 2) == Some(&EvalTok::RBracket)
+    if tokens.get(p) != Some(&EvalTok::LBracket) {
+        return false;
+    }
+    let Some(end) = find_matching_bracket_end(tokens, p) else {
+        return true;
+    };
+    if end == p + 3
+        && let Some(EvalTok::Str(s)) = tokens.get(p + 1)
+        && s != "cookie"
+    {
+        return false;
+    }
+    true
+}
+
+fn matches_member_in_set(
+    tokens: &[EvalTok],
+    pos: usize,
+    names: &[&str],
+    block_dynamic_obfuscation: bool,
+) -> bool {
+    if is_dot(tokens.get(pos))
+        && matches!(tokens.get(pos + 1), Some(EvalTok::Ident(m)) if names.contains(&m.as_str()))
+    {
+        return true;
+    }
+    let p = skip_opt_dot(tokens, pos);
+    if tokens.get(p) != Some(&EvalTok::LBracket) {
+        return false;
+    }
+    let Some(end) = find_matching_bracket_end(tokens, p) else {
+        return block_dynamic_obfuscation;
+    };
+    if end == p + 3
+        && let Some(EvalTok::Str(s)) = tokens.get(p + 1)
+    {
+        return names.contains(&s.as_str());
+    }
+    block_dynamic_obfuscation && slice_has_dynamic_key_obfuscation(&tokens[p + 1..end - 1])
 }
 
 pub(super) fn match_method_after(tokens: &[EvalTok], pos: usize, names: &[&str]) -> Option<usize> {
@@ -353,11 +533,8 @@ pub(super) fn is_document_like_rhs(tokens: &[EvalTok], rhs: usize) -> bool {
     if matches!(tokens.get(rhs), Some(EvalTok::Ident(t)) if t == "document") {
         return true;
     }
-    if matches!(
-        tokens.get(rhs),
-        Some(EvalTok::Ident(g))
-            if matches!(g.as_str(), "window" | "self" | "globalThis" | "top" | "parent")
-    ) && is_dot(tokens.get(rhs + 1))
+    if matches!(tokens.get(rhs), Some(EvalTok::Ident(g)) if GLOBAL_HOSTS.contains(&g.as_str()))
+        && is_dot(tokens.get(rhs + 1))
         && matches!(tokens.get(rhs + 2), Some(EvalTok::Ident(t)) if t == "document")
     {
         return true;
@@ -379,24 +556,75 @@ pub(super) fn is_document_like_rhs(tokens: &[EvalTok], rhs: usize) -> bool {
     false
 }
 
-pub(super) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
+fn is_global_like_rhs(tokens: &[EvalTok], rhs: usize) -> bool {
+    matches!(tokens.get(rhs), Some(EvalTok::Ident(g)) if GLOBAL_HOSTS.contains(&g.as_str()))
+}
+
+fn is_host_or_proto_rhs(tokens: &[EvalTok], rhs: usize, instance: &str, ctor: &str) -> bool {
+    if matches!(tokens.get(rhs), Some(EvalTok::Ident(t)) if t == instance) {
+        return true;
+    }
+    if matches!(tokens.get(rhs), Some(EvalTok::Ident(g)) if GLOBAL_HOSTS.contains(&g.as_str()))
+        && is_dot(tokens.get(rhs + 1))
+        && matches!(tokens.get(rhs + 2), Some(EvalTok::Ident(t)) if t == instance)
+    {
+        return true;
+    }
+    matches!(tokens.get(rhs), Some(EvalTok::Ident(t)) if t == ctor)
+        && is_dot(tokens.get(rhs + 1))
+        && matches!(tokens.get(rhs + 2), Some(EvalTok::Ident(p)) if p == "prototype")
+}
+
+pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
     let tokens = tokenize_js_for_cookie_guard(expression);
     for i in 0..tokens.len() {
         match &tokens[i] {
-            EvalTok::Ident(id) if id == "cookieStore" => return true,
+            EvalTok::Ident(id) if BLOCKED_GLOBALS.contains(&id.as_str()) => return true,
+            EvalTok::Ident(id) if id == "caches" && (i == 0 || !is_dot(tokens.get(i - 1))) => {
+                return true;
+            }
             EvalTok::Ident(id)
-                if matches!(
-                    id.as_str(),
-                    "window" | "self" | "globalThis" | "top" | "parent"
-                ) =>
+                if GLOBAL_HOSTS.contains(&id.as_str())
+                    && matches_member_in_set(&tokens, i + 1, BLOCKED_GLOBAL_PROPS, true) =>
             {
-                let p = skip_opt_dot(&tokens, i + 1);
-                if tokens.get(p) == Some(&EvalTok::LBracket)
-                    && matches!(tokens.get(p + 1), Some(EvalTok::Str(s)) if s == "cookieStore")
-                    && tokens.get(p + 2) == Some(&EvalTok::RBracket)
-                {
-                    return true;
-                }
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "Storage"
+                    && ((is_dot(tokens.get(i + 1))
+                        && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype"))
+                        || (tokens.get(i + 1) == Some(&EvalTok::LBracket)
+                            && matches!(tokens.get(i + 2), Some(EvalTok::Str(p)) if p == "prototype"))) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "navigator"
+                    && matches_member_in_set(&tokens, i + 1, &["credentials"], true) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "Navigator"
+                    && is_dot(tokens.get(i + 1))
+                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
+                    && matches_member_in_set(&tokens, i + 3, &["credentials"], true) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "performance"
+                    && matches_member_in_set(&tokens, i + 1, BLOCKED_PERF_METHODS, true) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "Performance"
+                    && is_dot(tokens.get(i + 1))
+                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
+                    && matches_member_in_set(&tokens, i + 3, BLOCKED_PERF_METHODS, true) =>
+            {
+                return true;
             }
             EvalTok::Ident(id) if id == "document" => {
                 if matches_cookie_member_access(&tokens, i + 1) {
@@ -434,7 +662,8 @@ pub(super) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                 }
                 if let Some(open_paren) =
                     match_method_after(&tokens, i + 1, &["get", "set", "getOwnPropertyDescriptor"])
-                    && paren_args_contain_str(&tokens, open_paren, "cookie")
+                    && (paren_args_contain_any_str(&tokens, open_paren, BLOCKED_REFLECT_PROPS)
+                        || paren_args_have_obfuscated_sensitive_lookup(&tokens, open_paren))
                 {
                     return true;
                 }
@@ -449,26 +678,35 @@ pub(super) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                 }
                 if let Some(open_paren) =
                     match_method_after(&tokens, i + 1, &["getOwnPropertyDescriptor"])
-                    && paren_args_contain_str(&tokens, open_paren, "cookie")
+                    && (paren_args_contain_any_str(&tokens, open_paren, BLOCKED_REFLECT_PROPS)
+                        || paren_args_have_obfuscated_sensitive_lookup(&tokens, open_paren))
                 {
                     return true;
                 }
                 if let Some(open_paren) =
                     match_method_after(&tokens, i + 1, &["getOwnPropertyDescriptors"])
-                    && paren_args_contain_doc_ident(&tokens, open_paren)
+                    && paren_args_contain_any_ident(&tokens, open_paren, SENSITIVE_PROTO_TARGETS)
                 {
                     return true;
                 }
             }
-            EvalTok::Ident(id)
-                if (id == "__lookupGetter__" || id == "__lookupSetter__")
-                    && paren_args_contain_str(&tokens, i + 1, "cookie") =>
-            {
-                return true;
+            EvalTok::Ident(id) if id == "__lookupGetter__" || id == "__lookupSetter__" => {
+                if paren_args_contain_any_str(&tokens, i + 1, BLOCKED_REFLECT_PROPS) {
+                    return true;
+                }
+                if let Some(end) = find_matching_paren_end(&tokens, i + 1)
+                    && slice_has_dynamic_key_obfuscation(&tokens[i + 2..end - 1])
+                {
+                    return true;
+                }
             }
             EvalTok::LBrace => {
                 let mut depth = 1usize;
                 let mut saw_cookie = false;
+                let mut saw_global_blocked = false;
+                let mut saw_credentials = false;
+                let mut saw_perf = false;
+                let mut saw_dynamic_computed_key = false;
                 let mut j = i + 1;
                 while j < tokens.len() && depth > 0 {
                     match &tokens[j] {
@@ -479,18 +717,58 @@ pub(super) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                                 break;
                             }
                         }
-                        EvalTok::Ident(id) if id == "cookie" => saw_cookie = true,
-                        EvalTok::Str(s) if s == "cookie" => saw_cookie = true,
+                        EvalTok::LBracket => {
+                            let is_const_str =
+                                find_matching_bracket_end(&tokens, j).is_some_and(|b_end| {
+                                    b_end == j + 3
+                                        && matches!(tokens.get(j + 1), Some(EvalTok::Str(_)))
+                                });
+                            if !is_const_str {
+                                saw_dynamic_computed_key = true;
+                            }
+                        }
+                        EvalTok::Ident(id) | EvalTok::Str(id) => {
+                            if id == "cookie" {
+                                saw_cookie = true;
+                            }
+                            if BLOCKED_GLOBAL_PROPS.contains(&id.as_str()) {
+                                saw_global_blocked = true;
+                            }
+                            if id == "credentials" {
+                                saw_credentials = true;
+                            }
+                            if BLOCKED_PERF_METHODS.contains(&id.as_str()) {
+                                saw_perf = true;
+                            }
+                        }
                         _ => {}
                     }
                     j += 1;
                 }
-                if saw_cookie
-                    && tokens.get(j) == Some(&EvalTok::RBrace)
+                if tokens.get(j) == Some(&EvalTok::RBrace)
                     && tokens.get(j + 1) == Some(&EvalTok::Eq)
-                    && is_document_like_rhs(&tokens, j + 2)
                 {
-                    return true;
+                    let rhs = j + 2;
+                    if (saw_cookie || saw_dynamic_computed_key)
+                        && is_document_like_rhs(&tokens, rhs)
+                    {
+                        return true;
+                    }
+                    if (saw_global_blocked || saw_dynamic_computed_key)
+                        && is_global_like_rhs(&tokens, rhs)
+                    {
+                        return true;
+                    }
+                    if (saw_credentials || saw_dynamic_computed_key)
+                        && is_host_or_proto_rhs(&tokens, rhs, "navigator", "Navigator")
+                    {
+                        return true;
+                    }
+                    if (saw_perf || saw_dynamic_computed_key)
+                        && is_host_or_proto_rhs(&tokens, rhs, "performance", "Performance")
+                    {
+                        return true;
+                    }
                 }
             }
             _ => {}

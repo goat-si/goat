@@ -30,6 +30,7 @@ mod args;
 mod binding;
 mod blocked_host;
 mod cookie_guard;
+pub(crate) use self::cookie_guard::is_blocked_cookie_evaluate_expression;
 mod cursor;
 mod images;
 mod inspect_args;
@@ -46,7 +47,6 @@ use self::args::*;
 #[cfg(test)]
 pub(super) use self::binding::seed_tab_for_child_test;
 use self::binding::*;
-use self::cookie_guard::*;
 use self::cursor::*;
 use self::images::*;
 pub(in crate::screen) use self::inspect_args::reset_cell_emulation;

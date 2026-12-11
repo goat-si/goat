@@ -5,8 +5,9 @@
 struct FakeBoard {
     app_writes: std::path::PathBuf,
     external: std::sync::atomic::AtomicI64,
-    /// Counts reads down; the read that reaches zero first lands an outside write.
+    /// Counts reads down; the read that reaches zero first lands `write_delta` outside writes.
     write_on_read: std::sync::atomic::AtomicI64,
+    write_delta: std::sync::atomic::AtomicI64,
 }
 
 #[cfg(unix)]
@@ -16,7 +17,8 @@ impl crate::cua::desktop::clipboard_owner::PasteboardChangeCount for FakeBoard {
         if self.write_on_read.load(Ordering::SeqCst) > 0
             && self.write_on_read.fetch_sub(1, Ordering::SeqCst) == 1
         {
-            self.external.fetch_add(1, Ordering::SeqCst);
+            let delta = self.write_delta.load(Ordering::SeqCst).max(1);
+            self.external.fetch_add(delta, Ordering::SeqCst);
         }
         let app: i64 = std::fs::read_to_string(&self.app_writes)
             .ok()
@@ -106,6 +108,7 @@ async fn clipboard_rig() -> ClipboardRig {
         app_writes: app_writes.clone(),
         external: std::sync::atomic::AtomicI64::new(0),
         write_on_read: std::sync::atomic::AtomicI64::new(0),
+        write_delta: std::sync::atomic::AtomicI64::new(1),
     });
     engine.pasteboard = board.clone();
 
@@ -233,18 +236,32 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
     assert_eq!(board.write_on_read.load(Ordering::SeqCst), 0, "admission and dispatch both read");
     assert_eq!(pastes_sent(&log), 2);
 
-    // 7. A copy racing an outside write (counter moved by two) owns nothing. Reads: admission,
-    //    the baseline right before the copy is sent, then the first read after it.
+    // 7a. A multi-representation copy advancing by +2..+4 within the guarded span owns the clipboard.
+    board.write_delta.store(1, Ordering::SeqCst);
+    board.write_on_read.store(3, Ordering::SeqCst);
+    engine
+        .call(cell(), AppMethod::PressKey, press("cmd+c"))
+        .await
+        .expect("multi-representation copy");
+    engine
+        .call(cell(), AppMethod::PressKey, press("cmd+v"))
+        .await
+        .expect("paste after multi-representation +2 copy");
+    assert_eq!(pastes_sent(&log), 3);
+
+    // 7b. A copy racing heavy outside writes (counter moved by +5 > MAX_COPY_CHANGE_DELTA) owns nothing.
+    board.write_delta.store(4, Ordering::SeqCst);
     board.write_on_read.store(3, Ordering::SeqCst);
     engine
         .call(cell(), AppMethod::PressKey, press("cmd+c"))
         .await
         .expect("copy");
+    board.write_delta.store(1, Ordering::SeqCst);
     assert_blocked(
         engine.call(cell(), AppMethod::PressKey, press("cmd+v")).await,
-        "copy that raced an outside write",
+        "copy that exceeded MAX_COPY_CHANGE_DELTA (+5)",
     );
-    assert_eq!(pastes_sent(&log), 2);
+    assert_eq!(pastes_sent(&log), 3);
 
     // 8. A fresh copy in the other cell is that cell's own; the first cell's claim is gone.
     engine
@@ -259,7 +276,58 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
         engine.call(cell(), AppMethod::PressKey, press("cmd+v")).await,
         "first cell after the other cell copied",
     );
-    assert_eq!(pastes_sent(&log), 3);
+    assert_eq!(pastes_sent(&log), 4);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tab_copy_and_app_paste_share_cell_clipboard_provenance() {
+    use std::sync::atomic::Ordering;
+    let ClipboardRig {
+        _dir,
+        engine,
+        board,
+        log,
+        ..
+    } = clipboard_rig().await;
+    let cell = clipboard_cell();
+    let press = |key: &str| json!({ "key": key });
+
+    // Before copying in tab, neither tab nor app owns the clipboard.
+    assert!(!engine.cell_owns_clipboard(&cell.thread, &cell.cell_id).await);
+    assert_paste_blocked(
+        engine.call(cell.clone(), AppMethod::PressKey, press("cmd+v")).await,
+        "app paste before tab copy",
+    );
+
+    // Tab copy advances the clipboard by +2 (e.g., HTML + text/plain in Chromium).
+    let before = engine
+        .begin_cell_clipboard_copy(&cell.thread, &cell.cell_id)
+        .await;
+    board.external.fetch_add(2, Ordering::SeqCst);
+    engine
+        .finish_cell_clipboard_copy(&cell.thread, &cell.cell_id, before, true)
+        .await;
+
+    // Same cell can now paste into the desktop app AND owns clipboard for tab paste.
+    assert!(engine.cell_owns_clipboard(&cell.thread, &cell.cell_id).await);
+    engine
+        .call(cell.clone(), AppMethod::PressKey, press("cmd+v"))
+        .await
+        .expect("app paste after tab copy");
+    assert_eq!(pastes_sent(&log), 1);
+
+    // Different cell does not inherit ownership.
+    assert!(!engine.cell_owns_clipboard(&cell.thread, "other-cell").await);
+
+    // External write revokes ownership for both tab and app.
+    board.external.fetch_add(1, Ordering::SeqCst);
+    assert!(!engine.cell_owns_clipboard(&cell.thread, &cell.cell_id).await);
+    assert_paste_blocked(
+        engine.call(cell, AppMethod::PressKey, press("cmd+v")).await,
+        "app paste after external write",
+    );
+    assert_eq!(pastes_sent(&log), 1);
 }
 
 #[cfg(unix)]

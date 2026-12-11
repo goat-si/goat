@@ -59,6 +59,28 @@ describe("decideLive", () => {
     });
     assert.deepEqual(decision, { show: [1], unmask: [0] });
   });
+
+  it("B4: masks fields and texts echoing filledSecrets and split-node secrets in live recordings", () => {
+    const decision = (decideLive as (
+      c: Parameters<typeof decideLive>[0],
+      opts?: { readonly filledSecrets?: ReadonlyArray<string> },
+    ) => ReturnType<typeof decideLive>)(
+      {
+        fields: [
+          { index: 0, type: "text", autocomplete: null, name: "notes", id: null, value: "my-filled-secret-9988" },
+          { index: 1, type: "text", autocomplete: null, name: "safe", id: null, value: "hello" },
+          { index: 2, type: "text", autocomplete: null, name: "masked", id: null, value: "plain", maskedByCss: true } as never,
+        ],
+        texts: [
+          { index: 0, texts: ["Safe", "text"] },
+          { index: 1, texts: ["Echo:", "my-filled-secret-9988"] },
+          { index: 2, texts: ["sk-", "live0123456789abcdefXYZ"] },
+        ],
+      },
+      { filledSecrets: ["my-filled-secret-9988"] },
+    );
+    assert.deepEqual(decision, { show: [1], unmask: [0] });
+  });
 });
 
 describe("prepareRecordingRedaction", () => {
@@ -298,5 +320,97 @@ describe("prepareRecordingRedaction", () => {
     const count = cdp.commands.length;
     await run(clock, 1_000);
     assert.equal(cdp.commands.length, count);
+  });
+
+  it("B4: masks filledSecrets across initial setup, navigation admit, and live clear rounds", async () => {
+    const liveSecrets = ["live-secret-alpha-1234"];
+    const cdp = makeFakeCdp({
+      frames: [
+        {
+          ...TOP_FRAME,
+          fields: [
+            { name: "notes", value: "live-secret-alpha-1234" },
+            { name: "ok", value: "ordinary" },
+          ],
+          texts: ["Echo: live-secret-alpha-1234", "safe text"],
+          liveCandidates: [
+            {
+              fields: [
+                { index: 0, type: "text", autocomplete: null, name: "dyn", id: null, value: "late-secret-beta-5678" },
+                { index: 1, type: "text", autocomplete: null, name: "safe2", id: null, value: "harmless" },
+              ],
+              texts: [
+                { index: 0, texts: ["Echo:", "late-secret-beta-5678"] },
+                { index: 1, texts: ["plain"] },
+              ],
+            },
+            { fields: [], texts: [] },
+          ],
+        },
+      ],
+    });
+    const clock = makeClock();
+    const held = await prepareRecordingRedaction({
+      debuggee: cdp.debuggee,
+      tabId: "tab_1",
+      webContentsId: 42,
+      log: () => {},
+      timers: clock,
+      onPrivate: () => {},
+      token: "t0",
+      getFilledSecrets: () => liveSecrets,
+    } as Parameters<typeof prepareRecordingRedaction>[0]);
+    const initialApply = cdp.helperCalls.find((call) => call.method === "apply");
+    assert.deepEqual(initialApply?.args[0], { show: [1], mask: [0], maskAllText: false });
+
+    // A secret filled mid-recording must be masked on subsequent clearRound and navigation admit().
+    liveSecrets.push("late-secret-beta-5678");
+    held.startHold();
+    await run(clock, 500);
+    const clearCall = cdp.helperCalls.find((call) => call.method === "clear");
+    assert.deepEqual(clearCall?.args[0], { show: [1], unmask: [1] });
+    await held.cleanup();
+  });
+
+  it("B4: bounds hung CDP send commands with a timeout so tick() cannot deadlock", async () => {
+    const cdp = makeFakeCdp({ frames: [TOP_FRAME, crossProcess], childSessions: [child] });
+    let hangOopif = false;
+    const wrappedDebuggee = {
+      on: cdp.debuggee.on.bind(cdp.debuggee),
+      off: cdp.debuggee.off.bind(cdp.debuggee),
+      sendCommand: (method: string, params?: object, sessionId?: string) => {
+        if (hangOopif && method === "Runtime.evaluate" && sessionId === "s1") return new Promise(() => {});
+        return cdp.debuggee.sendCommand(method, params as Record<string, unknown> | undefined, sessionId);
+      },
+    };
+    const clock = makeClock();
+    const logs: string[] = [];
+    const held = await prepareRecordingRedaction({
+      debuggee: wrappedDebuggee,
+      tabId: "tab_1",
+      webContentsId: 42,
+      log: (line) => logs.push(line),
+      timers: clock,
+      onPrivate: () => {},
+      token: "t0",
+    });
+    held.startHold();
+    hangOopif = true;
+    // Advance past one tick + command timeout (2s); tick must recover rather than hanging forever.
+    clock.advance(RECORDING_VERIFY_INTERVAL_MS);
+    await flush(50);
+    clock.advance(RECORDING_FRAME_SETUP_TIMEOUT_MS + 100);
+    await flush(200);
+    assert.ok(
+      logs.some((line) => line.includes("timed out")),
+      `expected hung OOPIF command to time out, logs=${JSON.stringify(logs)}`,
+    );
+    // Cleanup also stays bounded when s1 hangs: advance the manual clock so cleanup's send timeout fires.
+    const cleanupPromise = held.cleanup();
+    for (let i = 0; i < 4; i += 1) {
+      await flush(50);
+      clock.advance(RECORDING_FRAME_SETUP_TIMEOUT_MS + 100);
+    }
+    await cleanupPromise;
   });
 });

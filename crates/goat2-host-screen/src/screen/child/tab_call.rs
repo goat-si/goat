@@ -2,6 +2,83 @@
 use super::*;
 use crate::screen;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabClipboardChord {
+    Copy,
+    Paste,
+}
+
+/// Normalizes a tab `press_key` payload (`{ key: "c", modifiers: ["meta"] }` or `{ key: "cmd+c" }`)
+/// into a clipboard copy/cut or paste intent so `screen.tab()` and `screen.app()` share the cell's
+/// `CellClipboard` provenance ledger.
+fn classify_tab_clipboard_chord(
+    method: screen::tabs::TabMethod,
+    frame: &Value,
+) -> Option<TabClipboardChord> {
+    if method != screen::tabs::TabMethod::PressKey {
+        return None;
+    }
+    let args = frame
+        .get("args")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_object)?;
+    let raw_key = args.get("key").and_then(Value::as_str)?.trim();
+    if raw_key.is_empty() {
+        return None;
+    }
+    let mut mods = std::collections::HashSet::<&'static str>::new();
+    let normalize_mod = |m: &str| -> Option<&'static str> {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "meta" | "cmd" | "command" | "super" => Some("cmd"),
+            "control" | "ctrl" => Some("ctrl"),
+            "alt" | "option" => Some("alt"),
+            "shift" => Some("shift"),
+            _ => None,
+        }
+    };
+    if let Some(arr) = args.get("modifiers").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(m) = item.as_str().and_then(normalize_mod) {
+                mods.insert(m);
+            }
+        }
+    }
+    let key = if raw_key.contains('+') {
+        let mut parts: Vec<&str> = raw_key
+            .split('+')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let last = parts.pop()?;
+        for part in parts {
+            if let Some(m) = normalize_mod(part) {
+                mods.insert(m);
+            } else {
+                return None;
+            }
+        }
+        last.to_ascii_lowercase()
+    } else {
+        raw_key.to_ascii_lowercase()
+    };
+
+    let exactly = |set: &[&str]| mods.len() == set.len() && set.iter().all(|m| mods.contains(*m));
+    if ((key == "c" || key == "x")
+        && (exactly(&["cmd"]) || exactly(&["ctrl"]) || exactly(&["ctrl", "shift"])))
+        || (key == "insert" && exactly(&["ctrl"]))
+        || ((key == "delete" || key == "forward_delete") && exactly(&["shift"]))
+    {
+        return Some(TabClipboardChord::Copy);
+    }
+    if (key == "v" && (mods.contains("cmd") || mods.contains("ctrl")))
+        || (key == "insert" && mods.contains("shift"))
+    {
+        return Some(TabClipboardChord::Paste);
+    }
+    None
+}
+
 impl CellState<'_> {
     /// A routed tab method: emergency stop, vault permit, relay call and reply bookkeeping.
     pub(super) async fn on_tab_call(
@@ -16,6 +93,7 @@ impl CellState<'_> {
             run_id,
             turn_id,
             cell_id,
+            engine,
             tab_port,
             cursor_phases,
             secret_requests,
@@ -33,6 +111,7 @@ impl CellState<'_> {
             deadline,
             ..
         } = *env;
+        let thread_id = goat2_contracts::ThreadId::new(thread);
         let CellState { input, .. } = self;
         let input = &mut **input;
         let start_stop_gen = emergency_stop
@@ -90,7 +169,47 @@ impl CellState<'_> {
         } else {
             None
         };
+        let clipboard_chord = classify_tab_clipboard_chord(method, &frame);
+        if clipboard_chord == Some(TabClipboardChord::Paste)
+            && let Some(app_engine) = engine.as_ref()
+            && !app_engine.cell_owns_clipboard(&thread_id, cell_id).await
+        {
+            actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .note_tab(method);
+            let err_obj = json!({
+                "code": "permission_denied",
+                "detail": "clipboard_paste_blocked",
+                "message": "Paste would insert the person's clipboard. Copy within this cell first, or use type() to insert text.",
+                "effectStarted": false,
+                "nothingSent": true,
+            });
+            record_screen_call(actions, &frame, &json!({"error": err_obj}), call_started);
+            send_frame(
+                input,
+                &json!({
+                    "t": "reply",
+                    "cellId": cell_id,
+                    "callId": frame["callId"],
+                    "error": err_obj,
+                }),
+            )
+            .await?;
+            return Ok(Flow::Continue);
+        }
         let call_id = frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
+        let copy_before = if clipboard_chord == Some(TabClipboardChord::Copy) {
+            if let Some(app_engine) = engine.as_ref() {
+                app_engine
+                    .begin_cell_clipboard_copy(&thread_id, cell_id)
+                    .await
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         // Only a call that can change the tab can have landed; a read that is
         // stopped mid-wait is never counted.
         if method.effecting() {
@@ -195,6 +314,18 @@ impl CellState<'_> {
         };
         drop(vault_permit);
         let body = reply_outcome.body;
+        if clipboard_chord == Some(TabClipboardChord::Copy)
+            && let Some(app_engine) = engine.as_ref()
+        {
+            app_engine
+                .finish_cell_clipboard_copy(
+                    &thread_id,
+                    cell_id,
+                    copy_before,
+                    body.get("error").is_none(),
+                )
+                .await;
+        }
         let may_have_landed = reply_outcome.may_have_landed;
         let mut delivery_guard = DeliveryGuard {
             store: site_notes,
@@ -257,7 +388,6 @@ impl CellState<'_> {
         if body.get("error").is_none()
             && let Some(url) = tab_url
         {
-            let thread_id = goat2_contracts::ThreadId::new(thread);
             let icon_hash = tab_id.as_deref().and_then(|tid| {
                 tab_port
                     .as_deref()?
@@ -277,5 +407,190 @@ impl CellState<'_> {
         delivery_guard.commit();
         record_screen_call(actions, &frame, &body, call_started);
         Ok(Flow::Continue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_split_and_combined_tab_clipboard_chords() {
+        for frame in [
+            json!({"args": [{"key": "c", "modifiers": ["meta"]}]}),
+            json!({"args": [{"key": "C", "modifiers": ["Control"]}]}),
+            json!({"args": [{"key": "x", "modifiers": ["cmd"]}]}),
+            json!({"args": [{"key": "c", "modifiers": ["ctrl", "shift"]}]}),
+            json!({"args": [{"key": "Insert", "modifiers": ["ctrl"]}]}),
+            json!({"args": [{"key": "Delete", "modifiers": ["shift"]}]}),
+            json!({"args": [{"key": "cmd+c"}]}),
+            json!({"args": [{"key": "ctrl+x"}]}),
+        ] {
+            assert_eq!(
+                classify_tab_clipboard_chord(screen::tabs::TabMethod::PressKey, &frame),
+                Some(TabClipboardChord::Copy),
+                "expected Copy for {frame}"
+            );
+        }
+        for frame in [
+            json!({"args": [{"key": "v", "modifiers": ["meta"]}]}),
+            json!({"args": [{"key": "V", "modifiers": ["ctrl"]}]}),
+            json!({"args": [{"key": "Insert", "modifiers": ["shift"]}]}),
+            json!({"args": [{"key": "cmd+v"}]}),
+            json!({"args": [{"key": "ctrl+v"}]}),
+            json!({"args": [{"key": "shift+insert"}]}),
+        ] {
+            assert_eq!(
+                classify_tab_clipboard_chord(screen::tabs::TabMethod::PressKey, &frame),
+                Some(TabClipboardChord::Paste),
+                "expected Paste for {frame}"
+            );
+        }
+        for frame in [
+            json!({"args": [{"key": "c"}]}),
+            json!({"args": [{"key": "c", "modifiers": ["alt", "cmd"]}]}),
+            json!({"args": [{"key": "Enter"}]}),
+            json!({"args": [{"key": "v", "modifiers": ["alt"]}]}),
+        ] {
+            assert_eq!(
+                classify_tab_clipboard_chord(screen::tabs::TabMethod::PressKey, &frame),
+                None,
+                "expected None for {frame}"
+            );
+        }
+        assert_eq!(
+            classify_tab_clipboard_chord(
+                screen::tabs::TabMethod::TypeText,
+                &json!({"args": [{"key": "cmd+c"}]})
+            ),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn d2_tab_call_wires_copy_and_paste_chords_into_app_engine_clipboard_ownership() {
+        use goat2_contracts::screen_relay::{ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest};
+        use screen::relay::{
+            TabPort as _, TabRelay,
+            fake::{FakeDesktop, tab},
+        };
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let relay = Arc::new(TabRelay::with_credential(screen::relay::new_credential()));
+        relay.set_environment("env".into());
+        let thread = "thread-clip";
+        let thread_key = relay
+            .thread_key(&goat2_contracts::ThreadId::new(thread))
+            .unwrap();
+        let tab_ref_wire = tab(thread_key.as_str(), "tab-clip", 1);
+        let sent = Arc::new(AtomicUsize::new(0));
+        let sent_for_desktop = sent.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::PressKey { tab_ref, .. } => {
+                sent_for_desktop.fetch_add(1, Ordering::SeqCst);
+                Some(ScreenTabOutcome::Ok {
+                    tab_ref: Some(tab_ref.clone()),
+                    value: ScreenRelayValue::new(json!({ "ok": true })),
+                    truncated: false,
+                    receipt: None,
+                })
+            }
+            _ => None,
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tab-clipboard-child.sh");
+        static HINTS: screen::ScreenBindingHints = screen::ScreenBindingHints::EMPTY;
+        let app = Arc::new(screen::app_port::fake::FakeApp::new());
+        let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+        let minted_ref = screen::tabs::seed_tab_for_child_test(
+            &bindings,
+            thread,
+            "run",
+            "turn",
+            "tab-clip",
+            tab_ref_wire,
+            Some("https://example.com"),
+        );
+        let script = format!(
+            "#!/bin/sh\n\
+             echo '{{\"t\":\"hello\",\"version\":1}}'\n\
+             read boot\n\
+             echo '{{\"t\":\"ready\",\"version\":1}}'\n\
+             read cell\n\
+             echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"press_key\",\"targetRef\":{minted_ref},\"args\":[{{\"targetRef\":{minted_ref},\"key\":\"v\",\"modifiers\":[\"meta\"]}}]}}'\n\
+             IFS= read -r r1\n\
+             printf '%s\\n' \"$r1\" >> \"$0.replies\"\n\
+             echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":2,\"method\":\"press_key\",\"targetRef\":{minted_ref},\"args\":[{{\"targetRef\":{minted_ref},\"key\":\"c\",\"modifiers\":[\"meta\"]}}]}}'\n\
+             IFS= read -r r2\n\
+             printf '%s\\n' \"$r2\" >> \"$0.replies\"\n\
+             echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":3,\"method\":\"press_key\",\"targetRef\":{minted_ref},\"args\":[{{\"targetRef\":{minted_ref},\"key\":\"v\",\"modifiers\":[\"meta\"]}}]}}'\n\
+             IFS= read -r r3\n\
+             printf '%s\\n' \"$r3\" >> \"$0.replies\"\n\
+             echo '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":null}}'\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        child.set_browser_policy(Arc::new(screen::browser_policy::AllowAllBrowserPolicy));
+        let tab_port: Arc<dyn screen::relay::TabPort> = relay;
+        let out = child
+            .run_with_engine(
+                CellRequest {
+                    brain_deadline: None,
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: screen::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                    binding_hints: &HINTS,
+                    upload_roots: &[],
+                },
+                thread,
+                Some(app.clone()),
+                Some(tab_port),
+                None,
+                bindings,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(out.frame["status"], "completed");
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            2,
+            "only copy + post-copy paste must reach TabPort (unowned paste blocked); replies={replies:?}"
+        );
+        assert_eq!(
+            app.clipboard_copy_events(),
+            vec![("thread-clip".to_owned(), "cell".to_owned(), true)]
+        );
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["error"]["code"], "permission_denied");
+        assert_eq!(replies[0]["error"]["detail"], "clipboard_paste_blocked");
+        assert_eq!(replies[0]["error"]["nothingSent"], true);
+        assert!(
+            replies[1].get("error").is_none(),
+            "copy reply: {}",
+            replies[1]
+        );
+        assert!(
+            replies[2].get("error").is_none(),
+            "owned paste reply: {}",
+            replies[2]
+        );
     }
 }

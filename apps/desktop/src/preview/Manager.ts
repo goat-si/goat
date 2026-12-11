@@ -633,6 +633,7 @@ export const createPreviewManager = (
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
     withTabLifecycleLock: tabs.withTabLifecycleLock,
+    getFilledSecrets: (tabId) => automation.posterSecretGuard(tabId).filledSecrets,
   });
   const recordings = recording;
 

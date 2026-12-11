@@ -1,15 +1,31 @@
 //! Same-cell clipboard ownership.
 //!
 //! Strict input guards refuse paste because a paste inserts whatever the person last copied. A
-//! cell may still paste what it copied itself: a copy or cut it sent, which moved the system
-//! clipboard's change counter by exactly one, makes the cell the owner of that counter value. A
-//! paste is admitted only while the counter still equals the owned value, checked when the guard
-//! admits the paste and again right before the paste is sent to the driver. Any other write to the
-//! clipboard (the person copying, another app, a later copy by another cell) moves the counter and
-//! revokes ownership for good. Only the counter is read, never the clipboard's contents.
+//! cell may still paste what it copied itself: a copy or cut it sent (from either `screen.app()`
+//! or `screen.tab()`), which moved the system clipboard's change counter forward by 1..=4
+//! (`MAX_COPY_CHANGE_DELTA`, accommodating multi-representation HTML/RTF/plain-text copies),
+//! makes the cell the owner of that settled counter value. A paste is admitted only while the
+//! counter still equals the owned value, checked when the guard admits the paste and again right
+//! before the paste is sent to the driver. Any other write to the clipboard (the person copying,
+//! another app, a later copy by another cell) moves the counter and revokes ownership for good.
+//! Only the counter is read, never the clipboard's contents.
+//!
+//! Platform counters:
+//! - macOS: `NSPasteboard.generalPasteboard.changeCount`
+//! - Windows: `GetClipboardSequenceNumber()` (`0` -> `None`, fail closed)
+//! - Linux: Wayland `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` selection
+//!   counter or X11 `XFixes` `CLIPBOARD` selection-notify counter (`None` when unavailable)
 //!
 //! Every path that cannot prove ownership fails closed: an unreadable counter, a copy that did not
-//! move the counter, a copy that moved it by more than one, or a new cell.
+//! move the counter, a copy that moved it by more than `MAX_COPY_CHANGE_DELTA`, or a new cell.
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+
+/// Maximum forward clipboard sequence delta accepted for a single guarded copy/cut action
+/// (multi-representation writes in browsers, Electron, and office apps can advance the sequence
+/// counter up to 4 times during one copy).
+pub const MAX_COPY_CHANGE_DELTA: i64 = 4;
 
 /// Reads the system clipboard's change counter.
 pub trait PasteboardChangeCount: Send + Sync {
@@ -17,8 +33,9 @@ pub trait PasteboardChangeCount: Send + Sync {
     fn change_count(&self) -> Option<i64>;
 }
 
-/// The system clipboard of this host (macOS `NSPasteboard.generalPasteboard.changeCount`).
-/// Other platforms answer None, so paste stays refused there.
+/// The system clipboard of this host (macOS `NSPasteboard.changeCount`, Windows
+/// `GetClipboardSequenceNumber()`, Linux Wayland data-control / X11 `XFixes`).
+/// Unsupported or headless environments answer `None`, so paste stays refused there.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemPasteboard;
 
@@ -71,7 +88,21 @@ fn system_change_count() -> Option<i64> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn system_change_count() -> Option<i64> {
+    // SAFETY: GetClipboardSequenceNumber is a thread-safe read-only query of the window station's
+    // clipboard sequence counter; it never opens or reads clipboard contents. Returns 0 when the
+    // process lacks WINSTA_ACCESSCLIPBOARD access, which fails closed as None.
+    let seq = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    (seq != 0).then_some(i64::from(seq))
+}
+
+#[cfg(target_os = "linux")]
+fn system_change_count() -> Option<i64> {
+    linux::system_change_count()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn system_change_count() -> Option<i64> {
     None
 }
@@ -108,11 +139,18 @@ impl CellClipboard {
         self.owned = None;
     }
 
-    /// Settles a sent copy: ownership only when the counter moved by exactly one from the read
-    /// taken right before the copy was sent.
+    /// Settles a sent copy: ownership only when the counter moved forward by 1..=MAX_COPY_CHANGE_DELTA
+    /// from the read taken right before the copy was sent.
     pub fn finish_copy(&mut self, before: Option<i64>, after: Option<i64>) {
         self.owned = match (before, after) {
-            (Some(before), Some(after)) if before.checked_add(1) == Some(after) => Some(after),
+            (Some(before), Some(after))
+                if after > before
+                    && before
+                        .checked_add(MAX_COPY_CHANGE_DELTA)
+                        .is_some_and(|max| after <= max) =>
+            {
+                Some(after)
+            }
             _ => None,
         };
         self.observed = after;
@@ -139,16 +177,28 @@ pub fn paste_still_owned(owned: i64, now: Option<i64>) -> bool {
 pub const COPY_SETTLE_TIMEOUT_MS: u64 = 600;
 pub const COPY_SETTLE_POLL_MS: u64 = 20;
 
-/// Reads the counter until it moves away from `before` or the settle time ends. The target app
-/// writes the clipboard when it handles the copy, which can be after the driver answered.
+/// Reads the counter until it moves away from `before` and stabilizes across one quiet poll, or
+/// until the settle deadline expires. The target app writes the clipboard when it handles the copy
+/// (and multi-representation apps may advance the counter 2..=4 times across consecutive ticks).
 pub async fn settle_copy(counter: &dyn PasteboardChangeCount, before: Option<i64>) -> Option<i64> {
     let before = before?;
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_millis(COPY_SETTLE_TIMEOUT_MS);
+    let mut moved_to: Option<i64> = None;
     loop {
-        let now = counter.change_count();
-        if now != Some(before) || tokio::time::Instant::now() >= deadline {
-            return now;
+        let now = counter.change_count()?;
+        if let Some(prev) = moved_to {
+            if now == prev || tokio::time::Instant::now() >= deadline {
+                return Some(now);
+            }
+            moved_to = Some(now);
+        } else if now != before {
+            if tokio::time::Instant::now() >= deadline {
+                return Some(now);
+            }
+            moved_to = Some(now);
+        } else if tokio::time::Instant::now() >= deadline {
+            return Some(now);
         }
         tokio::time::sleep(std::time::Duration::from_millis(COPY_SETTLE_POLL_MS)).await;
     }
@@ -198,9 +248,34 @@ mod tests {
     #[test]
     fn copy_racing_another_write_grants_nothing() {
         let mut cell = CellClipboard::default();
-        cell.finish_copy(Some(10), Some(12));
-        cell.observe(Some(12));
+        cell.finish_copy(Some(10), Some(15));
+        cell.observe(Some(15));
         assert!(!cell.grants_paste());
+    }
+
+    #[test]
+    fn multi_representation_copy_delta_within_four_grants_paste() {
+        for delta in 1..=4 {
+            let mut cell = CellClipboard::default();
+            cell.finish_copy(Some(10), Some(10 + delta));
+            cell.observe(Some(10 + delta));
+            assert!(
+                cell.grants_paste(),
+                "copy delta +{delta} must grant paste ownership"
+            );
+            assert_eq!(cell.owned(), Some(10 + delta));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_copy_waits_for_multi_representation_writes_to_stabilize() {
+        let counter = Scripted(std::sync::Mutex::new(vec![
+            Some(10),
+            Some(11),
+            Some(12),
+            Some(12),
+        ]));
+        assert_eq!(settle_copy(&counter, Some(10)).await, Some(12));
     }
 
     #[test]

@@ -743,7 +743,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       if (typeof expression !== "string" || expression.length === 0 || expression.length > MAX_EVALUATE_CHARS) {
         return { receipt: refusal("params_not_allowed", "evaluate expression must be 1..16384 characters.") };
       }
-      if (checkBlockedEvaluateExpression(expression).blocked) return { receipt: refusal("redaction_refused", "evaluate cannot read or modify browser cookies (document.cookie / cookieStore).") };
+      if (checkBlockedEvaluateExpression(expression).blocked) return { receipt: refusal("redaction_refused", "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).") };
       if (!ctx.tabs.evaluateExpression) return { receipt: refusal("unavailable", "evaluate is not wired on this desktop build.") };
       const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
       return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {

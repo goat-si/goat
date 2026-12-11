@@ -407,4 +407,107 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
     port.dispose();
     await manager.destroy();
   });
+
+  it("B4: closes ServiceWorker / SharedWorker egress bypass when webContentsId is undefined or negative", async () => {
+    type BeforeReqFn = (
+      details: Partial<Electron.OnBeforeRequestListenerDetails>,
+      cb: (response: Electron.CallbackResponse) => void,
+    ) => void;
+    type BeforeRedirFn = (details: Partial<Electron.OnBeforeRedirectListenerDetails>) => void;
+    const hooks: { beforeRequest: BeforeReqFn | null; beforeRedirect: BeforeRedirFn | null } = {
+      beforeRequest: null,
+      beforeRedirect: null,
+    };
+    const session = {
+      webRequest: {
+        onBeforeRequest: (fn: BeforeReqFn | null) => { hooks.beforeRequest = fn; },
+        onBeforeRedirect: (fn: BeforeRedirFn | null) => { hooks.beforeRedirect = fn; },
+        onCompleted: () => {},
+        onErrorOccurred: () => {},
+      },
+    };
+    const blocked: Array<{ url: string; reason: string }> = [];
+    const wc = {
+      id: 901,
+      session,
+      isDestroyed: () => false,
+      getURL: () => "http://localhost:5173/",
+      on: () => {},
+      once: () => {},
+      off: () => {},
+    };
+    const dispose = attachAgentEgressGuard(wc as never, {
+      isAgent: () => true,
+      getAllowedLoopbackOrigin: () => "http://localhost:5173",
+      lookup: async (host) => {
+        if (host === "imds.attacker.example") return [{ address: "169.254.169.254", family: 4 }];
+        if (host === "rebind.attacker.example") return [{ address: "127.0.0.1", family: 4 }];
+        return [{ address: "93.184.216.34", family: 4 }];
+      },
+      onBlocked: (url, reason) => blocked.push({ url, reason }),
+    });
+    assert.ok(hooks.beforeRequest);
+    assert.ok(hooks.beforeRedirect);
+    const runReq = (details: Partial<Electron.OnBeforeRequestListenerDetails>) =>
+      new Promise<Electron.CallbackResponse>((resolve) => hooks.beforeRequest!(details, resolve));
+
+    // ServiceWorker requests arrive with webContentsId === undefined (or -1).
+    for (const [id, url, initiatorOrigin, wcId] of [
+      [101, "http://169.254.169.254/latest/meta-data/", "https://evil.example", undefined],
+      [102, "http://10.0.0.1/internal", "https://evil.example", undefined],
+      [103, "http://127.0.0.1:3873/lifecycle/cua/events", "http://localhost:5173", undefined],
+      [104, "http://localhost:5173/api/secret", "https://evil.example", undefined],
+      [105, "http://localhost:5173/api/secret", undefined, undefined],
+      [106, "http://imds.attacker.example/", "https://evil.example", -1],
+      [107, "http://rebind.attacker.example/", "https://evil.example", undefined],
+      [108, "file:///etc/passwd", "https://evil.example", undefined],
+    ] as const) {
+      const res = await runReq({
+        id,
+        url,
+        resourceType: "xhr",
+        ...(initiatorOrigin !== undefined ? { initiatorOrigin } : {}),
+        ...(wcId !== undefined ? { webContentsId: wcId } : {}),
+      });
+      assert.equal(res.cancel, true, `ServiceWorker request ${url} (initiator=${initiatorOrigin ?? "none"}) must be cancelled`);
+    }
+
+    // ServiceWorker redirect bounce back into authorized localhost must also be cancelled.
+    hooks.beforeRedirect({ id: 109, url: "https://evil.example/bounce", redirectURL: "http://localhost:5173/admin" });
+    const bounceRes = await runReq({
+      id: 109,
+      url: "http://localhost:5173/admin",
+      resourceType: "xhr",
+      initiatorOrigin: "http://localhost:5173",
+    });
+    assert.equal(bounceRes.cancel, true, "ServiceWorker bounce redirect to localhost must be cancelled");
+
+    // Same-origin authorized localhost SW fetch and public HTTPS SW fetch remain allowed.
+    const sameOriginSw = await runReq({
+      id: 110,
+      url: "http://localhost:5173/api/data",
+      resourceType: "xhr",
+      initiatorOrigin: "http://localhost:5173",
+    });
+    assert.notEqual(sameOriginSw.cancel, true, "same-origin authorized localhost SW fetch must be allowed");
+
+    const publicSw = await runReq({
+      id: 111,
+      url: "https://cdn.example.com/app.js",
+      resourceType: "script",
+      initiatorOrigin: "https://app.example.com",
+    });
+    assert.notEqual(publicSw.cancel, true, "public HTTPS SW fetch must be allowed");
+
+    // Even after the agent tab closes, a lingering SW in that session stays guarded against SSRF.
+    dispose();
+    const postDisposeImds = await runReq({
+      id: 112,
+      url: "http://169.254.169.254/latest/meta-data/",
+      resourceType: "xhr",
+      initiatorOrigin: "https://evil.example",
+    });
+    assert.equal(postDisposeImds.cancel, true, "lingering SW in an agent session must still be blocked");
+    assert.ok(blocked.length >= 9);
+  });
 });
