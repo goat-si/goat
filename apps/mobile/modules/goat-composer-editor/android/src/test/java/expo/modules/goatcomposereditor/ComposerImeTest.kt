@@ -214,15 +214,44 @@ class ComposerImeTest {
   }
 
   @Test
-  fun activeSelectionOverlappingChipDeletesWholeChipWithoutSlicing() {
-    val editor = editorWithChip("hi @ctx(abc) world", chipStart = 3, chipEnd = 12)
-    editor.setSelection(5, 14) // spans inside chip through " w"
-    val connection = requireNotNull(editor.onCreateInputConnection(EditorInfo()))
+  fun deleteSurroundingTextPreservesActiveSelectionOverlappingChipWhileHardwareDelDeletesIt() {
+    // Active selection starting inside a chip: deleteSurroundingText must preserve the selection
+    // and never slice the straddling chip.
+    val straddlingEditor = editorWithChip("hi @ctx(abc) world", chipStart = 3, chipEnd = 12)
+    straddlingEditor.setSelection(5, 14) // spans inside chip through " w"
+    val straddlingConn = requireNotNull(straddlingEditor.onCreateInputConnection(EditorInfo()))
 
-    assertTrue(connection.deleteSurroundingText(1, 0))
-    assertEquals("hi orld", editor.text.toString())
-    assertEquals(3, editor.selectionStart)
+    assertTrue(straddlingConn.deleteSurroundingText(1, 0))
+    assertEquals("hi @ctx(abc) world", straddlingEditor.text.toString())
+    assertEquals(5, straddlingEditor.selectionStart)
+    assertEquals(14, straddlingEditor.selectionEnd)
 
+    // Deleting further before a straddling chip removes only text outside the chip & selection.
+    assertTrue(straddlingConn.deleteSurroundingText(3, 0))
+    assertEquals("hi@ctx(abc) world", straddlingEditor.text.toString())
+    assertEquals(4, straddlingEditor.selectionStart)
+    assertEquals(13, straddlingEditor.selectionEnd)
+
+    // Active selection covering a whole chip preserves the chip & selection while deleting
+    // surrounding characters before/after in both char and code-point variants.
+    val wholeChipEditor = editorWithChip("😀 @ctx(abc) ok", chipStart = 3, chipEnd = 12)
+    wholeChipEditor.setSelection(3, 12)
+    val wholeChipConn = requireNotNull(wholeChipEditor.onCreateInputConnection(EditorInfo()))
+    assertTrue(wholeChipConn.deleteSurroundingTextInCodePoints(1, 1))
+    assertEquals("😀@ctx(abc)ok", wholeChipEditor.text.toString())
+    assertEquals(2, wholeChipEditor.selectionStart)
+    assertEquals(11, wholeChipEditor.selectionEnd)
+
+    // Active selection preserving a chip while deleting an adjacent chip in code points.
+    val twoChipEditor = editorWithChip("@ctx(one) 😀hello", chipStart = 0, chipEnd = 9)
+    twoChipEditor.setSelection(12, 17) // "hello"
+    val twoChipConn = requireNotNull(twoChipEditor.onCreateInputConnection(EditorInfo()))
+    assertTrue(twoChipConn.deleteSurroundingTextInCodePoints(3, 0))
+    assertEquals("hello", twoChipEditor.text.toString())
+    assertEquals(0, twoChipEditor.selectionStart)
+    assertEquals(5, twoChipEditor.selectionEnd)
+
+    // Hardware KEYCODE_DEL with active selection overlapping a chip still deletes the whole chip.
     val delEditor = editorWithChip("hi @ctx(abc) world", chipStart = 3, chipEnd = 12)
     delEditor.setSelection(5, 12)
     assertTrue(

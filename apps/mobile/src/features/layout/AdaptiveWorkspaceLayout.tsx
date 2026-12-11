@@ -12,14 +12,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { CommonActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { use, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Platform, useWindowDimensions, View } from "react-native";
-import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
-import Animated, {
-  runOnJS,
-  useAnimatedStyle,
-  useDerivedValue,
-  useSharedValue,
-  withTiming,
-} from "react-native-reanimated";
+import { KeyboardController } from "react-native-keyboard-controller";
+import Animated from "react-native-reanimated";
 import { AsyncResult } from "effect/reactivity";
 
 import {
@@ -74,7 +68,6 @@ import { newTaskDestination, newTaskFilteredProject } from "../threads/new-task-
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
-import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
 import { WorkspaceInspectorPane } from "./workspace-inspector-pane";
 import {
   WorkspaceContentWidthContext,
@@ -100,6 +93,10 @@ import { workspaceTabNavigationState } from "../workspace/workspace-tab-navigati
 import { workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { useAndroidContentStyles } from "./android-content-styles";
+import {
+  AndroidSplitKeyboardObserver,
+  useWorkspacePaneAnimations,
+} from "./android-split-helpers";
 
 export { useAdaptiveWorkspaceLayout };
 
@@ -110,18 +107,6 @@ export function useAdaptiveWorkspacePaneRole(role: WorkspaceAuxiliaryPaneRole) {
 }
 
 export { useRegisterWorkspaceInspector } from "./useRegisterWorkspaceInspector";
-
-function AndroidSplitKeyboardObserver(props: {
-  readonly onChange: (visible: boolean) => void;
-}) {
-  const visible = useKeyboardState((state) => state.isVisible && state.height > 0);
-  // oxlint-disable-next-line goat/react-effect-budget -- Syncs external keyboard visibility into split-view sidebar collapse only while an Android split composer is editing.
-  useEffect(() => {
-    props.onChange(visible);
-    return () => props.onChange(false);
-  }, [props.onChange, visible]);
-  return null;
-}
 
 export function AdaptiveWorkspaceLayout(props: {
   readonly children: ReactNode;
@@ -712,80 +697,27 @@ function AdaptiveWorkspaceLayoutContent(
     });
   }
 
-  const renderedSidebarWidth = useSharedValue(
-    panes.primarySidebarVisible ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0) : 0,
-  );
-  const renderedRailWidth = useSharedValue(navigationRailWidth);
-  const leavingWorkspacePage = useRef(false);
-  const prevViewportSnap = useRef({ usesSplitView: layout.usesSplitView, viewportWidth });
-  useEffect(() => {
-    if (nativeWorkspace) return;
-    const prev = prevViewportSnap.current;
-    const viewportJump =
-      prev.usesSplitView !== layout.usesSplitView ||
-      Math.abs(prev.viewportWidth - viewportWidth) > 100;
-    prevViewportSnap.current = { usesSplitView: layout.usesSplitView, viewportWidth };
-    renderedRailWidth.set(
-      withTiming(navigationRailWidth, viewportJump ? { duration: 0 } : WORKSPACE_PANE_TIMING),
-    );
-    // A workspace page hides the sidebar through React instead, in the same commit that mounts
-    // the page. Animating it here would hide it a few frames before the page appears.
-    if (workspacePage) {
-      leavingWorkspacePage.current = true;
-      return;
-    }
-    const snap = leavingWorkspacePage.current || viewportJump;
-    leavingWorkspacePage.current = false;
-    const targetWidth = panes.primarySidebarVisible
-      ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
-      : 0;
-    // The content beside it already took its final width when the page closed or display folded/unfolded.
-    renderedSidebarWidth.set(
-      withTiming(targetWidth, snap ? { duration: 0 } : WORKSPACE_PANE_TIMING, (finished) => {
-        if (finished && Platform.OS === "android") runOnJS(settleListPane)(listPaneRevision);
-      }),
-    );
-  }, [
+  const {
+    railAnimatedStyle,
+    listPaneAnimatedStyle,
+    sidebarAnimatedStyle,
+    renderedInspectorWidth,
+    renderedContentWidth,
+  } = useWorkspacePaneAnimations({
     nativeWorkspace,
+    usesSplitView: layout.usesSplitView,
     navigationRailWidth,
-    layout.usesSplitView,
-    layout.listPaneWidth,
-    layout.listPaneGap,
-    panes.primarySidebarVisible,
-    renderedSidebarWidth,
-    renderedRailWidth,
-    settleListPane,
+    primarySidebarVisible: panes.primarySidebarVisible,
+    listPaneWidth: layout.listPaneWidth,
+    listPaneGap: layout.listPaneGap,
+    listPaneFloor,
+    listPaneCeiling,
     listPaneRevision,
+    settleListPane,
     viewportWidth,
     workspacePage,
-  ]);
-  const railAnimatedStyle = useAnimatedStyle(() => ({ width: renderedRailWidth.value }));
-  // Showing or hiding the sidebar clips a fixed-width list. A hinge resize instead tracks the
-  // animated edge, so the header actions slide with it rather than jumping or being covered.
-  const listPaneGap = layout.listPaneGap ?? 0;
-  const listPaneAnimatedStyle = useAnimatedStyle(() => ({
-    width: Math.min(
-      listPaneCeiling,
-      Math.max(listPaneFloor, renderedSidebarWidth.value - listPaneGap),
-    ),
-  }));
-  const sidebarAnimatedStyle = useAnimatedStyle(() => ({
-    // Fading a UIKit glass ancestor can leave remounted header effects missing.
-    opacity: Platform.OS === "ios" ? 1 : Math.min(1, renderedSidebarWidth.value / 80),
-    width: renderedSidebarWidth.value,
-  }));
-
-  // Clip the navigator at its settled width so native headers and markdown reflow only once per pane toggle.
-  const renderedInspectorWidth = useSharedValue(inspectorColumnTargetWidth);
-  const renderedContentWidth = useDerivedValue(() =>
-    Math.max(
-      0,
-      viewportWidth -
-        renderedRailWidth.value -
-        (workspacePage ? 0 : renderedSidebarWidth.value) -
-        renderedInspectorWidth.value,
-    ),
-  );
+    inspectorColumnTargetWidth,
+  });
   const { androidContentSlotStyle, androidNavigatorLimit } = useAndroidContentStyles(
     layout.usesSplitView,
     renderedContentWidth,

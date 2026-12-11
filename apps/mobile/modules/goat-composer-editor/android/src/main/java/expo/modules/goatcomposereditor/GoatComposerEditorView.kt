@@ -1049,8 +1049,7 @@ internal class SelectionAwareEditText(
       (end + afterCount).coerceAtMost(content.length)
     }
 
-    val selectionSpans = overlappingChipSpans(content, start, end)
-    if (start == end || selectionSpans.isNotEmpty()) {
+    if (start == end) {
       val spans = overlappingChipSpans(content, beforeStart, afterEnd)
       if (spans.isEmpty()) return false
       val first = snapSurrogateStart(
@@ -1071,34 +1070,69 @@ internal class SelectionAwareEditText(
       return true
     }
 
+    // InputConnection.deleteSurroundingText* MUST preserve the active selection [start, end)
+    // and delete only surrounding text outside it, while never slicing a chip span.
     val beforeSpans = overlappingChipSpans(content, beforeStart, start)
     val afterSpans = overlappingChipSpans(content, end, afterEnd)
     if (beforeSpans.isEmpty() && afterSpans.isEmpty()) return false
 
+    val originalSelectionStart = selectionStart
+    val originalSelectionEnd = selectionEnd
+    val straddlingBeforeStart = beforeSpans
+      .filter { content.getSpanEnd(it) > start }
+      .minOfOrNull { content.getSpanStart(it) }
+    val beforeDeleteEnd = straddlingBeforeStart ?: start
+    val strictBeforeSpans = if (beforeStart < beforeDeleteEnd) {
+      overlappingChipSpans(content, beforeStart, beforeDeleteEnd)
+    } else {
+      emptyList()
+    }
+    val beforeFirst = if (beforeStart < beforeDeleteEnd) {
+      snapSurrogateStart(
+        content,
+        minOf(
+          beforeStart,
+          strictBeforeSpans.minOfOrNull { content.getSpanStart(it) } ?: beforeStart,
+        ),
+      )
+    } else {
+      beforeDeleteEnd
+    }
+
+    val straddlingAfterEnd = afterSpans
+      .filter { content.getSpanStart(it) < end }
+      .maxOfOrNull { content.getSpanEnd(it) }
+    val afterDeleteStart = straddlingAfterEnd ?: end
+    val strictAfterSpans = if (afterDeleteStart < afterEnd) {
+      overlappingChipSpans(content, afterDeleteStart, afterEnd)
+    } else {
+      emptyList()
+    }
+    val afterLast = if (afterDeleteStart < afterEnd) {
+      snapSurrogateEnd(
+        content,
+        maxOf(
+          afterEnd,
+          strictAfterSpans.maxOfOrNull { content.getSpanEnd(it) } ?: afterEnd,
+        ),
+      )
+    } else {
+      afterDeleteStart
+    }
+
+    val beforeRemoved = (beforeDeleteEnd - beforeFirst).coerceAtLeast(0)
     beginBatchEdit()
     try {
-      if (afterEnd > end) {
-        val afterLast = snapSurrogateEnd(
-          content,
-          if (afterSpans.isEmpty()) {
-            afterEnd
-          } else {
-            maxOf(afterEnd, afterSpans.maxOf { content.getSpanEnd(it) })
-          },
-        )
-        content.delete(end, afterLast)
+      if (afterLast > afterDeleteStart) {
+        content.delete(afterDeleteStart, afterLast)
       }
-      if (beforeStart < start) {
-        val beforeFirst = snapSurrogateStart(
-          content,
-          if (beforeSpans.isEmpty()) {
-            beforeStart
-          } else {
-            minOf(beforeStart, beforeSpans.minOf { content.getSpanStart(it) })
-          },
-        )
-        content.delete(beforeFirst, start)
+      if (beforeRemoved > 0) {
+        content.delete(beforeFirst, beforeDeleteEnd)
       }
+      setSelection(
+        (originalSelectionStart - beforeRemoved).coerceIn(0, content.length),
+        (originalSelectionEnd - beforeRemoved).coerceIn(0, content.length),
+      )
     } finally {
       endBatchEdit()
     }
