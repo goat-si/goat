@@ -77,13 +77,13 @@ async fn ping_is_answered_when_request_queue_is_full() {
     }
     let result = tokio::time::timeout(Duration::from_secs(1), async {
         while let Some(Ok(msg)) = server.next().await {
-            if let Message::Text(text) = msg {
-                if matches!(
+            if let Message::Text(text) = msg
+                && matches!(
                     serde_json::from_str::<ClientFrame>(&text),
                     Ok(ClientFrame::Pong { .. })
-                ) {
-                    return true;
-                }
+                )
+            {
+                return true;
             }
         }
         false
