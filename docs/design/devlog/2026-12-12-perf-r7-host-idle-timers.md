@@ -65,9 +65,18 @@ Regression tests (each counts timer wakeups or polls; "before" is the same test 
 |---|---|---|
 | `goat2-host-cua` `live_frames::idle_timer_tests` (paused time) | 72 timer wakeups in an idle minute, 71 in a watched one (measured on base) | 0 idle; 11-12 watched; a new viewer is served at 0 ms; a failed capture retries after exactly 1 s |
 | `goat2-host-mesh` `pen_links::tasks::idle_timer_tests` (paused time) | 5 timer wakeups in an unobserved minute (measured on base) | 0; an observer gets a relay sample at 0 ms; 3-4 sweeps in an observed minute; at most one wakeup after the observer leaves, then 0 |
-| `goat2-host-forge` `vcs_broadcaster::idle_tests` (real time, degraded watcher, 300 ms period) | 12 polls in 12 quiet periods (measured on base) | 1-3; a host mutation during the idle wait is published with no poll in between |
+| `goat2-host-forge` `vcs_broadcaster::idle_tests` (real time, degraded watcher) | 12 polls in 12 quiet periods of 300 ms (measured on base) | at most 3, and polling goes on; with a 60 s period a host mutation is published with 0 polls |
 | `goat2-host` `tests/pen_supervisor_idle.rs` (paused time, production 5 s interval) | 12 probes a healthy minute, 24 in two standby minutes (fixed 5 s interval; not run on base, the test uses the new `probe_now`) | 4-5 in the first healthy minute, then 2 a minute; 5-6 in two standby minutes; `probe_now` attaches a returning Pen at 0 ms; a wedge falls through 5 s after the first failure |
 | `goat2-host-kit` `scan_loop::tests::run_on_changes_*` (paused time, the card-hold cadence) | 120 reconciles in two quiet hours (fixed 60 s interval; arithmetic) | 2; a new binding reconciles at 0 ms; a second within a minute is coalesced |
 
 Gate commands and their results on the final head are in the PR body.
+
+## Review
+
+Round 1 (Codex `gpt-6.1-terra`, high): APPROVE, no P0/P1. Its three P2s were fixed before the PR: the card-hold loop
+subscribes to binding changes before its first reconcile (`run_on_changes_sees_a_change_made_before_it_started`); a
+host hold that makes the session observed sweeps unlinked peers at once
+(`a_host_hold_alone_makes_the_session_observed_and_sweeps_at_once`); the forge mutation test no longer depends on
+timing. Also fixed: a managed child healthy since before `stable_run_threshold` counts as a stable run at exit, since
+healthy probes can now be 30 s apart.
 

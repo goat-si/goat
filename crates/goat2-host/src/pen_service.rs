@@ -545,6 +545,8 @@ async fn session(
     // Reconcile when a TOFU binding arrives after the first snapshot (at most once a minute), and
     // hourly so seven-day holds still expire on a host that stays running (Perf-R7).
     let _card_holds = pen_links.as_ref().map(|links| {
+        // Subscribe first, so a binding saved during the first reconcile still triggers a pass.
+        let bindings = mesh.bindings.watch_changes();
         host.reconcile_remote_card_holds(links);
         let host = host.clone();
         let links = links.clone();
@@ -555,7 +557,7 @@ async fn session(
         };
         AbortOnDrop(tokio::spawn(goat2_host_kit::scan_loop::run_on_changes(
             cadence,
-            mesh.bindings.watch_changes(),
+            bindings,
             move || host.reconcile_remote_card_holds(&links),
         )))
     });

@@ -275,7 +275,8 @@ pub(super) async fn unlinked_probe_loop(
                 if res.is_err() {
                     return;
                 }
-                continue;
+                // A host hold can make this host observed: sweep at once, like a new observer.
+                true
             }
         };
         let Some(links) = links.upgrade() else {
@@ -288,6 +289,10 @@ pub(super) async fn unlinked_probe_loop(
         // explicit interest/holds skip periodic full-mesh status probes completely.
         if full_sweep && !links.has_active_observer() {
             continue;
+        }
+        #[cfg(test)]
+        if full_sweep {
+            links.probe_sweeps.fetch_add(1, Ordering::Relaxed);
         }
         let reservation_gen = links.next_gen();
         let targets: Vec<(String, String)> = {

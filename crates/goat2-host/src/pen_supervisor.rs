@@ -763,6 +763,9 @@ async fn run_supervisor_loop(
             continue;
         }
 
+        // Healthy probes can be an idle interval apart (Perf-R7): a child healthy since before the threshold is stable.
+        stable_achieved |=
+            healthy_since.is_some_and(|since| since.elapsed() >= config.stable_run_threshold);
         let effective_run_for_backoff = if stable_achieved {
             config.stable_run_threshold
         } else {

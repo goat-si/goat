@@ -489,6 +489,8 @@ pub struct PenLinks {
     timer_wakes: AtomicU64,
     #[cfg(test)]
     relay_samples: AtomicU64,
+    #[cfg(test)]
+    probe_sweeps: AtomicU64,
 }
 
 struct Member {
@@ -646,6 +648,8 @@ impl PenLinks {
             timer_wakes: AtomicU64::new(0),
             #[cfg(test)]
             relay_samples: AtomicU64::new(0),
+            #[cfg(test)]
+            probe_sweeps: AtomicU64::new(0),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let interval = config

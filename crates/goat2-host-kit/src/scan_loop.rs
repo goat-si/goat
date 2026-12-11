@@ -251,4 +251,22 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 4);
         task.abort();
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_on_changes_sees_a_change_made_before_it_started() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // The caller subscribes, runs its first pass, and a change lands before the loop starts.
+        let (changes, rx) = tokio::sync::watch::channel(0u64);
+        changes.send_modify(|n| *n += 1);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = runs.clone();
+        let task = tokio::spawn(run_on_changes(ScanCadence::default(), rx, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
 }

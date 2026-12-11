@@ -83,3 +83,17 @@ async fn an_unobserved_session_takes_no_timer_wakeups_and_an_observer_wakes_it_a
     relay.abort();
     links.stop();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_host_hold_alone_makes_the_session_observed_and_sweeps_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (links, _node) = session(dir.path());
+    run_for(MINUTE).await;
+    assert_eq!(links.probe_sweeps.load(Ordering::Relaxed), 0);
+    let start = tokio::time::Instant::now();
+    links.hold_machine("held-device");
+    settle().await;
+    assert_eq!(links.probe_sweeps.load(Ordering::Relaxed), 1);
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    links.stop();
+}
