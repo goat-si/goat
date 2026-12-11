@@ -15,6 +15,8 @@ export const GOAT2_SCOPED_USAGE_LEDGER_METHOD = "goat2.scopedUsageLedger" as con
 
 /** Bounds the host's own fan-out (8 s for the fleet) plus the trip to the phone. */
 export const SCOPED_USAGE_LEDGER_TIMEOUT_MS = 15_000;
+/** How long a host may take to send the status that says whether it reads other machines. */
+export const SCOPED_USAGE_LEDGER_STATUS_TIMEOUT_MS = 5_000;
 /** A refresh rescans every machine it covers. */
 export const SCOPED_USAGE_LEDGER_REFRESH_TIMEOUT_MS = 25_000;
 
@@ -51,13 +53,17 @@ function parseTarget(input: unknown): Goat2ScopedUsageLedgerInput | null {
   return null;
 }
 
-/** host_status.remoteUsageLedger: true or false once a status arrived (a probe asks for one when none has). */
-export function goat2RemoteUsageLedgerSupported(wire: Wire): Effect.Effect<boolean> {
+/**
+ * host_status.remoteUsageLedger: true or false once a status arrived (a bounded probe asks for one when none has);
+ * null when the host sent no status in time, which is a failed read, not an older build.
+ */
+export function goat2RemoteUsageLedgerSupported(wire: Wire): Effect.Effect<boolean | null> {
   return Effect.gen(function* () {
     const known = wire.remoteCapabilities();
     if (known !== null) return known.remoteUsageLedger === true;
-    yield* wire.probe.pipe(Effect.ignore);
-    return wire.remoteCapabilities()?.remoteUsageLedger === true;
+    yield* wire.probe.pipe(Effect.ignore, Effect.timeoutOption(Duration.millis(SCOPED_USAGE_LEDGER_STATUS_TIMEOUT_MS)));
+    const after = wire.remoteCapabilities();
+    return after === null ? null : after.remoteUsageLedger === true;
   });
 }
 
@@ -69,7 +75,9 @@ export function queryGoat2ScopedUsageLedger(
   return Effect.gen(function* () {
     const request = parseTarget(input);
     if (request === null) return { status: "failed" } as const;
-    if (!(yield* goat2RemoteUsageLedgerSupported(wire))) return { status: "unsupported" } as const;
+    const supported = yield* goat2RemoteUsageLedgerSupported(wire);
+    if (supported === null) return { status: "failed" } as const;
+    if (!supported) return { status: "unsupported" } as const;
     const timeoutMs = request.refresh === true ? SCOPED_USAGE_LEDGER_REFRESH_TIMEOUT_MS : SCOPED_USAGE_LEDGER_TIMEOUT_MS;
     return yield* wire.queryScopedUsage(request.target, { refresh: request.refresh === true }).pipe(
       Effect.timeoutOption(Duration.millis(timeoutMs)),

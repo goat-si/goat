@@ -6,10 +6,10 @@ export type UsageRange = "1d" | "7d" | "30d" | "all";
 
 export const USAGE_RANGES: readonly UsageRange[] = ["1d", "7d", "30d", "all"];
 
-/** "All" reaches back as far as a host's ledger keeps days (the latest 731). */
-export const ALL_RANGE_DAYS = 731;
+/** "All" asks for everything: no agent history predates this day. */
+export const ALL_TIME_SINCE_DAY = UsageDay.make("2000-01-01");
 
-const RANGE_DAYS: Record<Exclude<UsageRange, "1d">, number> = { "7d": 7, "30d": 30, all: ALL_RANGE_DAYS };
+const RANGE_DAYS: Record<Exclude<UsageRange, "1d" | "all">, number> = { "7d": 7, "30d": 30 };
 
 /** The ranges that can open on the contribution calendar. */
 export function heatmapRangeOf(range: UsageRange): "30d" | "all" | null {
@@ -21,6 +21,7 @@ export function heatmapRangeOf(range: UsageRange): "30d" | "all" | null {
  * with today's hours; the other ranges are whole days ending today.
  */
 export function usageRangeWindow(range: UsageRange, now: Date = new Date()): UsageSummaryInput {
+  if (range === "all") return { ...makeWindow(1, now, "day"), sinceDay: ALL_TIME_SINCE_DAY };
   if (range !== "1d") return makeWindow(RANGE_DAYS[range], now, "day");
   const today = makeWindow(1, now, "day");
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());

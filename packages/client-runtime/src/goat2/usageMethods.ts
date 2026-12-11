@@ -298,6 +298,24 @@ function selectLedgerWindowBucket(
   return { bucket: snapshot.all, exactRangeMatch: false };
 }
 
+/**
+ * True when the request reaches back past the oldest day row the host kept (it sends at most 731) and some
+ * provider's day rows add up to less than its all-time total: the days then leave older usage out.
+ */
+function ledgerDaysMissOlderUsage(bucket: UsageLedgerBucket, sinceDay: string | undefined): boolean {
+  if (bucket.byDay.length === 0) return false;
+  let oldest: string | undefined;
+  const dayTokens = new Map<string, number>();
+  for (const row of bucket.byDay) {
+    if (oldest === undefined || row.day < oldest) oldest = row.day;
+    dayTokens.set(row.provider, (dayTokens.get(row.provider) ?? 0) + toNonNegativeInt(row.aggregate.totalTokens));
+  }
+  if (oldest !== undefined && sinceDay !== undefined && sinceDay > oldest) return false;
+  return bucket.byProvider.some(
+    (row) => toNonNegativeInt(row.aggregate.totalTokens) > (dayTokens.get(row.provider) ?? 0),
+  );
+}
+
 function ledgerCostSource(agg: UsageLedgerAggregate): UsageCostSource {
   if (agg.eventCount > 0 && agg.unpricedEventCount >= agg.eventCount) return "unpriced";
   if (agg.reportedCostUsd !== undefined && Number.isFinite(agg.reportedCostUsd)) {
@@ -679,6 +697,13 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     input.partialMessage !== undefined && hourlyPartialMessage !== undefined
       ? `${input.partialMessage} ${hourlyPartialMessage}`
       : (input.partialMessage ?? hourlyPartialMessage);
+  if (bucket === input.snapshot.all && ledgerDaysMissOlderUsage(bucket, input.sinceDay)) {
+    const message =
+      "This host keeps daily rows for its latest 731 days, so older usage is not in these totals.";
+    effectivePartialMessage = effectivePartialMessage
+      ? `${effectivePartialMessage} ${message}`
+      : message;
+  }
   if (missingDailyBreakdown) {
     const message =
       "Daily breakdown for this usage is not available from the host usage ledger.";

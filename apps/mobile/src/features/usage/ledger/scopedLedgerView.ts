@@ -6,7 +6,8 @@ import {
   type Goat2UsageLedgerTarget,
   type LedgerHeatmap,
 } from "@goat2/client-runtime/goat2/usage-ledger";
-import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageSummaryInput } from "@goat2/contracts";
+import { EnvironmentId, USAGE_CONTRACT_VERSION } from "@goat2/contracts";
+import { enumerateDays } from "@goat2/shared/usageFormat";
 import { mergeUsage, type DailyTotals, type MergedUsage } from "@goat2/shared/usageMerge";
 
 import { trimLeadingIdleDays } from "../usageChartData";
@@ -70,41 +71,82 @@ export interface ScopedLedgerUsage {
 }
 
 const SCOPE_ENVIRONMENT = EnvironmentId.make("usage-ledger-scope");
+/** Day columns All can draw: the 731 days a host keeps. */
+const ALL_DAYS = 731;
+
+function shiftDayKey(day: string, delta: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + delta * 86_400_000).toISOString().slice(0, 10);
+}
+
+function todayKey(nowMs: number, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(
+      new Date(nowMs),
+    );
+  } catch {
+    return new Date(nowMs).toISOString().slice(0, 10);
+  }
+}
+
+const RANGE_DAYS: Record<Exclude<UsageRange, "all">, number> = { "1d": 1, "7d": 7, "30d": 30 };
+
+type LedgerSnapshot = ScopedUsageLedger["snapshot"];
+type LedgerBucket = LedgerSnapshot["today"];
+
+/** The host's own window for a range (its days are keyed in its zone), as the web page picks it. */
+export function ledgerBucketOf(snapshot: LedgerSnapshot, range: UsageRange): LedgerBucket {
+  return range === "1d"
+    ? snapshot.today
+    : range === "7d"
+      ? snapshot.week7d
+      : range === "30d"
+        ? snapshot.month30d
+        : snapshot.all;
+}
+
+/** Projects one host window as the v1 summary the sections read, over that window's own rows. */
+function projectWindow(snapshot: LedgerSnapshot, bucket: LedgerBucket, nowMs: number, label: string) {
+  const summary = buildUsageSummaryFromLedgerSnapshot({
+    snapshot: { ...snapshot, all: bucket },
+    hostId: SCOPE_ENVIRONMENT,
+    now: nowMs,
+  });
+  return mergeUsage([{ environmentId: SCOPE_ENVIRONMENT, label, summary }], USAGE_CONTRACT_VERSION);
+}
 
 /**
- * What the screen draws from a scoped ledger. 1D reads today's hourly rows; a merged fleet with any machine on an
- * older build sends none, and the day then shows as one column (never a partial hourly chart next to full totals).
+ * What the screen draws from a scoped ledger, in the host's own windows (never re-cut by the phone's dates, which
+ * can sit on the other side of midnight). Totals, providers and models come from the window's model rows, so All
+ * counts all time even past the 731 day rows a host keeps; the chart and calendar use the day rows. 1D reads today's
+ * hourly rows; a merged fleet with any machine on an older build sends none, and the day then shows as one column
+ * (never a partial hourly chart next to full totals).
  */
 export function scopedLedgerUsage(input: {
   readonly ledger: ScopedUsageLedger;
   readonly range: UsageRange;
-  readonly window: UsageSummaryInput;
-  readonly days: readonly string[];
   readonly metric: "tokens" | "cost";
   readonly nowMs: number;
+  readonly timeZone: string;
   readonly label: string;
 }): ScopedLedgerUsage {
   const { snapshot } = input.ledger;
-  const summary = buildUsageSummaryFromLedgerSnapshot({
-    snapshot,
-    hostId: SCOPE_ENVIRONMENT,
-    now: input.nowMs,
-    timeZone: input.window.timeZone,
-    sinceDay: input.window.sinceDay,
-    untilDay: input.window.untilDay,
-    resolution: "day",
-  });
-  const merged = mergeUsage(
-    [{ environmentId: SCOPE_ENVIRONMENT, label: input.label, summary }],
-    USAGE_CONTRACT_VERSION,
-  );
+  const bucket = ledgerBucketOf(snapshot, input.range);
+  // Without day rows the projection reads the window's model rows, which cover the whole window.
+  const totals = projectWindow(snapshot, { ...bucket, byDay: [] }, input.nowMs, input.label);
+  const days = projectWindow(snapshot, bucket, input.nowMs, input.label).daily;
+  const merged: MergedUsage = { ...totals, daily: days, hourly: [] };
   const hours = input.range === "1d" ? buildLedgerHourlyChartSeries(snapshot.today) : null;
   const heatmapRange = input.range === "30d" || input.range === "all" ? input.range : null;
   const heatmapBucket = input.range === "30d" ? snapshot.month30d : snapshot.all;
+  // Day columns end on the host's latest day, so a host ahead of the phone's midnight keeps its newest column.
+  const lastDay = days.reduce((latest, day) => (day.day > latest ? day.day : latest), "");
+  const untilDay = lastDay !== "" ? lastDay : todayKey(input.nowMs, input.timeZone);
+  const span = input.range === "all" ? ALL_DAYS : RANGE_DAYS[input.range];
+  const dayKeys = enumerateDays(shiftDayKey(untilDay, 1 - span), untilDay);
   return {
     merged,
-    chartKeys: hours !== null ? hours.days : trimLeadingIdleDays(input.days, merged.daily, input.range === "all"),
-    chartTotals: hours !== null ? hours.daily : merged.daily,
+    chartKeys: hours !== null ? hours.days : trimLeadingIdleDays(dayKeys, days, input.range === "all"),
+    chartTotals: hours !== null ? hours.daily : days,
     hourly: hours !== null,
     heatmap:
       heatmapRange === null
@@ -113,7 +155,7 @@ export function scopedLedgerUsage(input: {
             range: heatmapRange,
             metric: input.metric,
             nowMs: input.nowMs,
-            timeZone: input.window.timeZone,
+            timeZone: input.timeZone,
           }),
   };
 }

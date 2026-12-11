@@ -36,8 +36,11 @@ Baseline: origin/goat2 at 6fa4717abba (2026-12-11, #5272 and #5275 in).
   unchanged.
 - **Which host reads.** The selected, connected environments are asked in order; the first that does not answer
   unsupported is used ("Read through <host>"). An older first host does not hide a current one after it.
-- **One projection.** A scoped ledger goes through the same `buildUsageSummaryFromLedgerSnapshot` and `mergeUsage` as
-  a connected machine, so totals, providers, cost and models render with the existing sections. Hours and the calendar
+- **One projection, host windows.** A scoped ledger goes through the same `buildUsageSummaryFromLedgerSnapshot` and
+  `mergeUsage` as a connected machine, so totals, providers, cost and models render with the existing sections. It
+  projects the host's own window for the range (today, week7d, month30d, all), never re-cut by the phone's dates,
+  which can sit on the other side of midnight. Totals come from the window's model rows, so All counts all time even
+  past the 731 day rows a host keeps; the chart and calendar use the day rows, as on the web page. Hours and the calendar
   come from `@goat2/usage-model` (re-exported by `@goat2/client-runtime/goat2/usage-ledger`), so phone and web grade
   and fold hours the same way. Connected machines' calendar is built from their merged day totals with the same grid
   and quartiles.
@@ -45,9 +48,27 @@ Baseline: origin/goat2 at 6fa4717abba (2026-12-11, #5272 and #5275 in).
   column. A machine that did not answer or runs an older build shows a notice with Try again or All machines, never
   numbers. Connected machines on 1D use hourly buckets when a server sends them; a ledger host's summary has none, so
   its day stays one column there (use All machines or a single machine for the hourly view).
+- **Connected machines, All and 1D.** All asks for everything (from 2000-01-01), so older servers scan their whole
+  history. A ledger host whose kept day rows miss older usage says so in its source note ("older usage is not in these
+  totals"). On 1D the chart uses hours only when they add up to the day totals; one days-only server keeps the day as
+  one column.
+- **Long ranges.** A chart longer than 120 columns adds days up into equal groups ending on the last day.
 - **Narrow phones.** 30D cells (22 pt) fit a 375 pt screen; All (53 to 106 weeks) scrolls sideways and opens on the
   latest weeks. Calendar ink is the foreground token at five opacities; no hex literals.
-- **No polling.** A target is read once per selection and host set, and again on pull to refresh.
+- **No polling, no stale numbers.** A target is read once per selection and host set, and again on pull to refresh.
+  Selecting a target again reads it afresh and shows loading, never its earlier answer. The host status probe is
+  bounded (5 s); a silent host reads as failed, not as an older build.
+
+## Review
+
+Independent review with Codex gpt-6.1-terra (high):
+
+- Round 1 at 0ab41eead09: BLOCK, P1 2, P2 4. P1: All totals stopped at 731 days in the scoped view and connected
+  servers were asked for 731 days only; connected 1D drew an hourly chart when any one server had hours. P2: phone
+  dates cut host-local windows; All drew up to 731 bar columns; the status probe had no deadline; a re-selected target
+  showed cached numbers. All six fixed with tests that fail on the round 1 source (all-time totals, cross-midnight
+  windows, mixed hourly servers, column grouping, re-entry loading, bounded probe with TestClock, truncation note).
+  Not taken here: the web page's provider filter and price overrides on Tokens & cost (`apps/web/src/usage/V1UsageScreen.tsx`).
 
 ## Active Branches/SHAs
 
@@ -60,8 +81,8 @@ Baseline: origin/goat2 at 6fa4717abba (2026-12-11, #5272 and #5275 in).
 - RED first: with the new tests committed (0946eac386d) and the source reverted to the baseline, 10 behavior tests
   failed (machines picker, By machine, 1D hours, older-build and unreachable notices, ranges, stacked Line) and the new
   pure-module suites could not load; `settings-navigation.usage.test.ts` passed on the baseline (the entry worked).
-- `apps/mobile`: `vp test run` 963 files, 8891 passed, 1 skipped.
-- `packages/client-runtime`: `vp test run src/goat2/` 78 files, 609 passed (7 new for the scoped method).
+- `apps/mobile`: `vp test run` 963 files, 8897 passed, 1 skipped (after the round 1 fixes).
+- `packages/client-runtime`: `vp test run src/goat2/` 79 files, 612 passed (scoped method and all-time note).
 - `pnpm -r typecheck`: exit 0. `pnpm check:ratchets`: exit 0. `pnpm run check:i18n`: 0 problems; mobile catalogs
   (`src/i18n` tests) pass with 25 new strings in 9 locales. `python3 scripts/check-layers.py --manifests`: ok.
   `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
@@ -73,3 +94,6 @@ two-machine Pen read from the phone.
 
 - Connected machines on 1D could use ledger hours too if the summary projection carried them; today only the
   machine and fleet views do.
+- Connected machines' All can exceed a ledger host's 731 kept day rows only through All machines or a single machine
+  (the connected view says so instead).
+- Provider filter and model price overrides on Tokens & cost exist on the web page only.

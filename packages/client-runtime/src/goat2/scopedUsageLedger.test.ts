@@ -1,6 +1,10 @@
+import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
-import { queryGoat2ScopedUsageLedger } from "./scopedUsageLedger.ts";
+import * as Duration from "effect/Duration";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+import { queryGoat2ScopedUsageLedger, SCOPED_USAGE_LEDGER_STATUS_TIMEOUT_MS } from "./scopedUsageLedger.ts";
 import { goat2Methods } from "./session.ts";
 import type { Wire } from "./usageMethods.ts";
 import { Goat2CommandError } from "./wire.ts";
@@ -22,6 +26,7 @@ const scope = {
 function fakeWire(options: {
   readonly remoteUsageLedger: boolean | null;
   readonly answer?: Effect.Effect<unknown, unknown>;
+  readonly silent?: boolean;
 }) {
   const sent: unknown[] = [];
   let probed = 0;
@@ -29,10 +34,14 @@ function fakeWire(options: {
     options.remoteUsageLedger === null ? null : { remoteUsageLedger: options.remoteUsageLedger };
   const wire = {
     remoteCapabilities: () => caps,
-    probe: Effect.sync(() => {
-      probed += 1;
-      caps = { remoteUsageLedger: true };
-    }),
+    probe: options.silent
+      ? Effect.sync(() => {
+          probed += 1;
+        }).pipe(Effect.andThen(Effect.never))
+      : Effect.sync(() => {
+          probed += 1;
+          caps = { remoteUsageLedger: true };
+        }),
     queryScopedUsage: (target: unknown, opts: unknown) => {
       sent.push({ target, opts });
       return options.answer ?? Effect.succeed({ usageLedger: snapshot, usageLedgerScope: scope });
@@ -62,6 +71,19 @@ describe("goat2.scopedUsageLedger", () => {
     expect(result.status).toBe("ready");
     expect(result.status === "ready" ? result.ledger.scope.machines[0]?.machine.nodeId : null).toBe("studio");
   });
+
+  effectIt.effect("fails, without sending, when a silent host never answers the status probe", () =>
+    Effect.gen(function* () {
+      const { wire, sent, probes } = fakeWire({ remoteUsageLedger: null, silent: true });
+      const running = yield* Effect.forkChild(queryGoat2ScopedUsageLedger(wire, { target: { fleet: true } }));
+      yield* TestClock.adjust(Duration.millis(SCOPED_USAGE_LEDGER_STATUS_TIMEOUT_MS - 1));
+      expect(running.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust(Duration.millis(1));
+      expect(yield* Fiber.join(running)).toEqual({ status: "failed" });
+      expect(probes()).toBe(1);
+      expect(sent).toEqual([]);
+    }),
+  );
 
   it("reads one machine by its node id", async () => {
     const { wire, sent } = fakeWire({ remoteUsageLedger: true });

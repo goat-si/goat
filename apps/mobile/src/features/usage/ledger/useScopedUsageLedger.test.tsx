@@ -93,7 +93,7 @@ describe("useScopedUsageLedger", () => {
     expect(state?.refreshing).toBe(false);
   });
 
-  it("reads a machine once per target and returns to the cached fleet answer without a new read", async () => {
+  it("reads each selection afresh and never shows a target's earlier answer as current", async () => {
     const machine = { machine: { nodeId: "mini", name: "Mini" } };
     act(() => root.render(<Probe hosts={[NEW]} target={{ fleet: true }} />));
     await act(async () => calls[0]!.done.resolve(ready("studio")));
@@ -103,7 +103,11 @@ describe("useScopedUsageLedger", () => {
     expect(state?.status).toBe("failed");
     expect(state?.machines.map((entry) => entry.machine.nodeId)).toEqual(["studio"]);
     act(() => root.render(<Probe hosts={[NEW]} target={{ fleet: true }} />));
-    // The key changed back, so the fleet is read again once; its cached answer shows meanwhile.
-    expect(state?.status).toBe("ready");
+    // Back on All machines: a fresh read, and loading until it answers (a machine may have gone offline since).
+    expect(calls).toHaveLength(3);
+    expect(state?.status).toBe("loading");
+    expect(state?.ledger).toBeNull();
+    await act(async () => calls[2]!.done.resolve(ready("studio-now")));
+    expect(state?.ledger?.scope.machines[0]?.machine.nodeId).toBe("studio-now");
   });
 });

@@ -1,4 +1,5 @@
 import type { UsageProviderKind } from "@goat2/contracts";
+import { formatDayShort } from "@goat2/shared/usageFormat";
 import type { DailyTotals } from "@goat2/shared/usageMerge";
 
 import { PROVIDER_ORDER } from "./usageProviders";
@@ -96,4 +97,66 @@ export function trimLeadingIdleDays(
   const first = days.findIndex((day) => active.has(day));
   const latestStart = Math.max(0, days.length - ALL_MIN_COLUMNS);
   return days.slice(first < 0 ? latestStart : Math.min(first, latestStart));
+}
+
+/** Most columns a phone-width chart draws; longer ranges add up whole groups of days. */
+export const MAX_CHART_COLUMNS = 120;
+
+/**
+ * Adds days up into at most `maxColumns` columns of equal length (the newest group ends on the last day), so All
+ * never squeezes hundreds of columns into a phone's width. Grouped keys read "first..last".
+ */
+export function groupChartColumns(
+  keys: readonly string[],
+  totals: readonly DailyTotals[],
+  maxColumns: number = MAX_CHART_COLUMNS,
+): { readonly keys: readonly string[]; readonly totals: readonly DailyTotals[]; readonly grouped: boolean } {
+  if (keys.length <= maxColumns) return { keys, totals, grouped: false };
+  const size = Math.ceil(keys.length / maxColumns);
+  const byDay = new Map(totals.map((entry) => [entry.day, entry]));
+  const groupedKeys: string[] = [];
+  const groupedTotals: DailyTotals[] = [];
+  for (let end = keys.length; end > 0; end -= size) {
+    const slice = keys.slice(Math.max(0, end - size), end);
+    const key = `${slice[0]}..${slice[slice.length - 1]}`;
+    const byProvider = new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>();
+    let totalTokens = 0;
+    let costUsd = 0;
+    for (const day of slice) {
+      const entry = byDay.get(day);
+      if (entry === undefined) continue;
+      totalTokens += entry.totalTokens;
+      costUsd += entry.costUsd;
+      for (const [provider, value] of entry.byProvider) {
+        const sum = byProvider.get(provider) ?? { costUsd: 0, totalTokens: 0 };
+        byProvider.set(provider, { costUsd: sum.costUsd + value.costUsd, totalTokens: sum.totalTokens + value.totalTokens });
+      }
+    }
+    groupedKeys.unshift(key);
+    groupedTotals.unshift({ day: key, totalTokens, costUsd, byProvider });
+  }
+  return { keys: groupedKeys, totals: groupedTotals, grouped: true };
+}
+
+/**
+ * True when the hourly buckets add up to the day totals: one server that only reports days would otherwise leave
+ * an hourly chart showing part of the usage next to totals that count all of it.
+ */
+export function hourlyCoversDays(
+  hourly: ReadonlyArray<{ readonly totalTokens: number; readonly costUsd: number }>,
+  daily: ReadonlyArray<{ readonly totalTokens: number; readonly costUsd: number }>,
+): boolean {
+  if (hourly.length === 0) return false;
+  const sum = (rows: ReadonlyArray<{ readonly totalTokens: number; readonly costUsd: number }>) =>
+    rows.reduce((acc, row) => ({ tokens: acc.tokens + row.totalTokens, cost: acc.cost + row.costUsd }), { tokens: 0, cost: 0 });
+  const hours = sum(hourly);
+  const days = sum(daily);
+  return hours.tokens >= days.tokens && hours.cost + 1e-9 >= days.cost;
+}
+
+/** Names a chart column: a day, or "first – last" for a group of days. */
+export function formatChartColumn(key: string): string {
+  const [first, last] = key.split("..");
+  if (first === undefined || first === "") return "";
+  return last === undefined ? formatDayShort(first) : `${formatDayShort(first)} – ${formatDayShort(last)}`;
 }

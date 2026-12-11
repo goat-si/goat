@@ -56,7 +56,13 @@ import {
   type UsageRange,
 } from "./ledger/usageRange";
 import { isGoat2PendingEnvironments, isGoat2SnapshotSummary } from "./snapshotUsage";
-import { trimLeadingIdleDays, type UsageChartMetric } from "./usageChartData";
+import {
+  formatChartColumn,
+  groupChartColumns,
+  hourlyCoversDays,
+  trimLeadingIdleDays,
+  type UsageChartMetric,
+} from "./usageChartData";
 import type { UsageChartKind } from "./UsageDailyChart";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
@@ -166,11 +172,14 @@ function UsageScreen(props: {
   );
 
   const days = trimLeadingIdleDays(enumerateDays(window.sinceDay, window.untilDay), merged.daily, range === "all");
-  const useHourlyChart = isPast24Hours && (merged.hourly.length > 0 || merged.daily.length === 0);
+  // Hours only when they add up to the day totals: a server that reports days only keeps the day as one column.
+  const useHourlyChart =
+    isPast24Hours && (hourlyCoversDays(merged.hourly, merged.daily) || merged.daily.length === 0);
+  const connectedColumns = groupChartColumns(days, merged.daily);
   const chartDays =
     useHourlyChart && window.sinceTime !== undefined && window.untilTime !== undefined
       ? enumerateHourStarts(window.sinceTime, window.untilTime)
-      : days;
+      : connectedColumns.keys;
   const chartTotals: readonly DailyTotals[] = useHourlyChart
     ? merged.hourly.map((hour) => ({
         day: hour.hourStart,
@@ -178,7 +187,7 @@ function UsageScreen(props: {
         totalTokens: hour.totalTokens,
         byProvider: hour.byProvider,
       }))
-    : merged.daily;
+    : connectedColumns.totals;
 
   const [refreshingUsage, setRefreshingUsage] = useState(false);
   const refreshingRef = useRef(false);
@@ -209,12 +218,15 @@ function UsageScreen(props: {
       ? scopedLedgerUsage({
           ledger: scoped.ledger,
           range,
-          window,
-          days: enumerateDays(window.sinceDay, window.untilDay),
           metric,
           nowMs: Date.now(),
+          timeZone: window.timeZone,
           label: usageScopeLabel(scope, gt),
         })
+      : null;
+  const scopedColumns =
+    scopedUsage !== null && !scopedUsage.hourly
+      ? groupChartColumns(scopedUsage.chartKeys, scopedUsage.chartTotals)
       : null;
   const scopedNotice =
     scope.kind === "connected" || scoped.status === "local"
@@ -483,8 +495,8 @@ function UsageScreen(props: {
                   <View className="gap-6">
                     <ChartCard
                       merged={scopedUsage.merged}
-                      days={scopedUsage.chartKeys}
-                      daily={scopedUsage.chartTotals}
+                      days={scopedColumns?.keys ?? scopedUsage.chartKeys}
+                      daily={scopedColumns?.totals ?? scopedUsage.chartTotals}
                       metric={metric}
                       sinceDay={window.sinceDay}
                       untilDay={window.untilDay}
@@ -499,7 +511,13 @@ function UsageScreen(props: {
                             formatLabel: (hour: string) => `${hour}:00`,
                             axisLabels: ["00:00", "23:00"] as const,
                           }
-                        : {})}
+                        : {
+                            formatLabel: formatChartColumn,
+                            axisLabels: [
+                              formatChartColumn(scopedColumns?.keys[0] ?? ""),
+                              formatChartColumn(scopedColumns?.keys.at(-1) ?? ""),
+                            ] as const,
+                          })}
                     />
                     {scope.kind === "fleet" && scoped.ledger !== null ? (
                       <UsageMachinesBreakdown
@@ -600,6 +618,15 @@ function UsageScreen(props: {
                           periodLabel={range === "all" ? gt("All") : range}
                           kind={chartKind}
                           heatmap={connectedHeatmap}
+                          {...(useHourlyChart
+                            ? {}
+                            : {
+                                formatLabel: formatChartColumn,
+                                axisLabels: [
+                                  formatChartColumn(chartDays[0] ?? window.sinceDay),
+                                  formatChartColumn(chartDays.at(-1) ?? window.untilDay),
+                                ] as const,
+                              })}
                           viewControl={periodOnlyModel === undefined ? chartViewControl : undefined}
                         />
                       </UsageDim>

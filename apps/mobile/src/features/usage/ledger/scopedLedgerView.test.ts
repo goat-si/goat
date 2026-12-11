@@ -5,7 +5,14 @@ vi.mock("../usageProviders", () => ({
   PROVIDER_ORDER: ["codex", "claude", "grok", "cursor", "opencode", "antigravity", "pi", "omo", "muse"],
 }));
 
-import { buildChartDays, stackedLineBands, trimLeadingIdleDays } from "../usageChartData";
+import {
+  buildChartDays,
+  formatChartColumn,
+  groupChartColumns,
+  hourlyCoversDays,
+  stackedLineBands,
+  trimLeadingIdleDays,
+} from "../usageChartData";
 import { HEATMAP_LABEL_WIDTH, heatmapLayout } from "../usageHeatmapLayout";
 import { notReporting, reporting, scopedLedger, shiftDay, snapshotOf } from "./ledgerFixtures.test-support";
 import { machineRangeTotals, scopedLedgerUsage, usageScopeTarget } from "./scopedLedgerView";
@@ -22,7 +29,8 @@ describe("usage ranges", () => {
     expect(Date.parse(day.sinceTime ?? "")).toBe(new Date(2026, 11, 11).getTime());
     expect(Date.parse(day.untilTime ?? "")).toBe(NOW.getTime());
     expect(usageRangeWindow("7d", NOW)).toMatchObject({ sinceDay: shiftDay(TODAY, -6), untilDay: TODAY });
-    expect(usageRangeWindow("all", NOW)).toMatchObject({ sinceDay: shiftDay(TODAY, -730), untilDay: TODAY });
+    // All is unbounded: older history must count too.
+    expect(usageRangeWindow("all", NOW)).toMatchObject({ sinceDay: "2000-01-01", untilDay: TODAY });
   });
 });
 
@@ -38,14 +46,11 @@ describe("scoped ledger view", () => {
     { hour: `${TODAY}T09`, provider: "claude", tokens: 1_000, cost: 0.2 },
     { hour: `${TODAY}T14`, provider: "codex", tokens: 1_000, cost: 0.1 },
   ];
-  const view = (range: "1d" | "7d" | "30d" | "all", withHours = true) => {
-    const window = usageRangeWindow(range, NOW);
+  const view = (range: "1d" | "7d" | "30d" | "all", withHours = true, nowMs = NOW.getTime()) => {
     const ledger = scopedLedger(snapshotOf({ today: TODAY, days, ...(withHours ? { hours } : {}) }), [
       reporting("studio", "Studio", 8_000, 0.8),
     ]);
-    const enumerate: string[] = [];
-    for (let cursor: string = window.sinceDay; cursor <= window.untilDay; cursor = shiftDay(cursor, 1)) enumerate.push(cursor);
-    return scopedLedgerUsage({ ledger, range, window, days: enumerate, metric: "tokens", nowMs: NOW.getTime(), label: "All machines" });
+    return scopedLedgerUsage({ ledger, range, metric: "tokens", nowMs, timeZone: "UTC", label: "All machines" });
   };
 
   it("draws 1D as 24 hour columns from the ledger's hourly rows, stacked by provider", () => {
@@ -84,6 +89,44 @@ describe("scoped ledger view", () => {
     expect(all.heatmap?.days.find((day) => day.date === TODAY)?.grade).toBeGreaterThan(0);
     // All starts its chart columns at the first day with usage, not two years back.
     expect(all.chartKeys[0]).toBe(shiftDay(TODAY, -40));
+  });
+
+  it("counts All over all time even when the host keeps fewer day rows than its totals cover", () => {
+    const base = snapshotOf({ today: TODAY, days });
+    // The host's all-time totals include 100 tokens older than its 731 kept day rows.
+    const older = { provider: "codex", model: "gpt-5.5" };
+    const all = {
+      ...base.all,
+      totals: { ...base.all.totals, totalTokens: base.all.totals.totalTokens + 100 },
+      byProvider: base.all.byProvider.map((row) =>
+        row.provider === older.provider ? { ...row, aggregate: { ...row.aggregate, totalTokens: row.aggregate.totalTokens + 100, inputTokens: row.aggregate.inputTokens + 100 } } : row,
+      ),
+      byModel: base.all.byModel.map((row) =>
+        row.provider === older.provider ? { ...row, aggregate: { ...row.aggregate, totalTokens: row.aggregate.totalTokens + 100, inputTokens: row.aggregate.inputTokens + 100 } } : row,
+      ),
+    };
+    const usage = scopedLedgerUsage({
+      ledger: scopedLedger({ ...base, all }, [reporting("studio", "Studio", 18_100, 1.9)]),
+      range: "all",
+      metric: "tokens",
+      nowMs: NOW.getTime(),
+      timeZone: "UTC",
+      label: "All machines",
+    });
+    expect(usage.merged.totalTokens).toBe(18_100);
+    // The chart still draws only the kept day rows.
+    expect(usage.chartTotals.reduce((sum, day) => sum + day.totalTokens, 0)).toBe(18_000);
+  });
+
+  it("keeps the host's own windows when the phone is on the other side of midnight", () => {
+    // The phone is still on the 10th while the host's today is the 11th.
+    const phoneEvening = Date.parse(`${shiftDay(TODAY, -1)}T23:30:00Z`);
+    const today = view("1d", true, phoneEvening);
+    expect(today.merged.totalTokens).toBe(4_000);
+    expect(today.chartTotals.reduce((sum, hour) => sum + hour.totalTokens, 0)).toBe(4_000);
+    const week = view("7d", true, phoneEvening);
+    expect(week.merged.totalTokens).toBe(9_000);
+    expect(week.chartKeys.at(-1)).toBe(TODAY);
   });
 
   it("reads each machine's range totals only while it reports", () => {
@@ -140,6 +183,34 @@ describe("stacked chart data", () => {
     expect(trimLeadingIdleDays(days, [{ ...totals(1, 0), day: days[10]! }], true)[0]).toBe(days[10]);
     expect(trimLeadingIdleDays(days, [{ ...totals(1, 0), day: days[95]! }], true)).toHaveLength(30);
     expect(trimLeadingIdleDays(days, [], false)).toHaveLength(100);
+  });
+});
+
+describe("long ranges and partial hours", () => {
+  const day = (date: string, tokens: number) => ({
+    day: date,
+    totalTokens: tokens,
+    costUsd: tokens / 1000,
+    byProvider: new Map([["codex", { totalTokens: tokens, costUsd: tokens / 1000 }]] as const),
+  });
+
+  it("adds 731 days up into at most 120 columns ending on the last day, keeping every token", () => {
+    const keys = Array.from({ length: 731 }, (_, index) => shiftDay("2025-01-01", index));
+    const totals = keys.map((key) => day(key, 10));
+    const grouped = groupChartColumns(keys, totals);
+    expect(grouped.grouped).toBe(true);
+    expect(grouped.keys.length).toBeLessThanOrEqual(120);
+    expect(grouped.keys.at(-1)?.endsWith(`..${keys.at(-1)}`)).toBe(true);
+    expect(grouped.totals.reduce((sum, column) => sum + column.totalTokens, 0)).toBe(7_310);
+    expect(formatChartColumn(grouped.keys.at(-1)!)).toContain("–");
+    expect(groupChartColumns(keys.slice(0, 30), totals.slice(0, 30)).grouped).toBe(false);
+  });
+
+  it("uses hours only when they add up to the day totals", () => {
+    expect(hourlyCoversDays([day("09", 100)], [day(TODAY, 100)])).toBe(true);
+    // An hourly server with 100 tokens next to a days-only server with 900.
+    expect(hourlyCoversDays([day("09", 100)], [day(TODAY, 1_000)])).toBe(false);
+    expect(hourlyCoversDays([], [day(TODAY, 1)])).toBe(false);
   });
 });
 

@@ -825,6 +825,73 @@ async function settle() {
   });
 }
 
+describe("UsageRouteScreen 1D for connected machines", () => {
+  beforeEach(() => {
+    mockState.tabParam = "usage";
+    mockState.fleetVisible = false;
+    mockState.scopedReads = [];
+  });
+
+  function twoServers(withLedgerServer: boolean): UsageView {
+    const today = makeWindow(1).untilDay;
+    const hourly = makeUsageSummary("bundled-v1");
+    const hourlySummary: UsageSummary = {
+      ...hourly,
+      buckets: hourly.buckets.map((bucket) => ({ ...bucket, day: today, hourStart: `${today}T00:00:00.000Z` })),
+    };
+    const daily = makeUsageSummary("goat2:usage-ledger");
+    const ledgerId = EnvironmentId.make("env-ledger");
+    const ledgerSummary: UsageSummary = {
+      ...daily,
+      buckets: daily.buckets.map((bucket) => ({ ...bucket, day: today, provider: "claude" as const, sourcePath: undefined })),
+      sources: daily.sources.map((source) => ({ ...source, fingerprint: { ...source.fingerprint, hostId: "host-2", provider: "claude" as const, resolvedHomePath: "/home/user/.claude" } })),
+    };
+    const view = makeUsageView({ summary: hourlySummary });
+    const environments = withLedgerServer
+      ? [
+          ...view.environments,
+          { ...view.environments[0]!, environmentId: ledgerId, label: "Mini", summary: ledgerSummary },
+        ]
+      : view.environments;
+    const merged = mergeUsage(
+      environments.flatMap((environment) =>
+        environment.summary === null
+          ? []
+          : [{ environmentId: environment.environmentId, label: environment.label, summary: environment.summary }],
+      ),
+      USAGE_CONTRACT_VERSION,
+    );
+    return { ...view, merged, environments, selectedEnvironments: environments };
+  }
+
+  it("draws hours when every server reports them", () => {
+    mockState.usageView = twoServers(false);
+    const view = renderScreen();
+    try {
+      act(() => {
+        findButton(view.container, "1D")?.click();
+      });
+      const columns = Number(view.container.querySelector('[data-testid="usage-daily-chart"]')?.getAttribute("data-columns"));
+      expect(columns).toBeGreaterThan(1);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("keeps the day as one column when another server reports days only", () => {
+    mockState.usageView = twoServers(true);
+    const view = renderScreen();
+    try {
+      act(() => {
+        findButton(view.container, "1D")?.click();
+      });
+      expect(view.container.querySelector('[data-testid="usage-daily-chart"]')?.getAttribute("data-columns")).toBe("1");
+    } finally {
+      view.cleanup();
+    }
+  });
+});
+
 describe("UsageRouteScreen machines (query_usage machine / fleet)", () => {
   const today = makeWindow(1).untilDay;
   const fleetSnapshot = snapshotOf({

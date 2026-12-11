@@ -69,14 +69,27 @@ export function useScopedUsageLedger(
   // Answers by target and hosts, and the newest request per key: an older read never overwrites a newer one.
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(() => new Map());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  // The key the latest selection read started for; until the read for a new key starts, nothing cached shows.
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const sequence = useRef(0);
   const newest = useRef(new Map<string, number>());
   const mounted = useRef(true);
 
-  const begin = (forKey: string): number => {
+  // A selection reads afresh: an earlier answer for the same target is dropped, so a machine that went offline since
+  // never shows its old numbers as current. A refresh keeps the answer on screen until the new one arrives.
+  const begin = (forKey: string, keepAnswer: boolean): number => {
     sequence.current += 1;
     newest.current.set(forKey, sequence.current);
     setPending((previous) => new Set(previous).add(forKey));
+    if (!keepAnswer) {
+      setSelectedKey(forKey);
+      setAnswers((previous) => {
+        if (!previous.has(forKey)) return previous;
+        const next = new Map(previous);
+        next.delete(forKey);
+        return next;
+      });
+    }
     return sequence.current;
   };
   const settle = (forKey: string, request: number, answer: Answer) => {
@@ -91,7 +104,7 @@ export function useScopedUsageLedger(
   };
 
   const run = (forKey: string, forTarget: Goat2UsageLedgerTarget, refresh: boolean) => {
-    const request = begin(forKey);
+    const request = begin(forKey, refresh);
     return readThroughFirstHost(read, hosts, forTarget, refresh).then((answer) =>
       settle(forKey, request, answer),
     );
@@ -124,7 +137,7 @@ export function useScopedUsageLedger(
 
   if (key === null) return { ...base, status: "local", ledger: null, via: null };
   if (hosts.length === 0) return { ...base, status: "unsupported", ledger: null, via: null };
-  const current = answers.get(key);
+  const current = selectedKey === key ? answers.get(key) : undefined;
   // A refresh keeps the last answer on screen until the new one arrives.
   if (current === undefined) return { ...base, status: "loading", ledger: null, via: null };
   const { result, via } = current;
