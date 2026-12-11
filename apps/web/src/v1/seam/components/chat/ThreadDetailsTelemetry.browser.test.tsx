@@ -56,12 +56,32 @@ function buildSnapshot(strained: boolean) {
 }
 
 /**
+ * Moves the pointer to a fixed spot outside every trigger. The Playwright pointer survives across test files in the
+ * shared Chromium page and stays where the last hover left it, so a strip can render under a resting pointer:
+ * Chromium then fires mouseenter on the new trigger after layout and Base UI opens the popover before any hover.
+ */
+async function parkPointer(): Promise<void> {
+  let spot = document.querySelector<HTMLElement>("[data-test-pointer-park]");
+  if (spot === null) {
+    spot = document.createElement("div");
+    spot.dataset.testPointerPark = "";
+    spot.style.cssText = "position:fixed;right:0;bottom:0;width:8px;height:8px;";
+    document.body.append(spot);
+  }
+  await userEvent.hover(spot);
+}
+
+/**
  * Milliseconds from the trigger's pointerenter to the popover's first appearance: the strip's own open latency.
  * Base UI's hover delay starts at pointerenter, which happens inside userEvent.hover(); that call's own round trip
  * to the browser took 400-490 ms on a loaded runner, so a clock started before or after it would either fail on
  * runner load or hide part of a real delay. The popover itself opens about 8 ms after the pointer enters.
+ * The pointer is parked and the popover closed first: a popover already open when the observer starts adds no
+ * node, and a pointer already inside the trigger fires no pointerenter (ci-full 48717857800 failed that way).
  */
 async function hoverOpenLatency(trigger: HTMLElement, popoverSelector: string): Promise<number> {
+  await parkPointer();
+  await expect.poll(() => document.querySelector(popoverSelector)).toBeNull();
   let enteredAt: number | null = null;
   let openedAt: number | null = null;
   const onEnter = () => {
