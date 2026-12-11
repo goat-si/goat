@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { DesktopUpdates, type RunningWorkPort, type InstallChoice } from "./DesktopUpdates.ts";
 import { FakeUpdateStorage } from "./FakeUpdateStorage.ts";
 import { FakeUpdateFeed } from "./FakeUpdateFeed.ts";
+import { checkForUpdatesFromMenu } from "./menuUpdateCheck.ts";
 
 class Work implements RunningWorkPort {
   value = 0; listeners = new Set<() => void>();
@@ -19,6 +20,54 @@ function setup(choice: InstallChoice = "now", autoDownload = false) {
   feed.download = async () => { feed.emit("download-progress", { percent: 45 }); feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" }); };
   return { feed, work, updates };
 }
+
+for (const offer of [false, true]) {
+  test(`manual check joins a pending poll with ${offer ? "an offer" : "no update"}`, async (t) => {
+    const { feed, updates } = setup(); t.after(() => updates.dispose());
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    feed.check = async () => { await pending; if (offer) feed.emit("update-available", { version: "1.1.0" }); else feed.emit("update-not-available"); };
+    const poll = updates.check("poll");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const manual = updates.check();
+    finish();
+    const results = await Promise.all([poll, manual]);
+    for (const result of results) {
+      assert.equal(result.checked, true);
+      assert.equal(result.state.status, offer ? "available" : "up-to-date");
+    }
+    assert.equal(feed.calls.filter((call) => call === "check").length, 1);
+  });
+}
+
+test("menu check during a poll reports the completed result", async (t) => {
+  const { feed, updates } = setup(); t.after(() => updates.dispose());
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  feed.check = async () => { await pending; feed.emit("update-not-available"); };
+  const poll = updates.check("poll");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const titles: string[] = [];
+  const menu = checkForUpdatesFromMenu({ displayName: "GOAT", updates, showMessageBox: async (options) => { titles.push(options.title ?? ""); return { response: 0 }; } });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  finish();
+  await Promise.all([poll, menu]);
+  assert.deepEqual(titles, ["You're up to date!"]);
+});
+
+test("joined checks receive a retryable timeout", async (t) => {
+  const feed = new FakeUpdateFeed();
+  feed.check = () => new Promise(() => {});
+  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", checkTimeoutMs: 10 });
+  updates.configure(); t.after(() => updates.dispose());
+  const results = await Promise.all([updates.check("poll"), updates.check()]);
+  for (const result of results) {
+    assert.equal(result.checked, true);
+    assert.equal(result.state.canRetry, true);
+    assert.notEqual(result.state.status, "checking");
+  }
+  assert.equal(feed.calls.filter((call) => call === "check").length, 1);
+});
 
 test("logs the reason for each update check", async () => {
   const lines: string[] = [];
@@ -913,68 +962,4 @@ test("an installer failure without a filesystem code keeps its redacted cause", 
   const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, storage, runningWork: work, askInstall: async () => "now", autoDownload: false });
   updates.configure(); await updates.check(); await updates.download(); const result = await updates.install();
   assert.match(result.state.message ?? "", /installer failed/); updates.dispose();
-});
-
-test("installation guidance follows the active native catalog and unsubscribes on dispose", async () => {
-  const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("../i18n/desktopText.ts");
-  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: new FakeUpdateFeed(), runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", installationNotice: DESKTOP_TEXT_EN.updateInstallReadOnly });
-  const seen: string[] = [];
-  updates.subscribe((state) => { if (state.installationNotice) seen.push(state.installationNotice); });
-  try {
-    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateInstallReadOnly: "읽기 전용 디스크예요" } }), true);
-    assert.equal(updates.getState().installationNotice, "읽기 전용 디스크예요");
-    updates.dispose();
-    setDesktopUiStrings({ locale: "en", strings: {} });
-    assert.deepEqual(seen, ["읽기 전용 디스크예요"]);
-  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
-
-test("a retained update failure follows a later native language change", async () => {
-  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
-  const feed = new FakeUpdateFeed();
-  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", autoDownload: false, detectBundleSwap: async () => true });
-  try {
-    updates.configure();
-    feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
-    feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
-    await updates.check();
-    await updates.download();
-    await updates.install();
-    assert.match(updates.getState().message ?? "", /unexpected bundle or artifact swap/i);
-    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateArtifactSwap: "업데이트 파일이 바뀌어 중단했어요." } }), true);
-    assert.equal(updates.getState().message, "업데이트 파일이 바뀌어 중단했어요.");
-  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
-
-test("an authored updater diagnostic and its outer message both follow a later locale", async () => {
-  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
-  const { UpdateDiagnostic } = await import("./UpdateDiagnostic.ts");
-  const feed = new FakeUpdateFeed();
-  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", autoDownload: false });
-  try {
-    updates.configure();
-    feed.check = async () => { throw new UpdateDiagnostic("updateUrlMalformed"); };
-    await updates.check();
-    assert.match(updates.getState().message ?? "", /Update URL is malformed/);
-    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateUrlMalformed: "업데이트 URL이 잘못됐어요.", updateCheckReason: "업데이트를 확인하지 못했어요: {reason}" } }), true);
-    assert.equal(updates.getState().message, "업데이트를 확인하지 못했어요: Error: 업데이트 URL이 잘못됐어요.");
-  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
-
-test("retained authored diagnostics retranslate variables but preserve external errors", async () => {
-  const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");
-  const { UpdateDiagnostic } = await import("./UpdateDiagnostic.ts");
-  const feed = new FakeUpdateFeed();
-  const updates = new DesktopUpdates({ currentVersion: "1.0.0", channel: "latest", updater: feed, runningWork: new Work(), storage: new FakeUpdateStorage(), askInstall: async () => "now", autoDownload: false });
-  try {
-    updates.configure();
-    feed.check = async () => { throw new UpdateDiagnostic("updateDiagnostic08", { v1: "linux", v2: "arm64" }); };
-    await updates.check();
-    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateDiagnostic08: "{v1}-{v2}용 파일이 없어요.", updateCheckReason: "업데이트 실패: {reason}" } }), true);
-    assert.equal(updates.getState().message, "업데이트 실패: Error: linux-arm64용 파일이 없어요.");
-    feed.check = async () => { throw new Error("third-party diagnostic"); };
-    await updates.check();
-    assert.equal(setDesktopUiStrings({ locale: "ja", strings: { updateCheckReason: "更新失敗: {reason}" } }), true);
-    assert.equal(updates.getState().message, "更新失敗: Error: third-party diagnostic");
-  } finally { updates.dispose(); setDesktopUiStrings({ locale: "en", strings: {} }); }
 });

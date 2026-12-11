@@ -70,6 +70,7 @@ function UpdateReleaseNotes({
   const t = useWebT();
   return (
     <div
+      id="update-release-notes"
       role="region"
       aria-label={t("settings.about.releaseNotes.label")}
       className="max-h-80 overflow-y-auto border-t border-border px-4 py-3 sm:px-5"
@@ -168,7 +169,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
     updateStatus?.description ?? t("desktop.updates.disabledDescription");
   const updatesControl =
     updateStatus?.actionLabel ? (
-      <Button
+      <div className="flex items-center gap-2"><Button
         size="sm"
         variant="outline"
         className="gap-1.5"
@@ -178,7 +179,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
       >
         {updateStatus.busy ? <Spinner size="xs" tone="current" /> : null}
         <span>{updateStatus.actionLabel}</span>
-      </Button>
+      </Button>{updateStatus.onLater ? <Button size="sm" variant="ghost" onClick={updateStatus.onLater}>{t("desktop.updates.laterAction")}</Button> : null}</div>
     ) : undefined;
   return (
     <FallbackToastProviders>
@@ -195,6 +196,9 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
             description={updatesDescription}
             {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
+          {updateStatus?.versionDelta ? <p className="px-4 py-2 text-xs text-muted-foreground sm:px-5">{updateStatus.versionDelta}</p> : null}
+          {updateStatus?.downloadPercent !== undefined ? <div className="px-4 py-2 sm:px-5"><progress className="w-full" max={100} value={updateStatus.downloadPercent} aria-label={t("desktop.updates.downloadingAction")} /> <span className="text-xs text-muted-foreground">{Math.round(updateStatus.downloadPercent)}%</span></div> : null}
+          {updateStatus?.releaseNotes?.length ? <a className="block px-4 py-2 text-xs text-muted-foreground underline sm:px-5" href="#update-release-notes">{t("desktop.updates.releaseNotesAction")}</a> : null}
           {updateStatus?.failureNotice ? (
             <p
               role="alert"

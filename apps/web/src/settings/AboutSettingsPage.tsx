@@ -1,4 +1,5 @@
 import { AboutSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { useState } from "react";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import {
@@ -12,7 +13,10 @@ import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_ABOUT_PATH };
 
+let dismissedReadyVersion: string | null = null;
+
 export function AboutSettingsMain() {
+  const [dismissedVersion, setDismissedVersion] = useState(dismissedReadyVersion);
   const tr = useWebT();
   const updates = useDesktopUpdates();
   const hostedOrigin = isHostedBrowserOrigin();
@@ -75,6 +79,9 @@ export function AboutSettingsMain() {
   const showInstallPolicy = Boolean(
     updates.state !== null && updates.state.enabled && updates.state.status !== "disabled",
   );
+  const readyVersion = updates.state?.stagedVersion ?? updates.state?.downloadedVersion ?? null;
+  const ready = updates.summary.actionKind === "install" && readyVersion !== null;
+  const dismissed = ready && readyVersion === dismissedVersion;
 
   return (
     <V1Boundary
@@ -84,9 +91,12 @@ export function AboutSettingsMain() {
       <AboutSettingsScreen
         updateStatus={{
           description: updates.summary.description,
-          actionLabel: updates.summary.actionLabel,
+          actionLabel: dismissed ? null : ready ? tr("desktop.updates.restartToUpdateAction") : updates.summary.actionLabel,
           busy: updates.summary.busy,
           ...(onAction !== undefined ? { onAction } : {}),
+          ...(ready && !dismissed ? { onLater: () => { dismissedReadyVersion = readyVersion; setDismissedVersion(readyVersion); } } : {}),
+          ...(updates.state?.availableVersion ? { versionDelta: `${updates.state.currentVersion} → ${updates.state.availableVersion}` } : {}),
+          ...(updates.state?.status === "downloading" && updates.state.downloadPercent !== null ? { downloadPercent: Math.max(0, Math.min(100, updates.state.downloadPercent)) } : {}),
           ...(updates.summary.manualDownload ? { manualDownload: updates.summary.manualDownload } : {}),
           ...(failureNotice ? { failureNotice } : {}),
           ...(updates.summary.canOpenLog ? { onOpenUpdateLog: () => { void updates.openUpdateLog(); } } : {}),

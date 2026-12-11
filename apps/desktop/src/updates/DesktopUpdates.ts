@@ -1,3 +1,4 @@
+import { STARTUP_DELAY, POLL_INTERVAL, DEFAULT_IDLE_INSTALL_DELAY_MS, DEFAULT_AWAY_RECHECK_MS, DEFAULT_RESTART_STALL_TIMEOUT_MS, DOWNLOAD_PROGRESS_THROTTLE_MS, UpdateCheckTimeout } from "./desktopUpdateTimings.ts";
 import { randomUUID } from "node:crypto";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { desktopText, subscribeDesktopUiStrings } from "../i18n/desktopText.ts";
@@ -76,19 +77,13 @@ export interface DesktopUpdatesOptions {
   log?: (line: string) => void;
 }
 export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
-class UpdateCheckTimeout extends UpdateDiagnostic { constructor() { super("updateServerTimeout"); } }
-const STARTUP_DELAY = 15_000;
-const POLL_INTERVAL = 4 * 60 * 60_000;
-const DEFAULT_IDLE_INSTALL_DELAY_MS = 60_000;
-const DEFAULT_AWAY_RECHECK_MS = 60_000;
-const DEFAULT_RESTART_STALL_TIMEOUT_MS = 15_000;
-const DOWNLOAD_PROGRESS_THROTTLE_MS = 100;
 
 export class DesktopUpdates {
   private state: DesktopUpdateState;
   private readonly epoch: string;
   private seq = 0;
   private action: "check" | "download" | "stage" | "install" | "channel" | null = null;
+  private checkInFlight: Promise<{ checked: boolean; state: DesktopUpdateState }> | null = null;
   private listeners = new Set<(state: DesktopUpdateState) => void>();
   private handlers: Array<[UpdaterEvent, UpdaterListener]> = [];
   private timers: ReturnType<typeof setTimeout>[] = [];
@@ -472,10 +467,17 @@ export class DesktopUpdates {
 
   async check(reason: "startup" | "poll" | "manual/ipc" = "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
     try { await this.ready; } catch { return { checked: false, state: this.state }; }
+    if (this.action === "check" && this.checkInFlight) return this.checkInFlight;
     if (!this.configured || this.disposed || this.state.channel === "dev" || this.action || this.state.status === "unlinked_bundle_restart_required") {
       return { checked: false, state: this.state };
     }
     this.action = "check";
+    const flight = Promise.resolve().then(() => this.runCheck(reason));
+    this.checkInFlight = flight;
+    try { return await flight; }
+    finally { if (this.checkInFlight === flight) this.checkInFlight = null; }
+  }
+  private async runCheck(reason: "startup" | "poll" | "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
     this.options.log?.(`updates: checking for updates (${reason})`);
     this.set(checkStart(this.state, this.timestamp()));
     try { await this.checkFeed(); }
