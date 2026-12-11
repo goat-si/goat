@@ -11,7 +11,7 @@ import {
   getBrowseParentPath,
   hasTrailingPathSeparator,
   isFilesystemBrowseQuery,
-} from "./projects";
+} from "../../../../../../../../../packages/client-runtime/src/state/projectPaths.ts";
 
 export function getFilesystemBrowsePath(query: string, platform = "", enabled = true) {
   const isBrowsing = enabled && isFilesystemBrowseQuery(query, platform);

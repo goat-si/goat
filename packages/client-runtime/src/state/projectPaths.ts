@@ -1,6 +1,6 @@
-// Seam (lane F) for v1 packages/client-runtime/src/state/projects.ts @916b5ccc1b2: lines 1-207 copied verbatim (the path
-// helpers project grouping and the project pickers use). v1 also re-exports projectCommands (v1 RPC), projectEntities (v1
-// project atoms) and projectRemoval (:208-210); GOAT 2 reads projects from the host feed instead, so those are left out.
+// The project path helpers (GOAT 1 packages/client-runtime/src/state/projects.ts @916b5ccc1b2, lines 1-207): pure, with no
+// RPC or atoms, so the web, which reads only these, loads none of projects.ts's command and atom modules. projects.ts
+// re-exports this module for the phone and the package's own callers.
 import {
   isExplicitRelativePath,
   isUncPath,
@@ -207,4 +207,3 @@ export function getBrowseParentPath(currentPath: string): string | null {
 export function canNavigateUp(currentPath: string): boolean {
   return hasTrailingPathSeparator(currentPath) && getBrowseParentPath(currentPath) !== null;
 }
-

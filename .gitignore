@@ -64,3 +64,6 @@ apps/server/.computer-use-helper-linux/
 
 # Spotlight exclusion markers written by scripts/disk-preflight.sh (owner 2026-11-29)
 .metadata_never_index
+
+# Python bytecode caches (scripts/*.py tests)
+__pycache__/

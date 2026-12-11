@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  GOAT_VIZ_BOOTSTRAP_HTML,
+  goatVizBootstrapHtml,
   GOAT_VIZ_CSP,
   LIVE_VISUAL_HEIGHT_STEP_PX,
   WIDGET_STATE_MAX_BYTES,
@@ -28,8 +28,11 @@ import {
   trimIncompleteHtmlTail,
   truncateWidgetHtmlToBudget,
 } from "./htmlRender.ts";
-import { GOAT_DARK_THEME_COLORS } from "./themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePalettes.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
+
+const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
+const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
 
@@ -76,7 +79,7 @@ describe("buildLiveVisualShellHtml & GOAT_VIZ_CSP", () => {
       reducedMotion: true,
       fontScale: 1.15,
     });
-    const shell = buildLiveVisualShellHtml(theme);
+    const shell = buildLiveVisualShellHtml(theme, DEFAULT_PALETTES);
     expect(shell).toContain("<!doctype html>");
     expect(shell).toContain(`content="${GOAT_VIZ_CSP}"`);
     expect(shell).toContain('data-high-contrast="true"');

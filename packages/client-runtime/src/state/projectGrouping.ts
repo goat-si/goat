@@ -9,7 +9,7 @@ import {
 import type { ClientSettings } from "@goat2/contracts/settings";
 
 import type { EnvironmentProject } from "./models.ts";
-import { normalizeProjectPathForComparison, preferredPathSeparator } from "./projects.ts";
+import { normalizeProjectPathForComparison, preferredPathSeparator } from "./projectPaths.ts";
 
 const SCRATCH_PROJECT_SCOPE_KEY = "\0no-project";
 

@@ -11,7 +11,7 @@ import {
   type HtmlRenderReference,
 } from "./htmlRender.ts";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference, type McpAppReference } from "./mcpApp.ts";
-import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpToolPresentation.ts";
+import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpToolPresentationBase.ts";
 
 export const SENT_MESSAGE_MAX_LENGTH = 4_000;
 // JSON can escape each UTF-16 unit as six bytes. Leave room for the result envelope.

@@ -45,6 +45,14 @@ export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
   "apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts",
   "apps/web/src/v1/seam/packages/client-runtime/src/providerSkills.ts",
   "apps/web/src/v1/seam/packages/client-runtime/src/state/decisionInbox.ts",
+  // Web-only GOAT 1 modules moved unchanged (relative imports aside) out of the lifted packages, which sit outside the
+  // budget, when Stage 3 PR-5 retired the package bridges (devlog 2026-12-11-stage3-pr5-remove-package-bridges).
+  ...[
+    "androidFoldScene", "deviceFraming", "deviceMotion", "deviceViewSnap", "duoScene", "duoSnap", "duoViewer", "model",
+    "modelScene", "phoneInteraction", "phoneScene", "renderScheduler", "screenshot", "shapeProfile",
+  ].map((name) => `apps/web/src/v1/seam/packages/client-runtime/src/device/${name}.ts`),
+  "apps/web/src/v1/seam/packages/shared/src/themeCssErrors.ts",
+  "apps/web/src/v1/seam/packages/shared/src/themeCssSanitizer.ts",
 ]);
 
 /**

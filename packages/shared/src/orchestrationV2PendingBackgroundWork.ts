@@ -11,7 +11,7 @@ import type {
 import { isOrchestrationV2WorkActive } from "@goat2/contracts";
 import * as Predicate from "effect/Predicate";
 
-import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpToolPresentation.ts";
+import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpToolPresentationBase.ts";
 
 const BACKGROUND_TURN_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
   "command_execution",
