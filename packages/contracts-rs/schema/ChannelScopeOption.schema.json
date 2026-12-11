@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One selectable external scope (Slack channel, Discord guild/channel, or Telegram chat/topic).",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "isMember": {
+      "default": false,
+      "type": "boolean"
+    },
+    "isPrivate": {
+      "default": false,
+      "type": "boolean"
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name"
+  ],
+  "title": "ChannelScopeOption",
+  "type": "object"
+}

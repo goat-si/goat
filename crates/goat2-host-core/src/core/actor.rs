@@ -2269,7 +2269,10 @@ pub(crate) const TUI_OPEN_FAILED: &str = "Could not open the session's terminal 
 /// Whose run waits for a slot: a person's input goes first, a child's result next, the rest last.
 fn priority_of(source: &InputSource) -> Priority {
     match source {
-        InputSource::User | InputSource::Slack { .. } => Priority::Human,
+        InputSource::User
+        | InputSource::Slack { .. }
+        | InputSource::Discord { .. }
+        | InputSource::Telegram { .. } => Priority::Human,
         InputSource::Child { .. } => Priority::Child,
         InputSource::System => Priority::Background,
     }
@@ -3243,3 +3246,32 @@ mod fork_guard_tests;
 
 #[cfg(test)]
 mod external_mcp_session_tests;
+
+#[cfg(test)]
+mod channel_priority_tests {
+    use super::*;
+
+    #[test]
+    fn discord_and_telegram_sources_map_to_human_priority() {
+        let discord = InputSource::Discord {
+            connection_id: "d1".into(),
+            guild_id: Some("g1".into()),
+            channel_id: "c1".into(),
+            thread_id: None,
+            user_id: "u1".into(),
+            message_id: "m1".into(),
+        };
+        let telegram = InputSource::Telegram {
+            connection_id: "t1".into(),
+            chat_id: "c1".into(),
+            message_thread_id: None,
+            user_id: "u1".into(),
+            message_id: "m1".into(),
+        };
+        assert!(discord.is_human());
+        assert!(telegram.is_human());
+        assert_eq!(priority_of(&discord), Priority::Human);
+        assert_eq!(priority_of(&telegram), Priority::Human);
+        assert_eq!(priority_of(&InputSource::System), Priority::Background);
+    }
+}

@@ -3,7 +3,12 @@
 // discipline-allow: suppression-reason split out of slack_runtime.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use goat2_host_channels::slack_bridge::{channel_summaries, rfc3339};
+use goat2_host_channels::slack_oauth::resolve_legacy_slack_connection_id;
+use goat2_host_channels::unified_manager::{SlackRuntimeBridge, UnifiedChannelError};
+
+fn legacy_id(rt: &SlackRuntime, req: Option<&str>) -> String {
+    resolve_legacy_slack_connection_id(req, &rt.manager.list_connection_ids())
+}
 
 pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> CommandReply {
     let Some(rt) = runtime(host) else {
@@ -19,127 +24,95 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
         ));
     }
     let result = match request {
-        SlackChannelOp::GetSettings => settings(&rt, DEFAULT_CONNECTION_ID).await?,
+        SlackChannelOp::GetSettings => settings(&rt, &legacy_id(&rt, None)).await?,
         op @ SlackChannelOp::Configure { .. } => {
-            let request =
-                SlackConfigureRequest::from_op(op, DEFAULT_CONNECTION_ID).expect("a configure op");
-            let (connection_id, enabled) = (request.connection_id.clone(), request.enabled);
-            // A request refused by these checks leaves the running bridge alone.
+            let def = legacy_id(&rt, None);
+            let Some(req) = SlackConfigureRequest::from_op(op, &def) else {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "invalid configure op",
+                ));
+            };
+            let (cid, enabled) = (req.connection_id.clone(), req.enabled);
             rt.manager
-                .validate_configure_request(&request)
-                .map_err(|err| manager_error(&rt, &connection_id, err))?;
+                .validate_configure_request(&req)
+                .map_err(|e| manager_error(&rt, &cid, e))?;
             {
-                // No bridge start (a scheduled restart) between stopping and saving.
                 let _ops = rt.bridge_ops.lock().await;
-                stop_bridge(&rt, &connection_id, "settings changed").await;
-                let manager = rt.manager.clone();
-                blocking(move || manager.configure_connection(request, now_ms()))
+                stop_bridge(&rt, &cid, "settings changed").await;
+                let m = rt.manager.clone();
+                blocking(move || m.configure_connection(req, now_ms()))
                     .await
-                    .map_err(|err| manager_error(&rt, &connection_id, err))?;
+                    .map_err(|e| manager_error(&rt, &cid, e))?;
             }
             if enabled {
-                // A bridge that cannot start leaves its reason in the connection's lastError.
-                let _ = start_bridge(host, &rt, &connection_id, false).await;
+                let _ = start_bridge(host, &rt, &cid, false).await;
             } else {
-                let manager = rt.manager.clone();
-                let holder = rt.holder.clone();
-                let id = connection_id.clone();
-                let _ = blocking(move || manager.stop_connection(&id, &holder, now_ms())).await;
+                let (m, h, id) = (rt.manager.clone(), rt.holder.clone(), cid.clone());
+                let _ = blocking(move || m.stop_connection(&id, &h, now_ms())).await;
             }
-            settings(&rt, &connection_id).await?
+            settings(&rt, &cid).await?
         }
         SlackChannelOp::SetToolOptIns {
             connection_id,
             tool_opt_ins,
         } => {
-            let id = connection_id.unwrap_or_else(|| DEFAULT_CONNECTION_ID.to_owned());
-            let (manager, cid) = (rt.manager.clone(), id.clone());
-            blocking(move || manager.save_tool_opt_ins(&cid, tool_opt_ins, now_ms()))
+            let id = legacy_id(&rt, connection_id.as_deref());
+            let (m, cid) = (rt.manager.clone(), id.clone());
+            blocking(move || m.save_tool_opt_ins(&cid, tool_opt_ins, now_ms()))
                 .await
-                .map_err(|err| manager_error(&rt, &id, err))?
+                .map_err(|e| manager_error(&rt, &id, e))?
         }
-        SlackChannelOp::TestPing { connection_id } => ping(&rt, &connection_id).await?,
-        SlackChannelOp::Reconnect { connection_id } => {
-            start_bridge(host, &rt, &connection_id, true)
+        SlackChannelOp::TestPing { connection_id } => {
+            let id = legacy_id(&rt, Some(&connection_id));
+            let (m, cid) = (rt.manager.clone(), id.clone());
+            blocking(move || m.ping_result(&cid, now_ms()))
                 .await
-                .map_err(|message| command_error(Reason::NotAvailable, message))?;
-            settings(&rt, &connection_id).await?
+                .map_err(|e| manager_error(&rt, &id, e))?
+        }
+        SlackChannelOp::Reconnect { connection_id } => {
+            let id = legacy_id(&rt, Some(&connection_id));
+            start_bridge(host, &rt, &id, true)
+                .await
+                .map_err(|m| command_error(Reason::NotAvailable, m))?;
+            settings(&rt, &id).await?
         }
         SlackChannelOp::Disconnect { connection_id } => {
+            let id = legacy_id(&rt, Some(&connection_id));
             let _ops = rt.bridge_ops.lock().await;
-            stop_bridge(&rt, &connection_id, "disconnected in settings").await;
-            let manager = rt.manager.clone();
-            let holder = rt.holder.clone();
-            let id = connection_id.clone();
-            blocking(move || {
-                manager.configure_connection(
-                    SlackConfigureRequest {
-                        connection_id: id.clone(),
-                        ..SlackConfigureRequest::default()
-                    },
-                    now_ms(),
-                )?;
-                manager.stop_connection(&id, &holder, now_ms())
-            })
-            .await
-            .map_err(|err| manager_error(&rt, &connection_id, err))?;
-            settings(&rt, &connection_id).await?
+            stop_bridge(&rt, &id, "disconnected in settings").await;
+            let (m, h, cid) = (rt.manager.clone(), rt.holder.clone(), id.clone());
+            blocking(move || m.disconnect_result(&cid, &h, now_ms()))
+                .await
+                .map_err(|e| manager_error(&rt, &id, e))?
         }
         SlackChannelOp::IssueLinkCode { connection_id } => {
-            let manager = rt.manager.clone();
-            let id = connection_id.clone();
-            let issued = blocking(move || {
-                manager.issue_link_code(&id, OWNER_ACCOUNT_ID, now_ms(), LINK_CODE_TTL_MS)
+            let id = legacy_id(&rt, Some(&connection_id));
+            let (m, cid) = (rt.manager.clone(), id.clone());
+            blocking(move || {
+                m.issue_link_code_result(&cid, OWNER_ACCOUNT_ID, now_ms(), LINK_CODE_TTL_MS)
             })
             .await
-            .map_err(|err| manager_error(&rt, &connection_id, err))?;
-            let mut result = settings(&rt, &connection_id).await?;
-            result.link_code = Some(SlackLinkCodeView {
-                code: issued.code,
-                expires_at: rfc3339(issued.expires_at_ms),
-            });
-            result
+            .map_err(|e| manager_error(&rt, &id, e))?
         }
         SlackChannelOp::UnlinkUser {
             connection_id,
             slack_user_id,
         } => {
-            let capability_fence = host
-                .inner
-                .secrets
-                .memory()
-                .send_fence_pause()
+            let id = legacy_id(&rt, Some(&connection_id));
+            let fence = host.pause_for_channel_unlink().await?;
+            let (m, cid) = (rt.manager.clone(), id.clone());
+            let res = blocking(move || m.unlink_user_result(&cid, &slack_user_id, now_ms()))
                 .await
-                .ok_or_else(|| {
-                    command_error(
-                        Reason::NotAvailable,
-                        "a policy-protected send is still in progress",
-                    )
-                })?;
-            host.inner
-                .secrets
-                .memory()
-                .invalidate_capability_policy()
-                .map_err(|err| command_error(Reason::Internal, err))?;
-            let manager = rt.manager.clone();
-            let id = connection_id.clone();
-            blocking(move || {
-                let team = manager
-                    .get_connection(&id, now_ms())?
-                    .and_then(|c| c.team_id)
-                    .unwrap_or_default();
-                manager.unlink_user(&id, &team, &slack_user_id)
-            })
-            .await
-            .map_err(|err| manager_error(&rt, &connection_id, err))?;
+                .map_err(|e| manager_error(&rt, &id, e))?;
             host.withdraw_live_memory(None);
-            drop(capability_fence);
-            settings(&rt, &connection_id).await?
+            drop(fence);
+            res
         }
         SlackChannelOp::ListChannels { connection_id } => {
-            let connection_id = connection_id.unwrap_or_else(|| DEFAULT_CONNECTION_ID.to_owned());
-            let channels = list_channels(&rt, &connection_id).await?;
-            let mut result = settings(&rt, &connection_id).await?;
+            let id = legacy_id(&rt, connection_id.as_deref());
+            let channels = list_channels(&rt, &id).await?;
+            let mut result = settings(&rt, &id).await?;
             result.channels = Some(channels);
             result
         }
@@ -150,65 +123,25 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
     })
 }
 
-/// The channels the bot can see, through the running bridge (its bot token stays in the transport).
 pub(super) async fn list_channels(
     rt: &Arc<SlackRuntime>,
-    connection_id: &str,
+    cid: &str,
 ) -> Result<Vec<goat2_contracts::SlackChannelSummary>, CommandError> {
-    let Some(lease_seq) = rt.running_lease(connection_id) else {
-        return Err(command_error(
-            Reason::NotAvailable,
-            "Slack is not connected on this host; connect it to list its channels",
-        ));
-    };
-    let answer = rt
-        .slot
-        .request(
-            "slack/list_channels",
-            json!({ "connectionId": connection_id, "leaseSeq": lease_seq }),
-            POST_TIMEOUT,
-        )
+    rt.manager
+        .list_channels_over_slot(&rt.slot, cid, rt.running_lease(cid))
         .await
-        .map_err(|err| {
-            command_error(
-                Reason::NotAvailable,
-                rt.manager.redact_error(connection_id, &err.to_string()),
-            )
-        })?;
-    Ok(channel_summaries(&answer))
+        .map_err(|m| command_error(Reason::NotAvailable, m))
 }
-
-pub(super) async fn ping(
-    rt: &Arc<SlackRuntime>,
-    connection_id: &str,
-) -> Result<SlackChannelResult, CommandError> {
-    let started = Instant::now();
-    let manager = rt.manager.clone();
-    let id = connection_id.to_owned();
-    let report = blocking(move || manager.test_ping(&id, now_ms())).await;
-    let mut result = settings(rt, connection_id).await?;
-    let latency = started.elapsed().as_millis() as u64;
-    let config = result.config.as_ref();
-    result.ping = Some(rt.manager.ping_view(connection_id, report, config, latency));
-    Ok(result)
-}
-
 pub(super) async fn settings(
     rt: &Arc<SlackRuntime>,
-    connection_id: &str,
+    cid: &str,
 ) -> Result<SlackChannelResult, CommandError> {
-    let (manager, id) = (rt.manager.clone(), connection_id.to_owned());
-    blocking(move || manager.settings_result(&id, now_ms()))
+    let (m, id) = (rt.manager.clone(), cid.to_owned());
+    blocking(move || m.settings_result(&id, now_ms()))
         .await
-        .map_err(|err| manager_error(rt, connection_id, err))
+        .map_err(|e| manager_error(rt, cid, e))
 }
-
-pub(super) fn manager_error(
-    rt: &SlackRuntime,
-    connection_id: &str,
-    err: SlackManagerError,
-) -> CommandError {
-    let message = rt.manager.redact_error(connection_id, &err.to_string());
+pub(super) fn manager_error(rt: &SlackRuntime, cid: &str, err: SlackManagerError) -> CommandError {
     let reason = match &err {
         _ if err.is_invalid_request() => Reason::InvalidRequest,
         SlackManagerError::ConnectionNotFound(_) | SlackManagerError::ConnectionDisabled(_) => {
@@ -217,5 +150,45 @@ pub(super) fn manager_error(
         SlackManagerError::Lease(_) => Reason::NotAllowed,
         _ => Reason::Internal,
     };
-    command_error(reason, message)
+    command_error(reason, rt.manager.redact_error(cid, &err.to_string()))
+}
+
+pub(crate) struct HostSlackBridge(pub(crate) Host);
+
+#[async_trait::async_trait]
+impl SlackRuntimeBridge for HostSlackBridge {
+    async fn start_bridge(&self, cid: &str, reconnect: bool) -> Result<(), String> {
+        let Some(rt) = runtime(&self.0) else {
+            return Err("Slack runtime unavailable".into());
+        };
+        start_bridge(&self.0, &rt, cid, reconnect).await.map(|_| ())
+    }
+    async fn stop_bridge(&self, cid: &str, reason: &str) {
+        if let Some(rt) = runtime(&self.0) {
+            stop_bridge(&rt, cid, reason).await;
+        }
+    }
+    async fn list_channels(
+        &self,
+        cid: &str,
+    ) -> Result<Vec<goat2_contracts::ChannelScopeOption>, UnifiedChannelError> {
+        let Some(rt) = runtime(&self.0) else {
+            return Err(UnifiedChannelError::NotAvailable(
+                "Slack runtime unavailable".into(),
+            ));
+        };
+        let chs = list_channels(&rt, cid)
+            .await
+            .map_err(|e| UnifiedChannelError::NotAvailable(e.message))?;
+        Ok(chs
+            .into_iter()
+            .map(|c| goat2_contracts::ChannelScopeOption {
+                id: c.id,
+                name: c.name,
+                is_private: c.is_private,
+                is_member: c.is_member,
+                kind: Some("channel".into()),
+            })
+            .collect())
+    }
 }

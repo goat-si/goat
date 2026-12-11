@@ -25,12 +25,7 @@ pub(super) async fn conversation_by_key(
         .flatten()
 }
 
-/// A person the Slack auth guard allows in a channel (the same rules as their messages:
-/// workspace, channel scope, `linked` policy).
-pub(crate) struct Actor {
-    pub linked: bool,
-    pub ceiling: goat2_contracts::RuntimeMode,
-}
+pub(crate) use slack_ops::Actor;
 
 pub(super) async fn authorize(
     rt: &SlackRuntime,
@@ -39,50 +34,15 @@ pub(super) async fn authorize(
     channel_id: &str,
     user_id: &str,
 ) -> Option<Actor> {
-    let manager = rt.manager.clone();
-    let id = connection_id.to_owned();
-    let (team, channel, user) = (
-        team_id.to_owned(),
-        channel_id.to_owned(),
-        user_id.to_owned(),
-    );
-    let decision = blocking(move || {
-        let config = manager
-            .get_connection(&id, now_ms())?
-            .ok_or_else(|| SlackManagerError::ConnectionNotFound(id.clone()))?;
-        Ok(manager.auth().authorize(
-            &config,
-            &SlackAuthRequest {
-                team_id: &team,
-                channel_id: &channel,
-                slack_user_id: &user,
-                is_direct_message: channel.starts_with('D'),
-                // Request FullAccess so `effective_runtime_mode` reports the actor's true
-                // configured ceiling (`linked_ceiling` or `unlinked_runtime_mode_ceiling`).
-                requested_runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
-            },
-        )?)
-    })
-    .await;
-    match decision {
-        Ok(SlackAuthDecision::Allowed {
-            linked,
-            effective_runtime_mode,
-            ..
-        }) => Some(Actor {
-            linked,
-            ceiling: effective_runtime_mode,
-        }),
-        Ok(SlackAuthDecision::Denied { reason }) => {
-            tracing::debug!(connection = %connection_id, ?reason, "Slack action refused");
-            None
-        }
-        Err(err) => {
-            let err = rt.manager.redact_error(connection_id, &err.to_string());
-            tracing::debug!(connection = %connection_id, %err, "Slack action not checked");
-            None
-        }
-    }
+    slack_ops::authorize_actor(
+        &rt.manager,
+        connection_id,
+        team_id,
+        channel_id,
+        user_id,
+        now_ms(),
+    )
+    .await
 }
 
 /// The person pressed Stop on the agent session: the conversation's run is interrupted (its queue
@@ -170,22 +130,8 @@ pub(crate) async fn surface_opened(rt: &Arc<SlackRuntime>, connection_id: &str, 
     {
         return;
     }
-    let prompts: Vec<Value> = SUGGESTED_PROMPTS
-        .iter()
-        .map(|(title, message)| json!({ "title": title, "message": message }))
-        .collect();
-    let mut params = json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "channelId": channel,
-        "title": "Try asking",
-        "prompts": prompts,
-    });
-    if text_of(event, "surface") == Some("assistant_thread")
-        && let Some(ts) = text_of(event, "threadTs")
-    {
-        params["threadTs"] = json!(ts);
-    }
+    let params =
+        slack_ops::build_suggested_prompts_params(connection_id, lease_seq, channel, event);
     if let Err(err) = call(rt, "slack/set_suggested_prompts", params).await {
         debug_failure("suggested prompts", rt, connection_id, &err);
     }

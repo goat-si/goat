@@ -1,0 +1,9 @@
+{
+  "displayName": "Engineering",
+  "externalScopeId": "G123",
+  "latencyMs": 42,
+  "message": "Connected",
+  "ok": true,
+  "ready": true,
+  "status": "connected"
+}

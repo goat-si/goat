@@ -249,7 +249,7 @@ fn full_access_cua_ancestry_inner<H: CuaProvenanceHost>(
         if !visited.insert(current.clone()) || visited.len() > MAX_CUA_ANCESTRY_DEPTH {
             return None;
         }
-        if current.as_str().starts_with("thr_slack_") {
+        if goat2_contracts::is_external_channel_thread_id(current.as_str()) {
             return None;
         }
         let card = host.store().card(&current)?;
@@ -259,7 +259,7 @@ fn full_access_cua_ancestry_inner<H: CuaProvenanceHost>(
         if card
             .forked_from
             .as_ref()
-            .is_some_and(|f| f.thread_id.as_str().starts_with("thr_slack_"))
+            .is_some_and(|f| goat2_contracts::is_external_channel_thread_id(f.thread_id.as_str()))
         {
             return None;
         }

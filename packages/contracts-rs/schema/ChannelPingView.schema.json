@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "ChannelConnectionStatus": {
+      "description": "Runtime lifecycle status of a multi-platform bot channel connection.",
+      "enum": [
+        "disabled",
+        "connecting",
+        "connected",
+        "reconnecting",
+        "error"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of a `test_ping` op. Never carries credentials.",
+  "properties": {
+    "botHandle": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "displayName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "externalScopeId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "latencyMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "message": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/ChannelConnectionStatus"
+    }
+  },
+  "required": [
+    "ok",
+    "ready",
+    "status",
+    "message"
+  ],
+  "title": "ChannelPingView",
+  "type": "object"
+}

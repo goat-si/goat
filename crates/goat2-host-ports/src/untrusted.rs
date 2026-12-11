@@ -1,10 +1,13 @@
 use sha2::{Digest, Sha256};
-use std::net::IpAddr;
 
 pub const UNTRUSTED_NONCE_DOMAIN: &[u8] = b"goat2-untrusted-tool-output-v1\0";
 pub use goat2_contracts::untrusted::{UNTRUSTED_NONCE_HEX_LEN, unframe_untrusted_tool_output};
-pub const CHANNEL_ATTACHMENT_MAX_BYTES: u64 = 20 * 1024 * 1024;
-pub const CHANNEL_ATTACHMENT_FOLLOW_REDIRECTS: bool = false;
+pub use goat2_host_kit::channel_ssrf::{
+    AttachmentUrlError, CHANNEL_ATTACHMENT_FOLLOW_REDIRECTS, CHANNEL_ATTACHMENT_MAX_BYTES,
+    CHANNEL_ATTACHMENT_MAX_FILES_PER_MSG, CHANNEL_ATTACHMENT_MAX_REDIRECTS,
+    CHANNEL_ATTACHMENT_MAX_TOTAL_BYTES, check_channel_attachment_size, is_forbidden_ip,
+    resolve_and_validate_channel_host, validate_channel_attachment_url,
+};
 
 pub enum UntrustedPart<'a> {
     Text(&'a str),
@@ -316,69 +319,6 @@ pub fn frame_channel_inbound(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachmentUrlError {
-    InvalidUrl,
-    DisallowedUrl,
-    TooLarge,
-}
-impl std::fmt::Display for AttachmentUrlError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
-    }
-}
-impl std::error::Error for AttachmentUrlError {}
-pub fn is_forbidden_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            v.is_private()
-                || v.is_loopback()
-                || v.is_link_local()
-                || v.is_unspecified()
-                || (o[0] == 100 && (64..=127).contains(&o[1]))
-        }
-        IpAddr::V6(v) => {
-            v.to_ipv4_mapped().is_some()
-                || v.is_loopback()
-                || v.is_unspecified()
-                || (v.segments()[0] & 0xfe00 == 0xfc00)
-                || (v.segments()[0] & 0xffc0 == 0xfe80)
-        }
-    }
-}
-pub fn validate_channel_attachment_url(
-    channel_kind: &str,
-    value: &str,
-) -> Result<url::Url, AttachmentUrlError> {
-    let url = url::Url::parse(value).map_err(|_| AttachmentUrlError::InvalidUrl)?;
-    let allowed: &[&str] = match channel_kind {
-        "slack" => &["files.slack.com", "files-origin.slack.com"],
-        "telegram" => &["api.telegram.org"],
-        "discord" => &["cdn.discordapp.com", "media.discordapp.net"],
-        _ => return Err(AttachmentUrlError::DisallowedUrl),
-    };
-    let authority = value
-        .split_once("://")
-        .map(|(_, tail)| tail.split(['/', '?', '#']).next().unwrap_or(""));
-    if authority.is_none_or(|a| a.contains('@'))
-        || url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || !url.host_str().is_some_and(|h| allowed.contains(&h))
-    {
-        return Err(AttachmentUrlError::DisallowedUrl);
-    }
-    Ok(url)
-}
-pub fn check_channel_attachment_size(len: u64) -> Result<(), AttachmentUrlError> {
-    if len <= CHANNEL_ATTACHMENT_MAX_BYTES {
-        Ok(())
-    } else {
-        Err(AttachmentUrlError::TooLarge)
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -35,10 +35,29 @@ vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: (p: { children?:
 vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({ useMobileGoatBotHomeMode: () => ({ environments: [], botRef: null }) }));
 vi.mock("../goat-bot/goatBotHomeMode", () => ({ pickMobileGoatBotHomeEnvironment: () => null }));
 vi.mock("./useMobileSlackChannel", () => ({ useMobileSlackChannel: () => ({ state: null, refresh: () => {}, run: async () => ({ ok: false }) }) }));
-vi.mock("../goat-bot/MobileBotSvgChips", () => ({ MobileSlackLogo: (p: { testID?: string }) => <i data-slack-logo="" data-testid={p.testID} /> }));
+vi.mock("./useMobileBotChannels", () => ({
+  useMobileBotChannels: () => ({
+    state: null,
+    legacySlack: { state: null, refresh: () => {}, run: async () => ({ ok: false }) },
+    refresh: () => {},
+    run: async () => ({ ok: false, reason: "test", message: "not mocked" }),
+    connectPlatform: async () => ({ ok: false, errorCode: "cancelled", message: "Cancelled" }),
+  }),
+}));
+vi.mock("../goat-bot/MobileBotSvgChips", () => ({
+  MobileSlackLogo: (p: { testID?: string }) => <i data-slack-logo="" data-testid={p.testID} />,
+  MobileDiscordLogo: (p: { testID?: string }) => <i data-discord-logo="" data-testid={p.testID} />,
+  MobileTelegramLogo: (p: { testID?: string }) => <i data-telegram-logo="" data-testid={p.testID} />,
+  MobileChannelPlatformLogo: (p: { platform: string; testID?: string }) => (
+    <i data-platform-logo={p.platform} data-testid={p.testID} />
+  ),
+}));
 
-import { MobileSlackChannelBody } from "./SettingsChannelsRouteScreen";
+import { MobileBotChannelsBody, MobileSlackChannelBody } from "./SettingsChannelsRouteScreen";
+import { parseBotChannelOAuthCallback } from "./mobileBotChannels";
+import type { MobileBotChannels } from "./useMobileBotChannels";
 import type { MobileSlackChannel } from "./useMobileSlackChannel";
+import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
 
@@ -224,5 +243,258 @@ describe("Settings › Channels (Slack) on the phone", () => {
     });
     expect(byTestId(el, "slack-tools-feedback")?.textContent).toBe("Agent tools saved.");
     expect(run.mock.calls.map(([op]) => op.op)).not.toContain("configure");
+  });
+});
+
+const UNIFIED_SLACK: ChannelConnectionConfig = {
+  connectionId: "slack-ws-1",
+  platform: "slack",
+  mode: "oauthManaged",
+  enabled: true,
+  status: "connected",
+  displayName: "Acme Corp",
+  externalScopeId: "T01ACME",
+  hasAppToken: false,
+  hasBotToken: true,
+  hasUserToken: false,
+  hasSigningSecret: false,
+  hasPublicKey: false,
+  authMode: "linked",
+  unlinkedRuntimeModeCeiling: "approval-required",
+  channelScope: "all",
+  allowedScopeIds: [],
+  botBindings: [],
+  attachmentCapability: { inboundDirect: false, outboundDirect: false },
+};
+
+const UNIFIED_DISCORD: ChannelConnectionConfig = {
+  connectionId: "discord-guild-1",
+  platform: "discord",
+  mode: "byob",
+  enabled: true,
+  status: "connected",
+  displayName: "Ops Guild",
+  externalScopeId: "998877",
+  hasAppToken: false,
+  hasBotToken: true,
+  hasUserToken: false,
+  hasSigningSecret: false,
+  hasPublicKey: true,
+  authMode: "workspace",
+  unlinkedRuntimeModeCeiling: "full-access",
+  channelScope: "all",
+  allowedScopeIds: [],
+  botBindings: [],
+  attachmentCapability: { inboundDirect: true, outboundDirect: true },
+};
+
+function makeUnified(
+  state: MobileBotChannels["state"],
+  overrides?: Partial<MobileBotChannels>,
+): MobileBotChannels {
+  return {
+    state,
+    legacySlack: slack(null),
+    refresh: vi.fn(),
+    run: vi.fn(async () => ({ ok: false as const, reason: "test", message: "not mocked" })),
+    connectPlatform: vi.fn(async () => ({
+      ok: false as const,
+      errorCode: "cancelled" as const,
+      message: "Cancelled",
+    })),
+    ...overrides,
+  };
+}
+
+describe("Settings › Channels (3-platform unified Slack / Discord / Telegram)", () => {
+  it("handles no_computer, offline, error + retry, and legacy_slack fallback cleanly", async () => {
+    const noComp = await mount(<MobileBotChannelsBody channels={makeUnified({ kind: "no_computer" })} />);
+    expect(byTestId(noComp, "channels-notice-no_computer")?.textContent).toContain("Slack, Discord, or Telegram");
+
+    const offline = await mount(<MobileBotChannelsBody channels={makeUnified({ kind: "offline", computer: "Studio" })} />);
+    expect(byTestId(offline, "channels-notice-offline")?.textContent).toContain("Studio is offline");
+
+    const refresh = vi.fn();
+    const err = await mount(<MobileBotChannelsBody channels={makeUnified({ kind: "error", computer: "Studio", message: "Channel read failed" }, { refresh })} />);
+    expect(byTestId(err, "channels-notice-error")?.textContent).toBe("Channel read failed");
+    await press(byTestId(err, "channels-retry"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    const legacy = await mount(
+      <MobileBotChannelsBody
+        channels={makeUnified(
+          { kind: "legacy_slack", computer: "Studio" },
+          { legacySlack: slack({ kind: "desktop_only", computer: "Studio" }) },
+        )}
+      />,
+    );
+    expect(byTestId(legacy, "slack-status-text")?.textContent).toBe("Studio: Set up in the desktop app");
+  });
+
+  it("renders Slack, Discord, and Telegram cards, multi-workspace pills, file capability notes, and platform filter", async () => {
+    mocks.copy.mockResolvedValue(true);
+    const run = vi.fn<MobileBotChannels["run"]>().mockImplementation(async (op) => {
+      if (op.op === "test_ping") {
+        return {
+          ok: true,
+          result: {
+            kind: "ping",
+            ping: { ok: true, ready: true, status: "connected", message: "", latencyMs: 18 },
+          },
+        };
+      }
+      if (op.op === "issue_link_code") {
+        return {
+          ok: true,
+          result: {
+            kind: "link_code",
+            linkCode: { code: "GOAT-9Z1A", expiresAt: "2026-12-12T10:00:00Z" },
+          },
+        };
+      }
+      return {
+        ok: true,
+        result: { kind: "connection", connection: UNIFIED_SLACK, linkedUsers: [] },
+      };
+    });
+
+    const el = await mount(
+      <MobileBotChannelsBody
+        channels={makeUnified(
+          {
+            kind: "ready",
+            computer: "Mac Studio",
+            connections: [UNIFIED_SLACK, UNIFIED_DISCORD],
+            linkedUsersByConnection: {
+              "slack-ws-1": [
+                {
+                  externalUserId: "U_ALICE",
+                  goatAccountId: "acct-alice",
+                  linkedAt: "2026-12-10T00:00:00Z",
+                  displayName: "Alice",
+                },
+              ],
+            },
+          },
+          { run },
+        )}
+      />,
+    );
+
+    expect(byTestId(el, "channels-computer-header")?.textContent).toBe("Mac Studio");
+    expect(byTestId(el, "channels-summary-status")?.textContent).toBe("2 connected channels");
+    expect(byTestId(el, "channel-platform-slack")).not.toBeNull();
+    expect(byTestId(el, "channel-platform-discord")).not.toBeNull();
+    expect(byTestId(el, "channel-platform-telegram")).not.toBeNull();
+
+    // Multi-workspace Slack CTA allows adding another workspace; Telegram offers Connect Telegram.
+    expect(byTestId(el, "channel-connect-slack")?.textContent).toBe("Add Slack Workspace");
+    expect(byTestId(el, "channel-connect-discord")?.textContent).toBe("Add Discord Server");
+    expect(byTestId(el, "channel-connect-telegram")?.textContent).toBe("Connect Telegram");
+
+    // Mode pills, status pills, and explicit Managed vs BYOB file capability notes.
+    expect(byTestId(el, "channel-mode-slack-ws-1")?.textContent).toBe("1-Click OAuth");
+    expect(byTestId(el, "channel-status-slack-ws-1")?.textContent).toBe("Connected");
+    expect(byTestId(el, "channel-files-slack-ws-1")?.textContent).toContain("0 B bridge egress");
+    expect(byTestId(el, "channel-mode-discord-guild-1")?.textContent).toBe("BYOB");
+    expect(byTestId(el, "channel-files-discord-guild-1")?.textContent).toContain(
+      "Direct inbound and outbound file transfers enabled",
+    );
+    expect(byTestId(el, "channel-desktop-note-slack")?.textContent).toContain("GOAT desktop app");
+
+    // Ping, Link code + Copy, Unlink.
+    await press(byTestId(el, "channel-ping-slack-ws-1"));
+    expect(byTestId(el, "channel-feedback-slack-ws-1")?.textContent).toBe("Slack answered in 18 ms.");
+
+    await press(byTestId(el, "channel-link-code-btn-slack-ws-1"));
+    expect(byTestId(el, "channel-link-box-slack-ws-1")?.textContent).toContain("link GOAT-9Z1A");
+    await press(byTestId(el, "channel-copy-link-slack-ws-1"));
+    expect(mocks.copy.mock.calls.at(-1)?.[0]).toBe("link GOAT-9Z1A");
+
+    await press(byTestId(el, "channel-unlink-slack-ws-1-U_ALICE"));
+    expect(run).toHaveBeenCalledWith({
+      op: "unlink_user",
+      platform: "slack",
+      connectionId: "slack-ws-1",
+      externalUserId: "U_ALICE",
+    });
+
+    // Platform segmented filter hides non-matching platforms.
+    await press(byTestId(el, "channels-filter-telegram"));
+    expect(byTestId(el, "channel-platform-slack")).toBeNull();
+    expect(byTestId(el, "channel-platform-discord")).toBeNull();
+    expect(byTestId(el, "channel-platform-telegram")).not.toBeNull();
+  });
+
+  it("triggers 1-Click OAuth / deep-link connectPlatform for Slack, Discord, and Telegram", async () => {
+    const connectPlatform = vi
+      .fn<MobileBotChannels["connectPlatform"]>()
+      .mockResolvedValueOnce({ ok: true, kind: "oauth_completed", connection: UNIFIED_SLACK })
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: "telegram_deeplink",
+        botHandle: "trygoat_ai_bot",
+        authorizeUrl: "https://t.me/trygoat_ai_bot?start=nonce123",
+      });
+
+    const el = await mount(
+      <MobileBotChannelsBody
+        channels={makeUnified(
+          {
+            kind: "ready",
+            computer: "Studio",
+            connections: [],
+            linkedUsersByConnection: {},
+          },
+          { connectPlatform },
+        )}
+      />,
+    );
+
+    await press(byTestId(el, "channel-connect-slack"));
+    expect(connectPlatform).toHaveBeenCalledWith("slack");
+    expect(byTestId(el, "channel-connect-feedback-slack")?.textContent).toBe("Connected Acme Corp.");
+
+    await press(byTestId(el, "channel-connect-telegram"));
+    expect(connectPlatform).toHaveBeenCalledWith("telegram");
+    expect(byTestId(el, "channel-connect-feedback-telegram")?.textContent).toContain("@trygoat_ai_bot");
+    expect(byTestId(el, "channel-refresh-telegram")).not.toBeNull();
+  });
+
+  it("verifies parseBotChannelOAuthCallback against both bridge handoff+state_ref and code+state callbacks", () => {
+    const redirect = "goat2://oauth/callback";
+    const hostState = "host_state_0123456789abcdef";
+
+    expect(
+      parseBotChannelOAuthCallback(
+        `${redirect}?handoff=hf_secret_123&platform=discord&state_ref=jti_1`,
+        redirect,
+        hostState,
+      ),
+    ).toEqual({ ok: true, state: hostState, handoffCode: "hf_secret_123" });
+
+    expect(
+      parseBotChannelOAuthCallback(
+        `${redirect}?code=oauth_code_1&state=${hostState}`,
+        redirect,
+        hostState,
+      ),
+    ).toEqual({ ok: true, state: hostState, handoffCode: "oauth_code_1" });
+
+    expect(
+      parseBotChannelOAuthCallback(
+        `evil://oauth/callback?handoff=hf_1&state_ref=jti_1`,
+        redirect,
+        hostState,
+      ).ok,
+    ).toBe(false);
+
+    expect(
+      parseBotChannelOAuthCallback(
+        `${redirect}?handoff=hf_1&state=wrong_state_value_000000`,
+        redirect,
+        hostState,
+      ).ok,
+    ).toBe(false);
   });
 });

@@ -176,6 +176,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         }
         | ClientFrame::SlackChannel {
             machine: Some(_), ..
+        }
+        | ClientFrame::BotChannel {
+            machine: Some(_), ..
         } => PhoneFramePolicy::LocalUiOnly,
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
@@ -734,6 +737,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ApproveWorktreeScript { .. } => PhoneFramePolicy::LocalUiOnly,
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
+        ClientFrame::BotChannel { request, .. } => bot_channel_policy(request),
     }
 }
 
@@ -753,6 +757,28 @@ pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFrameP
         | Op::UnlinkUser { .. }
         | Op::SetToolOptIns { .. } => PhoneFramePolicy::Scope("settings:write"),
         Op::Configure { .. } | Op::Disconnect { .. } => PhoneFramePolicy::LocalUiOnly,
+    }
+}
+
+/// Exhaustive paired-phone policy for every [goat2_contracts::BotChannelOp] variant (no wildcard).
+/// Reads require `orchestration:read`, routing/OAuth/ping/link ops require `settings:write`,
+/// and BYOB credential config, disconnect, and connection removal stay strictly `LocalUiOnly`.
+pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolicy {
+    use goat2_contracts::BotChannelOp as Op;
+    match op {
+        Op::ListConnections { .. } | Op::GetConnection { .. } | Op::ListScopes { .. } => {
+            PhoneFramePolicy::Scope("orchestration:read")
+        }
+        Op::StartOAuth { .. }
+        | Op::CompleteOAuth { .. }
+        | Op::TestPing { .. }
+        | Op::Reconnect { .. }
+        | Op::IssueLinkCode { .. }
+        | Op::UnlinkUser { .. }
+        | Op::UpdateRouting { .. } => PhoneFramePolicy::Scope("settings:write"),
+        Op::ConfigureByob { .. } | Op::Disconnect { .. } | Op::RemoveConnection { .. } => {
+            PhoneFramePolicy::LocalUiOnly
+        }
     }
 }
 

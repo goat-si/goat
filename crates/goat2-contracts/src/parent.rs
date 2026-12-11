@@ -82,11 +82,9 @@ impl ParentRef {
 }
 
 /// The policy that applies to `child`'s results: its link's own, or [ParentWakePolicy::EscalationOnly]
-/// for a Slack conversation thread created before links carried a policy.
+/// for an external channel conversation thread created before links carried a policy.
 pub fn effective_parent_wake_policy(child: &ThreadId, parent: &ParentRef) -> ParentWakePolicy {
-    if parent.wake_policy.is_always()
-        && child.as_str().starts_with(SLACK_CONVERSATION_THREAD_PREFIX)
-    {
+    if parent.wake_policy.is_always() && crate::is_external_channel_thread_id(child.as_str()) {
         ParentWakePolicy::EscalationOnly
     } else {
         parent.wake_policy.clone()

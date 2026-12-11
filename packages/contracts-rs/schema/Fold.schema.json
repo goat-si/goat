@@ -1386,6 +1386,82 @@
             "replyAddress"
           ],
           "type": "object"
+        },
+        {
+          "description": "A human message received from a Discord channel, thread, or DM.",
+          "properties": {
+            "channelId": {
+              "type": "string"
+            },
+            "connectionId": {
+              "type": "string"
+            },
+            "guildId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "discord",
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "userId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "connectionId",
+            "channelId",
+            "userId",
+            "messageId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A human message received from a Telegram chat or forum topic.",
+          "properties": {
+            "chatId": {
+              "type": "string"
+            },
+            "connectionId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "telegram",
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            },
+            "messageThreadId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "userId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "connectionId",
+            "chatId",
+            "userId",
+            "messageId"
+          ],
+          "type": "object"
         }
       ]
     },

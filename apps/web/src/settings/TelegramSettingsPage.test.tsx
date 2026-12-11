@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
+import { TelegramSettingsPage } from "./TelegramSettingsPage.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+
+async function mount(node: React.ReactElement) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(node));
+  cleanup = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return host;
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  descriptor?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  setWebLocaleForTest(null);
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+function telegramConn(overrides: Partial<ChannelConnectionConfig> = {}): ChannelConnectionConfig {
+  return {
+    connectionId: "tg-chat-1",
+    platform: "telegram",
+    mode: "oauthManaged",
+    enabled: true,
+    status: "connected",
+    displayName: "@trygoat_ai_bot · Direct Chat",
+    externalScopeId: "7001001",
+    botHandle: "@trygoat_ai_bot",
+    hasAppToken: false,
+    hasBotToken: true,
+    hasUserToken: false,
+    hasSigningSecret: false,
+    hasPublicKey: false,
+    authMode: "linked",
+    unlinkedRuntimeModeCeiling: "full-access",
+    channelScope: "all",
+    allowedScopeIds: [],
+    botBindings: [],
+    attachmentCapability: { inboundDirect: false, outboundDirect: false },
+    ...overrides,
+  };
+}
+
+function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPort {
+  return {
+    load: vi.fn(async () => ({ kind: "ready" as const, connections: [] })),
+    listConnections: vi.fn(async () => []),
+    getConnection: vi.fn(async () => ({
+      connection: telegramConn(),
+      linkedUsers: [{ externalUserId: "551122", goatAccountId: "acct_1", linkedAt: "2026-12-10T09:30:00Z", displayName: "@jun" }],
+    })),
+    startOAuth: vi.fn(async () => ({
+      authorizeUrl: "https://t.me/trygoat_ai_bot?start=tg_state_1",
+      state: "tg_state_1",
+      expiresAtMs: Date.now() + 300_000,
+      deepLinkBotHandle: "@trygoat_ai_bot",
+      manualHandoffSupported: true,
+    })),
+    completeOAuth: vi.fn(async () => ({
+      connection: telegramConn({ connectionId: "tg-chat-2" }),
+      linkedUsers: [],
+    })),
+    configureByob: vi.fn(async () => ({
+      connection: telegramConn({
+        connectionId: "tg-byob-1",
+        mode: "byob",
+        displayName: "@my_goat_bot",
+        botHandle: "@my_goat_bot",
+        attachmentCapability: { inboundDirect: true, outboundDirect: true },
+      }),
+      linkedUsers: [],
+    })),
+    updateRouting: vi.fn(async () => ({ connection: telegramConn(), linkedUsers: [] })),
+    testPing: vi.fn(async () => ({
+      ping: { ok: true, ready: true, status: "connected" as const, message: "Connected", latencyMs: 15 },
+    })),
+    reconnect: vi.fn(async () => ({ connection: telegramConn(), linkedUsers: [] })),
+    disconnect: vi.fn(async () => ({ connection: telegramConn({ status: "disabled", enabled: false }), linkedUsers: [] })),
+    removeConnection: vi.fn(async (_p, connectionId) => ({ connectionId })),
+    issueLinkCode: vi.fn(async () => ({
+      code: "TG-8899",
+      expiresAt: "2026-12-12T12:00:00Z",
+      deepLinkUrl: "https://t.me/trygoat_ai_bot?start=TG-8899",
+    })),
+    unlinkUser: vi.fn(async () => ({ connection: telegramConn(), linkedUsers: [] })),
+    listScopes: vi.fn(async () => [{ id: "-1001928374650", name: "GOAT Ops Group", isPrivate: true, isMember: true, kind: "supergroup" }]),
+    ...overrides,
+  };
+}
+
+describe("TelegramSettingsPage", () => {
+  it("starts 1-Click deep-link for @trygoat_ai_bot, shows capability note, and completes handoff", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort();
+    const onUpsert = vi.fn();
+    const host = await mount(
+      createElement(TelegramSettingsPage, {
+        port,
+        connections: [],
+        onUpsertConnection: onUpsert,
+        onRemoveConnection: vi.fn(),
+      }),
+    );
+
+    expect(host.querySelector('[data-telegram-connect-deeplink]')?.textContent).toContain("@trygoat_ai_bot");
+    expect(host.querySelector('[data-channel-capability="telegram"]')?.textContent).toContain("@BotFather");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-telegram-connect-deeplink]')?.click());
+    expect(port.startOAuth).toHaveBeenCalledWith(expect.objectContaining({ platform: "telegram" }));
+    expect(host.querySelector('[data-channel-oauth-pending="telegram"]')).not.toBeNull();
+
+    const input = host.querySelector<HTMLInputElement>('[data-oauth-handoff-input]');
+    if (input) await act(async () => setInputValue(input, "tg_handoff_99"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-oauth-handoff-submit]')?.click());
+
+    expect(port.completeOAuth).toHaveBeenCalledWith({ platform: "telegram", state: "tg_state_1", handoffCode: "tg_handoff_99" });
+    expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "tg-chat-2" }));
+  });
+
+  it("generates /start CODE link command and verifies @BotFather BYOB token", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort();
+    const onUpsert = vi.fn();
+    const host = await mount(
+      createElement(TelegramSettingsPage, {
+        port,
+        connections: [telegramConn()],
+        availableBots: [{ id: "main", name: "GOAT" }],
+        onUpsertConnection: onUpsert,
+        onRemoveConnection: vi.fn(),
+      }),
+    );
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-generate-link-code]')?.click());
+    expect(host.querySelector('[data-channel-link-command]')?.textContent).toBe("/start TG-8899");
+
+    // Expand @BotFather BYOB section
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-disclosure-toggle="telegram-byob"]')?.click());
+    expect(host.querySelector('[data-telegram-botfather-steps]')?.textContent).toContain("@BotFather");
+
+    const tokenInput = host.querySelector<HTMLInputElement>('[data-telegram-byob-token]');
+    if (tokenInput) await act(async () => setInputValue(tokenInput, "123456789:ABCdef_fake_token"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-telegram-byob-save]')?.click());
+
+    expect(port.configureByob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: "telegram",
+        enabled: true,
+        credentials: { botToken: "123456789:ABCdef_fake_token", clearCredentials: false },
+      }),
+    );
+    expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "tg-byob-1", mode: "byob" }));
+  });
+});

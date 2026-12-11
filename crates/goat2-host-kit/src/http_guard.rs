@@ -448,6 +448,7 @@ pub fn log_route_label(path: &str) -> &'static str {
         "/debug/overflow" => "/debug/overflow",
         "/debug/mesh/remove" => "/debug/mesh/remove",
         OAUTH_CALLBACK_PATH => OAUTH_CALLBACK_PATH,
+        CHANNEL_OAUTH_CALLBACK_PATH => CHANNEL_OAUTH_CALLBACK_PATH,
         goat2_contracts::MCP_OAUTH_CALLBACK_PATH => goat2_contracts::MCP_OAUTH_CALLBACK_PATH,
         _ if path == "/ws/speech" || path.starts_with("/ws/speech/") => "/ws/speech/<session>",
         _ if path == "/api/assets" || path.starts_with("/api/assets/") => "/api/assets/<redacted>",
@@ -725,6 +726,7 @@ fn is_mutating_method(method: &Method) -> bool {
 }
 
 pub const OAUTH_CALLBACK_PATH: &str = "/api/account/oauth/callback";
+pub const CHANNEL_OAUTH_CALLBACK_PATH: &str = "/api/channels/oauth/callback";
 
 fn single_trimmed_ascii_header<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
     let mut values = headers.get_all(HeaderName::from_static(name)).iter();
@@ -736,8 +738,10 @@ fn single_trimmed_ascii_header<'a>(headers: &'a HeaderMap, name: &'static str) -
 }
 
 /// Narrow Fetch-Metadata exception for the top-level browser redirect from the cloud OAuth
-/// callback (`https://auth.trygoat.ai/v1/oauth/<provider>/callback`) back to loopback
-/// `GET /api/account/oauth/callback?state=<nonce>&handoff=<handoffCode>`, and from an external
+/// callback (`https://auth.trygoat.ai/v1/oauth/<provider>/callback` or
+/// `https://channels.trygoat.ai/v1/channels/*/oauth/callback`) back to loopback
+/// `GET /api/account/oauth/callback?state=<nonce>&handoff=<handoffCode>` or
+/// `GET /api/channels/oauth/callback?state=<nonce>&handoff=<handoffCode>`, and from an external
 /// MCP server's authorization server back to `GET /api/mcp/oauth/callback?state=..&code=..`
 /// (W4-5; single-use state plus PKCE protect it).
 ///
@@ -745,7 +749,9 @@ fn single_trimmed_ascii_header<'a>(headers: &'a HeaderMap, name: &'static str) -
 /// blocking cross-site `fetch`/`XHR`, `<img>`, `<iframe>`, `<script>`, and `POST` probes.
 fn is_oauth_callback_navigation(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     if *method != Method::GET
-        || (path != OAUTH_CALLBACK_PATH && path != goat2_contracts::MCP_OAUTH_CALLBACK_PATH)
+        || (path != OAUTH_CALLBACK_PATH
+            && path != CHANNEL_OAUTH_CALLBACK_PATH
+            && path != goat2_contracts::MCP_OAUTH_CALLBACK_PATH)
     {
         return false;
     }
@@ -2378,6 +2384,74 @@ mod tests {
                 guard.check_request(&method, &parsed, &headers),
                 Err(expected),
                 "expected {expected:?} for {method} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn channel_oauth_callback_allows_only_get_top_level_document_navigation() {
+        let guard = HttpGuard::for_server(4242);
+        let uri: Uri = "/api/channels/oauth/callback?state=nonce123&handoff=hand456"
+            .parse()
+            .unwrap();
+        assert_eq!(log_route_label(uri.path()), "/api/channels/oauth/callback");
+
+        for sfs in ["cross-site", "same-site"] {
+            let nav = req_headers(&[
+                ("host", "127.0.0.1:4242"),
+                ("sec-fetch-site", sfs),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "document"),
+            ]);
+            assert_eq!(guard.check_request(&Method::GET, &uri, &nav), Ok(()));
+        }
+
+        for (method, headers, expected) in [
+            (
+                Method::GET,
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "cors"),
+                    ("sec-fetch-dest", "empty"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::GET,
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "no-cors"),
+                    ("sec-fetch-dest", "image"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::GET,
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "iframe"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+            (
+                Method::POST,
+                req_headers(&[
+                    ("host", "127.0.0.1:4242"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                ]),
+                GuardRejection::CrossSiteRejected,
+            ),
+        ] {
+            assert_eq!(
+                guard.check_request(&method, &uri, &headers),
+                Err(expected),
+                "expected {expected:?} for {method} {uri}"
             );
         }
     }

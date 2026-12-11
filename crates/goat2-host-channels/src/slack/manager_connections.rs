@@ -356,6 +356,192 @@ impl SlackChannelManager {
         }
     }
 
+    /// Lists all configured Slack connection IDs in deterministic ascending order.
+    pub fn list_connection_ids(&self) -> Vec<String> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Upserts a multi-workspace OAuth v2 Managed Slack connection without requiring Socket Mode
+    /// `xapp-` credentials (tokens live in `SlackOAuthTokenStore`).
+    pub fn upsert_oauth_connection(
+        &self,
+        connection_id: &str,
+        team_id: &str,
+        bot_user_id: Option<&str>,
+        target_bot_id: Option<BotId>,
+        now_ms: u64,
+    ) -> Result<SlackConnectionConfig, SlackManagerError> {
+        let connection_id = validate_connection_id(connection_id)?;
+        let team_id = non_empty_trimmed(team_id.to_owned()).ok_or_else(|| {
+            SlackManagerError::InvalidToken("OAuth Slack grant missing team_id".into())
+        })?;
+        let bot_user_id = bot_user_id.and_then(|s| non_empty_trimmed(s.to_owned()));
+        let stored = {
+            let mut map = self
+                .connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry =
+                map.entry(connection_id.to_owned())
+                    .or_insert_with(|| StoredSlackConnection {
+                        connection_id: connection_id.to_owned(),
+                        enabled: true,
+                        team_id: Some(team_id.clone()),
+                        bot_user_id: bot_user_id.clone(),
+                        auth_mode: SlackAuthMode::Linked,
+                        unlinked_runtime_mode_ceiling: default_unlinked_runtime_mode_ceiling(),
+                        channel_scope: SlackChannelScope::All,
+                        allowed_channel_ids: Vec::new(),
+                        bot_bindings: Vec::new(),
+                        status: SlackConnectionStatus::Connected,
+                        last_error: None,
+                        last_delivery_error: None,
+                        tool_opt_ins: Default::default(),
+                        has_user_token: false,
+                    });
+            entry.enabled = true;
+            entry.team_id = Some(team_id.clone());
+            if let Some(uid) = bot_user_id {
+                entry.bot_user_id = Some(uid);
+            }
+            if let Some(bot_id) = target_bot_id
+                && !bot_id.as_str().trim().is_empty()
+                && !entry.bot_bindings.iter().any(|b| b.channel_id == team_id)
+            {
+                let mut next_bindings = entry.bot_bindings.clone();
+                next_bindings.push(SlackBotBinding {
+                    channel_id: team_id,
+                    bot_id,
+                });
+                validate_bot_bindings(&next_bindings)?;
+                entry.bot_bindings = next_bindings;
+            }
+            entry.status = SlackConnectionStatus::Connected;
+            entry.last_error = None;
+            entry.clone()
+        };
+        self.persist_connection(&stored)?;
+        self.build_public_config(&stored, now_ms)
+    }
+
+    /// Updates routing and access-control fields on an existing Slack connection (works for both
+    /// BYOB Socket Mode and OAuth Managed workspaces without altering stored credentials).
+    #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason mirrors BotChannelOp::UpdateRouting fields directly
+    pub fn update_routing(
+        &self,
+        connection_id: &str,
+        enabled: Option<bool>,
+        auth_mode: Option<SlackAuthMode>,
+        unlinked_runtime_mode_ceiling: Option<RuntimeMode>,
+        channel_scope: Option<SlackChannelScope>,
+        allowed_channel_ids: Option<Vec<String>>,
+        bot_bindings: Option<Vec<SlackBotBinding>>,
+        now_ms: u64,
+    ) -> Result<SlackConnectionConfig, SlackManagerError> {
+        if let Some(ref bindings) = bot_bindings {
+            validate_bot_bindings(bindings)?;
+        }
+        let stored = {
+            let mut map = self
+                .connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = map
+                .get_mut(connection_id)
+                .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+            if let Some(en) = enabled {
+                entry.enabled = en;
+                entry.status = if en {
+                    SlackConnectionStatus::Connected
+                } else {
+                    SlackConnectionStatus::Disabled
+                };
+            }
+            if let Some(mode) = auth_mode {
+                entry.auth_mode = mode;
+            }
+            if let Some(ceiling) = unlinked_runtime_mode_ceiling {
+                entry.unlinked_runtime_mode_ceiling = ceiling;
+            }
+            if let Some(allowed) = allowed_channel_ids {
+                entry.allowed_channel_ids =
+                    allowed.into_iter().filter_map(non_empty_trimmed).collect();
+            }
+            if let Some(scope) = channel_scope {
+                entry.channel_scope = scope;
+            }
+            if let Some(bindings) = bot_bindings {
+                entry.bot_bindings = bindings;
+            }
+            entry.clone()
+        };
+        self.persist_connection(&stored)?;
+        self.build_public_config(&stored, now_ms)
+    }
+
+    /// Purges a Slack connection's local state, secrets, linked users, and persisted SQLite row.
+    /// Returns the connection's prior `team_id` (if any) so callers can perform best-effort remote
+    /// bridge unbinding.
+    pub fn remove_connection(
+        &self,
+        connection_id: &str,
+        machine_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, SlackManagerError> {
+        let team_id = {
+            let map = self
+                .connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.get(connection_id)
+                .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?
+                .team_id
+                .clone()
+        };
+        if let Ok(Some(current)) = self.leases.state(connection_id, now_ms)
+            && current.active
+            && current.holder_machine_id.as_deref() == Some(machine_id)
+        {
+            let _ = self
+                .leases
+                .release(connection_id, machine_id, current.lease_seq, now_ms);
+        }
+        if let Ok(users) = self.auth.list_linked_users(connection_id) {
+            for user in users {
+                let _ = self
+                    .auth
+                    .unlink_user(connection_id, &user.team_id, &user.slack_user_id);
+            }
+        }
+        {
+            let consume_lock = self.secret_store.consume_lock();
+            let _lock = consume_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.secret_store
+                .remove(&app_token_secret_name(connection_id))?;
+            self.secret_store
+                .remove(&bot_token_secret_name(connection_id))?;
+            self.secret_store
+                .remove(&user_token_secret_name(connection_id))?;
+            self.secret_store
+                .remove(&signing_secret_name(connection_id))?;
+        }
+        self.connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(connection_id);
+        if let Some(store) = &self.config_store {
+            store.delete(connection_id)?;
+        }
+        Ok(team_id)
+    }
+
     /// Lists all configured Slack connections (tokens never included).
     pub fn list_connections(
         &self,

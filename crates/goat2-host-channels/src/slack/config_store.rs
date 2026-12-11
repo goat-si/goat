@@ -188,6 +188,20 @@ impl SlackConfigStore {
         }
         Ok(out)
     }
+
+    /// Removes one persisted Slack connection row by `connection_id`.
+    pub fn delete(&self, connection_id: &str) -> Result<bool, SlackConfigStoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = conn.execute(
+            "DELETE FROM slack_connections WHERE connection_id = ?1",
+            params![connection_id],
+        )?;
+        self.maybe_maintain_locked(&conn);
+        Ok(removed > 0)
+    }
 }
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {

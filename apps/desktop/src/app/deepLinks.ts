@@ -9,6 +9,8 @@ export const GOAT_THREAD_LINK_PROTOCOL = "goat-thread";
 export const GOAT_THREAD_LINK_PREFIX = `${GOAT_THREAD_LINK_PROTOCOL}://v1/`;
 const DESKTOP_PRODUCTION_SCHEME = "goat2";
 const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
+const DESKTOP_OAUTH_CALLBACK_SCHEMES = ["goat2", "goat2-dev", "goat2-preview"] as const;
+export type OAuthCallbackScheme = (typeof DESKTOP_OAUTH_CALLBACK_SCHEMES)[number];
 
 const CONTROL_OR_WHITESPACE = /[\s\u0000-\u001f\u007f]/;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
@@ -35,12 +37,25 @@ export interface DesktopThreadDeepLink {
   readonly url: string;
 }
 
+export interface DesktopOAuthCallbackDeepLink {
+  readonly kind: "oauth_callback";
+  readonly scheme: OAuthCallbackScheme;
+  readonly state: string;
+  readonly handoff?: string;
+  readonly error?: string;
+  readonly platform?: string;
+  readonly url: string;
+}
+
 export interface DesktopAppDeepLink {
   readonly kind: "app";
   readonly url: string;
 }
 
-export type ClassifiedIncomingLink = DesktopThreadDeepLink | DesktopAppDeepLink;
+export type ClassifiedIncomingLink =
+  | DesktopThreadDeepLink
+  | DesktopOAuthCallbackDeepLink
+  | DesktopAppDeepLink;
 
 /**
  * Parses `goat-thread://v1/<threadId>`, preserving exact threadId as written (v1 threadLinks.ts:33-38).
@@ -78,6 +93,92 @@ export function parseThreadLinkUrl(rawUrl: string): string | null {
   return threadId;
 }
 
+export function parseOAuthCallbackDeepLink(rawUrl: string): DesktopOAuthCallbackDeepLink | null {
+  if (typeof rawUrl !== "string" || rawUrl.length === 0 || CONTROL_OR_WHITESPACE.test(rawUrl)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+  if (!(DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)) {
+    return null;
+  }
+  if (
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.port !== "" ||
+    parsed.hash !== "" ||
+    parsed.hostname.toLowerCase() !== "oauth" ||
+    parsed.pathname !== "/callback"
+  ) {
+    return null;
+  }
+  for (const key of ["state", "handoff", "code", "error", "platform"]) {
+    if (parsed.searchParams.getAll(key).length > 1) {
+      return null;
+    }
+  }
+  const state = parsed.searchParams.get("state");
+  if (state === null || state.length === 0 || CONTROL_OR_WHITESPACE.test(state)) {
+    return null;
+  }
+  const handoff = parsed.searchParams.get("handoff") ?? undefined;
+  const error = parsed.searchParams.get("error") ?? undefined;
+  const platform = parsed.searchParams.get("platform") ?? undefined;
+  if (handoff !== undefined && (handoff.length === 0 || CONTROL_OR_WHITESPACE.test(handoff))) {
+    return null;
+  }
+  if (error !== undefined && (error.length === 0 || CONTROL_CHAR_PATTERN.test(error))) {
+    return null;
+  }
+  if (platform !== undefined && (platform.length === 0 || CONTROL_OR_WHITESPACE.test(platform))) {
+    return null;
+  }
+  if (handoff === undefined && error === undefined) {
+    return null;
+  }
+  return {
+    kind: "oauth_callback",
+    scheme: scheme as OAuthCallbackScheme,
+    state,
+    ...(handoff !== undefined ? { handoff } : {}),
+    ...(error !== undefined ? { error } : {}),
+    ...(platform !== undefined ? { platform } : {}),
+    url: rawUrl,
+  };
+}
+
+export function buildOAuthCallbackAppUrl(
+  link: DesktopOAuthCallbackDeepLink,
+  applicationUrl: string,
+): string | null {
+  try {
+    const target = new URL("/settings/channels", applicationUrl);
+    if (!isSameOriginRendererNavigation({ applicationUrl, navigationUrl: target.toString() })) {
+      return null;
+    }
+    const fragment = new URLSearchParams();
+    fragment.set("state", link.state);
+    if (link.handoff !== undefined) {
+      fragment.set("channel_oauth", link.handoff);
+    }
+    if (link.error !== undefined) {
+      fragment.set("channel_oauth_error", link.error);
+    }
+    if (link.platform !== undefined) {
+      fragment.set("platform", link.platform);
+    }
+    target.hash = fragment.toString();
+    return target.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function classifyIncomingDeepLink(
   rawUrl: string | undefined,
   applicationUrl: string,
@@ -86,6 +187,10 @@ export function classifyIncomingDeepLink(
   const threadId = parseThreadLinkUrl(rawUrl);
   if (threadId !== null) {
     return { kind: "thread", threadId, url: rawUrl };
+  }
+  const oauthCallback = parseOAuthCallbackDeepLink(rawUrl);
+  if (oauthCallback !== null) {
+    return oauthCallback;
   }
   if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl: rawUrl })) {
     return { kind: "app", url: rawUrl };

@@ -250,6 +250,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::DeleteBot { .. }
             | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }
+            | ClientFrame::BotChannel { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -461,6 +462,25 @@ pub(in crate::ws) fn handle_ui_frame(
             None
         }
         other => {
+            if let ClientFrame::BotChannel { ref req_id, .. } = other
+                && !host.serves_bot_channels()
+            {
+                send(
+                    &tx.unbounded(),
+                    HostFrame::command_err(
+                        req_id.clone(),
+                        CommandError {
+                            code: AgentSurfaceErrorCode::Unavailable,
+                            reason: "bot_channels_disabled".to_owned(),
+                            message: "Multi-platform bot channels are disabled on this host."
+                                .to_owned(),
+                            retryable: false,
+                            details: None,
+                        },
+                    ),
+                );
+                return None;
+            }
             let req_id = match &other {
                 ClientFrame::UpdateSettings { req_id, .. }
                 | ClientFrame::SetProviderInstance { req_id, .. }
@@ -523,6 +543,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::DeleteBot { req_id, .. }
                 | ClientFrame::ResetBotMemory { req_id, .. }
                 | ClientFrame::SlackChannel { req_id, .. }
+                | ClientFrame::BotChannel { req_id, .. }
                 | ClientFrame::ListSecrets { req_id, .. }
                 | ClientFrame::CreateSecret { req_id, .. }
                 | ClientFrame::RotateSecret { req_id, .. }

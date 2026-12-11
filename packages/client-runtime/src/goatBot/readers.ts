@@ -58,6 +58,8 @@ export function presentTaskStatus(
 const SOURCE_PREFIX = {
   goat: null,
   slack: "Slack",
+  discord: "Discord",
+  telegram: "Telegram",
   mcp: "Agent",
   imessage: "iMessage",
 } as const satisfies Record<ChannelKind, string | null>;
