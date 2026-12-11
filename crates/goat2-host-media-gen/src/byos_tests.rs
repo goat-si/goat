@@ -991,17 +991,18 @@ async fn opencodex_blocks_listener_swap_after_discovery_and_address_family_misma
 async fn system_loopback_peer_verifier_binds_exact_established_socket_and_family() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_addr = listener.local_addr().unwrap();
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let accept_task = tokio::spawn(async move {
         let (_accepted, _peer) = listener.accept().await.unwrap();
-        // Hold accepted socket open until cancelled.
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let _ = accepted_tx.send(());
+        let _ = shutdown_rx.await;
     });
 
     let client = tokio::net::TcpStream::connect(server_addr).await.unwrap();
     let client_local = client.local_addr().unwrap();
     let server_peer = client.peer_addr().unwrap();
-    // Give accept_task a moment to accept the socket into this process's fd table.
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    accepted_rx.await.unwrap();
 
     let verifier = SystemLoopbackPeerVerifier;
     let my_pid = std::process::id();
@@ -1024,8 +1025,9 @@ async fn system_loopback_peer_verifier_binds_exact_established_socket_and_family
             .await,
         "mismatched address family must be rejected"
     );
+    let _ = shutdown_tx.send(());
     drop(client);
-    accept_task.abort();
+    let _ = accept_task.await;
 }
 
 #[tokio::test]
