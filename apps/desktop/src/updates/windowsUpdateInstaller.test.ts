@@ -179,6 +179,21 @@ describe("Windows install identity, PowerShell path and wait bounds", () => {
   });
 });
 
+describe("post-quit setup integrity", () => {
+  it("passes the prepared digest and checks it before execution", async () => {
+    const digest = "a".repeat(64);
+    const helper = fakeHelper("ready");
+    await startWindowsUpdateInstall(await request({ expectedSetupSha256: digest }), helper);
+    assert.equal(valueAfter(helper.spawns[0]!.args, "-ExpectedSetupSha256"), digest);
+    const script = helper.spawns[0]!.script;
+    const check = script.indexOf("Get-FileHash -LiteralPath $SetupPath -Algorithm SHA256");
+    const run = script.indexOf("$info.FileName = $SetupPath");
+    assert.ok(check > script.indexOf("  Dispose-Watched\r\n  Start-Sleep") && check < run);
+    assert.match(script, /\$setupHash -ne \$ExpectedSetupSha256/);
+    assert.match(script, /Start-Previous[\s\S]*exit 8/);
+  });
+});
+
 describe("startWindowsUpdateInstall", () => {
   it("resolves only after the helper wrote its ready marker, then removes the marker", async () => {
     const req = await request();
