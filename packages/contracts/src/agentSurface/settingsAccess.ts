@@ -14,6 +14,7 @@ export type SettingsAccess =
 export type SettingsKey =
   | keyof typeof ServerSettingsPatch.fields
   | "memoryOwnerSourceReadPolicy"
+  | "memoryExternalSources"
   | "defaultTheme"
   | "defaultThemeSetAt"
   | "defaultAppearance"
@@ -52,6 +53,11 @@ export const SETTINGS_ACCESS = {
   agentTerminalAccess: person(GRANTS_AGENTS),
   memoryOwnerSourceReadPolicy: person(
     "It widens what memory reaches and grants standing consent; a person decides in Settings.",
+  ),
+  // Memory v3: local markdown folders indexed read-only into memory search. Kept out of every
+  // settings patch; only the memory_external_source_* commands change it (a person in Settings).
+  memoryExternalSources: person(
+    "It lets memory read local folders on this machine; a person chooses them in Settings > Memory.",
   ),
   memoryEnabled: path("memory.settings_update"),
   memoryModelSelection: path("memory.settings_update"),

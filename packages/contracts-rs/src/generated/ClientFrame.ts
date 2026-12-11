@@ -1345,6 +1345,42 @@ machine?: MachineRef, } | { "type": "memory_rebuild_index", reqId: string, clien
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.
  */
+machine?: MachineRef, } | { "type": "memory_external_sources", reqId: string, clientRequestId: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
+machine?: MachineRef, } | { "type": "memory_external_source_add", reqId: string, clientRequestId: string,
+/**
+ * Absolute folder path on the owning machine.
+ */
+path: string,
+/**
+ * Display label; defaults to the folder name.
+ */
+label?: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
+machine?: MachineRef, } | { "type": "memory_external_source_refresh", reqId: string, clientRequestId: string,
+/**
+ * Registered source id (`src-<hex>`).
+ */
+sourceId: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
+machine?: MachineRef, } | { "type": "memory_external_source_remove", reqId: string, clientRequestId: string,
+/**
+ * Registered source id (`src-<hex>`).
+ */
+sourceId: string,
+/**
+ * Settings > Memory for another Pen-linked machine (only sent when
+ * `host_status.remoteMemory`): that machine's memory store answers.
+ */
 machine?: MachineRef, } | { "type": "memory_dream_now", reqId: string, clientRequestId: string, dryRun?: boolean,
 /**
  * Settings > Memory for another Pen-linked machine (only sent when

@@ -237,6 +237,7 @@ pub(super) async fn apply_new_fact(
     let provenance = format_provenance(candidate.pinned, today_date);
     let source_id = format!("{}:{}", candidate.thread_id, candidate.source_turn_id);
     let req = RememberRequest {
+        taxonomy: None,
         scope: effective_scope_for_candidate(candidate),
         text: candidate.text.clone(),
         memory_id: Some(candidate.fact_id.clone()),
@@ -283,6 +284,7 @@ pub(super) async fn apply_supersede(
         && remainder.is_none()
     {
         let req = RememberRequest {
+            taxonomy: None,
             scope: effective_scope_for_candidate(candidate),
             text: candidate.text.clone(),
             memory_id: Some(mem_id),

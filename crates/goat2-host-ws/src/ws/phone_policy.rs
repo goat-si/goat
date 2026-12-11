@@ -137,6 +137,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemorySyncNow { machine: Some(_), .. }
         | ClientFrame::MemoryCompact { machine: Some(_), .. }
         | ClientFrame::MemoryRebuildIndex { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSources { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSourceAdd { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSourceRefresh { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSourceRemove { machine: Some(_), .. }
         | ClientFrame::MemoryDreamNow { machine: Some(_), .. }
         | ClientFrame::MemoryCancelDream { machine: Some(_), .. }
         | ClientFrame::MemoryDreamPending { machine: Some(_), .. }
@@ -397,6 +401,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
         | ClientFrame::MemoryListFiles { .. }
+        | ClientFrame::MemoryExternalSources { .. }
         | ClientFrame::MemoryReadFile { .. }
         | ClientFrame::MemorySearch { .. }
         | ClientFrame::MemoryListHistoryRuns { .. }
@@ -670,6 +675,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemorySyncNow { .. }
         | ClientFrame::MemoryCompact { .. }
         | ClientFrame::MemoryRebuildIndex { .. }
+        // Registering, refreshing and removing external read-only folders (Memory v3) is a
+        // person's action at a desktop; the phone may list them (read arm above).
+        | ClientFrame::MemoryExternalSourceAdd { .. }
+        | ClientFrame::MemoryExternalSourceRefresh { .. }
+        | ClientFrame::MemoryExternalSourceRemove { .. }
         | ClientFrame::MemoryDreamNow { .. }
         | ClientFrame::MemoryCancelDream { .. }
         | ClientFrame::MemoryDreamPending { .. }

@@ -152,6 +152,13 @@ impl ManagerRunner for ProcessRunner {
     }
 }
 
+/// Every folder the running systemd user manager reads unit files from, for callers outside service
+/// commands (version garbage collection): `None` when no manager answers, an error when one answers
+/// but cannot say.
+pub fn manager_unit_dirs() -> Result<Option<Vec<PathBuf>>, String> {
+    manager_unit_paths(&ProcessRunner)
+}
+
 pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, (i32, String)> {
     if os != "linux" {
         return Err((2, "not supported on this OS yet".into()));

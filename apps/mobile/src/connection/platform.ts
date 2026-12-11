@@ -44,6 +44,7 @@ import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
 import { evictNativePenTunnelSessions, resetPenHttpAfterResume } from "./penHttpTunnel";
+import { offlineRevocation as appOfflineRevocation, type OfflineRevocation } from "./offlineRevocation";
 import { startMobileDirectReRace, type MobileDirectReRace } from "./directReRace";
 import { attachMobileProactiveSocket } from "../features/goat-bot/proactiveClient";
 
@@ -54,6 +55,8 @@ export interface MobilePenSocketTarget {
   readonly relays: ReadonlyArray<string>;
   readonly direct?: ReadonlyArray<string>;
   readonly phoneKeyRef: string;
+  /** The machine's environment, once its identity is known: its offline data fails closed when it refuses this phone. */
+  readonly environmentId?: string;
 }
 
 export interface CreateMobilePenSocketOptions {
@@ -64,6 +67,8 @@ export interface CreateMobilePenSocketOptions {
   readonly racing?: boolean;
   /** The upgrade probe's dial: direct candidates first, and never while the app is in the background. */
   readonly preferDirect?: boolean;
+  /** Where the machine's definite refusal goes (P9-2): the app's offline approval data by default. */
+  readonly offlineRevocation?: Pick<OfflineRevocation, "refused">;
 }
 
 /**
@@ -82,6 +87,7 @@ export function createMobilePenSocket(
   options: CreateMobilePenSocketOptions = {},
 ): PenSocket {
   const governor = resolvePenSocketGovernor(options.capEnabled, options.governor);
+  const revocation = options.offlineRevocation ?? appOfflineRevocation;
   const loadNoiseKey =
     options.loadNoiseKey ??
     (async (phoneKeyRef: string) => {
@@ -101,6 +107,9 @@ export function createMobilePenSocket(
       ? { preferDirect: true, isForeground: () => AppState.currentState === "active" }
       : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
+    ...(target.environmentId !== undefined
+      ? { onNotListed: () => void revocation.refused(target.environmentId, target.phoneKeyRef) }
+      : {}),
   });
   attachMobileProactiveSocket(socket, target.environmentId, target.nodeId);
   return socket;

@@ -8,6 +8,7 @@ import {
   threadRoute,
 } from "./doorbell";
 import { extractAgentNotificationDeepLink } from "./notificationPayload";
+import type { FatigueDecision, NotificationFatiguePolicy } from "./notificationFatiguePolicy";
 
 const SHOW: NotificationBehavior = {
   shouldShowBanner: true,
@@ -22,6 +23,33 @@ const SUPPRESS: NotificationBehavior = {
   shouldPlaySound: false,
   shouldSetBadge: false,
 };
+
+const QUIET: NotificationBehavior = {
+  shouldShowBanner: true,
+  shouldShowList: true,
+  shouldPlaySound: false,
+  shouldSetBadge: false,
+};
+
+const LIST_ONLY: NotificationBehavior = {
+  shouldShowBanner: false,
+  shouldShowList: true,
+  shouldPlaySound: false,
+  shouldSetBadge: false,
+};
+
+/** A repeat is dropped; a coalesced or held alert stays in the list without a banner or sound. */
+function behaviorForFatigue(decision: FatigueDecision): NotificationBehavior {
+  if (decision.reason === "duplicate_event") return SUPPRESS;
+  switch (decision.verdict) {
+    case "deliver":
+      return SHOW;
+    case "deliver_quiet":
+      return QUIET;
+    default:
+      return LIST_ONLY;
+  }
+}
 
 function isSilentDismissPayload(data: unknown): boolean {
   if (decodeSilentDismissPush(data) !== null) return true;
@@ -80,6 +108,7 @@ export function foregroundNotificationBehavior(
   threadOnScreen: string | null,
   appActive = true,
   onInboxScreen = false,
+  fatigue?: Pick<NotificationFatiguePolicy, "evaluate">,
 ): NotificationBehavior {
   if (silentDismissFromNotification(notification) !== null) return SUPPRESS;
   const candidates = notificationDataCandidates(notification);
@@ -94,6 +123,21 @@ export function foregroundNotificationBehavior(
       })
     ) {
       return SUPPRESS;
+    }
+  }
+  // Only an alert that would show counts toward its thread's budget (Part 9 P9-3 fatigue policy).
+  if (fatigue !== undefined) {
+    for (const data of candidates) {
+      const doorbell = decodeDoorbell(data);
+      if (doorbell === null) continue;
+      return behaviorForFatigue(
+        fatigue.evaluate({
+          eventId: doorbell.eventId,
+          kind: doorbell.kind,
+          ...(doorbell.environmentId !== undefined ? { environmentId: doorbell.environmentId } : {}),
+          ...(doorbell.threadId !== undefined ? { threadId: doorbell.threadId } : {}),
+        }),
+      );
     }
   }
   return SHOW;

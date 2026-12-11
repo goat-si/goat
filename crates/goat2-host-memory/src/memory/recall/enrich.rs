@@ -115,6 +115,11 @@ pub(super) fn enrich_shared_hit(
             frontmatter_observed = Some(obs.to_owned());
         }
 
+        let entity_kind = (goat2_memory::taxonomy::TaxonomyCategory::from_path(&hit.path)
+            == Some(goat2_memory::taxonomy::TaxonomyCategory::Entity))
+        .then(|| fm.kind().map(str::to_owned))
+        .flatten()
+        .filter(|k| k != "entity");
         let section_matches =
             find_matching_section_lines(raw, fm.body_start_offset, substantive_terms);
         if !section_matches.is_empty() {
@@ -147,6 +152,8 @@ pub(super) fn enrich_shared_hit(
                     exact_match: hit.match_kind == MemoryMatchKind::Exact && m.exact_match,
                     match_kind: hit.match_kind,
                     semantic_cosine_bps,
+                    source_label: None,
+                    entity_kind: entity_kind.clone(),
                 });
             }
             return out;
@@ -183,6 +190,8 @@ pub(super) fn enrich_shared_hit(
                 exact_match: false,
                 match_kind: hit.match_kind,
                 semantic_cosine_bps,
+                source_label: None,
+                entity_kind,
             }];
         }
         // File was readable on disk, but the matched line was skipped (e.g. `provenance: unverified`).
@@ -219,6 +228,8 @@ pub(super) fn enrich_shared_hit(
         exact_match: hit.match_kind == MemoryMatchKind::Exact,
         match_kind: hit.match_kind,
         semantic_cosine_bps,
+        source_label: None,
+        entity_kind: None,
     }]
 }
 

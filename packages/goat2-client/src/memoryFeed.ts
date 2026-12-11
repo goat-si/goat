@@ -6,7 +6,7 @@
 // apps/web/src/host/memory.ts re-exports this with the browser timers and its Transport.
 import type {
   ClientFrame, HostFrame, MemoryDreamReport, MemoryEditResult, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
-  MemoryEpisodicRetention, MemoryCompactResult, MemoryFileDocument, MemoryFileEntry, MemoryForgetResult,
+  MemoryEpisodicRetention, MemoryCompactResult, MemoryExternalSourcesResult, MemoryFileDocument, MemoryFileEntry, MemoryForgetResult,
   MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind, MemoryRebuildIndexResult, MemoryRemoveResult,
   MemoryRevertResult, MemoryScope, MemorySearchResult, MemorySemanticState, MemorySemanticStatus,
   MemoryStatusSnapshot, ThreadId,
@@ -85,7 +85,7 @@ export type MemoryCommandErrorKind =
 
 export type MemoryCommandOutcome<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly kind: MemoryCommandErrorKind; readonly message: string };
+  | { readonly ok: false; readonly kind: MemoryCommandErrorKind; readonly message: string; readonly reason?: string };
 
 /** Any command body a platform's command API takes (it carries at least its frame type). */
 export interface MemoryBodyLike {
@@ -764,6 +764,43 @@ export async function memoryRebuildIndex(
     "Invalid memory index rebuild response.",
     (r) => r.value?.memoryRebuildIndex ?? null,
   );
+}
+
+async function externalSourcesCommand(
+  client: MemoryClientLike,
+  body: MemoryCommandBody,
+  transport?: MemoryFrameSource | null,
+): Promise<MemoryCommandOutcome<MemoryExternalSourcesResult>> {
+  const call = await runMemoryCommand(client, body, transport);
+  if (!call.ok) return call;
+  if (!call.result.ok) {
+    const reason = call.result.error?.reason;
+    return { ok: false, ...classifyMemoryCommandError(call.result), ...(reason ? { reason } : {}) };
+  }
+  const value = call.result.value?.memoryExternalSources;
+  return value ? { ok: true, value } : { ok: false, kind: "failed", message: "Invalid external sources response." };
+}
+
+export function memoryExternalSources(client: MemoryClientLike, transport?: MemoryFrameSource | null) {
+  return externalSourcesCommand(client, buildMemoryCommandBody("memory_external_sources"), transport);
+}
+
+export function memoryExternalSourceAdd(
+  client: MemoryClientLike, input: { readonly path: string; readonly label?: string }, transport?: MemoryFrameSource | null,
+) {
+  return externalSourcesCommand(client, buildMemoryCommandBody("memory_external_source_add", { path: input.path, label: input.label }), transport);
+}
+
+export function memoryExternalSourceRefresh(
+  client: MemoryClientLike, input: { readonly sourceId: string }, transport?: MemoryFrameSource | null,
+) {
+  return externalSourcesCommand(client, buildMemoryCommandBody("memory_external_source_refresh", { sourceId: input.sourceId }), transport);
+}
+
+export function memoryExternalSourceRemove(
+  client: MemoryClientLike, input: { readonly sourceId: string }, transport?: MemoryFrameSource | null,
+) {
+  return externalSourcesCommand(client, buildMemoryCommandBody("memory_external_source_remove", { sourceId: input.sourceId }), transport);
 }
 
 export async function updateMemorySettings(

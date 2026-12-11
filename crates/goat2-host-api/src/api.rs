@@ -465,6 +465,21 @@ pub struct MemoryRememberArgs {
     pub source_id: Option<String>,
     #[serde(default)]
     pub provenance: Option<String>,
+    /// Memory v3 filing for `scope:"user"` (`auto` when absent): rules, entity, work, playbook, task.
+    #[serde(default)]
+    pub category: Option<goat2_contracts::MemoryCategory>,
+    /// Page name for an explicit category (person, organization, service, project, task list).
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Frontmatter `kind` of a new entity page (person, org, school, course, service, place).
+    #[serde(default)]
+    pub entity_kind: Option<String>,
+    /// Task due date `YYYY-MM-DD`.
+    #[serde(default)]
+    pub due: Option<String>,
+    /// Task state (`open` when absent).
+    #[serde(default)]
+    pub status: Option<goat2_contracts::MemoryTaskStatus>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }

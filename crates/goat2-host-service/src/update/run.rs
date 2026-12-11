@@ -64,13 +64,13 @@ fn collect_versions(
     let exe = std::env::current_exe().ok();
     let mut paths: Vec<&Path> = vec![target];
     paths.extend(exe.as_deref());
-    let protected = activation::Protected::gather(
-        &versions,
-        bin,
-        previous,
-        &paths,
-        &activation::service_definition_texts(),
-    );
+    let Some(definitions) = activation::service_definition_texts() else {
+        tracing::info!(
+            "update: kept every old version: the service definitions could not all be read"
+        );
+        return;
+    };
+    let protected = activation::Protected::gather(&versions, bin, previous, &paths, &definitions);
     let keep = if cfg!(windows) {
         usize::MAX
     } else {

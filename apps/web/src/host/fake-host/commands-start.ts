@@ -29,6 +29,7 @@ export type StartCommandType =
   | "memory_cancel_dream" | "memory_dream_pending" | "memory_dream_resolve" | "memory_turn_receipt"
   | "memory_approve_pending_l1" | "memory_reject_pending_l1" | "memory_list_history_runs" | "memory_revert_run"
   | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
+  | "memory_external_sources" | "memory_external_source_add" | "memory_external_source_refresh" | "memory_external_source_remove"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
   | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "proactive_action" | "import_from_dev"
   | "dismiss_dev_import_offer";
@@ -718,6 +719,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "memory_semantic_action":
       case "memory_effective_prompt":
       case "memory_remove_file":
+      case "memory_external_sources":
+      case "memory_external_source_add":
+      case "memory_external_source_refresh":
+      case "memory_external_source_remove":
         if (this.memory) return this.memory.handleCommand(frame);
         return this.unavailable("not_available", "unavailable", "Memory is not available on this host yet.");
       case "list_scheduled_tasks":
