@@ -10,6 +10,7 @@ import { BotTimelineOverlay } from "./BotTimelineOverlay.tsx";
 import { BotActionChip, CloseGlyph, ReplyGlyph } from "./BotSvgChips.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
+import "../motion/motion.css";
 
 export interface BotChatPolish {
   readonly threadId: string | null;
@@ -87,6 +88,7 @@ export function BotChatTranscriptLayer({ polish, emptyState = null, children }: 
     <div
       ref={setRoot}
       data-bot-polish=""
+      data-goat-view-enter=""
       style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, position: "relative", width: "100%" }}
     >
       {/* The empty state covers the timeline: take covered controls out of the tab order (the composer is outside). */}

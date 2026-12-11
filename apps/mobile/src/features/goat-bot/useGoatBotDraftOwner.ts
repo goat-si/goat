@@ -23,6 +23,23 @@ export function useGoatBotDraftOwner(
   },
   onChange: () => void,
 ): number {
+  return useGoatBotDraftOwnerState(current, onChange).generation;
+}
+
+/**
+ * The owner's generation, and whether the draft already belongs to a resolved destination. Until it does (a bot entered
+ * while its session still connects), the first destination that resolves adopts the draft, so text typed before then
+ * can only ever go to this bot. Once one is known, a later, different one drops the draft (see above).
+ */
+export function useGoatBotDraftOwnerState(
+  current: {
+    readonly botId: string | null;
+    readonly taskId: string | null;
+    readonly environmentId: string | null;
+    readonly threadId: string | null;
+  },
+  onChange: () => void,
+): { readonly generation: number; readonly destinationKnown: boolean } {
   const destination =
     current.environmentId === null || current.threadId === null
       ? null
@@ -49,5 +66,7 @@ export function useGoatBotDraftOwner(
   } else if (destination !== null && owner.destination === null) {
     setOwner({ ...owner, destination });
   }
-  return changed ? owner.generation + 1 : owner.generation;
+  return changed
+    ? { generation: owner.generation + 1, destinationKnown: destination !== null }
+    : { generation: owner.generation, destinationKnown: owner.destination !== null || destination !== null };
 }

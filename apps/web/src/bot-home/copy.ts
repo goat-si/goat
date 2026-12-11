@@ -5,6 +5,8 @@ import { t, useWebLocale, type WebLocale } from "../i18n/index.ts";
 function buildBotHomeCopy(locale: WebLocale) {
   return {
     tasksLoading: t("botHome.tasksLoading", undefined, locale),
+    transcriptLoading: t("botHome.transcriptLoading", undefined, locale),
+    panelLoading: t("botHome.panelLoading", undefined, locale),
     tasksOffline: t("botHome.tasksOffline", undefined, locale),
     tasksOfflineSaved: t("botHome.tasksOfflineSaved", undefined, locale),
     tasksEmptyHint: t("botHome.tasksEmptyHint", undefined, locale),

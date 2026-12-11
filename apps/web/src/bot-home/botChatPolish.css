@@ -791,3 +791,64 @@
   display: flex;
   gap: 6px;
 }
+
+/* Bot view placeholders (BotTranscriptSkeleton.tsx): the same slot as the transcript and the inspector, neutral fills
+   only, no perpetual shimmer; the rows fade in after a short delay (motion.css [data-goat-skeleton-delay]). */
+.bot-transcript-skeleton {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  margin-inline: auto;
+  max-width: 700px;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  padding: 24px 24px 0;
+  width: 100%;
+}
+.bot-panel-skeleton {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 28px 20px;
+  width: 100%;
+}
+.bot-skeleton-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.bot-skeleton-row {
+  background: var(--goat2-surface-subtle);
+  border-radius: 8px;
+  display: block;
+  height: 14px;
+}
+.bot-skeleton-row[data-side="user"] {
+  align-self: flex-end;
+  border-radius: 12px;
+  height: 30px;
+}
+.bot-skeleton-face {
+  align-self: center;
+  background: var(--goat2-surface-subtle);
+  border-radius: 16px;
+  height: 54px;
+  width: 54px;
+}
+.bot-visually-hidden {
+  border: 0;
+  clip-path: inset(50%);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
