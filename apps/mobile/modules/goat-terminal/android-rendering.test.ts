@@ -57,4 +57,37 @@ describe("Android terminal rendering", () => {
     expect(canvas).not.toMatch(/cellText\[/);
     expect(block(canvas, "override fun onDraw(")).toContain("currentFrame.cellChars");
   });
+
+  it("never loads the bundled fonts on the UI thread", () => {
+    // TerminalFontLoaderTest covers the loader; here the canvas only asks for faces and follows the loaded ones.
+    expect(canvas).not.toContain("createFromAsset");
+    expect(canvas).toContain("TerminalFontLoader.request(context, typefacesLoaded)");
+    expect(block(canvas, "override fun onAttachedToWindow(")).toContain(
+      "applyTypefaces(TerminalFontLoader.request(context, typefacesLoaded))",
+    );
+    expect(block(canvas, "override fun onDetachedFromWindow(")).toContain(
+      "TerminalFontLoader.removeListener(typefacesLoaded)",
+    );
+    const apply = block(canvas, "private fun applyTypefaces(");
+    expect(apply).toContain("updateCellMetrics()");
+
+    const loader = read("TerminalFontLoader.kt");
+    expect(loader).toContain("internal object TerminalFontLoader");
+    expect(loader).toMatch(/ThreadPoolExecutor\(\s*0,\s*1,/);
+    expect(loader).toContain("Handler(Looper.getMainLooper())");
+    expect(block(loader, "load = {")).toContain("Typeface.createFromAsset(assets, REGULAR_FONT)");
+    expect(loader).toContain('"fonts/MesloLGS-NF-Regular.ttf"');
+    expect(loader).toContain('"fonts/MesloLGS-NF-Bold.ttf"');
+  });
+});
+
+describe("Android terminal native memory", () => {
+  it("caps native scrollback at 2 MiB per terminal", () => {
+    const jni = readFileSync(
+      fileURLToPath(new URL("./android/src/main/cpp/goat_terminal_jni.cpp", import.meta.url)),
+      "utf8",
+    );
+    expect(jni).toContain("constexpr size_t kMaxScrollbackBytes = 2 * 1024 * 1024;");
+    expect(jni).toContain(".max_scrollback = kMaxScrollbackBytes,");
+  });
 });
