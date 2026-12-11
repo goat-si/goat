@@ -1293,9 +1293,11 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
     // 2026-12-09 (act-first execution, MEMORY.md global instructions, and docs.search/read).
     // Moved again 2026-12-11 (prompt diet: split owner vs external personal-data rule, add
     // follow-through rule, opt-in final_confirm, and natural-assistant ack without worker jargon).
+    // Moved again 2026-12-12 (#5306: a model that cannot end a turn silently writes exactly
+    // NO_REPLY, which GOAT drops, never a placeholder of its own).
     assert_eq!(
         crate::bot::brief::rules_fingerprint(),
-        "b2bf563caf3da25a45b17933155727e52cdb68f098468cba007a776fd6563582",
+        "d68df42005ed06bd8b32225b83a59d413dbf8af40f948c5cf975276c821e1c42",
         "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
     );
     // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

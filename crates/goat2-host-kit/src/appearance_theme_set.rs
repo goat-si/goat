@@ -79,13 +79,14 @@ fn normalized_layout(mut layout: AppearanceLayoutSlots) -> AppearanceLayoutSlots
                 goat2_contracts::MAX_FONT_SCALE,
             ));
         }
-        for name in [
+        for value in [
             &mut typography.ui_font_family,
             &mut typography.mono_font_family,
-        ] {
-            if let Some(value) = name {
-                *value = value.trim().to_owned();
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *value = value.trim().to_owned();
         }
     }
     layout
