@@ -1834,6 +1834,11 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ArtifactCreate { .. }
         | Command::ArtifactPromote { .. }
         | Command::ArtifactRestore { .. }
+        | Command::ArtifactDelete { .. }
+        | Command::ArtifactRename { .. }
+        | Command::ArtifactUpdate { .. }
+        | Command::ArtifactSetStarred { .. }
+        | Command::ArtifactSaveToWorkspace { .. }
         | Command::ArtifactSetPinned { .. }
         | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }

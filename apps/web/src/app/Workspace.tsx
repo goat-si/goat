@@ -8,7 +8,7 @@ import { openPaletteProject } from "@v1/surfaces";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
-import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "../artifacts/navigation.ts";
+import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
@@ -44,7 +44,7 @@ import { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
 import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
-import { closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
+import { appendArtifactRevisionDraft, closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
 import { setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
@@ -95,6 +95,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // GOAT Artifacts P1-D: "Open in Artifacts" from the thread sidebar, the bot library or a saved visual's toast.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
   useEffect(() => onOpenInArtifacts((artifact) => { openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact)); setUi({ mode: "artifacts" }); }), [setUi]);
+  // ratchet-allow react-effect-hooks -- Subscribe to Studio navigation requests from artifact shelves.
+  useEffect(() => onOpenArtifactsStudio(() => setUi({ mode: "artifacts" })), [setUi]);
+  // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
+  useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
+  // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
+  useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }); }), [setUi]);
   // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Media-Studio requests for the app's lifetime.
   useEffect(() => onOpenMediaStudio(() => setUi({ mode: "media" })), [setUi]);

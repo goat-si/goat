@@ -1411,6 +1411,7 @@ impl McpHost for Fake {
             "artifact.read" => "artifact.read",
             "artifact.list" => "artifact.list",
             "artifact.delete" => "artifact.delete",
+            "artifact.rename" => "artifact.rename",
             "artifact.promote" => "artifact.promote",
             _ => return None,
         };
@@ -2472,6 +2473,9 @@ fn registry_examples_decode() {
                 "artifact.delete" => {
                     serde_json::from_value::<artifacts::ArtifactDeleteArgs>(a).map(|_| ())
                 }
+                "artifact.rename" => {
+                    serde_json::from_value::<artifacts::ArtifactRenameArgs>(a).map(|_| ())
+                }
                 "artifact.promote" => {
                     serde_json::from_value::<artifacts::ArtifactPromoteArgs>(a).map(|_| ())
                 }
@@ -3154,6 +3158,7 @@ fn registry_schema_fields_match_structs() {
             "artifact.read" => fields::<artifacts::ArtifactReadArgs>(e),
             "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
             "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
+            "artifact.rename" => fields::<artifacts::ArtifactRenameArgs>(e),
             "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),
             "storage.usage" => fields::<api::StorageUsageArgs>(e),
             // The second example names items and dryRun, so every field is set.
@@ -3483,6 +3488,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "artifact.read"
                 | "artifact.list"
                 | "artifact.delete"
+                | "artifact.rename"
                 | "artifact.promote" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");

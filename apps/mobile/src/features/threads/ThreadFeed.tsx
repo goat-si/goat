@@ -538,6 +538,7 @@ export const ThreadFeed = memo(function ThreadFeed({
     terminalAssistantMessageIds,
     turnCopyTextByTerminalId,
     turnThreadTargets,
+    turnArtifacts,
   } = useThreadFeedRowLookups(props, presentedFeed);
   const {
     disclosureAnchorKeyRef,
@@ -691,6 +692,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       disclosureLayout,
       iconSubtleColor,
       turnThreadTargets,
+      turnArtifacts,
       listAppearanceData,
       setupAnchorIndex,
       setupFoldRowId,

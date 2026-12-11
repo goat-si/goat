@@ -93,8 +93,9 @@ describe("GOAT 2 default keybindings", () => {
       ),
     );
     expect(core.size).toBeGreaterThanOrEqual(30);
-    // #4246 added bot.previous, bot.next, thread.rename (41); keyboard shortcuts alignment adds settings.open and shortcuts.help (43).
-    expect(core.size).toBe(43);
+    // #4246 added bot.previous, bot.next, thread.rename (41); keyboard shortcuts alignment adds settings.open and shortcuts.help (43);
+    // Artifacts adds artifacts.open on mod+alt+l (44).
+    expect(core.size).toBe(44);
   });
 
   it("has zero conflicting default chords on macOS, Windows, and Linux", () => {

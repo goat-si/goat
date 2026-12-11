@@ -1,0 +1,11 @@
+{
+  "type": "artifact_set_starred",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "starred": true,
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

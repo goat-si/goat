@@ -1,0 +1,11 @@
+{
+  "type": "artifact_delete",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "expectedVersion": 2,
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

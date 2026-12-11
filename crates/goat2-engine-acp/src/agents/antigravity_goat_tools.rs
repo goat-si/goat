@@ -42,6 +42,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_artifact_pull",
     "goat_artifact_push",
     "goat_artifact_read",
+    "goat_artifact_rename",
     "goat_artifact_update",
     "goat_ask",
     "goat_attachment_discard",

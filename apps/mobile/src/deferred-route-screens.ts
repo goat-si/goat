@@ -9,6 +9,10 @@ export const NotesRouteScreen = deferredScreen(() => loadNotesRouteScreen().Note
 const loadMobileMediaStudioScreen = () => require("./features/media-gen/MobileMediaStudioScreen") as typeof import("./features/media-gen/MobileMediaStudioScreen");
 export const MobileMediaStudioScreen = deferredScreen(() => loadMobileMediaStudioScreen().MobileMediaStudioScreen);
 
+const loadArtifactViewerScreen = () =>
+  require("./features/artifacts/ArtifactViewerScreen") as typeof import("./features/artifacts/ArtifactViewerScreen");
+export const ArtifactViewerScreen = deferredScreen(() => loadArtifactViewerScreen().ArtifactViewerScreen);
+
 const loadNoteRouteScreen = () =>
   require("./features/notes/NoteRouteScreen") as typeof import("./features/notes/NoteRouteScreen");
 export const NoteRouteScreen = deferredScreen(() => loadNoteRouteScreen().NoteRouteScreen);

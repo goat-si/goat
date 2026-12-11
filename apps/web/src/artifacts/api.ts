@@ -2,7 +2,7 @@
 // views, and React access to the artifacts feed (host/artifacts.ts). Every command may name another machine: the
 // connected host forwards it there when it says remoteArtifacts.
 import { useSyncExternalStore } from "react";
-import type { ArtifactRecord, ArtifactRender, ArtifactRenderShell, ArtifactVersionRecord, MachineRef } from "@goat2/contracts-rs";
+import type { ArtifactDeletedValue, ArtifactSavedValue, ArtifactRecord, ArtifactRender, ArtifactRenderShell, ArtifactVersionRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { EMPTY_ARTIFACTS_FEED, artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { CommandResult } from "../host/wire.ts";
@@ -105,6 +105,31 @@ export function restoreArtifactVersion(client: HostClient, ref: ArtifactRef, ver
 export function setArtifactVersionPinned(client: HostClient, ref: ArtifactRef, version: number, pinned: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
   return send(client, { type: "artifact_set_pinned", artifactId: ref.artifactId, version, pinned, ...machineField(ref.machine) })
     .then((r) => answer<ArtifactDetail>(r, (v) => v.artifactDetail, "The pin could not be changed."));
+}
+
+export function deleteArtifact(client: HostClient, ref: ArtifactRef, expectedVersion: number, clientRequestId: string): Promise<ArtifactAnswer<ArtifactDeletedValue>> {
+  return send(client, { type: "artifact_delete", artifactId: ref.artifactId, expectedVersion, ...machineField(ref.machine) }, clientRequestId)
+    .then((r) => answer(r, (v) => v.artifactDeleted, "The artifact could not be deleted."));
+}
+
+export function renameArtifact(client: HostClient, ref: ArtifactRef, title: string): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_rename", artifactId: ref.artifactId, title, ...machineField(ref.machine) })
+    .then((r) => answer(r, (v) => v.artifactDetail, "The artifact could not be renamed."));
+}
+
+export function updateArtifactText(client: HostClient, ref: ArtifactRef, expectedVersion: number, text: string, clientRequestId: string): Promise<ArtifactAnswer<ArtifactWrite>> {
+  return send(client, { type: "artifact_update", artifactId: ref.artifactId, expectedVersion, text, ...machineField(ref.machine) }, clientRequestId)
+    .then((r) => answer(r, (v) => v.artifactWrite, "The artifact could not be saved."));
+}
+
+export function setArtifactStarred(client: HostClient, ref: ArtifactRef, starred: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_set_starred", artifactId: ref.artifactId, starred, ...machineField(ref.machine) })
+    .then((r) => answer(r, (v) => v.artifactDetail, "The star could not be changed."));
+}
+
+export function saveArtifactToWorkspace(client: HostClient, ref: ArtifactRef, input: { readonly threadId: string; readonly path: string; readonly version?: number; readonly overwrite?: boolean }, clientRequestId: string): Promise<ArtifactAnswer<ArtifactSavedValue>> {
+  return send(client, { type: "artifact_save_to_workspace", artifactId: ref.artifactId, ...input, ...machineField(ref.machine) }, clientRequestId)
+    .then((r) => answer(r, (v) => v.artifactSaved, "The artifact could not be saved to the workspace."));
 }
 
 /** The runtime this window's shell runs in, for the frame's frame-ancestors (P1-C section 3). */

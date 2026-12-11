@@ -22,4 +22,19 @@ threadId?: ThreadId, latestVersion: number, latestVersionId: ArtifactVersionId, 
 /**
  * Where its text came from; `local` for records written before P1-B.
  */
-origin: ArtifactOrigin, createdAtMs: number, updatedAtMs: number, };
+origin: ArtifactOrigin,
+/**
+ * The person's bookmark on the whole artifact (`artifact_set_starred`), apart from a version's
+ * retention pin. Omitted when false; a host before it never sends it.
+ */
+starred?: boolean,
+/**
+ * How many versions the store keeps now, pinned and rolling (the delete confirmation names
+ * it). A host before it omits it.
+ */
+versionCount?: number,
+/**
+ * How many of the kept versions are pinned, so a list shows pins without one `artifact_get`
+ * per row. Omitted when none.
+ */
+pinnedCount?: number, createdAtMs: number, updatedAtMs: number, };

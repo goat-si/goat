@@ -11,6 +11,11 @@ fn artifact_control_is_closed_and_cannot_name_a_machine() {
         json!({"type":"artifact_create","title":"a","kind":"html","text":"x"}),
         json!({"type":"artifact_promote","threadId":"t","path":"a"}),
         json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+        json!({"type":"artifact_delete","artifactId":"art_00000000000000000000000000000000","expectedVersion":1}),
+        json!({"type":"artifact_rename","artifactId":"art_00000000000000000000000000000000","title":"new"}),
+        json!({"type":"artifact_update","artifactId":"art_00000000000000000000000000000000","expectedVersion":1,"text":"new"}),
+        json!({"type":"artifact_set_starred","artifactId":"art_00000000000000000000000000000000","starred":true}),
+        json!({"type":"artifact_save_to_workspace","artifactId":"art_00000000000000000000000000000000","threadId":"t","path":"a"}),
     ];
     for mut frame in examples {
         frame["reqId"] = json!("r");

@@ -1574,6 +1574,11 @@ it("registers artifact commands and returns the host's values", async () => {
     artifact_get: { artifactDetail: { artifact: { title: "A" }, versions: [] } },
     artifact_read_text: { artifactText: { text: "one" } },
     artifact_set_pinned: { artifactDetail: { artifact: { title: "A" }, versions: [{ pinned: true }] } },
+    artifact_delete: { artifactDeleted: { artifact: { title: "A" }, replayed: false } },
+    artifact_rename: { artifactDetail: { artifact: { title: "B" }, versions: [] } },
+    artifact_restore: { artifactWrite: { artifact: { title: "A" }, version: 2 } },
+    artifact_update: { artifactWrite: { artifact: { title: "A" }, version: 3 } },
+    artifact_set_starred: { artifactDetail: { artifact: { title: "A", starred: true }, versions: [] } },
   };
   const host = makeHostDouble({ command: (frame) => ({ type: "command_result", ok: true, value: values[frame.type as keyof typeof values] as never }) });
   const calls = [
@@ -1581,6 +1586,11 @@ it("registers artifact commands and returns the host's values", async () => {
     ["goat2.artifactGet", { artifactId: "a" }],
     ["goat2.artifactReadText", { artifactId: "a", version: 1 }],
     ["goat2.artifactSetPinned", { artifactId: "a", version: 1, pinned: true }],
+    ["goat2.artifactDelete", { artifactId: "a", expectedVersion: 1 }],
+    ["goat2.artifactRename", { artifactId: "a", title: "B" }],
+    ["goat2.artifactRestore", { artifactId: "a", version: 1, expectedVersion: 2 }],
+    ["goat2.artifactUpdate", { artifactId: "a", expectedVersion: 2, text: "new" }],
+    ["goat2.artifactSetStarred", { artifactId: "a", starred: true }],
   ] as const;
   const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const wire = yield* makeGoat2Wire(host.socket);
@@ -1588,6 +1598,25 @@ it("registers artifact commands and returns the host's values", async () => {
   })));
   expect(result).toEqual(Object.values(values).map((value) => Object.values(value)[0]));
   expect(host.sent.map((frame) => frame.type)).toEqual(Object.keys(values));
+  for (let i = 0; i < calls.length; i++) expect(host.sent[i]).toMatchObject(calls[i]![1]);
+});
+
+it("rejects missing payloads for every artifact mutation", async () => {
+  const { goat2Methods } = await import("./session.ts");
+  const { makeGoat2Wire } = await import("./wire.ts");
+  const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: {} }) });
+  const cases = [
+    ["goat2.artifactDelete", "artifactDeleted"],
+    ["goat2.artifactRename", "artifactDetail"],
+    ["goat2.artifactRestore", "artifactWrite"],
+    ["goat2.artifactUpdate", "artifactWrite"],
+    ["goat2.artifactSetStarred", "artifactDetail"],
+  ] as const;
+  const errors = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    return yield* Effect.all(cases.map(([name]) => Effect.flip(goat2Methods[name]!(wire, { artifactId: "a" }) as Effect.Effect<unknown, unknown>)));
+  })));
+  expect(errors.map((error) => (error as Error).message)).toEqual(cases.map(([, key]) => `Host did not return ${key}`));
 });
 
 it("preserves artifact refusals and rejects missing result payloads", async () => {

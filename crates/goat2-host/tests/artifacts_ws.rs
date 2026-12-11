@@ -218,6 +218,76 @@ async fn command(ws: &mut Socket, frame: Value) -> Value {
 }
 
 #[tokio::test]
+async fn ui_lifecycle_changes_publish_and_reject_stale_versions() {
+    let (dir, host) = open(true).await;
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let mut feed = connect(&url).await;
+    send(&mut feed, json!({"type":"subscribe_artifacts","subId":"a"})).await;
+    host_status(&mut feed).await;
+    let made = command(&mut ws, json!({"type":"artifact_create","reqId":"c","clientRequestId":"c","title":"A","kind":"html","text":"old"})).await;
+    let id = made["value"]["artifactWrite"]["artifact"]["artifactId"]
+        .as_str()
+        .unwrap();
+    next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    let renamed = command(&mut ws, json!({"type":"artifact_rename","reqId":"r","clientRequestId":"r","artifactId":id,"title":" B "})).await;
+    assert_eq!(
+        renamed["value"]["artifactDetail"]["artifact"]["title"], "B",
+        "{renamed}"
+    );
+    assert_eq!(
+        next_where(&mut feed, |f| f["type"] == "artifact_updated").await["artifact"]["title"],
+        "B"
+    );
+    let starred = command(&mut ws, json!({"type":"artifact_set_starred","reqId":"s","clientRequestId":"s","artifactId":id,"starred":true})).await;
+    assert_eq!(
+        starred["value"]["artifactDetail"]["artifact"]["starred"], true,
+        "{starred}"
+    );
+    assert_eq!(
+        next_where(&mut feed, |f| f["type"] == "artifact_updated").await["artifact"]["starred"],
+        true
+    );
+    let updated = command(&mut ws, json!({"type":"artifact_update","reqId":"u","clientRequestId":"u","artifactId":id,"expectedVersion":1,"text":"new"})).await;
+    assert_eq!(
+        updated["value"]["artifactWrite"]["version"]["version"], 2,
+        "{updated}"
+    );
+    next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    let stale_update = command(&mut ws, json!({"type":"artifact_update","reqId":"stale-update","clientRequestId":"stale-update","artifactId":id,"expectedVersion":1,"text":"stale"})).await;
+    assert_eq!(
+        stale_update["error"]["reason"], "version_conflict",
+        "{stale_update}"
+    );
+    let stale = command(&mut ws, json!({"type":"artifact_delete","reqId":"d1","clientRequestId":"d1","artifactId":id,"expectedVersion":1})).await;
+    assert_eq!(stale["error"]["reason"], "version_conflict", "{stale}");
+    let db = rusqlite::Connection::open(dir.path().join("artifacts/artifacts.sqlite")).unwrap();
+    db.execute(
+        "UPDATE artifact_versions SET hold_count = 1 WHERE artifact_id = ?1 AND version = 1",
+        [id],
+    )
+    .unwrap();
+    let held = command(&mut ws, json!({"type":"artifact_delete","reqId":"held","clientRequestId":"held","artifactId":id,"expectedVersion":2})).await;
+    assert_eq!(held["ok"], false, "{held}");
+    db.execute(
+        "UPDATE artifact_versions SET hold_count = 0 WHERE artifact_id = ?1 AND version = 1",
+        [id],
+    )
+    .unwrap();
+    let deleted = command(&mut ws, json!({"type":"artifact_delete","reqId":"d2","clientRequestId":"d2","artifactId":id,"expectedVersion":2})).await;
+    assert_eq!(
+        deleted["value"]["artifactDeleted"]["artifact"]["artifactId"], id,
+        "{deleted}"
+    );
+    assert_eq!(
+        next_where(&mut feed, |f| f["type"] == "artifact_updated").await["deleted"],
+        true
+    );
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn ui_artifact_commands_use_the_store_ledger_and_publish_commits() {
     let (_dir, host) = open(true).await;
     host.set_machine(goat2_contracts::MachineRef {
@@ -386,6 +456,63 @@ async fn ui_promote_uses_the_thread_workspace_boundary() {
     assert_eq!(
         refused["error"]["reason"], "idempotency_conflict",
         "{refused}"
+    );
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn ui_save_to_workspace_checks_the_path_and_overwrite() {
+    use goat2_contracts::RuntimeMode;
+    use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::{
+        make_host_with_artifacts, start_thread_with_options,
+    };
+    let (host, fake, _data) = make_host_with_artifacts().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let (thread, _) = start_thread_with_options(
+        &host,
+        &fake,
+        "artifact",
+        &workspace.path().display().to_string(),
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let made = command(&mut ws, json!({"type":"artifact_create","reqId":"c","clientRequestId":"c","title":"A","kind":"markdown","text":"hello"})).await;
+    let id = made["value"]["artifactWrite"]["artifact"]["artifactId"]
+        .as_str()
+        .unwrap();
+    let save = |path: &str, overwrite| json!({"type":"artifact_save_to_workspace","reqId":"s","clientRequestId":"s","artifactId":id,"threadId":thread,"path":path,"overwrite":overwrite});
+    for path in ["../escape", "/absolute", ".git/config"] {
+        assert_eq!(
+            command(&mut ws, save(path, false)).await["ok"],
+            false,
+            "{path}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(workspace.path(), workspace.path().join("link")).unwrap();
+        assert_eq!(
+            command(&mut ws, save("link/file", false)).await["ok"],
+            false
+        );
+    }
+    let written = command(&mut ws, save("nested/file.md", false)).await;
+    assert_eq!(written["value"]["artifactSaved"]["bytes"], 5, "{written}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("nested/file.md")).unwrap(),
+        "hello"
+    );
+    let conflict = command(&mut ws, save("nested/file.md", false)).await;
+    assert_eq!(conflict["error"]["reason"], "file_exists", "{conflict}");
+    let overwritten = command(&mut ws, save("nested/file.md", true)).await;
+    assert_eq!(
+        overwritten["value"]["artifactSaved"]["overwritten"], true,
+        "{overwritten}"
     );
     server.abort();
     host.shutdown().await;

@@ -33,6 +33,9 @@ fn record(ai: bool) -> ArtifactRecord {
             ..Default::default()
         },
         origin: ArtifactOrigin::Local,
+        starred: false,
+        version_count: None,
+        pinned_count: 0,
         created_at_ms: 1,
         updated_at_ms: 1,
     }

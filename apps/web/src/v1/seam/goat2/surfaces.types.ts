@@ -11,6 +11,9 @@ export * from "./surfaces.composer.types.ts";
 export * from "./surfaces.screens.types.ts";
 export * from "./surfaces.mux.types.ts";
 export declare const V1Alert: import("react").ComponentType<import("react").PropsWithChildren>;
+export declare const Popover: ComponentType<{ children?: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }>;
+export declare const PopoverTrigger: ComponentType<import("react").ButtonHTMLAttributes<HTMLButtonElement>>;
+export declare const PopoverPopup: ComponentType<HTMLAttributes<HTMLDivElement> & { padding?: "none" | "compact" | "default"; align?: "start" | "center" | "end" }>;
 export declare const V1AlertDescription: import("react").ComponentType<import("react").PropsWithChildren>;
 
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
@@ -215,6 +218,7 @@ export declare const V1CommandPalette: ComponentType<{
   /** New chat is the screen behind the palette: Add project works on its Run on machine (lane RP). */
   readonly isNewChatOpen?: () => boolean;
 }>;
+export declare function appendArtifactRevisionDraft(threadId: string | null, text: string): void;
 export declare const V1ProjectCloneToastCoordinator: ComponentType;
 export declare function setHostProjectClones(clones: ReadonlyArray<import("@goat2/contracts-rs").ProjectCloneSnapshot>): void;
 export declare function projectCloneProgressSummary(clone: Pick<import("@goat2/contracts-rs").ProjectCloneSnapshot, "stage" | "percent" | "detail" | "stalled">): string;
@@ -740,6 +744,11 @@ export declare function useThreadRightPanel(threadId: string | null): {
 /** ART-UX: opens an artifact's tab (that version, else the latest) in a thread's right panel (or the Artifacts page's
  * own panel, by its page key) and shows the panel. */
 export declare function openArtifactInThreadPanel(
+  threadId: string,
+  tab: { readonly artifactId: string; readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly title: string; readonly version?: number | null },
+): void;
+/** Artifacts page: shows the artifact in place of the active artifact tab (switching to it when already open). */
+export declare function replaceArtifactInThreadPanel(
   threadId: string,
   tab: { readonly artifactId: string; readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly title: string; readonly version?: number | null },
 ): void;

@@ -36,6 +36,7 @@ import { UserMessageCopyButton } from "../UserMessageCopyButton";
 import { PendingMessageWaitReason } from "../PendingMessageWaitReason";
 import { cn } from "../../../lib/cn";
 import { TurnThreadCards } from "../TurnThreadCards";
+import { TurnArtifactCards } from "../turnArtifactCards";
 import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "../pending-thread-feed";
 import { MessageAttachmentImage } from "../MessageAttachmentImage";
 import { MessageImageCollage } from "../MessageImageCollage";
@@ -622,6 +623,7 @@ export function renderMessageEntry(
           threadId={props.threadId}
         />
       ) : null}
+      {showAssistantMeta ? <TurnArtifactCards runId={message.runId} environmentId={props.environmentId} threadId={props.threadId} /> : null}
     </Animated.View>
   );
 }

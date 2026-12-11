@@ -69,7 +69,12 @@ macro_rules! forwarded {
             | ClientFrame::ArtifactCreate { machine: $bind, .. }
             | ClientFrame::ArtifactPromote { machine: $bind, .. }
             | ClientFrame::ArtifactSetPinned { machine: $bind, .. }
-            | ClientFrame::ArtifactRestore { machine: $bind, .. } => {
+            | ClientFrame::ArtifactRestore { machine: $bind, .. }
+            | ClientFrame::ArtifactDelete { machine: $bind, .. }
+            | ClientFrame::ArtifactRename { machine: $bind, .. }
+            | ClientFrame::ArtifactUpdate { machine: $bind, .. }
+            | ClientFrame::ArtifactSetStarred { machine: $bind, .. }
+            | ClientFrame::ArtifactSaveToWorkspace { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Artifacts)
             }
             ClientFrame::MarkRead { machine: $bind, .. } => $body(ThreadCommandKind::MarkRead),

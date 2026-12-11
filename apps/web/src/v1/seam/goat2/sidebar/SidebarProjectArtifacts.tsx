@@ -5,13 +5,16 @@
 import { useState } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { ArtifactsFeed } from "../../../../host/artifacts.ts";
 import { useArtifactScopes } from "../../../../artifacts/useArtifacts.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useWebT } from "../../../../i18n/index.ts";
-import { ArtifactKindIcon, ArtifactsIcon } from "../../../../artifacts/ArtifactIcons.tsx";
-import { openInArtifacts } from "../../../../artifacts/navigation.ts";
+import { ArtifactKindIcon, ArtifactsIcon, ArtifactStarIcon } from "../../../../artifacts/ArtifactIcons.tsx";
+import { ArtifactQuickActions } from "../../../../artifacts/ArtifactQuickActions.tsx";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
+import { openArtifactsStudio, openInArtifacts } from "../../../../artifacts/navigation.ts";
 import { ChevronRightIcon } from "../../../components/solar/index.tsx";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -81,6 +84,7 @@ export function SidebarProjectArtifacts(props: {
   readonly activeThreadId: string | null;
 }) {
   const webT = useWebT();
+  const client = useOptionalHostClient();
   const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => (typeof window === "undefined" ? new Set() : readOpen()));
   if (props.entries.length === 0) return null;
   const open = openKeys.has(props.groupKey);
@@ -107,8 +111,8 @@ export function SidebarProjectArtifacts(props: {
       </button>
       {open ? (
         <ul role="presentation" className="flex flex-col gap-px pl-4">
-          {props.entries.map((entry) => (
-            <li key={(entry.machine?.nodeId ?? "") + ":" + entry.artifact.artifactId} className="list-none">
+          {props.entries.slice(0, 5).map((entry) => (
+            <li key={(entry.machine?.nodeId ?? "") + ":" + entry.artifact.artifactId} className="artifact-list-select-row list-none">
               <button
                 type="button"
                 data-sidebar-artifact={entry.artifact.artifactId}
@@ -117,10 +121,13 @@ export function SidebarProjectArtifacts(props: {
               >
                 <span className="shrink-0 text-sidebar-muted-foreground"><ArtifactKindIcon kind={entry.artifact.kind} size={12} /></span>
                 <span className="min-w-0 flex-1 truncate">{entry.artifact.title}</span>
+                {entry.artifact.starred ? <span className="artifact-star-indicator" data-artifact-star-indicator=""><ArtifactStarIcon filled size={12} /></span> : null}
                 <span className="shrink-0 tabular-nums text-sidebar-muted-foreground">{webT("artifacts.viewer.version", { version: entry.artifact.latestVersion })}</span>
               </button>
+              {client ? <ArtifactQuickActions client={client} artifact={entry.artifact} machine={entry.machine} confirmDelete={confirmWithDialogFallback} /> : null}
             </li>
           ))}
+          {props.entries.length > 5 ? <li><button type="button" data-sidebar-artifacts-all="" className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent" onClick={openArtifactsStudio}>{webT("artifacts.sidebar.viewAll", { count: props.entries.length })}</button></li> : null}
         </ul>
       ) : null}
     </li>
