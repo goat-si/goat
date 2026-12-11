@@ -27,6 +27,7 @@ const HANDOFF_HEADER: &str = "Context handoff (full_thread_summary):";
 
 async fn open(path: &Path, generation: u64, fake: &FakeEngine) -> Host {
     let opts = HostOptions {
+        bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
         memory_sample: Duration::from_secs(3600),
         ..HostOptions::new(
             path.to_path_buf(),

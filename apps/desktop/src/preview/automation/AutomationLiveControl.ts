@@ -386,6 +386,12 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
           else await ctx.tabs.goForward(ref.tabId);
           return {};
         }
+        // The guest reloads itself: a CDP Page.reload on a <webview> guest reloads the embedding window.
+        if (event.type === "reload") {
+          if (!ctx.tabs.reload) return refusal("unavailable", "Reload is not wired on this desktop build.");
+          await ctx.tabs.reload(ref.tabId, event.ignoreCache === true);
+          return {};
+        }
         const session = await ctx.getSession(ref.tabId);
         if (!session) return refusal("unavailable", "Tab debugger session is unavailable.");
         if (session.devtoolsOpen?.()) return refusal("devtools_open", "DevTools holds this tab's debugger.");
@@ -485,9 +491,6 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             return {};
           case "probe":
             return { editable: await probeEditableIsolated(session, event.x, event.y) };
-          case "reload":
-            await session.send("Page.reload", { ignoreCache: event.ignoreCache === true });
-            return {};
         }
       });
     },

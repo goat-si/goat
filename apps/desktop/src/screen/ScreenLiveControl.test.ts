@@ -481,6 +481,8 @@ test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes 
 
 test("human_navigate navigates in-place without releasing remote takeover or hijacking local desktop user", async () => {
   const navigated: Array<{ tabId: string; url: string }> = [];
+  const reloads: Array<{ tabId: string; ignoreCache: boolean }> = [];
+  const cdpMethods: string[] = [];
   const states = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   let activeRuntimeTabId = "";
@@ -499,10 +501,14 @@ test("human_navigate navigates in-place without releasing remote takeover or hij
       navigate: async (tabId, url) => {
         navigated.push({ tabId, url });
       },
+      reload: async (tabId, ignoreCache) => {
+        reloads.push({ tabId, ignoreCache });
+      },
       goBack: async () => undefined,
       goForward: async () => undefined,
       cdp: async () => ({
         send: async (method: string) => {
+          cdpMethods.push(method);
           if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Page.getLayoutMetrics") {
             return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
@@ -574,6 +580,9 @@ test("human_navigate navigates in-place without releasing remote takeover or hij
     () => 0,
   );
   assert.equal(reloadOutcome.kind, "ok");
+  // The live-view reload goes to the guest's own reload: a CDP Page.reload on a <webview> guest reloads the window.
+  assert.deepEqual(reloads, [{ tabId: activeRuntimeTabId, ignoreCache: false }]);
+  assert.ok(!cdpMethods.includes("Page.reload"));
 
   // Local desktop user taking control blocks human_navigate fail-closed (never hijacks local user).
   const current = states.get(activeRuntimeTabId)!;

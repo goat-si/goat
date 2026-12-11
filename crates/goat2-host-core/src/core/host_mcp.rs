@@ -238,3 +238,21 @@ impl Host {
 #[cfg(all(test, windows))]
 #[path = "keys_status_tests.rs"]
 mod keys_status_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+impl super::Host {
+    pub fn test_upsert_mcp_server(
+        &self,
+        name: &str,
+        input: goat2_contracts::McpServerInput,
+    ) -> Result<(), String> {
+        self.inner
+            .mcp
+            .mcp_servers()
+            .as_ref()
+            .map_err(|error| error.to_string())?
+            .upsert(&self.inner.settings, name, input)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}

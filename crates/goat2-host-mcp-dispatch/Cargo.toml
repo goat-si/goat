@@ -52,6 +52,8 @@ tempfile = { workspace = true, optional = true }
 libc.workspace = true
 
 [dev-dependencies]
+# The bot services, for the bot tests that moved here with the MCP effects (they call McpHost).
+goat2-host-bot = { workspace = true, features = ["test-support"] }
 # The same test helpers goat2-host-core's own tests use: these tests moved up with the MCP effects.
 goat2-host-core = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true

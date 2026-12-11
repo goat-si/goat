@@ -168,6 +168,7 @@ impl TestEnv {
         }
 
         let opts = HostOptions {
+            bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
             memory_sample: Duration::from_secs(3600),
             grant_wait: Duration::ZERO,
             skills_home_dir: Some(home_dir),

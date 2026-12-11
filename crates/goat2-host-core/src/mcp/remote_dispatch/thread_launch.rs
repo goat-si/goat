@@ -678,6 +678,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 &input.client_request_id,
                 &caller.thread_id,
                 &caller.run_id,
+                host.store().last_seq(&caller.thread_id),
             );
         }
         match crate::mcp::agent_attachments::deliver(

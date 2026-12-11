@@ -23,6 +23,8 @@ export interface AgentTab extends AgentScopeFields {
   humanInputActive: boolean;
   webContentsId: number | null;
   url: string | null;
+  /** The nav status kind of the last state event: Loading after a settled state at the same URL is a new document. */
+  lastNavKind?: string;
   authorizedLoopbackOrigin: string | null;
   inFlightAgentNavOrigin: string | null;
   closed: boolean;

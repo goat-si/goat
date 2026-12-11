@@ -505,3 +505,56 @@ test("NEW-P2-INLINE-PDF-READ-EMPTY: detects extensionless PDFs via frameTree mim
   });
   assert.equal(fromEmbed.draft.contentType, "application/pdf");
 });
+
+test("observe() shows an empty text field's placeholder beside its name, never a filled, sensitive or duplicate one", () => {
+  const form = snapshot([
+    { url: "https://shop.example/", frameId: "F0", nodes: [
+      { type: 9, parent: -1 },
+      { type: 1, name: "INPUT", parent: 0, attrs: { type: "email", placeholder: "name@example.com" } },
+      { type: 1, name: "INPUT", parent: 0, attrs: { type: "search", placeholder: "Search docs" } },
+      { type: 1, name: "INPUT", parent: 0, attrs: { type: "text", placeholder: "City" }, value: "Seoul" },
+      { type: 1, name: "INPUT", parent: 0, attrs: { type: "password", placeholder: "Your password" } },
+      { type: 1, name: "INPUT", parent: 0, attrs: { type: "checkbox", placeholder: "odd" } },
+      { type: 1, name: "TEXTAREA", parent: 0, attrs: { placeholder: "  Write   a note " } },
+    ] },
+  ]);
+  const ax: AxNode[] = [
+    { backendDOMNodeId: 2, role: { value: "textbox" }, name: { value: "Email" } },
+    { backendDOMNodeId: 3, role: { value: "searchbox" }, name: { value: "Search docs" } },
+    { backendDOMNodeId: 4, role: { value: "textbox" }, name: { value: "City" } },
+    { backendDOMNodeId: 6, role: { value: "checkbox" }, name: { value: "Agree" } },
+    { backendDOMNodeId: 7, role: { value: "textbox" }, name: { value: "Note" } },
+  ];
+  const { draft } = build(form, ax, { frame: { id: "F0", url: "https://shop.example/" } });
+  const hints = draft.elements.filter((each) => each.field).map((each) => [each.name ?? "", each.field?.placeholder ?? null]);
+  assert.deepEqual(hints, [
+    ["Email", "name@example.com"],
+    ["Search docs", null], // the name already says it
+    ["City", null], // filled: the prompt is not on screen
+    ["", null], // password: sensitive
+    ["Agree", null], // not a text field
+    ["Note", "Write a note"],
+  ]);
+  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  const observation = finalizeObservation(draft, sessions.masking("env:t") as ObservationMasking);
+  assert.equal(observation.elements.find((each) => each.name === "Email")?.field?.placeholder, "name@example.com");
+  assert.ok(observationSlots(observation).some((slot) => slot.get() === "name@example.com"), "the delivery check reads the placeholder");
+});
+
+test("a placeholder that echoes a typed value is left out", () => {
+  const echo = snapshot([
+    { url: "https://shop.example/", frameId: "F0", nodes: [
+      { type: 9, parent: -1 },
+      { type: 1, name: "INPUT", parent: 0, attrs: { type: "password" }, value: "Zq8Wn4Tr6" },
+      { type: 1, name: "INPUT", parent: 0, attrs: { type: "text", placeholder: "Last: Zq8Wn4Tr6" } },
+    ] },
+  ]);
+  const { draft, sensitiveValues } = build(echo, [{ backendDOMNodeId: 3, role: { value: "textbox" }, name: { value: "Hint" } }], { frame: { id: "F0", url: "https://shop.example/" } });
+  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  sessions.remember("env:t", sensitiveValues);
+  const observation = finalizeObservation(draft, sessions.masking("env:t") as ObservationMasking);
+  const delivery = sessions.admit("env:t", observationSlots(observation));
+  assert.ok(!("kind" in delivery));
+  assert.ok(!JSON.stringify(observation).includes("Zq8Wn4Tr6"));
+  assert.equal(observation.elements.find((each) => each.name === "Hint")?.field?.placeholder, undefined);
+});

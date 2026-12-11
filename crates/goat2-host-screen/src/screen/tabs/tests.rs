@@ -3093,6 +3093,59 @@ async fn browser_action_verification_confirms_only_observed_evidence_and_fails_c
     );
 }
 
+/// Live retro 2026-12-11: a checked click whose checkbox read back unchanged (the page cancelled the toggle) reaches
+/// the cell as suspected_noop with the state read back; the same verdict without observed evidence stays unverifiable.
+#[tokio::test]
+async fn checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop() {
+    let relay = relay();
+    let click_n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let click_c = click_n.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Click { .. } => {
+            let n = click_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let evidence = if n == 0 {
+                json!(["observed:checked_unchanged"])
+            } else {
+                json!(["guess"])
+            };
+            Some(ok(Some(json!({
+                "pressed": true,
+                "checked": false,
+                "_verification": {"verdict": "suspected_noop", "evidence": evidence}
+            }))))
+        }
+        ScreenTabRequest::Drag { .. } => Some(ok(Some(json!({
+            "_verification": {"verdict": "suspected_noop", "evidence": ["observed:no_drag_target"]}
+        })))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-checked",
+        "c-checked",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const r0 = await t.click('#terms', { checked: true, verify: true });
+            const r1 = await t.click('#terms', { checked: true, verify: true });
+            const dragged = await t.drag({ x: 10, y: 10 }, { x: 50, y: 10 });
+            return { verdicts: [r0.verdict, r1.verdict, dragged.verdict], checked: r0.result.debug.value.checked, evidence: r0.result.debug.evidence };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!({
+            "verdicts": ["suspected_noop", "unverifiable", "suspected_noop"],
+            "checked": false,
+            "evidence": ["observed:checked_unchanged"]
+        }),
+        "{}",
+        res.frame
+    );
+}
+
 /// R1-P2-2: when either the desktop or host truncates an observation, it must not be used as
 /// a diff base; the next `observe({ diff: true })` returns `"mode": "full"` with
 /// `"resetReason": "base_truncated"`.
@@ -5114,6 +5167,27 @@ fn b4_render_element_body_annotates_file_inputs_without_changing_non_file_elemen
         "field": { "kind": "email", "filled": false }
     });
     assert_eq!(super::render_element_body(&text_field), "textbox \"Email\"");
+}
+
+#[test]
+fn render_element_body_shows_an_empty_fields_placeholder_after_its_name() {
+    let hinted = json!({
+        "role": "textbox",
+        "name": "Email",
+        "field": { "kind": "email", "filled": false, "placeholder": "name@example.com" }
+    });
+    assert_eq!(
+        super::render_element_body(&hinted),
+        "textbox \"Email\" placeholder=\"name@example.com\""
+    );
+    let unnamed = json!({
+        "role": "searchbox",
+        "field": { "kind": "search", "filled": false, "placeholder": "Search docs" }
+    });
+    assert_eq!(
+        super::render_element_body(&unnamed),
+        "searchbox placeholder=\"Search docs\""
+    );
 }
 
 #[tokio::test]

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{TimeZone, Utc};
 use goat2_contracts::{
-    ClientFrame, DeliveryOutcome, InputMode, LogEvent, ModelSelection, NotifyKind, RuntimeMode,
-    ThreadId, ThreadKind, UserNotified,
+    ClientFrame, InputMode, LogEvent, ModelSelection, NotifyKind, RuntimeMode, ThreadId,
+    ThreadKind, UserNotified,
 };
 
 use crate::api::WsHost;
@@ -349,49 +349,6 @@ async fn silent_run_on_a_bot_thread_posts_nothing_in_the_bot_chat() {
     host.shutdown().await;
 }
 
-async fn wait_for_line(
-    host: &Host,
-    thread: &ThreadId,
-    what: &str,
-    hit: impl Fn(&LogEvent) -> bool,
-) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let lines = host.inner.store.read_after(thread, 0).unwrap();
-        if lines.iter().any(|line| hit(&line.event)) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "{what} never reached the log");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-async fn create_bot_thread(host: &Host, key: &str) -> ThreadId {
-    let reply = host
-        .command(ClientFrame::CreateBot {
-            runtime_mode: None,
-            machine: None,
-            req_id: format!("req-{key}"),
-            client_request_id: format!("cid-{key}"),
-            name: "Routine Bot".into(),
-            purpose: "Runs routines".into(),
-            face: goat2_contracts::BotFace {
-                shape: "circle".into(),
-                color: "#225588".into(),
-                goat: false,
-            },
-            model_selection: ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6-astra".into(),
-                options: None,
-            },
-            approved_fallbacks: None,
-        })
-        .await
-        .unwrap();
-    host.bot(&reply.bot_id.unwrap()).unwrap().session_thread_id
-}
-
 async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode: InputMode) {
     host.command(ClientFrame::SendInput {
         machine: None,
@@ -512,71 +469,6 @@ async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
     assert_eq!(queued_firings(&host, &thread), 0);
     assert!(fake.finish_turn(&thread, "done"));
     wait_settled(svc, &other.scheduled_task_id).await;
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_person_message_to_a_bot_keeps_its_answer_even_when_it_reads_like_a_marker() {
-    let (_dir, host, fake) = open_host(false).await;
-    let thread = create_bot_thread(&host, "direct-bot").await;
-
-    // Direct: the person's own message answered with a marker still gets that answer.
-    person_says(
-        &host,
-        &thread,
-        "direct",
-        "Anything for me today?",
-        InputMode::Followup,
-    )
-    .await;
-    wait_turn(&fake, &thread).await;
-    assert!(fake.finish_turn(&thread, "nothing_to_do"));
-    wait_for_line(
-        &host,
-        &thread,
-        "the direct answer",
-        |e| matches!(e, LogEvent::UserNotified(n) if n.text == "nothing_to_do"),
-    )
-    .await;
-
-    // Mixed: a person steers into a routine run; the run's answer is still owed to them.
-    let svc = host.scheduled_tasks();
-    let created = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
-        .unwrap();
-    svc.run_now(&host, &created.scheduled_task_id, None)
-        .await
-        .unwrap();
-    wait_turn(&fake, &thread).await;
-    person_says(
-        &host,
-        &thread,
-        "steer",
-        "Also check the backups",
-        InputMode::Steer,
-    )
-    .await;
-    wait_for_line(
-        &host,
-        &thread,
-        "the steered message",
-        |e| matches!(e, LogEvent::InputDelivered(d) if d.outcome != DeliveryOutcome::Refused),
-    )
-    .await;
-    assert!(fake.finish_turn(&thread, "[SILENT]"));
-    wait_settled(svc, &created.scheduled_task_id).await;
-    wait_for_line(
-        &host,
-        &thread,
-        "the mixed run's answer",
-        |e| matches!(e, LogEvent::UserNotified(n) if n.text == "[SILENT]"),
-    )
-    .await;
     host.shutdown().await;
 }
 

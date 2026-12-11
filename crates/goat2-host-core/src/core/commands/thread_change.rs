@@ -312,7 +312,7 @@ pub(crate) fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId
 }
 
 #[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
-pub(crate) fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
+pub fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
     if !archived
         && crate::bot::registry::bot_of_thread(host, thread_id)
             .is_some_and(|b| b.archived_at.is_some())

@@ -20,7 +20,7 @@ static BOT_LIFECYCLE_LOCKS: LazyLock<
     std::sync::Mutex<HashMap<BotId, Arc<tokio::sync::Mutex<()>>>>,
 > = LazyLock::new(Default::default);
 
-pub(crate) async fn lock_bot_lifecycle(bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
+pub async fn lock_bot_lifecycle(bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
     let lock = {
         let mut map = BOT_LIFECYCLE_LOCKS
             .lock()
@@ -903,7 +903,7 @@ pub async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
 /// Permanently delete an archived member bot, its notes and session metadata, any scheduled tasks
 /// bound to its session thread, and its session thread.
 /// Fails closed for the main bot and for active (non-archived) member bots.
-pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
+pub async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     let lifecycle = lock_bot_lifecycle(bot_id).await;
     let bot = host
         .bot(bot_id)
