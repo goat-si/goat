@@ -3,9 +3,9 @@
 import { useWebT } from "~/seam/goat2/device/webI18n";
 import { msg, useMessages } from "gt-react";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
-import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@goat/contracts";
+import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@goat2/contracts";
 import { CheckIcon as Check, CircleAlertIcon } from "~/components/solar";
-import { AuthSettingsWriteScope } from "@goat/contracts";
+import { AuthSettingsWriteScope } from "@goat2/contracts";
 import { useAtomMount } from "@effect/atom-react";
 import { useState } from "react";
 

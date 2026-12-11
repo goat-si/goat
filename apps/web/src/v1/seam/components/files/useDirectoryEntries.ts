@@ -17,7 +17,7 @@ import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 // dimmed ignored files). Asked of the host (`workspace_git_status`) after the root is read, on Refresh and after a
 // watched folder changes (a burst asks once). A failed ask keeps the last colours.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
+import type { EnvironmentId, ProjectEntry } from "@goat2/contracts";
 import {
   isAbsoluteWorkspacePath,
   joinWorkspaceDirectoryPath,

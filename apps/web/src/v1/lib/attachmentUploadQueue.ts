@@ -3,16 +3,16 @@ import {
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   type ChatAttachment,
   type EnvironmentId,
-} from "@goat/contracts";
-import { parseScopedThreadKey } from "@goat/client-runtime/environment";
-import { createAttachmentUploadRegistry } from "@goat/client-runtime/state/attachmentUploadRegistry";
-import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
+} from "@goat2/contracts";
+import { parseScopedThreadKey } from "@goat2/client-runtime/environment";
+import { createAttachmentUploadRegistry } from "@goat2/client-runtime/state/attachmentUploadRegistry";
+import { resolveAssetUrl } from "@goat2/client-runtime/state/assets";
 import {
   deletePendingAttachmentUpload,
   runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
   type PersistedAttachmentVerification,
-} from "@goat/client-runtime/state/attachments";
+} from "@goat2/client-runtime/state/attachments";
 import { create } from "zustand";
 import * as Option from "effect/Option";
 import * as Data from "effect/Data";

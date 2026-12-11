@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { flushSync } from "react-dom";
 import { SidebarPointerSensor } from "./Sidebar.pointer";
 import {

@@ -1,14 +1,14 @@
-import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import { resolveFilesystemReadAccess } from "@goat2/client-runtime/state/filesystem";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import {
   DEFAULT_SERVER_SETTINGS,
   GOAT_PROJECT_FILE_NAME,
   type ProjectReadFileResult,
-} from "@goat/contracts";
-import { resolveNewThreadEnvMode, resolveProjectSettings } from "@goat/shared/projectSettings";
-import { parseGoatProjectFile } from "@goat/shared/goatProjectFile";
-import { goatProjectFileReadPath } from "@goat/client-runtime/goat-project-file";
+} from "@goat2/contracts";
+import { resolveNewThreadEnvMode, resolveProjectSettings } from "@goat2/shared/projectSettings";
+import { parseGoatProjectFile } from "@goat2/shared/goatProjectFile";
+import { goatProjectFileReadPath } from "@goat2/client-runtime/goat-project-file";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useProjectHasThreads } from "../../state/project-has-threads";

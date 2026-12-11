@@ -1,9 +1,9 @@
-import { RuntimeRequestId } from "@goat/contracts";
+import { RuntimeRequestId } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({ decline: vi.fn(async () => true) }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
-vi.mock("@goat/client-runtime/state/thread-requests", () => ({
+vi.mock("@goat2/client-runtime/state/thread-requests", () => ({
   declinePendingApprovals: state.decline,
   sendApprovalFeedback: vi.fn(),
 }));

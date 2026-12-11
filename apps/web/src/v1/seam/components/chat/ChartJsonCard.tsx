@@ -6,7 +6,7 @@ import {
   parseChartJson,
   type ChartHitTarget,
   type NormalizedChartSpec,
-} from "@goat/shared/chartJson";
+} from "@goat2/shared/chartJson";
 import { CheckIcon, CopyIcon } from "~/components/solar";
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";

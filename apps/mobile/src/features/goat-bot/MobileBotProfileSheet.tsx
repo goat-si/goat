@@ -1,14 +1,14 @@
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
-import type { BotProfile, RuntimeMode } from "@goat/contracts";
+import type { BotProfile, RuntimeMode } from "@goat2/contracts";
 import { COLORS, faceFromId, SHAPES } from "@goat2/bot-face/shapes";
-import { botProfileChanges, type BotProfileValues } from "@goat/client-runtime/state/channels";
+import { botProfileChanges, type BotProfileValues } from "@goat2/client-runtime/state/channels";
 import { useRef, useState, type ReactNode } from "react";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { MobileBotColorField } from "./MobileBotColorField";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 import { MobileBotFacePreset, mobileBotShape, type MobileBotShape } from "./MobileBotFacePreset";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
-import { goatBotAccent } from "@goat/client-runtime/goatBot";
+import { goatBotAccent } from "@goat2/client-runtime/goatBot";
 import { uuidv4 } from "../../lib/uuid";
 import {
   Modal,

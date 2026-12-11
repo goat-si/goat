@@ -1,6 +1,6 @@
-import type { OrchestrationV2PendingBackgroundTask } from "@goat/contracts";
+import type { OrchestrationV2PendingBackgroundTask } from "@goat2/contracts";
 import { useWebLocale, useWebT } from "~/seam/goat2/composer/webI18n";
-import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { Button } from "../ui/button";
 import {
   Dialog,

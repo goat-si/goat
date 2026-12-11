@@ -307,13 +307,13 @@ export function enumHelpers(text: string): Record<string, Map<string, Set<string
 
 /**
  * Shipped TypeScript/JavaScript that may send or read a wire tag (tests, generated and lifted v1 packages excluded).
- * The GOAT 2 runtime the mobile app runs lives inside a lifted package (packages/v1/client-runtime/src/goat2/: the
+ * The GOAT 2 runtime the mobile app runs lives inside a lifted package (packages/client-runtime/src/goat2/: the
  * GOAT 2 session, fleet feed and wire) and speaks the GOAT 2 protocol, so it counts; its testing/ doubles do not.
  */
 export function isShippedClientCode(file: string): boolean {
   if (!/\.[cm]?[jt]sx?$/u.test(file) || /\.d\.[cm]?ts$/u.test(file) || isTestCode(file)) return false;
   if (/(?:^|\/)(?:node_modules|dist|build|e2e|_?generated)\//u.test(file) || /\.(?:gen|generated)\.[cm]?[jt]sx?$/u.test(file)) return false;
-  return /^(?:apps\/(?:web|desktop|mobile)\/|packages\/(?!contracts-rs\/|v1\/)[^/]+\/src\/|packages\/v1\/client-runtime\/src\/goat2\/)/u.test(file);
+  return /^(?:apps\/(?:web|desktop|mobile)\/|packages\/(?!contracts-rs\/|contracts\/|shared\/|client-runtime\/|pen-protocol\/)[^/]+\/src\/|packages\/client-runtime\/src\/goat2\/)/u.test(file);
 }
 
 const TS_LITERAL = /(["'\x60])([A-Za-z_][\w]*)\1/gu;

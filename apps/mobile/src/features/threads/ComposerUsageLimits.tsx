@@ -1,6 +1,6 @@
 import { getProviderClient } from "../../lib/providerClients";
-import type { EnvironmentId, UsageLimitsReport } from "@goat/contracts";
-import { availabilityText } from "@goat/shared/usageLimitsOpenCodex";
+import type { EnvironmentId, UsageLimitsReport } from "@goat2/contracts";
+import { availabilityText } from "@goat2/shared/usageLimitsOpenCodex";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";

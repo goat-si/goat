@@ -7,7 +7,7 @@ import {
   type StorageCleanResult,
   type StorageItem,
   type StorageItemKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { formatBytes } from "~/lib/formatBytes";
 

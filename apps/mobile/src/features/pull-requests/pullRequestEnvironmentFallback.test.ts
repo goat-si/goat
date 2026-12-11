@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import { pullRequestFallbackEnvironment } from "./pullRequestEnvironmentFallback";
 
 const project = (environmentId: string, id: string, canonicalKey: string) =>

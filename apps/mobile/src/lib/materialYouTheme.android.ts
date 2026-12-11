@@ -1,5 +1,5 @@
 import { Hct, argbFromHex, hexFromArgb } from "@material/material-color-utilities";
-import { deriveSemanticColorsFrom } from "@goat/shared/themePalettes";
+import { deriveSemanticColorsFrom } from "@goat2/shared/themePalettes";
 
 import {
   themeColorWithAlpha,

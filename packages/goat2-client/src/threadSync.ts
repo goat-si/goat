@@ -1,5 +1,5 @@
 // Platform-neutral thread live-stream, log-line, and tool-output sync core shared by Web
-// (apps/web/src/host/store.ts) and Mobile runtime (packages/v1/client-runtime/src/goat2/threadProjection.ts).
+// (apps/web/src/host/store.ts) and Mobile runtime (packages/client-runtime/src/goat2/threadProjection.ts).
 import {
   COMMAND_OUTPUT_TAIL_UTF16,
   isKnownTurnItem,

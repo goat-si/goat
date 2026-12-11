@@ -3,7 +3,7 @@ import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import type { ThreadId } from "@goat/contracts";
+import type { ThreadId } from "@goat2/contracts";
 import { toastManager } from "../../components/ui/toast";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { HostClient } from "../../../host/client";
@@ -15,7 +15,7 @@ import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { NewThreadCanvas } from "./NewThreadCanvas";
 import { __resetNewThreadDraftForTests, GOAT2_NEW_THREAD_DRAFT_ID, setGoat2HostProjects } from "./newThreadDraft";
 import * as newThreadDraft from "./newThreadDraft";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat2/client-runtime/environment";
 import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

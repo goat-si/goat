@@ -9,13 +9,13 @@ import {
   useRoute,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { useAtomValue } from "@effect/atom-react";
-import { diagnosePairingFailure, type PairingDiagnosis } from "@goat/client-runtime/connection";
-import { managedRelaySessionAtom } from "@goat/client-runtime/relay";
-import { settlePromise } from "@goat/client-runtime/state/runtime";
+import { diagnosePairingFailure, type PairingDiagnosis } from "@goat2/client-runtime/connection";
+import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Linking, Platform, View } from "react-native";

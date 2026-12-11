@@ -2,8 +2,8 @@ import type {
   ProviderInstanceId,
   ServerProvider,
   UsageLimitSourceSnapshots,
-} from "@goat/contracts";
-import { remainingPercent } from "@goat/shared/usageLimits";
+} from "@goat2/contracts";
+import { remainingPercent } from "@goat2/shared/usageLimits";
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { useNowMinute } from "../../hooks/useNowMinute";

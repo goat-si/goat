@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import * as Option from "effect/Option";
 import { act, createElement, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

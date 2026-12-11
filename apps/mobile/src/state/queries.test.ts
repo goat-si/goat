@@ -1,4 +1,4 @@
-import { threadPullRequestKeyOf } from "@goat/client-runtime/thread-pull-requests";
+import { threadPullRequestKeyOf } from "@goat2/client-runtime/thread-pull-requests";
 import { filterComposerPullRequestMatches } from "@goat2/client/composer-pull-request-matches";
 import { expect, it } from "@effect/vitest";
 

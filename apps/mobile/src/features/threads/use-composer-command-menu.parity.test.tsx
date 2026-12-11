@@ -10,8 +10,8 @@ import {
   ThreadId,
   type ServerProvider,
   type ServerProviderSkill,
-} from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+} from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ModelOption } from "../../lib/modelOptions";
 
 vi.hoisted(() =>

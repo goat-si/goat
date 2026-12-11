@@ -1,7 +1,7 @@
 // Seam helper translating GOAT 2-only keybinding command labels through the 9-locale web catalog,
 // keeping apps/web/src/v1/components/settings/useKeybindingDisplayLabel.ts free of outward imports
 // and avoiding hundreds of redundant useSyncExternalStore subscriptions across keybinding rows.
-import type { KeybindingCommand } from "@goat/contracts";
+import type { KeybindingCommand } from "@goat2/contracts";
 import { webT } from "../../../i18n/index.ts";
 
 export function extraKeybindingLabel(command: KeybindingCommand): string | undefined {

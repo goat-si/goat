@@ -4,7 +4,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   type DecisionFeed,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { PendingApproval } from "../../lib/threadActivity";
 import { constrainApprovalWithFeed } from "./approvalFeedConstraints";
 import { encodeRemoteMachineThreadId } from "@goat2/client";

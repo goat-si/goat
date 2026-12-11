@@ -12,10 +12,10 @@ import {
   mediaFileReference,
   mediaUrlReference,
   mediaReferenceFileName,
-} from "@goat/client-runtime/media-reference";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
-import type { ResolveMediaSourceInput } from "@goat/client-runtime/media-source";
-import { resolveEnvironmentLoopbackUrl } from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/media-reference";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import type { ResolveMediaSourceInput } from "@goat2/client-runtime/media-source";
+import { resolveEnvironmentLoopbackUrl } from "@goat2/client-runtime/connection";
 import { normalizeNativeMarkdownUrl, resolveMarkdownLinkPresentation } from "./markdownLinks";
 import { resolveMobileMarkdownMediaSource } from "./markdownMediaSource";
 

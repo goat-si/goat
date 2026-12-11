@@ -9,7 +9,7 @@ import {
   parseManualDirectRoute,
 } from "@goat2/client";
 import type { LanConnectionsStatus } from "@goat2/client";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import type { LanDiscoveryStatus } from "@goat/mobile-pen-native";
 import { AsyncResult } from "effect/reactivity";
 import * as Network from "expo-network";

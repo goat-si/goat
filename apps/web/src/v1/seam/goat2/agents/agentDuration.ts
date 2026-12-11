@@ -1,6 +1,6 @@
 // Elapsed time of GOAT 2 agent rows. Same code as deriveSubagentElapsedMs and formatDuration in GOAT 1's
-// packages/v1/shared/src/orchestrationTiming.ts @916b5ccc1b2, kept local so the seam does not reach into packages/v1.
-import { isOrchestrationV2WorkActive, type OrchestrationV2Subagent } from "@goat/contracts";
+// packages/shared/src/orchestrationTiming.ts @916b5ccc1b2, kept local so the seam does not reach into the lifted v1 packages.
+import { isOrchestrationV2WorkActive, type OrchestrationV2Subagent } from "@goat2/contracts";
 
 /** Milliseconds a subagent has worked: up to nowMs while its work is active, up to completedAt once it settled;
  * null when the start, or the end of settled work, is missing or unreadable. */

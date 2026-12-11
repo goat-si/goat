@@ -8,16 +8,16 @@ import {
   type LaunchChildState,
   type LaunchFold,
   type LaunchLift,
-} from "@goat/client-runtime/state/launch-fold";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/launch-fold";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   hasUnseenCompletion as threadHasUnseenCompletion,
   resolveThreadPriorityRank,
   type ThreadPriorityRank,
-} from "@goat/client-runtime/state/thread-list-priority";
-import { effectiveSnoozed, threadWokeAt } from "@goat/client-runtime/state/thread-settled";
-import type { EnvironmentId } from "@goat/contracts";
-import { isSideChatThread } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-list-priority";
+import { effectiveSnoozed, threadWokeAt } from "@goat2/client-runtime/state/thread-settled";
+import type { EnvironmentId } from "@goat2/contracts";
+import { isSideChatThread } from "@goat2/contracts";
 
 import { heldPriorityKeys } from "./threadListV2PriorityHolds";
 

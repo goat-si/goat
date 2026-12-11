@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { PullRequestComment, PullRequestReactionContent } from "@goat/contracts";
+import type { PullRequestComment, PullRequestReactionContent } from "@goat2/contracts";
 
 export type PullRequestDiscussionControls = {
   pending: boolean;

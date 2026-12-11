@@ -3,7 +3,7 @@ import {
   type AssetResource,
   type ChatFileAttachment,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { videoMimeType } from "@goat2/client/video-mime";
 
 import type { DraftComposerFileAttachment } from "./composerImages";

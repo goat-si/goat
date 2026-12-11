@@ -2,10 +2,10 @@ import {
   editHeldPullRequestListEntries,
   pullRequestHostAnswer,
   pullRequestPendingEditsFor,
-} from "@goat/client-runtime/state/pull-requests";
+} from "@goat2/client-runtime/state/pull-requests";
 import { RegistryContext, useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
-import { executeAtomQuery, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, PullRequestListInput } from "@goat/contracts";
+import { executeAtomQuery, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, PullRequestListInput } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";

@@ -1,5 +1,5 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
 import { beforeEach, expect, it } from "vitest";
 import { HostClient } from "../../../../host/client.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";

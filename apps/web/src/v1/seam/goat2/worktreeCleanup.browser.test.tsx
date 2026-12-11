@@ -6,7 +6,7 @@ import { FakeHost } from "../../../host/fakeHost.ts";
 import { demoWorld, withWorktreeCleanup } from "../../../host/demoWorld.ts";
 import { HostClient } from "../../../host/client.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
-import { WORKTREE_CLEANUP_OFF } from "@goat/contracts";
+import { WORKTREE_CLEANUP_OFF } from "@goat2/contracts";
 import { Goat2WorktreeCleanupPreviewPanel, installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanup";
 import { V1AppRootOverlay } from "./V1AppRootOverlay";
 

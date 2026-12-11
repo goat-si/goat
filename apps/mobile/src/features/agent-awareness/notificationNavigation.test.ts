@@ -1,8 +1,8 @@
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { NotificationResponse } from "expo-notifications";
-import { resolveBotAttentionDecision } from "@goat/client-runtime/goatBot";
-import { readDecisionRequestTarget } from "@goat/client-runtime/state/decision-inbox";
-import { BotId, ChannelTaskId, EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
+import { resolveBotAttentionDecision } from "@goat2/client-runtime/goatBot";
+import { readDecisionRequestTarget } from "@goat2/client-runtime/state/decision-inbox";
+import { BotId, ChannelTaskId, EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

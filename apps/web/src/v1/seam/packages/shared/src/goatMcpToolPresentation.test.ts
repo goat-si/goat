@@ -6,9 +6,9 @@ import {
   resolveGoatMcpToolDefinition,
   resolveGoatMcpToolId,
   resolveGoatMcpToolPresentation,
-} from "@goat/shared/goatMcpToolPresentation";
+} from "@goat2/shared/goatMcpToolPresentation";
 
-describe("@goat/shared/goatMcpToolPresentation seam override", () => {
+describe("@goat2/shared/goatMcpToolPresentation seam override", () => {
   it("registers goat_run, goat_code_run, and code.run in GOAT_MCP_TOOL_NAMES alongside v1 tools", () => {
     expect(GOAT_MCP_TOOL_NAMES.has("goat_run")).toBe(true);
     expect(GOAT_MCP_TOOL_NAMES.has("goat_code_run")).toBe(true);

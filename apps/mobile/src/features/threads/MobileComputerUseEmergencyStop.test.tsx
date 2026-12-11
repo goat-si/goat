@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ThreadId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { EnvironmentId, ThreadId, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -45,7 +45,7 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string) => source,
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: () => ({ key: "stop-cua" }),
 }));
 vi.mock("../../connection/runtime", () => ({

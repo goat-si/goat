@@ -1,4 +1,4 @@
-import type { PullRequestDetail, PullRequestListEntry, PullRequestSummary } from "@goat/contracts";
+import type { PullRequestDetail, PullRequestListEntry, PullRequestSummary } from "@goat2/contracts";
 import * as Clipboard from "expo-clipboard";
 import { Pressable, View } from "react-native";
 

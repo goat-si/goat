@@ -57,6 +57,9 @@ export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
   "apps/web/src/v1/seam/goat2/timeline/messages-timeline/",
 ]);
 
+/** The lifted GOAT 1 workspace packages (formerly packages/v1/<pkg>), outside the code budget like the rest of the lift. */
+const LIFTED_V1_PACKAGE_PATTERN = /^packages\/(?:contracts|shared|client-runtime|pen-protocol)\//;
+
 export function isBudgetedFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
@@ -64,7 +67,7 @@ export function isBudgetedFile(filePath: string): boolean {
   if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
   // The lifted GOAT 1 trees (docs/PROVENANCE.md "Lift lock graduated") stay outside the budget;
   // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
-  if (file.startsWith("packages/v1/")) return false;
+  if (LIFTED_V1_PACKAGE_PATTERN.test(file)) return false;
   if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
     return false;
   }

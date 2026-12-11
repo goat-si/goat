@@ -1,16 +1,16 @@
-import { GitCommandError } from "@goat/contracts";
+import { GitCommandError } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
-import { resolveThreadCurrentPullRequestLink } from "@goat/client-runtime/thread-pull-requests";
+import { resolveThreadCurrentPullRequestLink } from "@goat2/client-runtime/thread-pull-requests";
 import { useRightPanelStore } from "../rightPanelStore";
-import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
@@ -18,7 +18,7 @@ import {
   type EnvironmentId,
   type VcsRef,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { ChevronDownIcon, GitBranchIcon } from "~/components/solar";
 import {
   useEffect,
@@ -48,7 +48,7 @@ import { BranchPickerDeletableItem, vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
 import { ThreadDetailsPrRows } from "./chat/ThreadDetailsPrRows";
-import { parsePullRequestReference } from "@goat/client-runtime/pull-request-link-input";
+import { parsePullRequestReference } from "@goat2/client-runtime/pull-request-link-input";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
 import { useComposerMenuProps } from "./chat/composerEventScope";
 import {

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
-import type { MessageId } from "@goat/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "./atom-registry";

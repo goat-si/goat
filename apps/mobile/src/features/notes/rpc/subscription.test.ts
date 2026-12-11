@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { NoteError } from "@goat/contracts";
+import { NoteError } from "@goat2/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

@@ -1,7 +1,7 @@
 import { useThreadFeedHistoryAndEndPin } from "../useThreadFeedHistoryAndEndPin";
 import { threadFeedTailSignature, useThreadFeedReturnLanding } from "../useThreadFeedReturnLanding";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import type { MessageId } from "@goat/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ThreadFeedLiveFollowEvent } from "../thread-feed-live-follow";
 import { FEED_RETURN_HOLD_MS } from "./constants";

@@ -1,4 +1,4 @@
-import type { ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { ResolvedKeybindingsConfig } from "@goat2/contracts";
 
 import { isTerminalCloseShortcut, type ShortcutEventLike } from "../keybindings";
 

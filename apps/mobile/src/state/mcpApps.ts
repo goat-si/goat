@@ -1,4 +1,4 @@
-import { createMcpAppEnvironmentAtoms } from "@goat/client-runtime/state/mcp-apps";
+import { createMcpAppEnvironmentAtoms } from "@goat2/client-runtime/state/mcp-apps";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 

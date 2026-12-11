@@ -9,7 +9,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   type ChatWidth,
   type ClientSettings,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
   applyAppearanceFontVariables,

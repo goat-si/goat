@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
-import { ThreadId, ProviderInstanceId, ProviderDriverKind } from "@goat/contracts";
+import { ThreadId, ProviderInstanceId, ProviderDriverKind } from "@goat2/contracts";
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import {

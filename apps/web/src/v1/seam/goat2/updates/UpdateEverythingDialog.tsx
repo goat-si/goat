@@ -964,7 +964,17 @@ export function UpdateEverythingDialog({
               data-fleet-update-apply=""
               aria-busy={(footerRestarts && desktop.restartingPending) || isApplying || undefined}
               disabled={footerRestarts ? desktop.restartingPending : (selectedCount === 0 || isApplying || unsupported)}
-              onClick={footerRestarts ? () => void desktop.installUpdate() : handleApplySelected}
+              onClick={
+                footerRestarts
+                  ? () => {
+                      if (desktop.state?.status === "unlinked_bundle_restart_required") {
+                        void desktop.forceQuitAndRelaunch();
+                      } else {
+                        void desktop.installUpdate();
+                      }
+                    }
+                  : handleApplySelected
+              }
             >
               {isApplying ? (
                 <><Spinner size="xs" tone="current" /><span>{t("fleetUpdates.dialog.updating")}</span></>

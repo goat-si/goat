@@ -1,5 +1,5 @@
-import { EnvironmentRegistry, removedWithRelay } from "@goat/client-runtime/connection";
-import { createRuntimeCommand } from "@goat/client-runtime/state/runtime";
+import { EnvironmentRegistry, removedWithRelay } from "@goat2/client-runtime/connection";
+import { createRuntimeCommand } from "@goat2/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";

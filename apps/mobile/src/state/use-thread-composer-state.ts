@@ -1,26 +1,26 @@
 import * as Effect from "effect/Effect";
-import { compactBeforeSendTokens } from "@goat/client-runtime/state/context-window";
-import { restoreAttachmentOnlyBootstrapPrompt } from "@goat/shared/composerContextReferences";
+import { compactBeforeSendTokens } from "@goat2/client-runtime/state/context-window";
+import { restoreAttachmentOnlyBootstrapPrompt } from "@goat2/shared/composerContextReferences";
 import {
   cloudRetryAllowed,
   deriveCloudTaskState,
   presentCloudRun,
-} from "@goat/client-runtime/state/cloud-task";
+} from "@goat2/client-runtime/state/cloud-task";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { commandFailureText } from "../lib/commandFailureText";
 import { usePersistThreadModel } from "./use-persist-thread-model";
 import * as Dialog from "../components/ui/Dialog";
-import { AuthOrchestrationOperateScope } from "@goat/contracts";
+import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
-import { threadRuntimeIsActive } from "@goat/client-runtime/state/shell";
+import { threadRuntimeIsActive } from "@goat2/client-runtime/state/shell";
 import { getGoat2ProjectionFollowUpMode } from "@goat2/client/thread-confirmation";
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import {
   runStopRequested,
   threadSteersDuringCompaction,
-} from "@goat/client-runtime/state/thread-workflows";
-import { resolvePendingHandoff } from "@goat/client-runtime/handoff";
+} from "@goat2/client-runtime/state/thread-workflows";
+import { resolvePendingHandoff } from "@goat2/client-runtime/handoff";
 import {
   canResumeThread,
   deriveProviderSubagentStatus,
@@ -31,11 +31,11 @@ import {
   deriveThreadActivityRun,
   deriveThreadStructureRuntime,
   threadRuntimeHasInterruptibleRun,
-} from "@goat/client-runtime/state/thread-execution";
+} from "@goat2/client-runtime/state/thread-execution";
 import {
   announcedRun,
   isDetailBehindShell,
-} from "@goat/client-runtime/state/thread-activity-announcement";
+} from "@goat2/client-runtime/state/thread-activity-announcement";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -47,15 +47,15 @@ import {
   type ModelSelection,
   type ProviderInteractionMode,
   type RuntimeMode,
-} from "@goat/contracts";
-import { clampFileAttachmentUploadBytes } from "@goat/client-runtime/state/attachments";
+} from "@goat2/contracts";
+import { clampFileAttachmentUploadBytes } from "@goat2/client-runtime/state/attachments";
 import { classifyComposerPaste, nextPastedTextFileName } from "@goat2/client";
 import {
   parseCodexFeedbackCommand,
   submitCodexFeedback,
   type CodexFeedbackSubmission,
-} from "@goat/client-runtime/state/threads";
-import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
+} from "@goat2/client-runtime/state/threads";
+import { resolveThreadWorkingStartedAt } from "@goat2/client-runtime/state/models";
 import { composerContextSendBlockReason } from "../lib/composerContext";
 import { useNowMinuteMs } from "../lib/clock";
 
@@ -115,10 +115,10 @@ import {
   compactionBlocksSteering,
   resolveComposerDispatchMode,
   type ActiveTurnComposerAction,
-} from "@goat/client-runtime/state/composer-dispatch";
+} from "@goat2/client-runtime/state/composer-dispatch";
 import { Atom } from "effect/reactivity";
 import { AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
 import { mobilePreferencesAtom } from "./preferences";

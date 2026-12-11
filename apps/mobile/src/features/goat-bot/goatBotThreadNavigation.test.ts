@@ -1,5 +1,5 @@
 import * as NodeModule from "node:module";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { expect, it } from "vite-plus/test";
 import {
   selectWorkspaceDetail,

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { DecisionItem, EnvironmentId } from "@goat/contracts";
+import type { DecisionItem, EnvironmentId } from "@goat2/contracts";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";

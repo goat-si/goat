@@ -1,4 +1,4 @@
-import { RuntimeRequestId, RunId, ThreadId, type OrchestrationV2TurnItem } from "@goat/contracts";
+import { RuntimeRequestId, RunId, ThreadId, type OrchestrationV2TurnItem } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import {

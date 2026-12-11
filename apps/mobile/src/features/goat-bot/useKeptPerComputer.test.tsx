@@ -5,8 +5,8 @@ import { RegistryContext } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { newBotSlot, startNewBot } from "@goat/client-runtime/goatBot";
-import { BotProfile, EnvironmentId } from "@goat/contracts";
+import { newBotSlot, startNewBot } from "@goat2/client-runtime/goatBot";
+import { BotProfile, EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
 

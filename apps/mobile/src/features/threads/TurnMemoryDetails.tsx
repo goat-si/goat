@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

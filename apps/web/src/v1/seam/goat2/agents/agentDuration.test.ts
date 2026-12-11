@@ -1,6 +1,6 @@
-// agentDuration.ts: GOAT 1's cases (packages/v1/shared/src/orchestrationTiming.test.ts), unit boundary cases, and
+// agentDuration.ts: GOAT 1's cases (packages/shared/src/orchestrationTiming.test.ts), unit boundary cases, and
 // parity sweeps comparing the local formatDuration and deriveSubagentElapsedMs with the GOAT 1 module.
-import * as v1 from "@goat/shared/orchestrationTiming";
+import * as v1 from "@goat2/shared/orchestrationTiming";
 import { describe, expect, it } from "vitest";
 import { deriveSubagentElapsedMs, formatDuration } from "./agentDuration";
 

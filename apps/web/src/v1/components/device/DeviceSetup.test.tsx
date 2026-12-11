@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
-import { DeviceHostId, EnvironmentId, type DeviceServiceState } from "@goat/contracts";
+import { DeviceHostId, EnvironmentId, type DeviceServiceState } from "@goat2/contracts";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { V1Boundary } from "../../seam/goat2/surfaces";
 import { Dialog } from "../ui/dialog";

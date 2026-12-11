@@ -2,12 +2,12 @@ import {
   isPendingApprovalRequest,
   type OrchestrationV2ThreadShell,
   type ThreadId,
-} from "@goat/contracts";
-import { subagentRequest } from "@goat/client-runtime/state/threads";
+} from "@goat2/contracts";
+import { subagentRequest } from "@goat2/client-runtime/state/threads";
 import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
-} from "@goat/client-runtime/state/thread-settled";
+} from "@goat2/client-runtime/state/thread-settled";
 import * as DateTime from "effect/DateTime";
 
 export type ThreadNotificationKind = "input" | "completion";

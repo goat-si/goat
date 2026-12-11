@@ -3,7 +3,7 @@
 // refused with what was not saved, and nothing changes. Desktop editors & revealInFinder feed configValueAtom reactively.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AtomRegistry } from "effect/reactivity";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@goat/contracts";
+import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@goat2/contracts";
 import { goat2SettingsAtom, installProviderPort, type Goat2ProviderEntry, type ProviderPort } from "../goat2/providerPort";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { resetDesktopEditorsCacheForTest } from "./shell";

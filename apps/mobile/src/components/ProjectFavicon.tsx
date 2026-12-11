@@ -5,7 +5,7 @@ import { useAppearancePreferences } from "../features/settings/appearance/Appear
 import { resolveProjectFaviconColorScheme } from "../lib/projectFaviconColorScheme";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { View } from "react-native";
-import type { EnvironmentId, ProjectIconOverride } from "@goat/contracts";
+import type { EnvironmentId, ProjectIconOverride } from "@goat2/contracts";
 import {
   getProjectFaviconCacheKey,
   getProjectFaviconResourceKey,

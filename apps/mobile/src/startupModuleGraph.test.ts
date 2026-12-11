@@ -60,7 +60,7 @@ const REDIRECTS = new Map(
 
 function workspacePackages(): ReadonlyArray<WorkspacePackage> {
   const out: Array<WorkspacePackage> = [];
-  for (const group of ["apps", "apps/mobile/modules", "packages", "packages/v1"]) {
+  for (const group of ["apps", "apps/mobile/modules", "packages"]) {
     for (const entry of NodeFS.readdirSync(NodePath.join(WORKSPACE_ROOT, group), {
       withFileTypes: true,
     })) {
@@ -283,10 +283,10 @@ const DEFERRED_FROM_STARTUP = [
   "apps/mobile/src/features/devices/DevicePreviewRouteScreen.tsx",
   "apps/mobile/src/features/development/ComponentCatalogScreen.tsx",
   // The shell parser behind embedded-script highlighting loads with the first shell highlight.
-  "packages/v1/client-runtime/src/work-log/embeddedScripts.ts",
+  "packages/client-runtime/src/work-log/embeddedScripts.ts",
   // remark-math (and KaTeX behind it) loads with the first text that can hold math; Metro hands
   // composer tokens the stand-in from startup-module-redirects.js.
-  "packages/v1/shared/src/markdownMath.ts",
+  "packages/shared/src/markdownMath.ts",
   // Only the active locale's catalog is decoded.
   ...["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"].map(
     (locale) => "apps/mobile/src/i18n/translations/" + locale + ".json",
@@ -347,7 +347,7 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
       "apps/mobile/src/i18n/I18nProvider.tsx",
       "apps/mobile/src/lib/highlights.ts",
       "apps/mobile/src/features/settings/SettingsMemoryEntryPoints.tsx",
-      "packages/v1/shared/src/composerInlineTokens.ts",
+      "packages/shared/src/composerInlineTokens.ts",
       "apps/mobile/src/lib/markdownMathDeferred.ts",
     ]) {
       expect(files.has(reached), reached).toBe(true);
@@ -387,7 +387,7 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
 
   it("finds a deferred module once something imports it statically", () => {
     expect(startupSpecifiers(NodePath.join(MOBILE_ROOT, "src/lib/highlights.ts"))).not.toContain(
-      "@goat/client-runtime/work-log/embedded-scripts",
+      "@goat2/client-runtime/work-log/embedded-scripts",
     );
     expect(startupSpecifiers(NodePath.join(MOBILE_ROOT, "src/Stack.tsx"))).toContain(
       "./deferred-route-screens",

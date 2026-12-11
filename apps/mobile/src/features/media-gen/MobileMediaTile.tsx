@@ -1,5 +1,5 @@
 import { Image, Pressable, View } from "react-native";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { mediaAspect, type MediaLibraryItem } from "@goat2/client";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";

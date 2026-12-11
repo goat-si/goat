@@ -1,9 +1,9 @@
-import type { ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { ResolvedKeybindingsConfig } from "@goat2/contracts";
 import {
   parseScopedThreadKey,
   scopedThreadKey,
   scopeThreadRef,
-} from "@goat/client-runtime/environment";
+} from "@goat2/client-runtime/environment";
 import { useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";

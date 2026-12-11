@@ -3,8 +3,8 @@ import {
   goatBotTaskWait,
   presentTaskStatus,
   type BotWorkTask,
-} from "@goat/client-runtime/goatBot";
-import type { ChannelTask, ChannelTaskChip, ChannelTaskId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { ChannelTask, ChannelTaskChip, ChannelTaskId } from "@goat2/contracts";
 
 /** The newest chip of each task in the bot's conversation. */
 export type MobileTaskChips = ReadonlyMap<ChannelTaskId, ChannelTaskChip>;

@@ -4,7 +4,7 @@ import type { RegistryContext } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
   VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   AudioModule,
   IOSOutputFormat,
@@ -29,7 +29,7 @@ import {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   type VoiceInputState,
-} from "@goat/client-runtime/voice-input";
+} from "@goat2/client-runtime/voice-input";
 import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
 import { VoiceInputSession } from "./voiceInputSession";
 import { createEnvironmentWavTranscriber } from "./environmentWavTranscriber";

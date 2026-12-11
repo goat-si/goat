@@ -11,7 +11,7 @@ import {
   type PreviewFrameEvent,
   type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
-import type { PreviewSessionFrameEvent } from "@goat/contracts";
+import type { PreviewSessionFrameEvent } from "@goat2/contracts";
 import type { HostClient } from "../../../../host/client.ts";
 import { hostAuthToken, hostHttpBase } from "../../../../host/hostHttpBase.ts";
 

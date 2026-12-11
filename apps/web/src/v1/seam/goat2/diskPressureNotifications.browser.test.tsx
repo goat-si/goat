@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import type { FakeHost } from "../../../host/fakeHost";
 import { loadHostFromLocation } from "../../../host/HostProvider";
 import { hostProviderPort } from "../../../providers/hostProviderPort";

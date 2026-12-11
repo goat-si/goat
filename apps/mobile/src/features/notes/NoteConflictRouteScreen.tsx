@@ -1,6 +1,6 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId } from "@goat/contracts";
-import { diffNoteLines, type NoteDiffLine } from "@goat/client-runtime/notes";
+import { EnvironmentId } from "@goat2/contracts";
+import { diffNoteLines, type NoteDiffLine } from "@goat2/client-runtime/notes";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useMemo, useState } from "react";
 import { View } from "react-native";

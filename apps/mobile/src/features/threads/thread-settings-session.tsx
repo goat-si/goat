@@ -1,5 +1,5 @@
-import { getPromptControlledTraits, getTraitSelectChange } from "@goat/client-runtime/model-traits";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@goat/contracts";
+import { getPromptControlledTraits, getTraitSelectChange } from "@goat2/client-runtime/model-traits";
+import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@goat2/contracts";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -9,17 +9,17 @@ import type {
   RuntimeMode,
   ProviderInteractionMode,
   ServerSettings,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
-} from "@goat/shared/serverSettings";
+} from "@goat2/shared/serverSettings";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import * as Haptics from "expo-haptics";
 import { AsyncResult } from "effect/reactivity";
 import { createContext, use, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { isAtomCommandInterrupted } from "@goat/client-runtime/state/runtime";
+import { isAtomCommandInterrupted } from "@goat2/client-runtime/state/runtime";
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentCatalog } from "../../connection/catalog";
 import {

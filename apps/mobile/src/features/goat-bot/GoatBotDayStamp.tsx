@@ -1,4 +1,4 @@
-import { goatBotStampParts } from "@goat/client-runtime/goatBot";
+import { goatBotStampParts } from "@goat2/client-runtime/goatBot";
 import { Text } from "react-native";
 
 export function GoatBotDayStamp(props: {

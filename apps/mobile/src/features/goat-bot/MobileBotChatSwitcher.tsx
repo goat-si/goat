@@ -2,8 +2,8 @@
 // always the first chat and never closes; New chat opens another chat of the same bot (same identity, memory and tools)
 // on the bot's default model; long-press a later chat to close it (its thread stays) and Reopen brings the last closed
 // one back. Monochrome ink only, 44 pt targets (DESIGN.md §10.2). Contract: BotProfile.chatTabs, channel.botChatTab.
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { BotProfile, EnvironmentId, ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import type { BotProfile, EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { MobileBotChatTabAction } from "./mobileBotChatTabs";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";

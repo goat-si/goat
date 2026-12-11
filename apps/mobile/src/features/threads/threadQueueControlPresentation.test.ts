@@ -1,4 +1,4 @@
-import { formatAssistantCitationHref } from "@goat/shared/assistantCitations";
+import { formatAssistantCitationHref } from "@goat2/shared/assistantCitations";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

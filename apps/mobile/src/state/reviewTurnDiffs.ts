@@ -1,4 +1,4 @@
-import type { EnvironmentId, OrchestrationGetTurnDiffResult, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, OrchestrationGetTurnDiffResult, ThreadId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 

@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DeviceServiceState } from "@goat/contracts";
+import type { DeviceServiceState } from "@goat2/contracts";
 import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
 import type { Transport } from "../../../../host/transport.ts";
 import { HostClient } from "../../../../host/client.ts";

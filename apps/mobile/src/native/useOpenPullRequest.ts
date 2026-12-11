@@ -1,7 +1,7 @@
 import { useNavigation, useRoute, StackActions } from "@react-navigation/native";
 import { nativePullRequestDestination } from "../lib/pullRequestNavigation";
 import { useCallback } from "react";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useProjects, useThreadShell } from "../state/entities";
 import { tryOpenWebLink } from "../lib/openExternalUrl";
 import { tryOpenEnvironmentUrl } from "../lib/openEnvironmentUrl";

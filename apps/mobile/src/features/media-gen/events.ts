@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { EMPTY_MEDIA_STUDIO_DRAFT, mediaStudioDraftFromItem, type MediaLibraryItem, type MediaStudioDraft, type MediaStudioItemIntent } from "@goat2/client";
 
 const drafts = new Map<EnvironmentId, MediaStudioDraft>();

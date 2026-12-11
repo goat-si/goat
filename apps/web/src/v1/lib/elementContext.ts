@@ -2,7 +2,7 @@ import type {
   PickedElementPayload,
   PickedElementStackFrame,
   PreviewAnnotationPayload,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 const ELEMENT_CONTEXT_HTML_PREVIEW_LIMIT = 4000;
 const ELEMENT_CONTEXT_STYLES_LIMIT = 4000;

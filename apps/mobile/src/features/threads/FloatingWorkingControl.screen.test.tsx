@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { PendingBackgroundWorkPresentation } from "@goat/client-runtime/state/thread-execution";
+import type { PendingBackgroundWorkPresentation } from "@goat2/client-runtime/state/thread-execution";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";

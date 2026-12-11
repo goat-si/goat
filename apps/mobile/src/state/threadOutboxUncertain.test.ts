@@ -8,7 +8,7 @@ import {
   MessageId,
   ProjectId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 

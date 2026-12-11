@@ -2,7 +2,7 @@
 // V2ItemInspector): these types, copied verbatim; the timeline gets onOpenTurnDiff undefined, so no row opens a diff yet.
 // The Changes tab's lifted code reads the lifted v1 store (apps/web/src/v1/diffPanelStore.ts, lane P3-D).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { RunId, ThreadId, TurnItemId } from "@goat/contracts";
+import type { RunId, ThreadId, TurnItemId } from "@goat2/contracts";
 
 /** A tool call whose own patch the server holds, read with getTurnItem. */
 export interface DiffPanelSourceItem {

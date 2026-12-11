@@ -3,7 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -74,7 +74,7 @@ vi.mock("./goatBotComputerLink", () => ({
 vi.mock("../../state/channels", () => ({
   channelEnvironment: { updateBot: { permissionAtom: () => "permission" } },
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   runAtomCommand: state.run,
   squashAtomCommandFailure: () => new Error("The bot is gone."),
 }));

@@ -1,8 +1,8 @@
-import { type ConnectionCatalogEntry, connectionRoutes } from "@goat/client-runtime/connection";
+import { type ConnectionCatalogEntry, connectionRoutes } from "@goat2/client-runtime/connection";
 import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import * as Option from "effect/Option";
-import type { EnvironmentId } from "@goat/contracts";
-import type { RelayClientEnvironmentRecord } from "@goat/contracts/relay";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { RelayClientEnvironmentRecord } from "@goat2/contracts/relay";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
 
 type EnvironmentSectionEntry = Pick<

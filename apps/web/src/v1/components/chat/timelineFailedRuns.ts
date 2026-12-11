@@ -1,4 +1,4 @@
-import type { RunId } from "@goat/contracts";
+import type { RunId } from "@goat2/contracts";
 
 import type { TimelineEntry } from "../../session-logic";
 import type { TimelineLatestRun } from "./timelineLatestRun";

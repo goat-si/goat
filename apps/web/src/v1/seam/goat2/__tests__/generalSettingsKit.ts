@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, vi } from "vitest";
 import { RegistryContext } from "@effect/atom-react";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { HostClient } from "../../../../host/client.ts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { FakeHost } from "../../../../host/fakeHost.ts";

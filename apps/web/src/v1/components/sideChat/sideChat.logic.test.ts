@@ -1,5 +1,5 @@
-import { ProviderInstanceId, RunId, ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { ProviderInstanceId, RunId, ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadFixture } from "../../test-fixtures";
@@ -12,7 +12,7 @@ import {
 } from "./sideChat.logic";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 import { useSideChatStore } from "./sideChatStore";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client-runtime/environment";
 
 describe("parseSideChatCommand", () => {
   it("reads the question after /side", () => {

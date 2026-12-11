@@ -3,7 +3,7 @@
 // A click opens that artifact at that version in the thread's right panel (the Artifacts page's panel when no thread
 // view holds the timeline). An artifact lives on the machine that runs the thread: this host's own store, or the other
 // machine's through the connected host's Pen 2 forwarding (P1-D), whose text the host checks against its SHA-256.
-import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
+import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
 import { use, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 

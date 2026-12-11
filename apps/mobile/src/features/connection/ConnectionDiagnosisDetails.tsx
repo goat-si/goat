@@ -7,8 +7,8 @@ import {
   hasRelayRoute,
   presentConnectionDiagnosis,
   type EnvironmentPresentation,
-} from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
 import Constants from "expo-constants";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";

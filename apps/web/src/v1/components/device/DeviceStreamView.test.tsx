@@ -5,11 +5,11 @@ import {
   EnvironmentId,
   ThreadId,
   type DeviceServiceState,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DevicePanel } from "./DevicePanel";

@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { act, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -39,7 +39,7 @@ vi.mock("react-native-screens", async () => {
     },
   };
 });
-vi.mock("@goat/client-runtime/state/filesystem", () => ({
+vi.mock("@goat2/client-runtime/state/filesystem", () => ({
   resolveFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false }),
 }));
 vi.mock("../../state/session", () => ({ environmentSession: { sessionStateAtom: () => null } }));

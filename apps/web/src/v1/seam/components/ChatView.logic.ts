@@ -1,4 +1,4 @@
-import { ProjectId } from "@goat/contracts";
+import { ProjectId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 // v1 drawer retention rule, with a total of three recently mounted threads.

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, type RefObject } from "react";
 import { useEnvironment, useEnvironmentIdentities } from "../state/environments";

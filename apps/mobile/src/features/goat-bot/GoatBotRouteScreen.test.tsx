@@ -31,10 +31,10 @@ vi.mock("../../lib/appState", () => ({
   useAppActive: () => route.active && route.foreground,
   useAppForeground: () => route.foreground,
 }));
-vi.mock("@goat/client-runtime/environment", () => ({
+vi.mock("@goat2/client-runtime/environment", () => ({
   scopeThreadRef: (environmentId: string, threadId: string) => ({ environmentId, threadId }),
 }));
-vi.mock(import("@goat/client-runtime/goatBot"), async (original) => ({
+vi.mock(import("@goat2/client-runtime/goatBot"), async (original) => ({
   decodeBotAttentionRequest: (await original()).decodeBotAttentionRequest,
   goatBotName: () => "GOAT Bot",
 }));

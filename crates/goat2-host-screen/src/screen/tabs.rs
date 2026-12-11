@@ -651,6 +651,11 @@ async fn call_impl(
     let mut value = match method {
         TabMethod::Open | TabMethod::SelectTab => {
             let mut reply_value = ok.value;
+            // The desktop's open verdict sits beside the tab fields; keep it out of the bound tab and hand it to the
+            // verdict below, so a cleanly opened tab reads confirmed.
+            let open_verification = reply_value
+                .as_object_mut()
+                .and_then(|obj| obj.remove("_verification"));
             let has_explicit_site_note = reply_value.get("siteNote").is_some_and(Value::is_string);
             let has_http_url = verified_url_of(&reply_value)
                 .and_then(super::site_notes::origin_of)
@@ -696,7 +701,7 @@ async fn call_impl(
                 tabs,
                 effecting,
             ) {
-                Ok((bound, tab_ref, pending)) => {
+                Ok((mut bound, tab_ref, pending)) => {
                     pending_site_note = pending;
                     if let Some(phases) = ctx.cursor_phases {
                         let cursor_ref = tab_cursor_ref(ctx, &tab_ref);
@@ -704,6 +709,11 @@ async fn call_impl(
                             .unwrap()
                             .record_cursor_target(cursor_ref.clone());
                         let _open_guard = phases.track(&cursor_ref, tab_call_key(ctx));
+                    }
+                    if let (Some(verification), Some(obj)) =
+                        (open_verification, bound.as_object_mut())
+                    {
+                        obj.insert("_verification".into(), verification);
                     }
                     bound
                 }
@@ -976,5 +986,7 @@ async fn call_impl(
     (json!({"result": result_payload}), effecting)
 }
 
+#[cfg(test)]
+mod live_retro_tests;
 #[cfg(test)]
 mod tests;

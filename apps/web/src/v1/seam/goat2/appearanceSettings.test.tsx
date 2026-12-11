@@ -2,7 +2,7 @@
 import { act, createElement, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { HostClient } from "../../../host/client.ts";

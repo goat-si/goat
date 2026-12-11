@@ -10,7 +10,7 @@
 // (shownLaunchChildrenWithAttention keeps the sort order), so paging holds back finished threads. GOAT 1 shows every
 // child at once (useLaunchGroups.ts:118-119 @ 916b5ccc1b2).
 import { useSyncExternalStore } from "react";
-import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat/client-runtime/state/launch-fold";
+import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat2/client-runtime/state/launch-fold";
 import { useLaunchGroups, type LaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
 
 /** Launched threads one "+N more" adds to an open group (the sidebar sections page by the same step). */

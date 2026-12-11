@@ -1,7 +1,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { EnvironmentId, ProjectId } from "@goat/contracts";
+import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { initialWorkspaceTabsState } from "../workspace/workspace-tabs-state";
 import type { EnvironmentPullRequestListEntry } from "./pullRequestList";
 

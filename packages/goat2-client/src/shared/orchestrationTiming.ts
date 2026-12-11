@@ -11,7 +11,7 @@ export type SubagentStatus =
 
 /**
  * v1's isOrchestrationV2WorkActive (@goat/contracts): pending, running and waiting work is still going.
- * packages/v1/shared/src/orchestrationTiming.test.ts pins this copy to the contract function.
+ * packages/shared/src/orchestrationTiming.test.ts pins this copy to the contract function.
  */
 export function isWorkActiveStatus(status: string): boolean {
   return status === "pending" || status === "running" || status === "waiting";

@@ -1,16 +1,16 @@
-import { scopedProjectKey, scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopedProjectKey, scopeProjectRef } from "@goat2/client-runtime/environment";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   projectCloneDisplayName,
   projectCloneProgressSummary,
   type EnvironmentId,
   type ProjectCloneSnapshot,
   type ProjectId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useEffect, useRef } from "react";
 
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";

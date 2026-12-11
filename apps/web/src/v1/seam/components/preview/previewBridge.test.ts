@@ -1,6 +1,6 @@
 // The bridge seam's capture-result unwrap: v1's decode (PreviewCaptureFailure for v1 reasons) plus GOAT 2's rule that a
 // failure v1's schema cannot decode (the desktop's "redaction-refused") still rejects instead of passing for an artifact.
-import { PreviewCaptureFailure } from "@goat/contracts";
+import { PreviewCaptureFailure } from "@goat2/contracts";
 import { expect, it } from "vitest";
 
 import { unwrapPreviewCaptureResult } from "./previewBridge";

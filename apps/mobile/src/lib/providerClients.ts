@@ -1,4 +1,4 @@
-import { isProviderDriverKind } from "@goat/contracts";
+import { isProviderDriverKind } from "@goat2/contracts";
 import {
   acpRegistryClient, makeProviderClientRegistry, cursorClient, cursorCloudClient,
   devinCloudClient, claudeCloudClient, fxClient, grokClient, museClient,

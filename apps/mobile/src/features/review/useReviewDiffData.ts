@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
+import { formatDiffCount } from "@goat2/client-runtime/diff-count";
 
 import { parseReviewInlineComments } from "./reviewCommentSelection";
 import { getCachedNativeReviewDiffData } from "./nativeReviewDiffAdapter";
@@ -18,8 +18,8 @@ import type {
   OrchestrationMessageContext,
   ReviewDiffFileStat,
   ReviewDiffPreviewSource,
-} from "@goat/contracts";
-import { reviewFileChangeType } from "@goat/contracts";
+} from "@goat2/contracts";
+import { reviewFileChangeType } from "@goat2/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

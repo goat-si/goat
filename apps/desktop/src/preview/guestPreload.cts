@@ -125,6 +125,8 @@ const reportHumanPointerInput = (event: PointerEvent): void => {
     x: event.clientX,
     y: event.clientY,
     button: event.button,
+    // When this page saw the press: main judges agent echoes by it, not by when its busy loop got the message.
+    sentAt: Date.now(),
   });
 };
 
@@ -134,6 +136,7 @@ const reportHumanKeyInput = (event: KeyboardEvent): void => {
     kind: "key",
     key: event.key,
     code: event.code,
+    sentAt: Date.now(),
   });
 };
 

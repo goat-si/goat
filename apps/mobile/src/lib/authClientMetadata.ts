@@ -1,4 +1,4 @@
-import type { AuthClientPresentationMetadata } from "@goat/contracts";
+import type { AuthClientPresentationMetadata } from "@goat2/contracts";
 import * as Device from "expo-device";
 import { Platform } from "react-native";
 

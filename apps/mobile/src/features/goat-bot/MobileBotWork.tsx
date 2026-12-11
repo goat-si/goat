@@ -10,10 +10,10 @@ import {
   type GoatBotAccent,
   type GoatBotTaskCard,
   type GoatBotWaitingTurn,
-} from "@goat/client-runtime/goatBot";
-import { botRoutineRows } from "@goat/client-runtime/scheduledTasks";
-import type { BotProfile, EnvironmentId, ThreadId } from "@goat/contracts";
-import { BotId, CHANNEL_LIST_CHILD_WORK_MAX_TASKS, ChannelTaskId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import { botRoutineRows } from "@goat2/client-runtime/scheduledTasks";
+import type { BotProfile, EnvironmentId, ThreadId } from "@goat2/contracts";
+import { BotId, CHANNEL_LIST_CHILD_WORK_MAX_TASKS, ChannelTaskId } from "@goat2/contracts";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useReduceMotionEnabled } from "../../lib/appState";

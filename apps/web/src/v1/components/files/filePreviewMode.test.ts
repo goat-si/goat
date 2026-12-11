@@ -1,4 +1,4 @@
-import { ProjectReadFileError } from "@goat/contracts";
+import { ProjectReadFileError } from "@goat2/contracts";
 import { describe, expect, it } from "vitest";
 import { filePreviewReadErrorMessage } from "./filePreviewMode";
 

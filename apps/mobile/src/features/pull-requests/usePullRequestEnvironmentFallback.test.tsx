@@ -1,6 +1,6 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import { EnvironmentId } from "@goat2/contracts";
 import { act, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

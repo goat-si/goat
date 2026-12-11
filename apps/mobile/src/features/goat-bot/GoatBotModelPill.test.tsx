@@ -1,5 +1,5 @@
 import { act, type ReactNode } from "react";
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 

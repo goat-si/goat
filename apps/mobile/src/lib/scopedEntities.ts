@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 
 export function scopedProjectKey(environmentId: EnvironmentId, projectId: ProjectId): string {
   return `${environmentId}:${projectId}`;

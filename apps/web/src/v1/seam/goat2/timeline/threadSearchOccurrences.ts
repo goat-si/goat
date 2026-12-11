@@ -1,7 +1,7 @@
 // Counts how often a find query appears in a piece of thread text, for the in-thread find bar. Same matching as GOAT
-// 1's countThreadSearchOccurrences in packages/v1/shared/src/threadSearch.ts: case-insensitive, non-overlapping,
+// 1's countThreadSearchOccurrences in packages/shared/src/threadSearch.ts: case-insensitive, non-overlapping,
 // final sigma equal to sigma, curly single quotes equal to the straight one, and a dotted capital I folded to i
-// without shifting offsets. Kept local so the seam does not call into packages/v1.
+// without shifting offsets. Kept local so the seam does not call into the lifted v1 packages.
 
 const foldCharacters = (text: string) => text.replace(/ς/g, "σ").replace(/[‘’]/g, "'");
 

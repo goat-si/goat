@@ -4,13 +4,13 @@
 // simulators), and keeps devices docked (GOAT 2 has no mini player).
 import { useWebT } from "~/seam/goat2/device/webI18n";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
-import { AuthSettingsWriteScope } from "@goat/contracts";
+import { AuthSettingsWriteScope } from "@goat2/contracts";
 import type {
   DevicePlatform,
   DeviceServiceState,
   DeviceSummary,
   ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   ArrowUpRightIcon as ArrowUpRight,
   CircleAlertIcon as CircleAlert,

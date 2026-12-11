@@ -1,6 +1,6 @@
 import { claimMemoryUndo, clearQueuedMemoryUndo, enterMemoryUndoScreen, failQueuedMemoryUndo, forgetQueuedMemoryUndo, queueMemoryUndo, readQueuedMemoryUndo, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Modal, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

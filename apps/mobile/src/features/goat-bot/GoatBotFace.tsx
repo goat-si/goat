@@ -14,7 +14,7 @@ import {
   type FaceMotion,
   type GoatBotFaceInput,
   type GoatBotFaceState,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { useCallback, useEffect, useState } from "react";
 import {
   Animated as NativeAnimated,

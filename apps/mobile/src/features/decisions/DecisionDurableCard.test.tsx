@@ -1,5 +1,5 @@
-import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
-import { DecisionAnswerInput, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
+import { DecisionAnswerInput, EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

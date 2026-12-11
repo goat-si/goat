@@ -10,7 +10,7 @@ import {
   type KeyboardEvent,
   type SyntheticEvent,
 } from "react";
-import type { VcsRef } from "@goat/contracts";
+import type { VcsRef } from "@goat2/contracts";
 import {
   ADDON_ICON_CLASS,
   ITEM_ICON_CLASS,

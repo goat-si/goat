@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { AtomRegistry } from "effect/reactivity";
-import { WORKTREE_CLEANUP_OFF } from "@goat/contracts";
+import { WORKTREE_CLEANUP_OFF } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { cleanupReadyAtom, cleanupReportAtom, installCleanupPort, installStorageCleanupSettingsWrite, type CleanupPort } from "./worktreeCleanup";
 import { serverEnvironment } from "../state/server";

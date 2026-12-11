@@ -1,9 +1,9 @@
 import {
   resolveDefaultBranchActionDialogCopy,
   type DefaultBranchConfirmableAction,
-} from "@goat/client-runtime/state/vcs";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { resolveAutoFeatureBranchName } from "@goat/shared/git";
+} from "@goat2/client-runtime/state/vcs";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { resolveAutoFeatureBranchName } from "@goat2/shared/git";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";

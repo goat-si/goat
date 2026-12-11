@@ -1,5 +1,5 @@
-import type { MediaReference } from "@goat/client-runtime/media-reference";
-import type { AssetResource, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { MediaReference } from "@goat2/client-runtime/media-reference";
+import type { AssetResource, EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { FileBackedComposerAttachment } from "./composerImages";
 
 export type MediaActionsSource = {

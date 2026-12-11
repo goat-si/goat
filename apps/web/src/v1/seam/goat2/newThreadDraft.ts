@@ -4,8 +4,8 @@
 // "No project" is v1's scratch project (useScratchProject): GOAT 2's is the host's default folder, so a thread started
 // without a project sends no cwd. The host's projects (subscribe_projects) are published here by thread mode, so v1's
 // useProjects (seam state/entities) lists them with the scratch project.
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";

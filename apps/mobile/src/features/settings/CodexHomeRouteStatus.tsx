@@ -7,8 +7,8 @@ import {
   providerHomeRouteSummary,
   resolveProviderInstanceDisplayName,
   supportsProviderHome,
-} from "@goat/client-runtime/state/provider-instance-display";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/provider-instance-display";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   AuthProvidersManageScope,
   AuthOrchestrationReadScope,
@@ -18,7 +18,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { Alert, View } from "react-native";

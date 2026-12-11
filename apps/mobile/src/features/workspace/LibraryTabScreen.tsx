@@ -1,5 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { use, useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId } from "@goat/contracts";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";

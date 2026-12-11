@@ -1,5 +1,5 @@
-import { EnvironmentId } from "@goat/contracts";
-import type { RelayClientEnvironmentRecord } from "@goat/contracts/relay";
+import { EnvironmentId } from "@goat2/contracts";
+import type { RelayClientEnvironmentRecord } from "@goat2/contracts/relay";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
 import { splitEnvironmentSections } from "./environmentSections";

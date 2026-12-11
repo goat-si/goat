@@ -262,12 +262,17 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ['  if (workEntry.id.startsWith("session_cleared:")) return <SessionClearedDivider entryId={workEntry.id} />;\n\n', ""],
 ];
 
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/);
+// map them back before comparing with the GOAT 1 bytes.
+const undoPackageRename = (source: string) =>
+  source.replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
+
 function assertV1AfterAdaptations(source: string) {
   for (const [adapted, original] of ADAPTATIONS) {
     expect(source.split(adapted).length - 1, JSON.stringify(adapted)).toBe(1);
     source = source.replace(adapted, () => original);
   }
-  expect(createHash("sha256").update(source).digest("hex")).toBe(V1);
+  expect(createHash("sha256").update(undoPackageRename(source)).digest("hex")).toBe(V1);
 }
 
 describe("v1 TimelineWorkEntryRow: recorded adaptations", () => {

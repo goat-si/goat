@@ -1,4 +1,4 @@
-import type { BotThreadRow, ChannelListBotThreadsResult } from "@goat/contracts";
+import type { BotThreadRow, ChannelListBotThreadsResult } from "@goat2/contracts";
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -16,8 +16,8 @@ const net = vi.hoisted(() => ({
     settleFail: () => void;
   }>,
 }));
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@goat/client-runtime/state/runtime")>();
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>();
   return {
     ...real,
     runAtomCommand: (

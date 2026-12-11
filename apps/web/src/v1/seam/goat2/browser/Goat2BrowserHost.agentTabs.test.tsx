@@ -6,8 +6,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId } from "@goat2/contracts";
 
 type AgentTabRequest = { action: "open"; threadKey: string; tabId: string; url: string } | { action: "close" | "wake"; threadKey: string; tabId: string };
 type HostedProps = { runtimeTabId: string; hibernationRequested: boolean; warmthVersion: number; canHibernate: () => boolean; canRemainHibernated: () => boolean; onHibernateResult: (version: number, success: boolean) => void };

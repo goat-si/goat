@@ -1,4 +1,4 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
 
 export interface ConnectionFloatingStatus {
   readonly kind: "connection";

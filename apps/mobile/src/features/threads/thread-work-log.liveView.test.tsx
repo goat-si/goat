@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ThreadId, type OrchestrationV2TurnItem } from "@goat/contracts";
+import { ThreadId, type OrchestrationV2TurnItem } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import {

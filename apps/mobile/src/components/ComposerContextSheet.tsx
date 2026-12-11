@@ -9,9 +9,9 @@ import type {
   EnvironmentId,
   ProjectId,
   ScopedThreadRef,
-} from "@goat/contracts";
-import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+} from "@goat2/contracts";
+import { formatAttachmentSize } from "@goat2/client-runtime/state/attachments";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

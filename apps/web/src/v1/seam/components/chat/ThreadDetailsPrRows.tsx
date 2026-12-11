@@ -1,6 +1,6 @@
 // GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadDetailsPrRows.tsx @916b5ccc1b2.
 import { useEffect, useState, type MouseEvent } from "react";
-import type { ScopedThreadRef, ThreadPullRequestLink } from "@goat/contracts";
+import type { ScopedThreadRef, ThreadPullRequestLink } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, webT } from "../../../../i18n/index.ts";

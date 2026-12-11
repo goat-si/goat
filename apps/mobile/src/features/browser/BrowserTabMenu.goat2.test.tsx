@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, PreviewTabId, ThreadId, type PreviewSessionSnapshot } from "@goat/contracts";
+import { EnvironmentId, PreviewTabId, ThreadId, type PreviewSessionSnapshot } from "@goat2/contracts";
 
 const mocks = vi.hoisted(() => ({
   isGoat2: true,

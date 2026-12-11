@@ -17,6 +17,17 @@ pub(super) fn classify_pre_dispatch_refusal_code(
         let guidance = crate::cua::refusal_routing::guidance_for(kind, None, retry);
         error.refused = Some(guidance.refused);
         error.detail = Some(guidance.detail.into());
+        // A save_panel_restricted refusal names which panel rule fired; that token is the detail.
+        if let Some(sub) =
+            crate::cua::save_panel_refusal::save_panel_sub_reason(Some(code), structured)
+        {
+            if let Some((message, next)) =
+                crate::cua::save_panel_refusal::save_panel_sub_reason_text(sub.as_str())
+            {
+                error.next_step = format!("{message} {next}");
+            }
+            error.detail = Some(sub.into_string());
+        }
         return Some(error);
     }
     let refused = |error: ScreenRunError, refused: &'static str| {

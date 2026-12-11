@@ -1,5 +1,5 @@
 // Browser tab owners and agent cursors of one thread, folded from its subscribe_thread frames: the state the phone's
-// preview and live-view status read. The session's subscription is subscribeBrowserOwners in @goat/client-runtime
+// preview and live-view status read. The session's subscription is subscribeBrowserOwners in @goat2/client-runtime
 // (goat2/browserOwners.ts).
 import type { AgentCursorSnapshot, HostFrame } from "@goat2/contracts-rs";
 

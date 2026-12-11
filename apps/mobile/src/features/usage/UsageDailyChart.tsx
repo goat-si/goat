@@ -1,5 +1,5 @@
-import { formatDayShort, formatTokens, formatUsd } from "@goat/shared/usageFormat";
-import type { DailyTotals } from "@goat/shared/usageMerge";
+import { formatDayShort, formatTokens, formatUsd } from "@goat2/shared/usageFormat";
+import type { DailyTotals } from "@goat2/shared/usageMerge";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 

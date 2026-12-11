@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import * as Cause from "effect/Cause";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { AppBar } from "../../components/ui/AppBar";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -20,7 +20,7 @@ import {
   useNotesOutbox,
   useNoteDraftAccess,
 } from "./notes-state";
-import { NotePath } from "@goat/contracts";
+import { NotePath } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 const decodeNotePath = Schema.decodeUnknownOption(NotePath);

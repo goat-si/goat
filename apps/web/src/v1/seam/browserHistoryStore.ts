@@ -2,8 +2,8 @@
 // Persists recent per-thread browser visits in localStorage so PreviewAddressBar suggestions and visits work locally.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
-import type { ScopedThreadRef } from "@goat/contracts";
-import { normalizePreviewUrl } from "@goat/shared/preview";
+import type { ScopedThreadRef } from "@goat2/contracts";
+import { normalizePreviewUrl } from "@goat2/shared/preview";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { useShallow } from "zustand/react/shallow";

@@ -16,7 +16,7 @@ import {
 import { NoteEditorBridge } from "./note-editor-bridge";
 import { useNoteImageResolver } from "../useNoteFiles";
 import { loadEditorUri } from "./note-editor-page-uri";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 
 const READY_TIMEOUT_MS = 10_000;
 // How often to ask again for the page's text while React Native's copy may be stale.

@@ -3,8 +3,8 @@ import type { ChangeTypes, FileDiffMetadata } from "@pierre/diffs/types";
 import {
   checkpointFileTotals,
   type ThreadCheckpointSummary,
-} from "@goat/client-runtime/state/thread-checkpoints";
-import type { ReviewDiffPreviewSource, ReviewDiffPreviewSourceKind } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-checkpoints";
+import type { ReviewDiffPreviewSource, ReviewDiffPreviewSourceKind } from "@goat2/contracts";
 import { quoteGitPatchPath } from "@goat2/client/git-patch-path";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";

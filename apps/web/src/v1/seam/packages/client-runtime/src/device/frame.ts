@@ -1,7 +1,7 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/frame.ts,
 // moved unchanged from the former web copy apps/web/src/v1/packages/client-runtime/src/device/frame.ts except its relative imports,
-// which now name packages/v1/client-runtime (the web uses that package in place) or a sibling seam module.
-// Web only: the WebGL frame renderer in seam/goat2/device; the phone's WebView draws with packages/v1's 2D canvas sink.
+// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
+// Web only: the WebGL frame renderer in seam/goat2/device; the phone's WebView draws with packages/client-runtime's 2D canvas sink.
 // A bridge: line in scripts/v1-lift.d answers every import of the module with this file (workspace-bridges.json).
 import { createWebGLFrameRenderer, type WebGLFrameRenderer } from "../../../../goat2/device/webglFrameRenderer";
 

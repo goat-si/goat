@@ -1,10 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
-import { BearerConnectionTarget, SshConnectionTarget } from "@goat/client-runtime/connection";
+import { BearerConnectionTarget, SshConnectionTarget } from "@goat2/client-runtime/connection";
 import * as Option from "effect/Option";
 import { AtomRegistry } from "effect/reactivity";
 import { fetch } from "expo/fetch";
 import { parse } from "react-native-svg";
-import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";

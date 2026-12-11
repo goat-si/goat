@@ -7,7 +7,7 @@ import {
   type SidebarProjectGroupingMode,
   type SidebarProjectSortOrder,
   type SidebarThreadSortOrder,
-} from "@goat/contracts/settings";
+} from "@goat2/contracts/settings";
 import { cn } from "~/lib/utils";
 import { useWebT } from "../../../../i18n/index.ts";
 import {

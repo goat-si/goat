@@ -1,6 +1,6 @@
 // GOAT 2 bridge for v1's cleanup report and commands (state/server.ts and settings/WorktreeCleanupPreviewPanel.tsx @ 916b5ccc1b2).
 import { useAtomValue } from "@effect/atom-react";
-import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "@goat/contracts";
+import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "@goat2/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { WorktreeCleanupPreviewPanel } from "../../components/settings/WorktreeCleanupPreviewPanel";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";

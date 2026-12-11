@@ -1,4 +1,4 @@
-import type { ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { ResolvedKeybindingsConfig } from "@goat2/contracts";
 import type { FileTree } from "@pierre/trees";
 import { useEffect, useRef, type RefObject } from "react";
 

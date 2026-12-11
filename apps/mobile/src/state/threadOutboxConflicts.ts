@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { CommandId, type MessageId } from "@goat/contracts";
+import { CommandId, type MessageId } from "@goat2/contracts";
 
 import { uuidv4 } from "../lib/uuid";
 import { modifyThreadOutboxMessage, threadOutboxManager } from "./thread-outbox";

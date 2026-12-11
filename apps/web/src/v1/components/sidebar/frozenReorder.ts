@@ -1,4 +1,4 @@
-import { planPinnedReorder } from "@goat/client-runtime/state/thread-sort";
+import { planPinnedReorder } from "@goat2/client-runtime/state/thread-sort";
 function crossesFrozenKeylessBoundary(
   order: readonly string[],
   keysById: ReadonlyMap<string, string | null | undefined>,

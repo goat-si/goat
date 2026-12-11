@@ -1,5 +1,5 @@
-import { pickGoatBotEnvironment, type GoatBotEnvironmentInput } from "@goat/client-runtime/goatBot";
-import { EnvironmentId, ProjectId, ThreadId } from "@goat/contracts";
+import { pickGoatBotEnvironment, type GoatBotEnvironmentInput } from "@goat2/client-runtime/goatBot";
+import { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   effectiveHomeMode,

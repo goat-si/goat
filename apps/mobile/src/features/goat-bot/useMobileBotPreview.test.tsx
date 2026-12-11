@@ -5,7 +5,7 @@ import {
   type OrchestrationV2TurnItem,
   ThreadId,
   TurnItemId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { act, type ReactNode } from "react";
 import { RegistryContext } from "@effect/atom-react";

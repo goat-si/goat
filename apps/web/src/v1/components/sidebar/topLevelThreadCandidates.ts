@@ -1,6 +1,6 @@
-import { paletteListedThreads } from "@goat/client-runtime/state/launch-fold";
-import { effectiveSnoozed } from "@goat/client-runtime/state/thread-settled";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
+import { effectiveSnoozed } from "@goat2/client-runtime/state/thread-settled";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
 import type { Thread } from "../../types";
 
 export function topLevelThreadCandidates<T extends Thread>(

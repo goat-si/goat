@@ -1,4 +1,4 @@
-import type { ServerConfig, ServerSettingsPatch, TelemetryConsent } from "@goat/contracts";
+import type { ServerConfig, ServerSettingsPatch, TelemetryConsent } from "@goat2/contracts";
 
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";

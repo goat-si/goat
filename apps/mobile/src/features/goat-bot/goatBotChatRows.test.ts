@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 
 import { goatBotChatRows, goatBotRenderKey, goatBotVisualScope } from "./goatBotChatRows";
 

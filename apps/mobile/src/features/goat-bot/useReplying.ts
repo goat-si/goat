@@ -1,4 +1,4 @@
-import { GOAT_BOT_READING_LIMIT_MS } from "@goat/client-runtime/goatBot";
+import { GOAT_BOT_READING_LIMIT_MS } from "@goat2/client-runtime/goatBot";
 import { useEffect, useState } from "react";
 
 /** One expiry timer; stale replying state never adds a row on the first render. */

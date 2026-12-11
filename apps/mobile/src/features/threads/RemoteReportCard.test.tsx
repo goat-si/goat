@@ -1,6 +1,6 @@
 // Owner 2026-12-10: the phone drew a <remote_reports> delivery raw (tag, preamble, correlation id, notice). It draws a
 // report card: the source thread's title (opens it, also on another machine), machine, status and a preview.
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { parseRemoteReports } from "@goat2/client/remote-reports";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

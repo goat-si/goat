@@ -2,12 +2,12 @@ import type {
   EnvironmentId,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
-} from "@goat/contracts";
-import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+} from "@goat2/contracts";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   deriveLatestThreadRun,
   deriveThreadRuntime,
-} from "@goat/client-runtime/state/thread-execution";
+} from "@goat2/client-runtime/state/thread-execution";
 
 function latestUserMessageAt(
   projection: OrchestrationV2ThreadProjection,

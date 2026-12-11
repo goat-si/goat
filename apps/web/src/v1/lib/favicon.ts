@@ -1,1 +1,1 @@
-export { faviconUrlForOrigin } from "@goat/shared/favicon";
+export { faviconUrlForOrigin } from "@goat2/shared/favicon";

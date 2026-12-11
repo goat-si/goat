@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import type { MediaLibraryItem } from "@goat2/client";
 import { PEN_HTTP_HOST } from "../../connection/penHttpTunnel";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";

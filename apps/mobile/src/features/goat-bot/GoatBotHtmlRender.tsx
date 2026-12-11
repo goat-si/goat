@@ -1,6 +1,6 @@
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
-import { type EnvironmentId, ThreadId } from "@goat/contracts";
-import { htmlRenderFrameHeight } from "@goat/shared/htmlRender";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
+import { type EnvironmentId, ThreadId } from "@goat2/contracts";
+import { htmlRenderFrameHeight } from "@goat2/shared/htmlRender";
 import { lazy, Suspense } from "react";
 import { useWindowDimensions, View } from "react-native";
 

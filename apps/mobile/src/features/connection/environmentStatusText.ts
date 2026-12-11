@@ -1,7 +1,7 @@
 import {
   connectionStatusText,
   type EnvironmentConnectionPresentation,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 
 export function environmentStatusText(connection: EnvironmentConnectionPresentation): string {
   return connection.phase === "unsupported" && connection.error !== null

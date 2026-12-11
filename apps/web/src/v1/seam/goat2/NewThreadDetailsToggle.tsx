@@ -2,7 +2,7 @@
 // PanelLayoutControls (lifted) with only the thread panel toggle, as v1 ChatHeader draws it from panelToggleControlProps
 // (ChatView.tsx:3295-3308): inline it shows or hides the card in the canvas; when the canvas is too narrow it opens the
 // card as a popover through the shared handle.
-import type { ThreadId } from "@goat/contracts";
+import type { ThreadId } from "@goat2/contracts";
 import { PanelLayoutControls } from "../../components/chat/PanelLayoutControls";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { V1Boundary } from "../V1Boundary";

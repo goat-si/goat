@@ -160,7 +160,7 @@ export async function handoffPreparedUpdate(
     if (!intact) throw new UpdateDiagnostic("updateArtifactSwap");
 
     if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
-      await disposePreparedUpdate(handle);
+      // Preserve the valid pre-staged handle so the next restart attempt stays instant.
       return { kind: "deferred" };
     }
 

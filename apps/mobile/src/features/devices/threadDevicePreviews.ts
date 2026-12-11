@@ -1,4 +1,4 @@
-import type { DevicePlatform, DeviceServiceState, ThreadId } from "@goat/contracts";
+import type { DevicePlatform, DeviceServiceState, ThreadId } from "@goat2/contracts";
 
 export type DevicePreviewKind =
   | "ios-physical"

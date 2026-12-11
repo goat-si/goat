@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vite-plus/test";
-import type { ChannelTaskChip, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { ChannelTaskChip, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 
 import type { MobileTaskChips } from "./mobileBotTaskStatus";
 import { taskChip } from "./mobileTaskChipFixture";

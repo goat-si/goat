@@ -1,7 +1,7 @@
 // The share ingestion half of IncomingShareProvider: expo-sharing, the inbox and its storage, and the
 // attachment copy. The provider requires this module one tick after it mounts, or on a refresh.
 import * as Crypto from "expo-crypto";
-import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@goat/contracts";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@goat2/contracts";
 import {
   clearSharedPayloads,
   getResolvedSharedPayloadsAsync,

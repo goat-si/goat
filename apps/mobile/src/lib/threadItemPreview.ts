@@ -1,5 +1,5 @@
 import { providerErrorPresentation } from "@goat2/client/work-log";
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 
 export function itemPreview(item: OrchestrationV2TurnItem): string | null {
   switch (item.type) {

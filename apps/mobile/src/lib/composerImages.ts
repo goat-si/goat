@@ -1,8 +1,8 @@
-import { LEGACY_COMPOSER_PASTE_DIRECTORY } from "@goat/contracts/legacyT3Names";
+import { LEGACY_COMPOSER_PASTE_DIRECTORY } from "@goat2/contracts/legacyT3Names";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
-} from "@goat/client-runtime/state/attachments";
+} from "@goat2/client-runtime/state/attachments";
 import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -11,7 +11,7 @@ import {
   type EnvironmentId,
   type PastedTextAttachmentSource,
   type UploadChatImageAttachment,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { DocumentPickerResult } from "expo-document-picker";
 import { estimateBase64ByteSize } from "./base64";
 import {

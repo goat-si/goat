@@ -1,9 +1,9 @@
-import { threadSearchMatchKey } from "@goat/client-runtime/state/thread-search";
-import { createInboxReturnTracker } from "@goat/client-runtime/state/thread-inbox";
-import { presentThreadShell } from "@goat/client-runtime/state/models";
+import { threadSearchMatchKey } from "@goat2/client-runtime/state/thread-search";
+import { createInboxReturnTracker } from "@goat2/client-runtime/state/thread-inbox";
+import { presentThreadShell } from "@goat2/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { planPinnedMove } from "@goat/client-runtime/state/thread-sort";
+import { planPinnedMove } from "@goat2/client-runtime/state/thread-sort";
 import {
   createPendingThreadOrder,
   createThreadMovePlanner,
@@ -13,8 +13,8 @@ import {
   type PendingThreadOrder,
   type ThreadMoveAvailability,
 } from "./threadOrder";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { resolveSnoozePresets } from "@goat2/client-runtime/state/thread-settled";
 import {
   CommandId,
   EnvironmentId,
@@ -24,7 +24,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";

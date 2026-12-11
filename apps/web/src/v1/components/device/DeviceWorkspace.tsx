@@ -1,9 +1,9 @@
-import { AuthSettingsWriteScope, type DeviceHostSummary, type DeviceSummary, type EnvironmentId } from "@goat/contracts";
+import { AuthSettingsWriteScope, type DeviceHostSummary, type DeviceSummary, type EnvironmentId } from "@goat2/contracts";
 import { useRef, useState } from "react";
 import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
-} from "@goat/client-runtime/device/screenshot";
+} from "@goat2/client-runtime/device/screenshot";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { useWebT } from "~/seam/goat2/device/webI18n";
@@ -16,7 +16,7 @@ import {
 import { formatEnvironmentQueryError } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceLiveView } from "~/seam/goat2/device/DeviceLiveView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";

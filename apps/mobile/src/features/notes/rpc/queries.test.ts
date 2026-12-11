@@ -1,4 +1,4 @@
-import { EnvironmentId, NoteError } from "@goat/contracts";
+import { EnvironmentId, NoteError } from "@goat2/contracts";
 import {
   AVAILABLE_CONNECTION_STATE,
   EnvironmentRegistry,
@@ -6,8 +6,8 @@ import {
   PrimaryConnectionTarget,
   type PreparedConnection,
   type SupervisorConnectionState,
-} from "@goat/client-runtime/connection";
-import type { RpcSession } from "@goat/client-runtime/rpc";
+} from "@goat2/client-runtime/connection";
+import type { RpcSession } from "@goat2/client-runtime/rpc";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

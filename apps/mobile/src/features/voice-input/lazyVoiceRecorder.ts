@@ -1,4 +1,4 @@
-import type { VoiceRecorder } from "@goat/client-runtime/voice-input";
+import type { VoiceRecorder } from "@goat2/client-runtime/voice-input";
 
 type Subscription = { remove(): void };
 

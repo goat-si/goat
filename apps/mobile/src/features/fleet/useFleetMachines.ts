@@ -13,14 +13,14 @@ import {
   type MachineCounterStore,
   type MachineThreadCounts,
 } from "@goat2/client";
-import { presentThreadShell } from "@goat/client-runtime/state/models";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { presentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadShell,
   ScopedThreadRef,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import type {

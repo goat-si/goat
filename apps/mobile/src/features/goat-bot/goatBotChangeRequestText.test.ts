@@ -1,4 +1,4 @@
-import { splitGoatBotTextLinks } from "@goat/client-runtime/goatBot";
+import { splitGoatBotTextLinks } from "@goat2/client-runtime/goatBot";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

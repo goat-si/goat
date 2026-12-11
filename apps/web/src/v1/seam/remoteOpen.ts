@@ -2,7 +2,7 @@
 // GOAT 2's host runs on this machine: opening resolves to local-exec when an environment is active,
 // and remote-capable editors reflect the live desktop editor discovery snapshot.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { EDITORS, type EditorId, type EnvironmentId } from "@goat/contracts";
+import { EDITORS, type EditorId, type EnvironmentId } from "@goat2/contracts";
 import { useDesktopAvailableEditors } from "./state/shell";
 import { useRemoteThreadMachine } from "./goat2/remote/RemoteSurfaceNotice";
 import { useTimelineThreadId } from "./goat2/timeline/threadContext";

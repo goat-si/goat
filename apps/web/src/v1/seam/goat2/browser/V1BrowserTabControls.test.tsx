@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

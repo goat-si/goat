@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { safeDecodeURIComponent } from "@goat2/client/markdown-links";
 import type { MediaActionsSource } from "./mediaActionsSource";
 import type { FilePreviewItem, FilePreviewSource } from "../components/FilePreviewModal.types";

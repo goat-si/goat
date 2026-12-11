@@ -1,6 +1,6 @@
 // Settings › Account (GOAT 2 Mobile): Account profile, Early Access / Relay summary,
 // Sign out, Mesh unbind, Pending deletion recovery, and Danger Zone -> Delete Account entry.
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { CommonActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useMemo, useState } from "react";

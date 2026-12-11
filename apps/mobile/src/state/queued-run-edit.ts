@@ -5,11 +5,11 @@ import type {
   OrchestrationMessageContext,
   RunId,
   UploadChatAttachment,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { stripAttachmentOnlyBootstrapPrompt } from "@goat/shared/composerContextReferences";
+import { stripAttachmentOnlyBootstrapPrompt } from "@goat2/shared/composerContextReferences";
 import { resolveQueuedEditExit } from "@goat2/client/queued-run-edit";
-import { makeQueuedRunEditStore, type QueuedRunsAtom } from "@goat/client-runtime/queued-run-edit";
+import { makeQueuedRunEditStore, type QueuedRunsAtom } from "@goat2/client-runtime/queued-run-edit";
 
 import { uploadedComposerContext } from "../lib/composerContext";
 import { appAtomRegistry } from "./atom-registry";

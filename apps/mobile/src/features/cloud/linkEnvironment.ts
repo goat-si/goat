@@ -1,4 +1,4 @@
-import { connectLinkIntentFromProof } from "@goat/shared/connectAuth";
+import { connectLinkIntentFromProof } from "@goat2/shared/connectAuth";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -10,14 +10,14 @@ import {
   EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
   EnvironmentHttpUnauthorizedError,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   type RelayEnvironmentLinkResponse as RelayEnvironmentLinkResponseType,
   type RelayManagedEndpointProviderKind,
-} from "@goat/contracts/relay";
-import { findErrorTraceId } from "@goat/client-runtime/errors";
-import { ManagedRelay, relayRequestFailureDetail } from "@goat/client-runtime/relay";
-import { makeEnvironmentHttpApiClient } from "@goat/client-runtime/rpc";
+} from "@goat2/contracts/relay";
+import { findErrorTraceId } from "@goat2/client-runtime/errors";
+import { ManagedRelay, relayRequestFailureDetail } from "@goat2/client-runtime/relay";
+import { makeEnvironmentHttpApiClient } from "@goat2/client-runtime/rpc";
 
 import type { SavedRemoteConnection } from "../../lib/connection";
 import * as MobileStorage from "../../persistence/mobile-storage";

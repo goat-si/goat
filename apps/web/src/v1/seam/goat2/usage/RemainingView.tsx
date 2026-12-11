@@ -1,7 +1,7 @@
 import { useWebT } from "../../../../i18n/index.ts";
 import { Fragment } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
-import type { TimestampFormat } from "@goat/contracts";
+import type { TimestampFormat } from "@goat2/contracts";
 import type { QuotaSection, QuotaView, QuietProvider } from "@goat2/usage-model";
 import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
 import { RedactedSensitiveText } from "../../../components/settings/RedactedSensitiveText";

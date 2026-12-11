@@ -1,19 +1,19 @@
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { useSafeGT } from "../../i18n/safeGT";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { remoteSideChatForkCapability, subscribeRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 import {
   threadForkAvailability,
   type ThreadForkAvailability,
-} from "@goat/client-runtime/state/thread-workflows";
+} from "@goat2/client-runtime/state/thread-workflows";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadForkWorkspace,
   RunId,
   ServerProvider,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Haptics from "expo-haptics";
 import { useCallback, useSyncExternalStore } from "react";
 

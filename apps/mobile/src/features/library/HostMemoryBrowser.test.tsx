@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { hashSource } from "generaltranslation/id";
@@ -56,7 +56,7 @@ vi.mock("../../i18n/safeGT", () => ({
       : template;
   },
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: unknown) => spec,
 }));
 vi.mock("../../connection/runtime", () => ({

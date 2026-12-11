@@ -1,7 +1,7 @@
 import "./useMobileGoatBotSession.testHarness";
 import { act } from "react";
-import { goatBotActivitySources } from "@goat/client-runtime/goatBot";
-import { BotProfile, EnvironmentId, ChannelQuestionId, ChannelTaskId } from "@goat/contracts";
+import { goatBotActivitySources } from "@goat2/client-runtime/goatBot";
+import { BotProfile, EnvironmentId, ChannelQuestionId, ChannelTaskId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {

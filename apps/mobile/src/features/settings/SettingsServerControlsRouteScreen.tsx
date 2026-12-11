@@ -1,6 +1,6 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
-import { isAtomCommandInterrupted } from "@goat/client-runtime/state/runtime";
+import { isAtomCommandInterrupted } from "@goat2/client-runtime/state/runtime";
 import * as Dialog from "../../components/ui/Dialog";
 import { SettingsRow } from "./components/SettingsRow";
 import { commandFailureText } from "../../lib/commandFailureText";
@@ -9,7 +9,7 @@ import {
   AuthSettingsWriteScope,
   CODEX_APP_SERVER_ISOLATION_DEFAULT,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -25,8 +25,8 @@ import {
   type WorktreeSubmodules,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
-} from "@goat/contracts";
-import type { AgentToolListing } from "@goat/contracts/agentSurface/listing";
+} from "@goat2/contracts";
+import type { AgentToolListing } from "@goat2/contracts/agentSurface/listing";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -64,8 +64,8 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { isSourceControlProviderOffered } from "@goat/client-runtime/operations/projects";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { isSourceControlProviderOffered } from "@goat2/client-runtime/operations/projects";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { AgentWorkspaceTerminalSettings } from "./AgentWorkspaceTerminalSettings";
 import { RemoteLiveAccessSection } from "./remoteLiveAccess/RemoteLiveAccessSection";
 import { type SettingsPage } from "./settingsServerControlConstants";

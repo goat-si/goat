@@ -6,7 +6,7 @@ import { vi } from "vite-plus/test";
 import { describe, expect, it } from "@effect/vitest";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import { verifyDpopProof } from "@goat/shared/dpop";
+import { verifyDpopProof } from "@goat2/shared/dpop";
 
 import { createDpopProof, generateDpopProofKeyPair, loadOrCreateDpopProofKeyPair } from "./dpop";
 import * as Dpop from "./dpop";
@@ -163,7 +163,7 @@ it.effect("a retained secure-store key is explicitly readmitted after fresh MFA 
   Effect.gen(function* () {
     secureStore.clear();
     const retained = yield* loadOrCreateDpopProofKeyPair();
-    const { ManagedRelay } = yield* Effect.promise(() => import("@goat/client-runtime/relay"));
+    const { ManagedRelay } = yield* Effect.promise(() => import("@goat2/client-runtime/relay"));
     const ManagedRelayLayer = yield* Effect.promise(() => import("./managedRelayLayer"));
     const { HttpClient, HttpClientResponse } = yield* Effect.promise(() => import("effect/http"));
     const Layer = yield* Effect.promise(() => import("effect/Layer"));

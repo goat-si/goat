@@ -1,4 +1,4 @@
-import type { GoatBotGroupPosition, GoatBotRow } from "@goat/client-runtime/goatBot";
+import type { GoatBotGroupPosition, GoatBotRow } from "@goat2/client-runtime/goatBot";
 
 export function goatBotRenderKey(row: { readonly kind: string; readonly id: string; readonly renderKey?: string }): string {
   return row.kind === "bot" ? (row.renderKey ?? row.id) : row.id;

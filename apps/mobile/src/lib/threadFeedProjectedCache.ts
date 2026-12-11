@@ -2,7 +2,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
   RunAttemptId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import type { RawThreadFeedEntry } from "./threadActivityTypes";
 

@@ -1,5 +1,5 @@
-import { goatBotNewestTaskChips } from "@goat/client-runtime/goatBot";
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { goatBotNewestTaskChips } from "@goat2/client-runtime/goatBot";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { useState } from "react";
 
 import type { MobileTaskChips } from "./mobileBotTaskStatus";

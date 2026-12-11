@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, ThreadId, TurnItemId, type Handoff } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId, type Handoff } from "@goat2/contracts";
 import { PROTECTED_SECRET_ARM_DELAY_MS, PROTECTED_SECRET_AUTO_HIDE_MS } from "@goat2/client";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { HandoffCard } from "./HandoffCard.tsx";

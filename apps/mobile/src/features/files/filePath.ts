@@ -1,4 +1,4 @@
-import type { FilesystemEntryMetadata } from "@goat/contracts";
+import type { FilesystemEntryMetadata } from "@goat2/contracts";
 import { expandHomeWithCwd, isHomeRelativePath } from "@goat2/client";
 import { filePreviewDelimiter } from "@goat2/client/delimited-preview";
 import { isWorkspaceAudioPreviewPath, isWorkspaceVideoPreviewPath } from "@goat2/client/file-preview";

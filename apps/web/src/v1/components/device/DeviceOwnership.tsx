@@ -1,4 +1,4 @@
-import type { DeviceServiceState, DeviceSummary, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { DeviceServiceState, DeviceSummary, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { Link } from "@tanstack/react-router";
 
 import { useQuietThreadShell } from "~/state/entities";

@@ -1,6 +1,6 @@
-// inlineSkills.ts: GOAT 1's cases (packages/v1/shared/src/inlineSkills.test.ts), token edges, and a parity sweep
+// inlineSkills.ts: GOAT 1's cases (packages/shared/src/inlineSkills.test.ts), token edges, and a parity sweep
 // comparing the local copy with the GOAT 1 module.
-import * as v1 from "@goat/shared/inlineSkills";
+import * as v1 from "@goat2/shared/inlineSkills";
 import { describe, expect, it } from "vitest";
 import { formatProviderSkillDisplayName, matchInlineSkills } from "./inlineSkills";
 

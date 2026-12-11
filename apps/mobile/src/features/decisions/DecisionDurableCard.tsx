@@ -1,8 +1,8 @@
 import {
   durableDecisionAnswer,
   type DecisionItem,
-} from "@goat/client-runtime/state/decision-inbox";
-import type { DecisionAnswerInput } from "@goat/contracts";
+} from "@goat2/client-runtime/state/decision-inbox";
+import type { DecisionAnswerInput } from "@goat2/contracts";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";

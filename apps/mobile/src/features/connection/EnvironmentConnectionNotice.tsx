@@ -1,7 +1,7 @@
 import {
   type EnvironmentConnectionPhase,
   type EnvironmentConnectionPresentation,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import { View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";

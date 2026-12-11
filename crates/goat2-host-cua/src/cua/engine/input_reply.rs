@@ -167,6 +167,13 @@ pub(super) fn cua_action_points(
 pub(super) enum InputDispatch {
     Envelope(Value),
     PassThroughRefusal(AppReply),
+    /// The driver answered with an inconclusive `unverifiable` or `partial` error
+    /// (desktop/expected_change.rs). The caller returns `error` unless it proves the input's
+    /// expected change from its own read.
+    Ambiguous {
+        envelope: Value,
+        error: Box<ScreenRunError>,
+    },
 }
 
 /// Only pre-dispatch Tier 2 refusals where nothing could have been committed may pass through
@@ -217,7 +224,7 @@ pub(super) fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> App
         .or(error.detail.as_deref())
         .unwrap_or(error.code);
     let safe_code = SafeRefusalCode::parse_or_unknown(raw_code);
-    let guidance = pass_through_guidance(raw_code);
+    let (guidance, sub_reason) = refusal_guidance_and_detail(raw_code, envelope);
     let recovery_action = match error.recovery_action.unwrap_or(guidance.recovery_action) {
         RecoveryAction::Retry => RecoveryAction::Retry,
         // Tier 2 Pass-Through never returns `stop` or `ask_user` — continue & adapt by default.
@@ -237,6 +244,9 @@ pub(super) fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> App
         "reason": guidance.reason,
         "nextStep": guidance.next_step,
     });
+    if let Some(sub_reason) = sub_reason {
+        refusal["detail"] = json!(sub_reason.as_str());
+    }
     if let Some(meta) = refusal_meta {
         if let Some(driver_code) = meta.driver_code {
             refusal["driverCode"] = json!(driver_code);
@@ -279,6 +289,28 @@ pub(super) fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> App
         effect: Effect::NotSent,
         image: None,
     }
+}
+
+/// A Tier 2 refusal's static guidance and, for `save_panel_restricted`, the driver's sub-reason
+/// token that becomes the refusal's `detail` (a known one picks its own guidance).
+fn refusal_guidance_and_detail(
+    raw_code: &str,
+    envelope: &Value,
+) -> (
+    crate::cua::refusal_routing::PassThroughGuidance,
+    Option<SafeRefusalCode>,
+) {
+    let sub_reason = crate::cua::save_panel_refusal::save_panel_sub_reason(
+        Some(raw_code),
+        driver_structured_payload(envelope),
+    );
+    let guidance = sub_reason
+        .as_ref()
+        .and_then(|sub| {
+            crate::cua::save_panel_refusal::save_panel_sub_reason_guidance(sub.as_str())
+        })
+        .unwrap_or_else(|| pass_through_guidance(raw_code));
+    (guidance, sub_reason)
 }
 
 /// Builds a clean Tier 2 Pass-Through refusal for background `type_text` when the driver reported
@@ -389,7 +421,7 @@ pub(super) fn input_reply_from_result(
         let raw_code = driver_refusal_code(reply).unwrap_or("driver_refused");
         if classify_refusal_tier(Some(raw_code), "driver_refused") == RefusalTier::PassThrough {
             let safe_code = SafeRefusalCode::parse_or_unknown(raw_code);
-            let guidance = pass_through_guidance(raw_code);
+            let (guidance, sub_reason) = refusal_guidance_and_detail(raw_code, reply);
             let action = match result.recovery_action.unwrap_or(guidance.recovery_action) {
                 RecoveryAction::Retry => RecoveryAction::Retry,
                 _ => RecoveryAction::UseDifferentTool,
@@ -405,6 +437,9 @@ pub(super) fn input_reply_from_result(
                 "reason": guidance.reason,
                 "nextStep": guidance.next_step,
             });
+            if let Some(sub_reason) = sub_reason {
+                refusal["detail"] = json!(sub_reason.as_str());
+            }
             if let Some(next_call) = next_call {
                 refusal["nextCall"] = json!(next_call);
             }

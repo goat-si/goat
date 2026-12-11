@@ -1,4 +1,4 @@
-import { presentThreadShell } from "@goat/client-runtime/state/shell";
+import { presentThreadShell } from "@goat2/client-runtime/state/shell";
 import type {
   EnvironmentId,
   ThreadId,
@@ -6,7 +6,7 @@ import type {
   ModelSelection,
   RuntimeMode,
   ProviderInteractionMode,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 
 export function draftThreadShell(input: {

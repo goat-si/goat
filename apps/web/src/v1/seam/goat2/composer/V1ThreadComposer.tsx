@@ -17,7 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { resolveModelVideoInput } from "@goat2/client";
-import type { RuntimeMode } from "@goat/contracts";
+import type { RuntimeMode } from "@goat2/contracts";
 import { selectUsage, type UsageSelection } from "../../../../agents/usageSelection.ts";
 import { deriveComposerUsageThreshold } from "../../../../composer/usageThreshold.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";

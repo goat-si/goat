@@ -4,8 +4,8 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerSettings,
-} from "@goat/contracts";
-import { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
+} from "@goat2/contracts";
+import { deriveGoatBotModelSettings } from "@goat2/client-runtime/goatBot";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

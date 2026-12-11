@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { DeviceDuoViewport } from "./DeviceDuoViewport";
 
 const mocks = vi.hoisted(() => ({ sinks: [] as Array<{ dispose: ReturnType<typeof vi.fn> }> }));
-vi.mock("@goat/client-runtime/device/frame", () => ({
+vi.mock("@goat2/client-runtime/device/frame", () => ({
   createCanvasFrameSink: () => {
     const sink = { present: vi.fn(), dispose: vi.fn() };
     mocks.sinks.push(sink);

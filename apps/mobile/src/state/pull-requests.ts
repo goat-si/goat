@@ -4,8 +4,8 @@ import {
   createPullRequestStackAtomFamily,
   patchPullRequestListEntries,
   pullRequestPendingEditsAtom,
-} from "@goat/client-runtime/state/pull-requests";
-import type { EnvironmentId, PullRequestListInput } from "@goat/contracts";
+} from "@goat2/client-runtime/state/pull-requests";
+import type { EnvironmentId, PullRequestListInput } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";

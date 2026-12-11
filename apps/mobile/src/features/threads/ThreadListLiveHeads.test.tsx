@@ -4,7 +4,7 @@
 import { FleetInterestSession } from "@goat2/client/fleet-interest";
 import { applyFleetSummaryFrame, createFleetSummaryState, encodeRemoteMachineThreadId } from "@goat2/client";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER } from "@goat2/client/testing/fleetLiveHeads";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { remoteMachineKey } from "../fleet/threadMachine";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";

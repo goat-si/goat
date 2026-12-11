@@ -1,17 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   checkInRoutineInput,
   findCheckInRoutine,
   WEEKDAY_LABELS,
-} from "@goat/client-runtime/scheduledTasks";
+} from "@goat2/client-runtime/scheduledTasks";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, ScheduledTask, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, ScheduledTask, ThreadId } from "@goat2/contracts";
 import { useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { appAtomRegistry } from "../../state/atom-registry";

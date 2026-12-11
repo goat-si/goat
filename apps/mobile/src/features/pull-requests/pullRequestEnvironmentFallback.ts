@@ -1,5 +1,5 @@
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import type { EnvironmentConnectionSummary } from "@goat/client-runtime/state/presentation";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentConnectionSummary } from "@goat2/client-runtime/state/presentation";
 
 export type PullRequestEnvironmentTarget = {
   readonly environmentId: string;

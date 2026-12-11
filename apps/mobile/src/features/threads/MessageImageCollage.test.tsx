@@ -1,4 +1,4 @@
-import { EnvironmentId, type ChatImageAttachment } from "@goat/contracts";
+import { EnvironmentId, type ChatImageAttachment } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

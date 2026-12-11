@@ -1,6 +1,6 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId, ProjectId } from "@goat/contracts";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import type { EnvironmentShellStatus } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";

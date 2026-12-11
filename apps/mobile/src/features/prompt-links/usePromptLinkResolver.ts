@@ -1,23 +1,23 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { availableScratchWorkspaceRoot } from "@goat/client-runtime/operations/projects";
+import { availableScratchWorkspaceRoot } from "@goat2/client-runtime/operations/projects";
 import {
   findPromptLinkProjects,
   findPromptLinkPullRequestThread,
   resolvePromptLinkModelSelection,
-} from "@goat/client-runtime/prompt-links";
+} from "@goat2/client-runtime/prompt-links";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   parseNewThreadLink,
   type LinkedPrompt,
   type PromptLinkPullRequest,
   type PromptLinkRepository,
-} from "@goat/shared/promptLinks";
+} from "@goat2/shared/promptLinks";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";

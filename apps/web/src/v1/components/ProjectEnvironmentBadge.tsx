@@ -1,4 +1,4 @@
-import type { EnvironmentId, EnvironmentMachineKind } from "@goat/contracts";
+import type { EnvironmentId, EnvironmentMachineKind } from "@goat2/contracts";
 
 import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";

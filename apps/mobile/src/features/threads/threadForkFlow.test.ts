@@ -6,7 +6,7 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2ThreadForkResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 

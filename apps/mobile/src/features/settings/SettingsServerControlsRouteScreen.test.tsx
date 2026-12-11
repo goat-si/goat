@@ -1,5 +1,5 @@
-import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@goat/contracts";
-import type { AgentToolListing } from "@goat/contracts/agentSurface/listing";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@goat2/contracts";
+import type { AgentToolListing } from "@goat2/contracts/agentSurface/listing";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import type { ReactNode } from "react";

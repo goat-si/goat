@@ -1,5 +1,5 @@
-import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { ActiveTurnComposerAction } from "@goat2/client-runtime/state/composer-dispatch";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type {
   ChatAttachment,
   EnvironmentId,
@@ -9,7 +9,7 @@ import type {
   RuntimeMode,
   ServerConfig as GoatServerConfig,
   UsageLimitsReport,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ReactNode, RefObject } from "react";
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { RemoteClientConnectionState } from "../../lib/connection";

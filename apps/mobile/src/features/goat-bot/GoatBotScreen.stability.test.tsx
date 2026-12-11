@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "./goatBotScreenTestHarness";
-import type { BotProfile } from "@goat/contracts";
+import type { BotProfile } from "@goat2/contracts";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 

@@ -1,5 +1,5 @@
 import { PROJECT_ICON_COLORS } from "./projectIconColors";
-import type { ProjectIconColor } from "@goat/contracts";
+import type { ProjectIconColor } from "@goat2/contracts";
 
 export interface ProjectIdentity {
   readonly monogram: string;

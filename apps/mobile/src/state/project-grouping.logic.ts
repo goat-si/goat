@@ -1,5 +1,5 @@
-import type { ProjectGroupingSettings } from "@goat/client-runtime/state/project-grouping";
-import type { SidebarProjectGroupingMode } from "@goat/contracts";
+import type { ProjectGroupingSettings } from "@goat2/client-runtime/state/project-grouping";
+import type { SidebarProjectGroupingMode } from "@goat2/contracts";
 
 import type { Preferences } from "../persistence/mobile-preferences";
 

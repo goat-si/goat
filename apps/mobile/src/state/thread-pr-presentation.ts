@@ -1,22 +1,22 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type {
   ExecutionEnvironmentCapabilities,
   PullRequestSummary,
   ThreadPullRequestKey,
   ThreadPullRequestLink,
   VcsStatusResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   sourceControlClients,
   type ChangeRequestTerminology,
-} from "@goat/client-runtime/source-control-clients";
+} from "@goat2/client-runtime/source-control-clients";
 
 import {
   legacyThreadPullRequestKey,
   resolveThreadCurrentPullRequestLink,
   resolveThreadPullRequestBadge,
   threadPullRequestKeyOf,
-} from "@goat/client-runtime/thread-pull-requests";
+} from "@goat2/client-runtime/thread-pull-requests";
 
 export type ThreadPr = NonNullable<VcsStatusResult["pr"]>;
 

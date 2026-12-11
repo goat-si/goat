@@ -3,8 +3,8 @@ import {
   type ConnectionCatalogEntry,
   type NetworkStatus,
   type SupervisorConnectionState,
-} from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

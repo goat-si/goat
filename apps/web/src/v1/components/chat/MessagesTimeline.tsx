@@ -23,7 +23,7 @@ import { MarkdownFindContext } from "./markdownFindContext";
 import { useChatCanvas } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
 import { UserMessageTurnMemory, TurnMemoryViewContext, timelineMemoryKey, createTurnMemoryViewScheduler, selectTimelineMemoryKeys, useOptionalHostClient, useTimelineThreadId } from "./TurnMemoryDetails";
-import type { WorktreeSetupSnapshot } from "@goat/contracts";
+import type { WorktreeSetupSnapshot } from "@goat2/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
@@ -34,16 +34,16 @@ import {
   type ServerProviderSkill,
   type RunId,
   ThreadId,
-} from "@goat/contracts";
-import { parseScopedThreadKey } from "@goat/client-runtime/environment";
-import { resolveWorkGroupScrollAnchor } from "@goat/client-runtime/work-log/scroll-anchor";
-import type { WorkflowOpening } from "@goat/client-runtime/state/subagentRuntime";
+} from "@goat2/contracts";
+import { parseScopedThreadKey } from "@goat2/client-runtime/environment";
+import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
+import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
-import { resolveChatListAnchoredEndSpace } from "@goat/shared/chatList";
+import { resolveChatListAnchoredEndSpace } from "@goat2/shared/chatList";
 import {
   memo,
   use,
@@ -61,7 +61,7 @@ import {
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
 import { type TimelineEntry } from "../../session-logic";
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import type { OpenTurnDiff } from "../../diffPanelStore";
 import { BotIcon, ChevronDownIcon, ChevronRightIcon } from "~/components/solar";
@@ -94,11 +94,11 @@ import { type ThreadFindMatch } from "./threadFind";
 import { useThreadFindNavigation } from "./useThreadFindNavigation";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { CloudRunTimelineRow, WorktreeSetupTimelineRow } from "./TimelineEnvironmentRows";
-import type { CloudRunCard as CloudRunCardModel } from "@goat/client-runtime/state/cloud-task";
+import type { CloudRunCard as CloudRunCardModel } from "@goat2/client-runtime/state/cloud-task";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
-import { type TimestampFormat } from "@goat/contracts/settings";
+import { type TimestampFormat } from "@goat2/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";

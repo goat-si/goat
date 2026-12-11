@@ -1,8 +1,8 @@
-import type { OlderSettledScope } from "@goat/client-runtime/state/threads";
+import type { OlderSettledScope } from "@goat2/client-runtime/state/threads";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { ThreadPriorityHolds } from "@goat/client-runtime/state/thread-list-priority";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { ThreadPriorityHolds } from "@goat2/client-runtime/state/thread-list-priority";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";

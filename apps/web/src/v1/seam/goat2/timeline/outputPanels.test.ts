@@ -35,6 +35,11 @@ const FILES = [
     adapted: "    <OutputLoadError error={props.error} />", original: "    <div className=\"text-destructive\">Couldn&apos;t load output: {props.error}</div>" },
 ];
 
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/);
+// map them back before comparing with the GOAT 1 bytes.
+const undoPackageRename = (source: string) =>
+  source.replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
+
 describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
   for (const f of FILES) {
     it(f.file + " is v1's byte for byte without the adaptation", () => {
@@ -47,7 +52,7 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
         expect(source.split(ROLLBACK_ADAPTED).length - 1).toBe(1);
         source = source.replace(ROLLBACK_IMPORT, () => "").replace(ROLLBACK_ADAPTED, () => ROLLBACK_ORIGINAL);
       }
-      expect(createHash("sha256").update(source).digest("hex")).toBe(f.v1);
+      expect(createHash("sha256").update(undoPackageRename(source)).digest("hex")).toBe(f.v1);
     });
   }
 });

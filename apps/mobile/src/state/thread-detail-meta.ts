@@ -1,7 +1,7 @@
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
-} from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/threads";
 import * as Option from "effect/Option";
 
 export interface ThreadDetailMeta {

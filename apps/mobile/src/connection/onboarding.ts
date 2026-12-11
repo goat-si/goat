@@ -1,9 +1,9 @@
-import { ConnectionOnboarding } from "@goat/client-runtime/connection";
+import { ConnectionOnboarding } from "@goat2/client-runtime/connection";
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 
 import { connectionAtomRuntime } from "./runtime";

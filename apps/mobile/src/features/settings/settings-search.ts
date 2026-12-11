@@ -1,4 +1,4 @@
-import { foldSearchQuery, rankSearchItems, scoreSearchTerms } from "@goat/shared/paletteSearch";
+import { foldSearchQuery, rankSearchItems, scoreSearchTerms } from "@goat2/shared/paletteSearch";
 import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 
 import type { SettingsPageTarget } from "./components/settings-page-targets";

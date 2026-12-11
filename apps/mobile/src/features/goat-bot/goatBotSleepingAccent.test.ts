@@ -1,6 +1,6 @@
 import * as NodeFS from "node:fs";
 
-import { GOAT_BOT_COLORS, contrastRatio, goatBotAccent } from "@goat/client-runtime/goatBot";
+import { GOAT_BOT_COLORS, contrastRatio, goatBotAccent } from "@goat2/client-runtime/goatBot";
 import { expect, it } from "vite-plus/test";
 
 import { goatBotSleepingAccent } from "./goatBotSleepingAccent";

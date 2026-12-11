@@ -5,13 +5,13 @@ import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
   BearerConnectionTarget,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import {
   type ConnectionCatalogDocument,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   registerConnectionInCatalog,
-} from "@goat/client-runtime/platform";
-import { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/platform";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

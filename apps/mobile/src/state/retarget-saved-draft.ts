@@ -1,4 +1,4 @@
-import type { EnvironmentId, ProjectId } from "@goat/contracts";
+import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 
 import { appAtomRegistry } from "./atom-registry";
 import {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ProviderDriverKind, ThreadId } from "@goat/contracts";
-import type { VoiceInputState } from "@goat/client-runtime/voice-input";
+import { EnvironmentId, ProviderDriverKind, ThreadId } from "@goat2/contracts";
+import type { VoiceInputState } from "@goat2/client-runtime/voice-input";
 import { AsyncResult } from "effect/reactivity";
 import { act, useImperativeHandle, useState, type ReactNode, type RefObject } from "react";
 import { createRoot } from "react-dom/client";

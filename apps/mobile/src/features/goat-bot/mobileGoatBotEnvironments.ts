@@ -1,7 +1,7 @@
 import {
   environmentSupportsChannelLedger,
   type GoatBotEnvironmentInput,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 
 import type { EnvironmentPresentation } from "../../state/environments";
 

@@ -1,5 +1,5 @@
-import type { NoteOutboxRow } from "@goat/client-runtime/notes";
-import type { NoteSummary, NotesEvent, NotesStartWorkInput, NoteThreadLink } from "@goat/contracts";
+import type { NoteOutboxRow } from "@goat2/client-runtime/notes";
+import type { NoteSummary, NotesEvent, NotesStartWorkInput, NoteThreadLink } from "@goat2/contracts";
 
 export interface NotesFeed {
   readonly notes: ReadonlyArray<NoteSummary>;

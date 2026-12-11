@@ -1,6 +1,6 @@
 import Constants from "expo-constants";
 import { type ReleaseChannel, releaseResourceAttributes } from "@goat2/client/release-resource";
-import * as RelayTracing from "@goat/shared/relayTracing";
+import * as RelayTracing from "@goat2/shared/relayTracing";
 
 export interface TracingConfig {
   readonly tracesUrl: string;

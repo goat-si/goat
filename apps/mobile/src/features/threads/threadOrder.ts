@@ -1,12 +1,12 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   activeThreadSortKey,
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
-} from "@goat/client-runtime/state/thread-sort";
-import { effectiveSnoozed } from "@goat/client-runtime/state/thread-settled";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-sort";
+import { effectiveSnoozed } from "@goat2/client-runtime/state/thread-settled";
+import type { EnvironmentId } from "@goat2/contracts";
 
 export type ThreadMoveDestination =
   | "up"

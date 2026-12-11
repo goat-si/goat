@@ -1,5 +1,5 @@
-import { Persistence } from "@goat/client-runtime/platform";
-import { EnvironmentId } from "@goat/contracts";
+import { Persistence } from "@goat2/client-runtime/platform";
+import { EnvironmentId } from "@goat2/contracts";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -25,7 +25,7 @@ vi.mock("../state/thread-composer-error", () => ({
 vi.mock("../features/goat-bot/useMobileGoatBotSession", () => ({
   disposeMobileGoatBotEnvironment: state.bot,
 }));
-vi.mock("@goat/client-runtime/goatBot", () => ({ forgetNewBotEnvironment: state.forget }));
+vi.mock("@goat2/client-runtime/goatBot", () => ({ forgetNewBotEnvironment: state.forget }));
 vi.mock("./penDirectAddrs", () => ({ forgetPenDirectAddrsForEnvironment: state.penAddrs }));
 vi.mock("../features/agent-awareness/penPushRuntime", () => ({
   forgetPenPushEnvironment: state.penPush,

@@ -1,5 +1,5 @@
-import { clearBotTemplateDraft, readBotTemplateDraft } from "@goat/client-runtime/goatBot";
-import type { BotProfile } from "@goat/contracts";
+import { clearBotTemplateDraft, readBotTemplateDraft } from "@goat2/client-runtime/goatBot";
+import type { BotProfile } from "@goat2/contracts";
 import { useEffect } from "react";
 
 export function useMobileBotTemplateDraft(

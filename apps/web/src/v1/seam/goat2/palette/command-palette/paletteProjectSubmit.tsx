@@ -10,18 +10,18 @@ import {
   githubIncompleteOwnerRepositoryMessage,
   normalizePastedCloneUrl,
   addProjectRemoteSourceProvider,
-} from "@goat/client-runtime/operations/projects";
+} from "@goat2/client-runtime/operations/projects";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import {
   isAtomCommandInterrupted,
   settlePromise,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { readEnvironmentProxiedByHub, readEnvironmentScope } from "../../../../state/session";
 import { reportProjectFailure } from "../../../../hooks/useProjectGroupUpdate";
 import {

@@ -1,6 +1,6 @@
 // Bridge for v1 state/projectClones.ts @ 916b5ccc1b2: the local host owns clone snapshots.
 import { useSyncExternalStore } from "react";
-import { ProjectId, type EnvironmentId, type ProjectCloneSnapshot, type ScopedProjectRef } from "@goat/contracts";
+import { ProjectId, type EnvironmentId, type ProjectCloneSnapshot, type ScopedProjectRef } from "@goat2/contracts";
 import type { ProjectCloneSnapshot as HostClone } from "@goat2/contracts-rs";
 import { scopedProjectKey } from "@goat2/client/scoped-refs";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";

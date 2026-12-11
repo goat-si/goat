@@ -3,7 +3,7 @@
 // V1ThreadTimeline provides them here so asset URL seams, diff/file seams, and MarkdownThreadLink's
 // `conversation://<uuid>` resolver can resolve targets against the current thread's cards and subagents.
 import { createContext, useContext } from "react";
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { ConversationSubagentCandidate } from "./conversationLinks.ts";
 
 export interface TimelineConversationLinkContextValue {

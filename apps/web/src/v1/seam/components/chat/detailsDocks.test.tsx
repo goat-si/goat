@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
 import { item as fakeItem, line as fakeLine } from "../../../../host/fakeHost.ts";

@@ -1,4 +1,4 @@
-import type { PullRequestActivity, PullRequestCheck, PullRequestComment } from "@goat/contracts";
+import type { PullRequestActivity, PullRequestCheck, PullRequestComment } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   checkStatus,

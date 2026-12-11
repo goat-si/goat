@@ -1,23 +1,23 @@
-import { REASONING_EFFORT_OPTION_IDS } from "@goat/client-runtime/state/thread-execution";
+import { REASONING_EFFORT_OPTION_IDS } from "@goat2/client-runtime/state/thread-execution";
 import {
   formatSubagentDisplayTitle,
   resolveSubagentMetadata,
   subagentCardDetail,
   subagentDetailPreview,
-} from "@goat/client-runtime/state/subagent-display";
+} from "@goat2/client-runtime/state/subagent-display";
 import {
   isActiveSubagentStatus,
   promptTitle,
   type RuntimeSubagent,
   type SubagentWorkflowGroup,
-} from "@goat/client-runtime/state/subagentRuntime";
+} from "@goat2/client-runtime/state/subagentRuntime";
 import type {
   EnvironmentId,
   OrchestrationV2Subagent,
   ServerProvider,
   ThreadId,
-} from "@goat/contracts";
-import { resolveSelectableModel } from "@goat/shared/model";
+} from "@goat2/contracts";
+import { resolveSelectableModel } from "@goat2/shared/model";
 
 export type SubagentRowTone = "working" | "completed" | "failed" | "stopped";
 

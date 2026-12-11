@@ -219,8 +219,8 @@ vi.mock("../../state/channels", () => ({
   },
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => [] } }));
-vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
-  ...(await original<typeof import("@goat/client-runtime/state/runtime")>()),
+vi.mock("@goat2/client-runtime/state/runtime", async (original) => ({
+  ...(await original<typeof import("@goat2/client-runtime/state/runtime")>()),
   runAtomCommand: (
     _registry: unknown,
     _command: unknown,
@@ -275,8 +275,8 @@ async function standInOpen(relativePath: string) {
     } as const;
   }
 }
-import { EnvironmentId, ThreadId } from "@goat/contracts";
-import { botFileReads } from "@goat/client-runtime/goatBot";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { botFileReads } from "@goat2/client-runtime/goatBot";
 import { GoatBotScreen, GoatBotTimelineRow } from "./GoatBotScreen";
 import { chatFilesScope, GoatBotFilesProvider } from "./GoatBotReplyFiles";
 import { useBotFileOpener } from "./MobileBotFileViewer";

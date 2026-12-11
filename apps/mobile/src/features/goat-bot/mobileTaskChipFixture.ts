@@ -1,4 +1,4 @@
-import { ChannelTaskChip } from "@goat/contracts";
+import { ChannelTaskChip } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 const decodeChip = Schema.decodeUnknownSync(ChannelTaskChip);

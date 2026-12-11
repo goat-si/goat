@@ -1,7 +1,7 @@
-import { EnvironmentId, ProjectId } from "@goat/contracts";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import type { HomeProjectScope } from "../home/homeThreadList";
 import { IncomingShareInbox } from "../sharing/incoming-share-inbox";
 import type { IncomingShareDraft } from "../sharing/incoming-share-model";

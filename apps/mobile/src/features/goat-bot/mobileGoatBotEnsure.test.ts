@@ -3,8 +3,8 @@ import {
   retryGoatBotEnsure,
   startGoatBotEnsure,
   syncGoatBotEnsure,
-} from "@goat/client-runtime/goatBot";
-import { EnvironmentId, ProjectId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   settleMobileGoatBotEnsure,

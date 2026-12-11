@@ -1,6 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { ChannelInputId, CommandId, ThreadId, type ScheduledTaskRecentRun } from "@goat/contracts";
+import { ChannelInputId, CommandId, ThreadId, type ScheduledTaskRecentRun } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 type Props = Record<string, unknown> & { children?: ReactNode };

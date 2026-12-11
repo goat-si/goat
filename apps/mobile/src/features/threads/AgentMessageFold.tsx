@@ -1,5 +1,5 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { EnvironmentId, RemoteSenderAttribution, ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import type { EnvironmentId, RemoteSenderAttribution, ThreadId } from "@goat2/contracts";
 import * as Haptics from "expo-haptics";
 import { Pressable, type ColorValue } from "react-native";
 

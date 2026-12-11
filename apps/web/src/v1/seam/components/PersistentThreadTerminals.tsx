@@ -11,7 +11,7 @@ import { effectiveWritableThreadCwd } from "../../../host/threadCwd.ts";
 // offers "Move terminal to right panel" for its active terminal; a panel tab offers "Move terminal to drawer".
 // Each place shows its own open and close failures (and both the list failure); terminal tabs drop terminals the host
 // no longer lists (useReconcilePanelTerminals).
-import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import type { TerminalSummary } from "../../../host/wire.ts";

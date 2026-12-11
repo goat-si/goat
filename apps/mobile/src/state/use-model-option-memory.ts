@@ -1,4 +1,4 @@
-import type { ProviderOptionSelection } from "@goat/contracts";
+import type { ProviderOptionSelection } from "@goat2/contracts";
 import { appAtomRegistry } from "./atom-registry";
 import {
   modelOptionMemoryAtom,

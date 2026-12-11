@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import type { KeybindingCommand } from "@goat/contracts";
+import type { KeybindingCommand } from "@goat2/contracts";
 import type { ReactNode, RefObject } from "react";
 import { MinusIcon, SearchIcon, TriangleAlertIcon } from "~/components/solar";
 import { cn } from "../../lib/utils";

@@ -1,5 +1,5 @@
 // The inbound side of a host socket, shared by the Web transport (apps/web/src/host/transport.ts) and the phone wire
-// (packages/v1/client-runtime/src/goat2/wire.ts, phoneHello.ts): one text frame -> one frame object, and the phone
+// (packages/client-runtime/src/goat2/wire.ts, phoneHello.ts): one text frame -> one frame object, and the phone
 // router's phone_hello handshake with its protocol version gate. Pure: callers own the socket and the error text.
 import {
   HOST_TYPES,

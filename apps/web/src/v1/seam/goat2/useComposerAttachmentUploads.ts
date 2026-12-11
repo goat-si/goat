@@ -4,7 +4,7 @@ import {
   deduplicateAttachmentBatch,
 } from "@goat2/client";
 import { useRenderPhase } from "../../../lib/renderPhase.ts";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { videoMimeType } from "./composer/videoMime";
 import {

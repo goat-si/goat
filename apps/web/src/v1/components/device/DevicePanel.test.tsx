@@ -2,8 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DeviceHostId, DeviceId, EnvironmentId, ThreadId, type DeviceServiceState } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { DeviceHostId, DeviceId, EnvironmentId, ThreadId, type DeviceServiceState } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { resetDeviceStateStoreForTests } from "../../seam/state/device";
 import { DevicePanel } from "./DevicePanel";

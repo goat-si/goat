@@ -1,4 +1,4 @@
-import { ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   planClaudeAccount,

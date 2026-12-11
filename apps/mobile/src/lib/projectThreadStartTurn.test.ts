@@ -1,4 +1,4 @@
-import { ProjectId, ProviderInstanceId } from "@goat/contracts";
+import { ProjectId, ProviderInstanceId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { serializeComposerMessageForServer } from "./composerContext";

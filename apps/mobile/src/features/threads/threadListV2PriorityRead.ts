@@ -1,11 +1,11 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   resolveThreadPriorityRank,
   selectPriorityClear,
   selectPriorityMarkReadTargets,
   withFoldedUnseen,
   type ThreadPriorityReadPlan,
-} from "@goat/client-runtime/state/thread-list-priority";
+} from "@goat2/client-runtime/state/thread-list-priority";
 
 import type { ThreadListV2FoldedUnseen, ThreadListV2Item } from "./threadListV2";
 

@@ -11,7 +11,7 @@ import {
   ThreadId,
   ThreadPullRequestLink,
   type OrchestrationV2Subagent,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { act, createElement, type ReactNode } from "react";

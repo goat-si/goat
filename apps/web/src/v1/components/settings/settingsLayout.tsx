@@ -1,10 +1,10 @@
 import { useGT, useMessages } from "gt-react";
 import { SettingsGroup } from "./SettingsGroup";
-import { AuthSettingsWriteScope } from "@goat/contracts";
+import { AuthSettingsWriteScope } from "@goat2/contracts";
 import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/environments";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { InfoIcon, UndoIcon as Undo2Icon } from "~/components/solar";
-import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@goat/contracts";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@goat2/contracts";
 import * as Equal from "effect/Equal";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { createContext, type ComponentPropsWithoutRef, type ReactNode, useContext } from "react";

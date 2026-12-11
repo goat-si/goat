@@ -7,7 +7,7 @@ import {
   pullRequestRoutingConnectionKey,
   pullRequestRoutingPermissionFor,
   type PullRequestRoutingPermission,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 

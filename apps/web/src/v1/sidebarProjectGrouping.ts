@@ -1,11 +1,11 @@
-import { selectGroupDefaultProject } from "@goat/client-runtime/state/project-grouping";
-import type { EnvironmentId, ScopedProjectRef, SidebarProjectGroupingMode } from "@goat/contracts";
+import { selectGroupDefaultProject } from "@goat2/client-runtime/state/project-grouping";
+import type { EnvironmentId, ScopedProjectRef, SidebarProjectGroupingMode } from "@goat2/contracts";
 import {
   buildProjectGroups,
   derivePhysicalProjectKey,
   type ProjectGroupingSettings,
 } from "./logicalProject";
-import { resolveScratchProjectScopeKey } from "@goat/client-runtime/state/project-grouping";
+import { resolveScratchProjectScopeKey } from "@goat2/client-runtime/state/project-grouping";
 import type { Project } from "./types";
 
 export function withProjectGroupingOverride(

@@ -1,5 +1,5 @@
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { BotId, ChannelSearchBotTasksResult, EnvironmentId } from "@goat/contracts";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { BotId, ChannelSearchBotTasksResult, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";

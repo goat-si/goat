@@ -1,5 +1,5 @@
-import { parseScopedThreadKey, scopedThreadKey } from "@goat/client-runtime/environment";
-import { type ScopedThreadRef } from "@goat/contracts";
+import { parseScopedThreadKey, scopedThreadKey } from "@goat2/client-runtime/environment";
+import { type ScopedThreadRef } from "@goat2/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { resolveStorage } from "./lib/storage";

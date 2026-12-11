@@ -1,4 +1,4 @@
-import type { CloudRunCard } from "@goat/client-runtime/state/cloud-task";
+import type { CloudRunCard } from "@goat2/client-runtime/state/cloud-task";
 import { formatDuration } from "@goat2/client/orchestration-timing";
 import { Alert, Linking, Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

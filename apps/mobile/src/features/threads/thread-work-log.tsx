@@ -19,7 +19,7 @@ import { FileChangeInlineDiff } from "./FileChangeInlineDiff";
 import {
   getQuestionAnswerPreview,
   hasQuestionAnswer,
-} from "@goat/client-runtime/work-log/user-input";
+} from "@goat2/client-runtime/work-log/user-input";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { type AppSymbolName, SymbolView } from "../../components/ui/AppSymbol";
@@ -59,21 +59,21 @@ import {
   type ScopedThreadRef,
   type ThreadId,
   type ToolActivityIcon,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { useReasoningText } from "../../state/entities";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { toolActivityFaviconUrl } from "@goat2/client/favicon";
-import { isJavaScriptReplTool } from "@goat/shared/toolActivity";
+import { isJavaScriptReplTool } from "@goat2/shared/toolActivity";
 import {
   computerUseDisplayInput,
   computerUseRun,
   hasComputerUseHistory,
-} from "@goat/client-runtime/work-log/computer-use";
+} from "@goat2/client-runtime/work-log/computer-use";
 import { compactWorkEntryText } from "../../lib/workEntryRowLabel";
 import { commandCodeText, ReplCodeText } from "./ReplCodeText";
 import {
@@ -96,7 +96,7 @@ import {
   toolCallLines,
   turnItemOutputImages,
   turnItemOutputText,
-} from "@goat/client-runtime/work-log/item-detail";
+} from "@goat2/client-runtime/work-log/item-detail";
 import { useTurnItemDetail } from "../../state/queries";
 import {
   resolveThreadWorkGroupInitialScroll,
@@ -107,7 +107,7 @@ import {
   resolveWorkEntryToolPresentation,
   toolGroupAction,
   workEntryViewedImagePath,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import {
   computerUseAppName,
   computerUseAppToolIcon,
@@ -120,7 +120,7 @@ import {
   type WorkLogLineCounts,
 } from "@goat2/client/work-log";
 import { PullRequestDiffStats } from "../pull-requests/PullRequestPresentation";
-import { notificationChildThreadId } from "@goat/client-runtime/state/thread-execution";
+import { notificationChildThreadId } from "@goat2/client-runtime/state/thread-execution";
 import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText";
 import type { FilePreviewSource } from "../../components/FilePreviewModal";
 import { FilePreviewGallery } from "../../components/FilePreviewGallery";
@@ -1569,7 +1569,7 @@ export function ThreadWorkGroupToggle(props: {
   readonly summaryKind: ToolGroupSummaryKind;
   readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "brain";
   readonly themeAppearance: "light" | "dark";
-  readonly toolSurface?: import("@goat/contracts").ToolActivitySurface;
+  readonly toolSurface?: import("@goat2/contracts").ToolActivitySurface;
   readonly toolIcon?: ToolActivityIcon;
   readonly hasFailure: boolean;
   readonly shimmer: boolean;

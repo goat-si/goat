@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadHistoryArchive } from "@goat/contracts";
+import type { OrchestrationV2ThreadHistoryArchive } from "@goat2/contracts";
 
 import { ArchiveIcon } from "~/components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";

@@ -1,10 +1,10 @@
-import { makeShellCacheRecord, StoredOrchestrationShellSnapshot } from "@goat/client-runtime/platform";
+import { makeShellCacheRecord, StoredOrchestrationShellSnapshot } from "@goat2/client-runtime/platform";
 import {
   type EnvironmentId,
   type OrchestrationV2ShellSnapshot,
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadShellJson,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

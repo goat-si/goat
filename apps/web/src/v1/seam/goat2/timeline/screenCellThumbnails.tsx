@@ -5,7 +5,7 @@
 // and opens the unified ExpandedImageDialog (zoom, pan, copy, save, gallery swipe).
 import { createContext, use, useContext, useEffect, useState } from "react";
 import { isKnownTurnItem, type ScreenCellImageRef } from "@goat2/contracts-rs";
-import type { AssetResource } from "@goat/contracts";
+import type { AssetResource } from "@goat2/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
 import { useWebT } from "../../../../i18n/index.ts";

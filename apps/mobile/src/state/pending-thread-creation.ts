@@ -1,11 +1,11 @@
-import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { LocalThreadMessage } from "../lib/threadActivity";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   type ThreadId,
-} from "@goat/contracts";
-import { asLaunchingThread } from "@goat/client-runtime/state/thread-inbox";
+} from "@goat2/contracts";
+import { asLaunchingThread } from "@goat2/client-runtime/state/thread-inbox";
 import { Atom } from "effect/reactivity";
 import * as DateTime from "effect/DateTime";
 

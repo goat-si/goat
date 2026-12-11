@@ -1,4 +1,4 @@
-import type { ChannelBotNote } from "@goat/contracts";
+import type { ChannelBotNote } from "@goat2/contracts";
 
 /** A new wording being written for one note, with what finds that note again in a later read. */
 export interface MobileNoteWording {

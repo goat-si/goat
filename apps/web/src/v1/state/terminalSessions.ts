@@ -6,7 +6,7 @@ import {
   selectRunningSubprocessTerminalIds,
   type KnownTerminalSession,
   type TerminalSessionState,
-} from "@goat/client-runtime/state/terminal";
+} from "@goat2/client-runtime/state/terminal";
 import {
   EnvironmentId,
   ThreadId,
@@ -14,7 +14,7 @@ import {
   AuthTerminalOperateScope,
   TerminalAttachInput,
   type TerminalSummary,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

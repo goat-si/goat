@@ -31,6 +31,7 @@ impl CellState<'_> {
             input,
             windows_opened,
             cell_halted_by,
+            halt_lift,
             readiness,
             ..
         } = self;
@@ -69,6 +70,8 @@ impl CellState<'_> {
                 value
             }
         };
+        // The target whose successful fresh read this call is, when it is one.
+        let mut fresh_read_of: Option<String> = None;
         let response = match ready {
             AppReadiness::NotReady { code, next_step } => {
                 json!({"error":{"code":code,"message":next_step,"nextStep":next_step,"effectStarted":false}})
@@ -178,6 +181,12 @@ impl CellState<'_> {
                 if method.is_effecting() {
                     landed.lock().unwrap().insert(call_id);
                 }
+                let fresh_read = fresh_window_read(method, &args);
+                let target_id = accepted
+                    .as_ref()
+                    .and_then(|r| r.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let result = engine.call(ctx, method, args).await;
                 let effect = match &result {
                     Ok(reply) => reply.effect,
@@ -261,6 +270,9 @@ impl CellState<'_> {
                         let formatted = format_app_reply_response(method, &mut reply);
                         if formatted.halts_cell {
                             *cell_halted_by = Some(call_id);
+                            *halt_lift = target_id.clone().map(|target| (call_id, target));
+                        } else if fresh_read {
+                            fresh_read_of = target_id.clone();
                         }
                         // Host backstop (owner ruling): a reply larger than
                         // the cell's return limit is refused with a typed
@@ -302,12 +314,26 @@ impl CellState<'_> {
                         }
                         if method.is_effecting() && error.effect().may_have_landed() {
                             *cell_halted_by = Some(call_id);
+                            *halt_lift = target_id.clone().map(|target| (call_id, target));
                         }
                         serialize_app_error(&error)
                     }
                 }
             }
         };
+        // A fresh read of the very window an unknown input went to, delivered to the cell whole,
+        // shows what landed: the cell may act again on what it now sees. A read of another target,
+        // a halt from a batch or a phone, or a read refused for its size or image lifts nothing.
+        if let (Some(read_target), Some((halting_call, halted_target))) =
+            (fresh_read_of.as_deref(), halt_lift.as_ref())
+            && *cell_halted_by == Some(*halting_call)
+            && read_target == halted_target
+            && response.get("error").is_none()
+            && response.get("result").is_some()
+        {
+            *cell_halted_by = None;
+            *halt_lift = None;
+        }
         let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
         reply
             .as_object_mut()
@@ -317,4 +343,18 @@ impl CellState<'_> {
         record_screen_call(actions, &frame, &response, call_started);
         Ok(Flow::Continue)
     }
+}
+
+/// A desktop read that walks the window again: a full, depth-limited or diff read. A page of an
+/// earlier read (`after`, `within`) shows nothing new, and a query read shows only its hits, so
+/// neither lifts a cell's halt.
+pub(super) fn fresh_window_read(method: screen::app_port::AppMethod, args: &Value) -> bool {
+    matches!(
+        method,
+        screen::app_port::AppMethod::GetAccessibilityTree
+            | screen::app_port::AppMethod::GetWindowState
+    ) && ["after", "within", "withinBase", "query"]
+        .iter()
+        .all(|key| args.get(*key).is_none())
+        && args.get("mode").and_then(Value::as_str) != Some("query")
 }

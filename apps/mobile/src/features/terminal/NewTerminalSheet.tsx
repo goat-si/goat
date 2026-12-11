@@ -15,8 +15,8 @@ import {
   ProjectId,
   ThreadId,
   type EnvironmentId,
-} from "@goat/contracts";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";

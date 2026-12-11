@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Active Work live pill (Bot Chat, phone): one quiet pill naming the workers GOAT Bot left running, beside its own live
 // status. Hidden at 0 and while the chat waits on the person; one task opens in one tap, several open a compact picker.
-import type { ChannelTaskChip, ChannelTaskId, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { ChannelTaskChip, ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

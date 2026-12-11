@@ -1,6 +1,6 @@
 // Lifted from GOAT 1 apps/web/src/speech/streamingPcmEncoder.ts @ 916b5ccc1b2 (verbatim logic; constants from the
 // lifted v1 contracts): resamples microphone Float32 audio to 16 kHz little-endian PCM16 in one-second frames.
-import { VOICE_STREAM_MAX_AUDIO_BYTES, VOICE_STREAM_SAMPLE_RATE_HZ } from "../../../../packages/v1/contracts/src/voice.ts";
+import { VOICE_STREAM_MAX_AUDIO_BYTES, VOICE_STREAM_SAMPLE_RATE_HZ } from "../../../../packages/contracts/src/voice.ts";
 
 const FRAME_BYTES = VOICE_STREAM_SAMPLE_RATE_HZ * 2;
 const MIN_INPUT_SAMPLE_RATE_HZ = 8_000;

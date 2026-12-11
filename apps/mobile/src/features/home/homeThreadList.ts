@@ -2,18 +2,18 @@ import {
   buildProjectGroups,
   pickableProjectGroups,
   resolveScratchProjectScopeKey,
-} from "@goat/client-runtime/state/project-grouping";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/project-grouping";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   getThreadSortTimestamp,
   toSortableTimestamp,
-} from "@goat/client-runtime/state/thread-sort";
+} from "@goat2/client-runtime/state/thread-sort";
 import type {
   EnvironmentId,
   ScopedProjectRef,
   SidebarProjectGroupingMode,
   SidebarProjectSortOrder,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 

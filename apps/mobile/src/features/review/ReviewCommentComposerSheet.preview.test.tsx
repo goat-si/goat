@@ -98,7 +98,7 @@ vi.mock("./reviewDiffRendering", () => ({
 }));
 vi.mock("./highlightReviewSelectedLines", () => ({ highlightReviewSelectedLines: () => ({}) }));
 
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { ReviewCommentComposerSheet } from "./ReviewCommentComposerSheet";
 
 // A selection can span a whole file: the sheet's preview mounts the rows it shows, not all of them.

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Project, ServerProviderEntry } from "@goat2/contracts-rs";
-import { ProjectId } from "@goat/contracts";
+import { ProjectId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { NewThreadHero } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";

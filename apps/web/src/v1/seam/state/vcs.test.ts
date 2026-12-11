@@ -5,7 +5,7 @@ import { HostClient } from "../../../host/client.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { __resetNewThreadDraftForTests, targetNewThreadMachine } from "../goat2/newThreadDraft";
 import { getWorkspaceMutationRevision } from "../goat2/forge/forgePort";

@@ -1,4 +1,4 @@
-import type { ThreadId, WorktreeSetupSnapshot } from "@goat/contracts";
+import type { ThreadId, WorktreeSetupSnapshot } from "@goat2/contracts";
 
 /** A subscription can close or replay an older value during the setup handoff. */
 export function resolveWorktreeSetupSnapshot(

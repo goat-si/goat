@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { ThreadForkAvailability } from "@goat/client-runtime/state/thread-workflows";
+import type { ThreadForkAvailability } from "@goat2/client-runtime/state/thread-workflows";
 
 import {
   buildForkMenuActions,

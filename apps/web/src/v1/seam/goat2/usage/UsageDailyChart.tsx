@@ -1,7 +1,7 @@
 // Redesigned GOAT 2 Daily Usage Bar Chart ($dev-design: neutral chrome, color strictly in data & focus,
 // zero side-accent bars, crisp tabular-nums Y-axis & tooltip, full 1-day Today through All range support).
 import { useState } from "react";
-import type { UsageProviderKind } from "@goat/contracts";
+import type { UsageProviderKind } from "@goat2/contracts";
 import { formatDayShort, type DailyTotals } from "@goat2/usage-model";
 import { useWebT } from "../../../../i18n/index.ts";
 import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "../../../components/usage/usageProviders";

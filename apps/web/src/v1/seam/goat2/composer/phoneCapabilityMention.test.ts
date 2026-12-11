@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
-import { OrchestrationMessageContext } from "@goat/contracts";
+import { OrchestrationMessageContext } from "@goat2/contracts";
 import { buildUnifiedAtMentionItems } from "./composerUnifiedMentions.ts";
 import {
   collapseCapabilityContextForDraft,

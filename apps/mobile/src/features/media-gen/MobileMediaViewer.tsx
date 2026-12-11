@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import type { MediaLibraryItem } from "@goat2/client";
 import * as Clipboard from "expo-clipboard";
 import { Image } from "expo-image";

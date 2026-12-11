@@ -1,5 +1,5 @@
-import { getPromptControlledTraits, getTraitSelectChange } from "@goat/client-runtime/model-traits";
-import { ProviderInstanceId, type ProviderOptionDescriptor } from "@goat/contracts";
+import { getPromptControlledTraits, getTraitSelectChange } from "@goat2/client-runtime/model-traits";
+import { ProviderInstanceId, type ProviderOptionDescriptor } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

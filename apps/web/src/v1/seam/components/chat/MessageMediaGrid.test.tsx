@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import * as DateTime from "effect/DateTime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat2/contracts";
 import type { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { emptyState } from "../../../../host/store.ts";

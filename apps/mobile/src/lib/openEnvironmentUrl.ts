@@ -1,5 +1,5 @@
-import { resolveEnvironmentLoopbackUrl } from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
+import { resolveEnvironmentLoopbackUrl } from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 
 import * as Dialog from "../components/ui/Dialog";

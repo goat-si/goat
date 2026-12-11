@@ -1,4 +1,4 @@
-import type { BotProfile, EnvironmentId, ModelSelection } from "@goat/contracts";
+import type { BotProfile, EnvironmentId, ModelSelection } from "@goat2/contracts";
 import { generatedBotName } from "@goat2/client/goat-bot-names";
 import { useRef, useState } from "react";
 

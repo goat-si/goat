@@ -57,13 +57,13 @@ vi.mock("../lib/runtime", async () => {
 });
 
 import type { ThreadCard } from "../../../../packages/contracts-rs/src/index.ts";
-import type { OrchestrationV2ShellStreamItem } from "@goat/contracts";
+import type { OrchestrationV2ShellStreamItem } from "@goat2/contracts";
 import {
   createGoat2ShellCursorStore,
   subscribeGoat2Shell,
-} from "../../../../packages/v1/client-runtime/src/goat2/shellMethod.ts";
-import { makeHostDouble } from "../../../../packages/v1/client-runtime/src/goat2/testing/hostDouble.ts";
-import { makeGoat2Wire } from "../../../../packages/v1/client-runtime/src/goat2/wire.ts";
+} from "../../../../packages/client-runtime/src/goat2/shellMethod.ts";
+import { makeHostDouble } from "../../../../packages/client-runtime/src/goat2/testing/hostDouble.ts";
+import { makeGoat2Wire } from "../../../../packages/client-runtime/src/goat2/wire.ts";
 import { createMemoryKvBackend } from "../persistence/hot-shell-store";
 import { LEGACY_MAX_SHELL_BASELINE_BYTES, createMobileGoat2CursorPersistence } from "./runtime";
 

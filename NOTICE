@@ -5,10 +5,11 @@ Licensed under the MIT License (see LICENSE).
 Third-party notices:
 
 T3 Code — https://github.com/pingdotgg/t3code
-  Selected UI and shared runtime modules under apps/web/src/v1/, packages/v1/, and other files
+  Selected UI and shared runtime modules under apps/web/src/v1/, packages/contracts/, packages/shared/,
+  packages/client-runtime/, packages/pen-protocol/, and other files
   tracked in docs/PROVENANCE.md include MIT-licensed code derived from T3 Code.
   MIT License, Copyright (c) 2026 T3 Tools Inc.
-  Full license text: LICENSES/T3-Code-MIT.txt, apps/web/src/v1/LICENSE, packages/v1/LICENSE.
+  Full license text: LICENSES/T3-Code-MIT.txt, apps/web/src/v1/LICENSE, and the LICENSE file in each of those packages.
 
 Orca — https://github.com/stablyai/orca
   Forge, source-control and pull request modules tracked in docs/PROVENANCE.md include MIT-licensed
@@ -16,7 +17,7 @@ Orca — https://github.com/stablyai/orca
   MIT License, Copyright (c) 2026 Lovecast Inc.
   Full license text: LICENSES/Orca-MIT.txt.
 
-Pen (packages/v1/pen-protocol, pen/) contains material derived from the projects below.
+Pen (packages/pen-protocol, pen/) contains material derived from the projects below.
 
 Ovis — https://github.com/devswha/ovis
   Relay operating notes (one Durable Object per host, observability off). MIT License, Copyright the Ovis authors.

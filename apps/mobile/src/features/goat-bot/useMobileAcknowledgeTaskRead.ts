@@ -2,9 +2,9 @@ import {
   acknowledgeTaskRead,
   taskReadAccepted,
   type TaskReadUpdate,
-} from "@goat/client-runtime/goatBot";
-import { runAtomCommand } from "@goat/client-runtime/state/runtime";
-import type { ChannelTaskId, EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
+import type { ChannelTaskId, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useEffectEvent } from "react";
 import { Alert } from "react-native";
 

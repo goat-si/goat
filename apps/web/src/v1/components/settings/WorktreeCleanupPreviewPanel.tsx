@@ -1,12 +1,12 @@
 import { useGT, useLocale } from "gt-react";
-import { WORKTREE_CLEANUP_OFF } from "@goat/contracts";
+import { WORKTREE_CLEANUP_OFF } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, WorktreeCleanupPreview } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, WorktreeCleanupPreview } from "@goat2/contracts";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";

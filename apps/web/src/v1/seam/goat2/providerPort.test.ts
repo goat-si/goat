@@ -2,10 +2,10 @@
 // ServerProvider, registry/auth/install values decode as v1 results, and host instances fold into v1 settings rows.
 import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
-import { AcpRegistrySearchResult, DEFAULT_SERVER_SETTINGS, ProviderAuthState, ProviderInstallState } from "@goat/contracts";
+import { AcpRegistrySearchResult, DEFAULT_SERVER_SETTINGS, ProviderAuthState, ProviderInstallState } from "@goat2/contracts";
 import { DEMO_REGISTRY, FakeProviders, demoProviderEntries } from "../../../host/fakeProviders.ts";
 import { toServerProvider, unservedPlaceholders, withHostInstances, type Goat2ProviderEntry } from "./providerPort";
-import { providerWorkspaceRefreshKey } from "../../../../../../packages/v1/client-runtime/src/providerWorkspaceRefreshKey.ts";
+import { providerWorkspaceRefreshKey } from "../../../../../../packages/client-runtime/src/providerWorkspaceRefreshKey.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
 /** The demo scene with Codex as its implicit default slot (no account label), as a fresh host reports it. */

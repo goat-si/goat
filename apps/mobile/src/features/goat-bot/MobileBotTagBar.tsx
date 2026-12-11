@@ -1,4 +1,4 @@
-import { goatBotAccent } from "@goat/client-runtime/goatBot";
+import { goatBotAccent } from "@goat2/client-runtime/goatBot";
 import { memo, useMemo } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 

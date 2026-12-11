@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
@@ -60,7 +60,7 @@ vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
     vars ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k: string) => (vars[k] === undefined ? m : String(vars[k]))) : source,
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: unknown) => spec,
 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));

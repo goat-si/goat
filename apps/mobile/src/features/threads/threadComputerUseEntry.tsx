@@ -1,4 +1,4 @@
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import {
   type ComputerUseRun,
   computerUseRunStatus,

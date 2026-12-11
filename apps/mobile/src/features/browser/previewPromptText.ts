@@ -1,4 +1,4 @@
-import type { PreviewStreamControl } from "@goat/client-runtime/preview/server-browser-stream";
+import type { PreviewStreamControl } from "@goat2/client-runtime/preview/server-browser-stream";
 
 type Dialog = PreviewStreamControl["dialog"];
 

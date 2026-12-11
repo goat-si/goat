@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { HomeCurrentOpenableLink } from "@goat/client-runtime/goatBot";
-import type { BotId, ChannelTaskId, EnvironmentId } from "@goat/contracts";
+import type { HomeCurrentOpenableLink } from "@goat2/client-runtime/goatBot";
+import type { BotId, ChannelTaskId, EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { channelEnvironment } from "../../state/channels";

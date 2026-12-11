@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ServerSettingsPatch } from "@goat/contracts";
+import type { ServerSettingsPatch } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 import { View } from "react-native";

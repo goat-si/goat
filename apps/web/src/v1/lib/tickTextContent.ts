@@ -1,4 +1,4 @@
-import { secondTick } from "@goat/client-runtime/clock";
+import { secondTick } from "@goat2/client-runtime/clock";
 
 // Update only the label on the shared clock; ref cleanup releases its subscription.
 export function tickTextContent(format: (nowMs: number) => string, live: boolean) {

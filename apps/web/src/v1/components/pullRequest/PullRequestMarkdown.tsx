@@ -1,12 +1,12 @@
 import { ExternalLinkIcon, PaperclipIcon } from "~/components/solar";
-import { markdownImageSourceFragment } from "@goat/client-runtime/markdown-images";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { markdownImageSourceFragment } from "@goat2/client-runtime/markdown-images";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   SOURCE_CONTROL_MEDIA_ASSET,
   type AssetResource,
   type EnvironmentId,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { createContext, type ReactNode, useContext } from "react";
 import type { PluggableList } from "unified";
 import { fromMarkdown } from "mdast-util-from-markdown";

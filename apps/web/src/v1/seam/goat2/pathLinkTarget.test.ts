@@ -1,6 +1,6 @@
-// pathLinkTarget.ts: GOAT 1's cases (packages/v1/shared/src/fileLinks.test.ts), exact output for position suffixes,
+// pathLinkTarget.ts: GOAT 1's cases (packages/shared/src/fileLinks.test.ts), exact output for position suffixes,
 // home folders and separators, and a parity sweep comparing the local copy with the GOAT 1 module.
-import * as v1 from "@goat/shared/fileLinks";
+import * as v1 from "@goat2/shared/fileLinks";
 import * as sharedPath from "@goat2/client/path";
 import { describe, expect, it } from "vitest";
 import { isWindowsAbsolutePath, resolvePathLinkTarget } from "./pathLinkTarget";

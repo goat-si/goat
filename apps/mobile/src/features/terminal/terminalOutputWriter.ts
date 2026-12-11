@@ -2,7 +2,7 @@ import {
   INITIAL_TERMINAL_OUTPUT_CURSOR,
   readTerminalOutputUpdate,
   type TerminalOutputState,
-} from "@goat/client-runtime/state/terminal";
+} from "@goat2/client-runtime/state/terminal";
 
 /** One writer per mounted native view; intermediate snapshots can be coalesced safely. */
 export function createTerminalOutputWriter(

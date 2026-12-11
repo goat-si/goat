@@ -5,13 +5,13 @@ import {
   toolGroupAction,
   workEntryCommandActions,
   type WorkLogPresentationEntry,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import { workspaceRelativeFilePath } from "@goat2/client/path";
 import {
   collectToolFilePaths,
   formatReadToolLabel,
   formatSearchToolLabel,
-} from "@goat/shared/toolActivity";
+} from "@goat2/shared/toolActivity";
 import { truncate } from "@goat2/client/string";
 
 /** Long Android headers can ANR despite one-line display; cap labels only, preserving expanded and copied text. */

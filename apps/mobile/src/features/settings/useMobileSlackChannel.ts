@@ -1,14 +1,14 @@
 // Settings › Channels (Slack) on the phone: reads Slack on a computer through the session's goat2.slackChannel.*
 // methods, the way goat2.botModelPolicy.* is read (useMobileBotModelPolicy.ts). Nothing goes to a host whose phone
 // socket does not serve slack_channel; every op answers with the connection's new state, which replaces the shown one.
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import {
   GOAT2_SLACK_CHANNEL_METHODS,
   type Goat2SlackAvailability,
   type Goat2SlackOpResult,
 } from "@goat2/client/slack-channel";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";

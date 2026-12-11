@@ -2,7 +2,7 @@ import {
   isCompactionCommandMessage,
   type ThreadGuestMessage,
   type ThreadGuestShare,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { hasThreadCaughtUpToMessage } from "../../state/thread-message-confirmation";

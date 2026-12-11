@@ -1,7 +1,7 @@
-import { findThreadSearchOccurrences } from "@goat/shared/threadSearch";
+import { findThreadSearchOccurrences } from "@goat2/shared/threadSearch";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { acquireHighlightStyle } from "./highlightStyleLease";
-import { THREAD_FIND_BLOCK_TAGS } from "@goat/shared/threadFindText";
+import { THREAD_FIND_BLOCK_TAGS } from "@goat2/shared/threadFindText";
 
 const THREAD_FIND_HIGHLIGHT_NAME = "goat-thread-find";
 const THREAD_FIND_ACTIVE_HIGHLIGHT_NAME = "goat-thread-find-active";

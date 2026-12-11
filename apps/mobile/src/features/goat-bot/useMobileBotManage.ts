@@ -1,14 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import { botManageFailure } from "@goat/client-runtime/goatBot";
-import type { BotProfileValues } from "@goat/client-runtime/state/channels";
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { botManageFailure } from "@goat2/client-runtime/goatBot";
+import type { BotProfileValues } from "@goat2/client-runtime/state/channels";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   AuthSettingsWriteScope,
   type BotProfile,
   type ChannelBotResult,
   type ChannelCreateBotInput,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { Alert } from "react-native";
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 
 import { goatBotWorkRevision } from "./goatBotWorkRevision";
 

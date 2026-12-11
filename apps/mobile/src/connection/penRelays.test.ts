@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pairing";
+import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
 import {
   allowedPenRelays,
   decodeMobilePenPairQr,

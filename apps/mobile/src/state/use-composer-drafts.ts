@@ -37,17 +37,17 @@ import {
   type ProviderOptionSelection,
   type RuntimeMode,
   type ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { useEffect } from "react";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import * as Option from "effect/Option";
-import { parseScopedThreadKey, scopedThreadKey } from "@goat/client-runtime/environment";
+import { parseScopedThreadKey, scopedThreadKey } from "@goat2/client-runtime/environment";
 import type {
   EnvironmentShellState,
   EnvironmentThreadShell,
-} from "@goat/client-runtime/state/shell";
-import { draftModelPickMatchesThread } from "@goat/shared/model";
+} from "@goat2/client-runtime/state/shell";
+import { draftModelPickMatchesThread } from "@goat2/shared/model";
 
 import { writeFileAtomically } from "../lib/atomic-file";
 import { createComposerContextHistory, referencedComposerContext } from "../lib/composerContext";
@@ -57,7 +57,7 @@ import {
   formatComposerContextReference,
   sanitizeComposerContextLabel,
   replaceComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import { imageMimeType } from "@goat2/client/image-mime";
 import { videoMimeType } from "@goat2/client/video-mime";
 import * as ShareIds from "../lib/composer-image-schema";

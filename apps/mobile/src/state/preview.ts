@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { parseScopedThreadKey, scopedThreadKey } from "@goat/client-runtime/environment";
-import { PREVIEW_STREAM_BASE_PATH } from "@goat/client-runtime/preview/server-browser-stream";
-import { createPreviewEnvironmentAtoms } from "@goat/client-runtime/state/preview";
-import { resolveDeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess";
+import { parseScopedThreadKey, scopedThreadKey } from "@goat2/client-runtime/environment";
+import { PREVIEW_STREAM_BASE_PATH } from "@goat2/client-runtime/preview/server-browser-stream";
+import { createPreviewEnvironmentAtoms } from "@goat2/client-runtime/state/preview";
+import { resolveDeviceHubAccess } from "@goat2/client-runtime/state/deviceHubAccess";
 import {
   PreviewTabId,
   type EnvironmentId,
@@ -10,7 +10,7 @@ import {
   type PreviewListResult,
   type PreviewSessionSnapshot,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { BrowserOwnersState } from "@goat2/client/browser-owners";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { secureStore } from "../../persistence/namespaced-secure-store";
 
 export const MEMORY_UNDO_KEY = "memory-undo-queue";

@@ -1,8 +1,8 @@
 import {
   goatBotRowPullRequests,
   type GoatBotRowPullRequestChip,
-} from "@goat/client-runtime/goatBot";
-import type { BotThreadRow } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { BotThreadRow } from "@goat2/contracts";
 import { Pressable, Text, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";

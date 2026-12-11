@@ -1,5 +1,5 @@
 import { GOAT2_MEMORY_METHODS, GOAT2_SESSION_METHODS, type BotMemoryResetResult, type SessionClearedResult } from "@goat2/client/memory";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { Alert } from "react-native";

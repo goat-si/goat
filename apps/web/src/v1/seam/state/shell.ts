@@ -2,10 +2,10 @@
 // Bridges shell.openInEditor and editor discovery onto GOAT 2's Electron preload (window.goat2Desktop).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useSyncExternalStore } from "react";
-import { EDITORS, type EditorId, type EnvironmentId, type FileManagerRevealKind, type LaunchEditorInput } from "@goat/contracts";
+import { EDITORS, type EditorId, type EnvironmentId, type FileManagerRevealKind, type LaunchEditorInput } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import type { AtomCommand } from "@goat/client-runtime/state/runtime";
+import type { AtomCommand } from "@goat2/client-runtime/state/runtime";
 
 export interface DesktopAvailableEditorsSnapshot {
   readonly editors: ReadonlyArray<EditorId>;

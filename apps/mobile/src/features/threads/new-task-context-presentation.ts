@@ -1,6 +1,6 @@
-import { sanitizeNewRefName } from "@goat/shared/git";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { resolveSendEnvMode } from "@goat/shared/projectSettings";
+import { sanitizeNewRefName } from "@goat2/shared/git";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { resolveSendEnvMode } from "@goat2/shared/projectSettings";
 import type { ComposerDraftWorkspaceSelection } from "../../state/use-composer-drafts";
 
 type WorkspaceMode = "local" | "worktree";

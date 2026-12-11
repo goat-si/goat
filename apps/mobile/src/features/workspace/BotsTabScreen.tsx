@@ -1,9 +1,9 @@
-import { goatBotName, type BotRosterEntry } from "@goat/client-runtime/goatBot";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
-import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
-import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import { goatBotName, type BotRosterEntry } from "@goat2/client-runtime/goatBot";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
+import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
+import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useContext, useLayoutEffect, useRef, useState } from "react";

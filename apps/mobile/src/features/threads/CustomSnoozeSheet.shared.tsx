@@ -5,7 +5,7 @@ import {
   localSnoozeTime,
   resolveCustomSnooze,
   type CustomSnoozeInput,
-} from "@goat/client-runtime/state/thread-settled";
+} from "@goat2/client-runtime/state/thread-settled";
 import { useState } from "react";
 import {
   KeyboardAvoidingView,

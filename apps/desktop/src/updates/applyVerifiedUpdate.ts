@@ -63,18 +63,32 @@ export async function applyVerifiedUpdateInPlace(
 ): Promise<InPlaceUpdateResult> {
   const prepared = await prepareInPlaceUpdate(request, deps);
   if (prepared.kind === "not-applicable") return { kind: "not-applicable" };
-  return handoffPreparedUpdate(prepared.handle, request, deps);
+  const result = await handoffPreparedUpdate(prepared.handle, request, deps);
+  if (result.kind === "deferred") {
+    await disposePreparedUpdate(prepared.handle);
+  }
+  return result;
 }
 
 /** Production dependencies: argv-only execFile and a detached, unreferenced helper. */
 export function createNodeInPlaceUpdateDeps(): InPlaceUpdateDeps {
   return {
-    execFile: (file, args) =>
+    execFile: (file, args, env) =>
       new Promise((resolvePromise, reject) => {
-        nodeExecFile(file, [...args], { maxBuffer: 16 * 1024 * 1024, timeout: 15 * 60 * 1000, windowsHide: true }, (error, stdout, stderr) => {
-          if (error) reject(error);
-          else resolvePromise({ stdout: String(stdout), stderr: String(stderr) });
-        });
+        nodeExecFile(
+          file,
+          [...args],
+          {
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 15 * 60 * 1000,
+            env: env ?? process.env,
+            windowsHide: true,
+          },
+          (error, stdout, stderr) => {
+            if (error) reject(error);
+            else resolvePromise({ stdout: String(stdout), stderr: String(stderr) });
+          },
+        );
       }),
     spawnDetached: (file, args, env) => {
       if (process.platform === "win32") return startIndependentWindowsHelper(file, args, env);

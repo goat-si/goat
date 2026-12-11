@@ -1,5 +1,5 @@
-import type { ServerProviderUsageLimits } from "@goat/contracts";
-import { limitsNotice } from "@goat/shared/usageLimits";
+import type { ServerProviderUsageLimits } from "@goat2/contracts";
+import { limitsNotice } from "@goat2/shared/usageLimits";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

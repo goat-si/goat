@@ -1,13 +1,13 @@
-import { isLocalEditorFileUrl } from "@goat/contracts";
-import { fileBasename, isAbsolutePath, workspaceRelativeFilePath } from "@goat/shared/path";
+import { isLocalEditorFileUrl } from "@goat2/contracts";
+import { fileBasename, isAbsolutePath, workspaceRelativeFilePath } from "@goat2/shared/path";
 import {
   inlineCodeFilePathCandidate,
   isRelativeFilePath,
   normalizeMarkdownLinkDestination,
   parseMarkdownFileLink,
   resolveMarkdownFileLinkTarget,
-} from "@goat/shared/markdownLinks";
-import { parseFileUrlHref, splitFilePathPosition } from "@goat/shared/fileLinks";
+} from "@goat2/shared/markdownLinks";
+import { parseFileUrlHref, splitFilePathPosition } from "@goat2/shared/fileLinks";
 
 import { formatWorkspaceRelativePath } from "./filePathDisplay";
 import { isTerminalLinkActivation } from "./terminal-links";

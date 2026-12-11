@@ -1,9 +1,9 @@
 // voiceWav.ts: header and sample cases, and a parity sweep comparing the local encoder and base64 helper byte for
-// byte with GOAT 1's packages/v1/contracts/src/voiceWav.ts over same-rate, integer-stride, fractional and upsampled
+// byte with GOAT 1's packages/contracts/src/voiceWav.ts over same-rate, integer-stride, fractional and upsampled
 // input split across chunk boundaries.
 import { describe, expect, it } from "vitest";
-import { VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ } from "../../../../../../../packages/v1/contracts/src/voice.ts";
-import * as v1 from "../../../../../../../packages/v1/contracts/src/voiceWav.ts";
+import { VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ } from "../../../../../../../packages/contracts/src/voice.ts";
+import * as v1 from "../../../../../../../packages/contracts/src/voiceWav.ts";
 import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "./voiceWav.ts";
 
 function seededSamples(count: number, seed: number, amplitude = 1.25): Float32Array {

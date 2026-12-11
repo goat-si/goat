@@ -1,12 +1,12 @@
-import { AuthSettingsWriteScope, type EnvironmentId } from "@goat/contracts";
+import { AuthSettingsWriteScope, type EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
-import { createSshHostState } from "@goat/client-runtime/state/sshHost";
-import { createServerEnvironmentAtoms } from "@goat/client-runtime/state/server";
+import { createSshHostState } from "@goat2/client-runtime/state/sshHost";
+import { createServerEnvironmentAtoms } from "@goat2/client-runtime/state/server";
 import {
   createOutdatedServerDescriptionCommand,
   createOutdatedServerUpdateCommand,
-} from "@goat/client-runtime/state/outdatedServerUpdate";
-import { createEnvironmentServerConfigsAtom } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/outdatedServerUpdate";
+import { createEnvironmentServerConfigsAtom } from "@goat2/client-runtime/state/shell";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";

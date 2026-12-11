@@ -4,10 +4,10 @@ import { withEmbeddedScripts, type SyntaxToken } from "@goat2/client";
 import { highlightLanguageId } from "./highlightLanguage";
 import { HIGHLIGHTS_THEME_STYLES } from "./highlights.generated";
 
-type EmbeddedScriptsModule = typeof import("@goat/client-runtime/work-log/embedded-scripts");
+type EmbeddedScriptsModule = typeof import("@goat2/client-runtime/work-log/embedded-scripts");
 // Its shell parser (unbash, about 220 KB) loads with the first shell highlight instead of at app start.
 const embeddedScripts = (code: string) =>
-  (require("@goat/client-runtime/work-log/embedded-scripts") as EmbeddedScriptsModule).embeddedScripts(code);
+  (require("@goat2/client-runtime/work-log/embedded-scripts") as EmbeddedScriptsModule).embeddedScripts(code);
 
 export type HighlightScheme = "light" | "dark";
 

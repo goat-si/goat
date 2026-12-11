@@ -1,5 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
-import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import {
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
@@ -9,8 +9,8 @@ import {
   EnvironmentId,
   ThreadId,
   type SessionGrantInput,
-} from "@goat/contracts";
-import { MISSING_FILE_ACCESS_MESSAGE } from "@goat/client-runtime/state/assets";
+} from "@goat2/contracts";
+import { MISSING_FILE_ACCESS_MESSAGE } from "@goat2/client-runtime/state/assets";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
@@ -169,8 +169,8 @@ vi.mock("../../connection/runtime", () => ({
   connectionAtomRuntime: {},
 }));
 
-vi.mock("@goat/client-runtime/state/assets", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@goat/client-runtime/state/assets")>();
+vi.mock("@goat2/client-runtime/state/assets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@goat2/client-runtime/state/assets")>();
   return {
     ...actual,
     createAssetEnvironmentAtoms: () => ({

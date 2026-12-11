@@ -1,4 +1,4 @@
-import { type TimestampFormat } from "@goat/contracts/settings";
+import { type TimestampFormat } from "@goat2/contracts/settings";
 
 function getTimestampFormatOptions(
   timestampFormat: TimestampFormat,

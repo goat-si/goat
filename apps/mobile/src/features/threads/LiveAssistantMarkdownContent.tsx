@@ -2,11 +2,11 @@ import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   ScopedThreadRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import { memo, useMemo } from "react";
 
-import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";
+import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import { Platform, View } from "react-native";
 
 import { markdownReferenceDefinitions } from "../../lib/markdownDocument";

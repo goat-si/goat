@@ -1,5 +1,5 @@
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
-import { turnItemIsWorkspacePreparation } from "@goat/client-runtime/state/turn-item-presentation";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
+import { turnItemIsWorkspacePreparation } from "@goat2/client-runtime/state/turn-item-presentation";
 
 export function hideTimelineItem(item: OrchestrationV2TurnItem): boolean {
   return (

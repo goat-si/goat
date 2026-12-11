@@ -30,9 +30,9 @@
 //   children the map does not hold. v1's presentThreadShell then parks it at runtime idle and its row says "Waiting"
 //   (GOAT 1 models.ts:253, threadListPriority.ts:56, SidebarThreadRow.tsx:610 @ origin/dev aff016ec4).
 import * as Schema from "effect/Schema";
-import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat/contracts";
-import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { effectiveSnoozed, threadWokeAt, type ThreadSnoozeShell } from "@goat/client-runtime/state/thread-settled";
+import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat2/contracts";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { effectiveSnoozed, threadWokeAt, type ThreadSnoozeShell } from "@goat2/client-runtime/state/thread-settled";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

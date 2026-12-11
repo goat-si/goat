@@ -1,13 +1,13 @@
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import {
   isAbsolutePath,
   isWindowsAbsolutePath,
   normalizeProjectPathForComparison,
   workspaceRelativeFilePath,
-} from "@goat/shared/path";
+} from "@goat2/shared/path";
 
 import { useRightPanelStore } from "./rightPanelStore";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
+import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
 
 export const diffRepositoryRoot = (
   thread: { worktreePath?: string | null | undefined } | null | undefined,

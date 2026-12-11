@@ -1,9 +1,9 @@
 import {
   resolveGoatMcpItemCall,
   resolveGoatMcpShippedToolId,
-} from "@goat/shared/goatMcpToolPresentation";
+} from "@goat2/shared/goatMcpToolPresentation";
 
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 
 import type { WorkLogEntry } from "../../session-logic";
 

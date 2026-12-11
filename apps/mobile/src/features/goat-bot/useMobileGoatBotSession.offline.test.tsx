@@ -1,6 +1,6 @@
 import "./useMobileGoatBotSession.testHarness";
-import type { BotProfile } from "@goat/contracts";
-import { EnvironmentId } from "@goat/contracts";
+import type { BotProfile } from "@goat2/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import {

@@ -4,8 +4,8 @@ import {
   targetedHandoffRead,
   unlistedApprovalsNotice,
   type DecisionRequestTarget,
-} from "@goat/client-runtime/state/decision-inbox";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+} from "@goat2/client-runtime/state/decision-inbox";
+import { scopeProjectRef } from "@goat2/client-runtime/environment";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 import {
   StackActions,

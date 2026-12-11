@@ -1,5 +1,5 @@
-import { EnvironmentId, ProviderInstanceId } from "@goat/contracts";
-import { createModelCapabilities } from "@goat/shared/model";
+import { EnvironmentId, ProviderInstanceId } from "@goat2/contracts";
+import { createModelCapabilities } from "@goat2/shared/model";
 import { expect, it, vi } from "vite-plus/test";
 
 import { createGoatBotSettingsSession } from "./goatBotSettingsSession";

@@ -1,10 +1,10 @@
-import { LEGACY_ATTACHMENT_CACHE_PREFIX } from "@goat/contracts/legacyT3Names";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { LEGACY_ATTACHMENT_CACHE_PREFIX } from "@goat2/contracts/legacyT3Names";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   SOURCE_CONTROL_MEDIA_ASSET,
   type AssetResource,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ImageSource } from "expo-image";
 
 /**

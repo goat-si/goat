@@ -9,9 +9,9 @@ import {
   type MemoryProjectBinding,
   type MemorySpaceId,
   type ScopedProjectRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Crypto from "expo-crypto";
-import { MemoryOperationId } from "@goat/contracts";
+import { MemoryOperationId } from "@goat2/contracts";
 import { memoryEnvironment as memory } from "../../state/memory";
 import { MemoryProjectPicker } from "./MemoryProjectPicker";
 import { useAtomCommand } from "../../state/use-atom-command";

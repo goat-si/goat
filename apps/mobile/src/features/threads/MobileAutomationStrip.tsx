@@ -1,8 +1,8 @@
 import {
   computerUseRun,
   hasComputerUseHistory,
-} from "@goat/client-runtime/work-log/computer-use";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/work-log/computer-use";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo, useRef, useState } from "react";

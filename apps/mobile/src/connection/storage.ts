@@ -11,16 +11,16 @@ import {
   replaceCatalogValue,
   Persistence,
   ThreadTriageOutboxStore,
-} from "@goat/client-runtime/platform";
-import { TokenStore } from "@goat/client-runtime/authorization";
+} from "@goat2/client-runtime/platform";
+import { TokenStore } from "@goat2/client-runtime/authorization";
 import {
   ConnectionTransientError,
   CredentialStore,
   ProfileStore,
   PullRequestRoutingPermissions,
   makePullRequestRoutingPermissions,
-} from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

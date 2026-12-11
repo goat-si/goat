@@ -3,9 +3,9 @@ import {
   type EnvironmentId,
   type ToolActivityIcon,
   type ToolActivityNativeAppReference,
-} from "@goat/contracts";
-import { toolActivityFaviconUrl } from "@goat/shared/favicon";
-import { getProjectFaviconCacheKey } from "@goat/shared/projectFavicon";
+} from "@goat2/contracts";
+import { toolActivityFaviconUrl } from "@goat2/shared/favicon";
+import { getProjectFaviconCacheKey } from "@goat2/shared/projectFavicon";
 import { type ReactNode, use, useState } from "react";
 import { GoatWordmark } from "../GoatWordmark";
 import {

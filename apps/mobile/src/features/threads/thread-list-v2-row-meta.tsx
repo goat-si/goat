@@ -1,5 +1,5 @@
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { threadOriginLabel } from "@goat/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { threadOriginLabel } from "@goat2/client-runtime/state/models";
 import { View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";

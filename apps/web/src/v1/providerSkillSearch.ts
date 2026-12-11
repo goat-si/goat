@@ -1,14 +1,14 @@
-import { formatProviderSkillDisplayName } from "@goat/shared/inlineSkills";
-import type { ServerProviderSkill } from "@goat/contracts";
+import { formatProviderSkillDisplayName } from "@goat2/shared/inlineSkills";
+import type { ServerProviderSkill } from "@goat2/contracts";
 import {
   dedupeProviderSkillsByName,
   isProviderSkillUserInvocable,
-} from "@goat/client-runtime/providerSkills";
+} from "@goat2/client-runtime/providerSkills";
 import {
   insertRankedSearchResult,
   normalizeSearchQuery,
   scoreQueryMatch,
-} from "@goat/shared/searchRanking";
+} from "@goat2/shared/searchRanking";
 
 export function scoreProviderSkill(skill: ServerProviderSkill, query: string): number | null {
   const normalizedName = skill.name.toLowerCase();

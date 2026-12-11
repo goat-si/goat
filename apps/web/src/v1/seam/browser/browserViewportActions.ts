@@ -5,7 +5,7 @@
 // viewport into the local tab registry (seam/previewStateStore.ts, this app session), which is where the host reads it
 // back as v1 reads snapshot.viewport. Slice 1 shows no ⋯ menu, so no viewport other than fill is started from the UI yet.
 // docs/PROVENANCE.md bridge table.
-import type { PreviewViewportSetting, ScopedThreadRef } from "@goat/contracts";
+import type { PreviewViewportSetting, ScopedThreadRef } from "@goat2/contracts";
 
 import { setGoat2BrowserTabViewport } from "../previewStateStore";
 

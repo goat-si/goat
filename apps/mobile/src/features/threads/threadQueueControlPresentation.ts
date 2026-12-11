@@ -1,10 +1,10 @@
-import { composerFileLinksToPlainText } from "@goat/shared/composerInlineTokens";
-import type { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
-import { assistantCitationsToPlainText } from "@goat/shared/assistantCitations";
+import { composerFileLinksToPlainText } from "@goat2/shared/composerInlineTokens";
+import type { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
+import { assistantCitationsToPlainText } from "@goat2/shared/assistantCitations";
 import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 export const REMOVE_QUEUED_MESSAGE_ACCESSIBILITY_LABEL = "Remove queued message";
 

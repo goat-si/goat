@@ -8,7 +8,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { ArtifactsFeed } from "../../../../host/artifacts.ts";
 import { useArtifactScopes } from "../../../../artifacts/useArtifacts.ts";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { ArtifactKindIcon, ArtifactsIcon, ArtifactStarIcon } from "../../../../artifacts/ArtifactIcons.tsx";

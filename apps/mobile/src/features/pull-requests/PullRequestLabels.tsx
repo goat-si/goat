@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { PullRequestDetail } from "@goat/contracts";
+import type { PullRequestDetail } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { View } from "react-native";
 import Animated from "react-native-reanimated";

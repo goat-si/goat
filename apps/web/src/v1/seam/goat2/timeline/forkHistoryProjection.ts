@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { MessageId, RunId, ThreadId } from "@goat/contracts";
+import { MessageId, RunId, ThreadId } from "@goat2/contracts";
 import type { HostClient } from "../../../../host/client.ts";
 import type { TurnDiffSummary } from "../../../types.ts";
 import { NO_SUBSCRIBE } from "./timelineHelpers.tsx";

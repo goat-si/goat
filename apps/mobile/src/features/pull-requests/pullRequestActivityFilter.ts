@@ -3,7 +3,7 @@ import {
   type PullRequestActivity,
   type PullRequestActor,
   type PullRequestConversationThread,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 export interface ActivityFilter {
   readonly kind: "all" | "comments" | "commits";

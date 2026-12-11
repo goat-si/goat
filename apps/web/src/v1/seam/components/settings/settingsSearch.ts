@@ -1,6 +1,6 @@
 // Seam for v1 apps/web/src/components/settings/settingsSearch.ts (goat 916b5ccc1b2): v1's settings search registry
 // (1,397 lines across every settings page) is not carried; the provider page's rows keep v1's anchor ids and titles.
-import type { KeybindingCommand } from "@goat/contracts";
+import type { KeybindingCommand } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 import { webT, type WebTranslationKey } from "../../../../i18n/index.ts";

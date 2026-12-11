@@ -1,1 +1,1 @@
-export * from "@goat/shared/textDirection";
+export * from "@goat2/shared/textDirection";

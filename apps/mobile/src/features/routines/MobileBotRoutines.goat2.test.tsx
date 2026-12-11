@@ -7,7 +7,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type ScheduledTask,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -81,8 +81,8 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => true,
 }));
 
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@goat/client-runtime/state/runtime")>();
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>();
   return {
     ...actual,
     runAtomCommand: (...args: unknown[]) => state.runAtomCommand(...args),

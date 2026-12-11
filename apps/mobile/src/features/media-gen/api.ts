@@ -1,6 +1,6 @@
 // Hermes-safe Pen HTTP client for `/api/media-gen/*` on paired GOAT 2 hosts.
 // Zero top-level Intl.PluralRules, structuredClone, URL.canParse, or WebCrypto calls.
-import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import type {
   MediaCapabilitiesResponse,
   MediaEditImageArgs,

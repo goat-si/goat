@@ -2,8 +2,8 @@
 // driven by the S5c-C1b facts of the chat's thread (a refused run held behind its resend request, actualExecution).
 // Red-first: written before GoatBotScreen mounted the dock.
 import "./goatBotScreenTestHarness";
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
-import type { BotProfile } from "@goat/contracts";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
+import type { BotProfile } from "@goat2/contracts";
 import { act } from "react";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 

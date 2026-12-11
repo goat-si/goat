@@ -1,5 +1,5 @@
 // Number formatters for the GOAT 2 usage screen. Same output as GOAT 1's usage formatters
-// (packages/v1/shared/src/usageFormat.ts), kept local so the usage seam does not reach into packages/v1.
+// (packages/shared/src/usageFormat.ts), kept local so the usage seam does not reach into the lifted v1 packages.
 const CURRENCY = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",

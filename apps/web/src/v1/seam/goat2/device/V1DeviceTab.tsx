@@ -2,7 +2,7 @@
 // Mounts the lifted DevicePanel inside the [data-v1] boundary and AppAtomRegistryProvider.
 // A thread running on another machine gets RemoteDeviceView instead: DevicePanel only reaches this machine's host, so
 // its simulator list would be the wrong machine's; that machine's device state is read over Pen 2.
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 
 import { DevicePanel } from "../../../components/device/DevicePanel";
 import type { PreviewPanelMode } from "../../../components/preview/PreviewPanelShell";

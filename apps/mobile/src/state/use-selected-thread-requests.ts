@@ -23,7 +23,7 @@ import {
   composerAttachmentsStillUploading,
 } from "./composer-attachment-uploads";
 import { useAtomValue } from "@effect/atom-react";
-import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -31,7 +31,7 @@ import {
   type ProviderApprovalDecision,
   type RuntimeRequestId,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   type PendingThreadRequests,
   type ThreadUserInputQuestion,
@@ -40,8 +40,8 @@ import {
   resolvedQuestionDraftKeys,
   seedUserInputDraftAnswers,
   userInputDraftKey,
-} from "@goat/client-runtime/state/thread-requests";
-import { AuthOrchestrationOperateScope } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-requests";
+import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import { buildPendingUserInputAnswers } from "../lib/threadActivity";
@@ -420,7 +420,7 @@ export function useSelectedThreadRequests() {
     if (userInputResponsesInFlight.current.has(responseKey)) return;
     const attachmentsByQuestionId = new Map<
       string,
-      import("@goat/contracts").UserInputAttachments[string]
+      import("@goat2/contracts").UserInputAttachments[string]
     >();
     for (const question of activePendingUserInput.questions) {
       const key = questionAttachmentDraftKey(

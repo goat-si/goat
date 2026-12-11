@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_DEFAULT_MODEL, type ProviderDriverKind } from "@goat/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL, type ProviderDriverKind } from "@goat2/contracts";
 
 import type { ModelEsque } from "./providerIconUtils";
 

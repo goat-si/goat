@@ -1,4 +1,4 @@
-import type { KeybindingCommand } from "@goat/contracts";
+import type { KeybindingCommand } from "@goat2/contracts";
 import { msg } from "gt-react";
 
 type NamedCommand = Exclude<

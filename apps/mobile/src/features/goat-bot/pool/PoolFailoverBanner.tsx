@@ -2,7 +2,7 @@
 // apps/web/src/bot-home/PoolFailoverBanner.tsx: the primary computer is asleep or offline, and another desktop answers for
 // the main bot meanwhile (or none can, and messages wait). Dismiss hides this failover on this phone; the next one (a new
 // brain lease) shows again. Nothing is drawn with the Pool off, while no failover is on, or before the kept dismissals load.
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { poolMachineName, visibleFailover } from "@goat2/client/pool-brain";
 import { Pressable, View } from "react-native";
 

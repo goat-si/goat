@@ -1,4 +1,4 @@
-import type { PullRequestReviewThread } from "@goat/contracts";
+import type { PullRequestReviewThread } from "@goat2/contracts";
 import type { FileDiffMetadata } from "@pierre/diffs";
 
 import { resolveFileDiffPath } from "~/lib/diffRendering";

@@ -1,10 +1,10 @@
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import type { ComposerThreadTarget } from "~/composerDraftStore";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
-import { maskMarkdownFrontmatter } from "@goat/shared/markdownFrontmatter";
+import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
+import { maskMarkdownFrontmatter } from "@goat2/shared/markdownFrontmatter";
 import { FileMarkdownSelectionToolbar } from "./FileMarkdownSelectionToolbar";
 
 export function FileMarkdownPreview(props: {

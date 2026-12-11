@@ -1,6 +1,6 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { clonePickedFolder } from "../../../../components/CommandPaletteClonePickedFolder";
-import { type DesktopWslState } from "@goat/contracts";
+import { type DesktopWslState } from "@goat2/contracts";
 import {
   desktopLocalBackendId,
   readDesktopPrimaryBootstrap,

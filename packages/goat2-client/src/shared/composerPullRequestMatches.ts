@@ -1,7 +1,7 @@
 import { visibleThreadPullRequests } from "./threadPullRequests.ts";
 
 // The v1 contract fields (ThreadPullRequestKey, ThreadPullRequestLink) these helpers read; the v1 shim
-// (packages/v1/shared/src/composerPullRequestMatches.ts) checks the contract types still fit them.
+// (packages/shared/src/composerPullRequestMatches.ts) checks the contract types still fit them.
 export interface PullRequestKeyFields {
   readonly host: string;
   readonly repository: string;

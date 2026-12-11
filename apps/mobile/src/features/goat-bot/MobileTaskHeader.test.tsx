@@ -1,5 +1,5 @@
-import type { BotWorkTask } from "@goat/client-runtime/goatBot";
-import { type BotWorkResult, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { BotWorkTask } from "@goat2/client-runtime/goatBot";
+import { type BotWorkResult, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

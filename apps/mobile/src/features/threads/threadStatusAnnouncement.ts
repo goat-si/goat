@@ -1,5 +1,5 @@
-import type { ThreadActivitySnapshot } from "@goat/client-runtime/state/thread-activity-announcement";
-import type { RunId, OrchestrationV2RunStatus } from "@goat/contracts";
+import type { ThreadActivitySnapshot } from "@goat2/client-runtime/state/thread-activity-announcement";
+import type { RunId, OrchestrationV2RunStatus } from "@goat2/contracts";
 
 export interface ThreadActivityInput {
   readonly approvalRequestId: string | null;

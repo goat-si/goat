@@ -333,7 +333,7 @@ const NON_WEB_SCHEMES = new Set([
 ]);
 
 /**
- * Pure address-bar normalizer matching GOAT's preview URL rules without importing `@goat/shared`:
+ * Pure address-bar normalizer matching GOAT's preview URL rules without importing `@goat2/shared`:
  * accepts `http://` / `https://`, bare domains and `host:port` (defaulting loopback to `http://`
  * and everything else to `https://`), rejects non-web schemes (`javascript:`, `file:`, `data:`,
  * `ftp:`, etc.), and turns plain search queries into the configured search template URL.

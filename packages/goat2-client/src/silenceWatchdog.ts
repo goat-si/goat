@@ -1,4 +1,4 @@
-// The silence deadline on a host socket, shared by the phone wire (packages/v1/client-runtime/src/goat2/wire.ts: drop a
+// The silence deadline on a host socket, shared by the phone wire (packages/client-runtime/src/goat2/wire.ts: drop a
 // Pen socket after HOST_SILENCE_TIMEOUT_MS without a frame) and the Web transport's wake probe
 // (apps/web/src/host/transport.ts: after a wake, one ping interval plus 3 s for any frame).
 import type { TimerPort } from "./ports.ts";

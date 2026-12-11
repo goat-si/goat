@@ -1,7 +1,7 @@
 import { rememberDraftImage } from "../lib/sentImageHandoff";
 import { FilePreviewGallery, useFilePreviewGallery } from "./FilePreviewGallery";
 import { composerImageGallery } from "../lib/composerImageGallery";
-import { LEGACY_COMPOSER_PREVIEW_DIRECTORY } from "@goat/contracts/legacyT3Names";
+import { LEGACY_COMPOSER_PREVIEW_DIRECTORY } from "@goat2/contracts/legacyT3Names";
 import { SymbolView } from "./ui/AppSymbol";
 import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
 import { imageMimeType } from "@goat2/client/image-mime";
@@ -23,7 +23,7 @@ import { type MediaActionsSource } from "../lib/mediaActionsSource";
 import { PresentationSource } from "./ui/NativePresentation";
 import type { FilePreviewSource } from "./FilePreviewModal";
 import { isPdfFile } from "../lib/filePreview";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import {
   retryComposerAttachmentUpload,
   useComposerAttachmentUploadState,

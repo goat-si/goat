@@ -1,7 +1,7 @@
 import { useSafeGT } from "../../i18n/safeGT";
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
-import { goatBotAlertChoices } from "@goat/client-runtime/goatBot";
-import type { BotProfile, EnvironmentId } from "@goat/contracts";
+import { goatBotAlertChoices } from "@goat2/client-runtime/goatBot";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Text } from "react-native";

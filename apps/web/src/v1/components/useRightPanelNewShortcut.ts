@@ -1,5 +1,5 @@
 import { useContext, useEffect, useEffectEvent, useState, type RefObject } from "react";
-import type { ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 

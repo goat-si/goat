@@ -3,7 +3,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerAttachmentStrip.tsx (:110-308 image row, :406-500 file list).
 import { useState } from "react";
 import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
-import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
+import { formatAttachmentSize } from "@goat2/client-runtime/state/attachments";
 import { videoMimeType } from "./videoMime";
 import { CircleAlertIcon, PlayIcon, TextIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";

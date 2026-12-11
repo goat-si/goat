@@ -3,8 +3,8 @@ import { useWebT } from "../../../../i18n/index";
 // Same dialog, copy and validation as v1; GOAT 2 differences: a module store replaces v1's atom, the thread's
 // repository for a bare number comes from the host's pull_request_list for the thread's directory (GOAT 2 projects
 // carry no repositoryIdentity), and the link goes through the host's link_thread_pull_request (usePullRequestLinking).
-import type { ScopedThreadRef } from "@goat/contracts";
-import { resolveLinkPullRequestInput } from "@goat/client-runtime/pull-request-link-input";
+import type { ScopedThreadRef } from "@goat2/contracts";
+import { resolveLinkPullRequestInput } from "@goat2/client-runtime/pull-request-link-input";
 import { builtInSourceControlDefinitions } from "@goat2/client/forge-definitions";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";

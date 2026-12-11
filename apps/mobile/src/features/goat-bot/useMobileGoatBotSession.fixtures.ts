@@ -2,7 +2,7 @@ import {
   OrchestrationV2TurnItemJson,
   RunId,
   type OrchestrationV2ProjectedTurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 

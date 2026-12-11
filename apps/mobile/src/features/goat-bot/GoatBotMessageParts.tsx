@@ -7,7 +7,7 @@ import {
   type GoatBotFaceState,
   type GoatBotGroupPosition,
   type GoatBotRow,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { useEffect, type ReactNode } from "react";
 import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native";
 

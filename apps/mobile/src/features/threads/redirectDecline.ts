@@ -2,7 +2,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import {
   declinePendingApprovals,
   sendApprovalFeedback,
-} from "@goat/client-runtime/state/thread-requests";
+} from "@goat2/client-runtime/state/thread-requests";
 
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 

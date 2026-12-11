@@ -4,13 +4,13 @@ import {
   botComputers,
   goatBotTaskWait,
   presentTaskStatus,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   BotId,
   CHANNEL_LIST_TASKS_MAX_LIMIT,
   type EnvironmentId,
   MAIN_BOT_ID,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useEffect } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeGT } from "../../i18n/safeGT";

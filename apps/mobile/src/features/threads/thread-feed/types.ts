@@ -3,17 +3,17 @@ import type { MarkdownStyleSets } from "../threadMarkdownStyles";
 import type { MarkdownLinkHandlers } from "../AssistantMarkdownBlocks";
 import type { WorktreeSetupCardProps } from "../worktree-setup-card";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import type { HandoffEndpoints } from "@goat/client-runtime/handoff";
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import type { WorkflowOpening } from "@goat/client-runtime/state/subagentRuntime";
+import type { HandoffEndpoints } from "@goat2/client-runtime/handoff";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
+import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
 import {
   ThreadId,
   type EnvironmentId,
   type MessageId,
   type RunId,
   type ScopedThreadRef,
-} from "@goat/contracts";
-import type { ToolCallVisibility } from "@goat/contracts/settings";
+} from "@goat2/contracts";
+import type { ToolCallVisibility } from "@goat2/contracts/settings";
 import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import type { ReactNode, RefObject } from "react";
 import type { FilePreviewSource } from "../../../components/FilePreviewModal";

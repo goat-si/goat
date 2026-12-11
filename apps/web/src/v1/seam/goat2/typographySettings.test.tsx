@@ -3,7 +3,7 @@ import "../hooks/localFontsFallback";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import * as appearanceFonts from "../../appearanceFonts";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { FontFamilyPicker, discoverInstalledFonts } from "../../components/settings/FontFamilyPicker";

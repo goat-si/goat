@@ -3,7 +3,7 @@
 // respecting hideWithoutPermission and reading CUA capability and thread log actions from HostClient.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";

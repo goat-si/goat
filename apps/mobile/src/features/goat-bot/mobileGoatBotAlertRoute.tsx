@@ -1,6 +1,6 @@
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { BotId, MAIN_BOT_ID, type ChannelTaskId, type EnvironmentId } from "@goat/contracts";
-import type { ChannelAttentionTarget } from "@goat/contracts/channel-bot-attention";
+import { BotId, MAIN_BOT_ID, type ChannelTaskId, type EnvironmentId } from "@goat2/contracts";
+import type { ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 import { lazy, type RefObject, Suspense, useEffect, useRef } from "react";
 
 const AlertTask = lazy(async () => ({

@@ -5,14 +5,14 @@ import type {
   MemoryItem,
   MemoryScope,
   MemorySpaceId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   memoryBodyGap,
   memorySaveMessage,
   memorySaveNeedsReview,
   type MemoryExposure,
   type MemorySaveStatus,
-} from "@goat/client-runtime/state/memory";
+} from "@goat2/client-runtime/state/memory";
 import { useState } from "react";
 import { memoryEnvironment as memory } from "../../state/memory";
 

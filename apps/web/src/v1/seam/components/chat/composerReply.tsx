@@ -1,7 +1,7 @@
 // Seam (lane F, wp7 / Wave 3-3): replaces v1 apps/web/src/components/chat/composerReply.tsx @916b5cc.
 // Enables Reply-to-Response when an environment is active and a live ComposerHandle is mounted in ComposerHandleContext.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useComposerHandleContext } from "../../composerHandleContext";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 

@@ -3,11 +3,11 @@ import {
   presentProviderGoal,
   type PendingBackgroundWorkPresentation,
   type ProviderGoalPresentation,
-} from "@goat/client-runtime/state/thread-execution";
+} from "@goat2/client-runtime/state/thread-execution";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { formatDuration } from "@goat2/client/orchestration-timing";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -289,7 +289,7 @@ function ComposerBackgroundWorkBanner(props: {
  * Stacked status banners docked directly above the mobile composer:
  * plan/todo task progress, provider goal progress, and overflow pending background work
  * (normally folded into `FloatingWorkingControl` unless the phone width cannot fit it).
- * Shares presentation wording with desktop via `@goat/client-runtime/state/thread-execution`.
+ * Shares presentation wording with desktop via `@goat2/client-runtime/state/thread-execution`.
  */
 export function ComposerStatusBanners(props: {
   readonly tasks: ComposerTasksSnapshot | null;

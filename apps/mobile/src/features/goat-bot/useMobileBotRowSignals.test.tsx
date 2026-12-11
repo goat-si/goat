@@ -1,4 +1,4 @@
-import { BotId, EnvironmentId } from "@goat/contracts";
+import { BotId, EnvironmentId } from "@goat2/contracts";
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -9,7 +9,7 @@ const state = vi.hoisted(() => ({
   reads: [] as string[],
 }));
 vi.mock("react-native", () => ({ Text: () => null, View: () => null }));
-vi.mock("@goat/client-runtime/goatBot", () => ({
+vi.mock("@goat2/client-runtime/goatBot", () => ({
   homeWorkGoverns: (value: { governs: boolean }) => value.governs,
 }));
 vi.mock("../../state/channels", () => ({

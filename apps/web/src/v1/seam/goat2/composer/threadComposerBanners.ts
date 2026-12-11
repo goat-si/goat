@@ -2,16 +2,16 @@ import { webT } from "../../../../i18n/index.ts";
 // Pure derivation helpers mapping GOAT 2 host cards, logs, running items, and agents
 // onto GOAT 1's ComposerBannerStack, ThreadActivityBanners, and ComposerTasksBadge inputs.
 // Adapted from GOAT 1 ChatView.tsx:1027-1052, ChatView.logic.ts:833-880, and
-// packages/v1/client-runtime/src/goat2/shellProjection.ts:82-157 (@916b5ccc1b2).
+// packages/client-runtime/src/goat2/shellProjection.ts:82-157 (@916b5ccc1b2).
 import {
   EnvironmentId,
   RunId,
   ThreadId,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
-} from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { RunStartHoldPresentation } from "@goat/client-runtime/state/thread-execution";
+} from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { RunStartHoldPresentation } from "@goat2/client-runtime/state/thread-execution";
 import {
   isKnownTurnItem,
   type LogLine,

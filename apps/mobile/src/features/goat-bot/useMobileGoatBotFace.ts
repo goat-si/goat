@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   GOAT_BOT_READING_LIMIT_MS,
   advanceGoatBotFace,
@@ -15,8 +15,8 @@ import {
   type GoatBotFaceInput,
   type GoatBotFaceState,
   type GoatBotRowStatus,
-} from "@goat/client-runtime/goatBot";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useIsFocused } from "@react-navigation/native";
 import * as DateTime from "effect/DateTime";
 import { useEffect, useState, useSyncExternalStore } from "react";

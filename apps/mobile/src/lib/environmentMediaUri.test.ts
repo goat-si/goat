@@ -2,8 +2,8 @@ import {
   BearerConnectionTarget,
   Goat2PenConnectionTarget,
   SshConnectionTarget,
-} from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 

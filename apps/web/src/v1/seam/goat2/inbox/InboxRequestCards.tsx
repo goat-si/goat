@@ -5,7 +5,7 @@ import {
   ThreadId,
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { seedUserInputDraftAnswers } from "@goat2/client/user-input-draft";
 import {

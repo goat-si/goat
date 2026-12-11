@@ -1,7 +1,7 @@
 // Pen 2 remote device view for the right-panel Device tab: a thread that runs on another machine shows that
 // machine's devices (`device_settings {kind: "state"}`), streams live screen frames (`phoneFrame`), and forwards
 // tap, swipe, keyboard and hardware-button inputs (`phoneInput`) over Pen 2 (`ui_remote_settings.devices.phone_relay/1`).
-import type { DeviceServiceState, DeviceSummary } from "@goat/contracts";
+import type { DeviceServiceState, DeviceSummary } from "@goat2/contracts";
 import type { MachineRef, PhoneRelayButton, PhoneRelayFrame, PhoneRelayInput } from "@goat2/contracts-rs";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 

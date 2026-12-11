@@ -19,7 +19,7 @@ export interface ExecFileResult {
 
 export interface InPlaceUpdateDeps {
   /** Runs a program with an argv array (never a shell). Rejects on a non-zero exit. */
-  readonly execFile: (file: string, args: readonly string[]) => Promise<ExecFileResult>;
+  readonly execFile: (file: string, args: readonly string[], env?: NodeJS.ProcessEnv) => Promise<ExecFileResult>;
   /** Starts the detached swap helper; resolves with its pid once the child process exists. */
   readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
   /** Ends a helper that never proved it started (Windows ready marker). */
@@ -555,9 +555,14 @@ async function resolveMacTarget(bundlePath: string | null | undefined): Promise<
   if (!target.endsWith(".app")) fail("the installed app resolves outside an .app bundle");
   await assertUpdateWritable(dirname(target));
   await assertUpdateWritable(target);
-  await assertUpdateWritable(join(target, "Contents")).catch((err) => {
-    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  const contentsPath = join(target, "Contents");
+  const contentsStat = await lstat(contentsPath).catch((err) => {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw err;
   });
+  if (contentsStat !== null) {
+    await assertUpdateWritable(contentsPath);
+  }
   return target;
 }
 
@@ -837,6 +842,8 @@ async function prepareInPlaceUpdateInner(
     let staged: string;
     if (method === "mac-dmg" || method === "mac-zip") {
       staged = await stageMacApp(request, deps, stagingDir, method);
+      // Clear any group/other write bits (0o022) before codesign verify so swap verifiers never reject umask 0002 entries.
+      await clearGroupOtherWrite(staged);
       const verified = await verifyMacApp(request, deps, targetPath, staged);
       expectedCdHash = verified.cdHash;
       // Copy bundled goat2-host into $STAGING so macOS swap verification uses dirfd + openat + fstat + renameatx_np natively.

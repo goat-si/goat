@@ -2,13 +2,13 @@ import type {
   OrchestrationThreadSearchMatch,
   OrchestrationV2SearchThreadResult,
   ScopedThreadRef,
-} from "@goat/contracts";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+} from "@goat2/contracts";
+import { scopedThreadKey } from "@goat2/client-runtime/environment";
 import {
   findSearchTokenRanges,
   messagePhrase,
   messageSearchTokens,
-} from "@goat/shared/paletteSearch";
+} from "@goat2/shared/paletteSearch";
 import { create } from "zustand";
 import type { ThreadFindPositionReader, ThreadFindStart } from "./threadFind";
 

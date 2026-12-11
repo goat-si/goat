@@ -35,7 +35,7 @@ vi.mock("./HistorySearchSheet", () => ({
   ),
 }));
 
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { BotConversationFind, ThreadConversationFind } from "./ConversationFind";
 import { FIND_SETTLE_MS } from "./ConversationFindBar";
 import { closeConversationFind, openConversationFind } from "./conversationFindStore";

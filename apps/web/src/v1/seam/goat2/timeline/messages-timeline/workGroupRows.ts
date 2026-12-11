@@ -1,6 +1,6 @@
 import { extractMediaGenCardData, isMediaGenToolName } from "@goat2/client";
-import { turnItemOutputImages } from "@goat/client-runtime/work-log/item-detail";
-import { workEntriesViewedImagePaths } from "@goat/client-runtime/work-log/presentation";
+import { turnItemOutputImages } from "@goat2/client-runtime/work-log/item-detail";
+import { workEntriesViewedImagePaths } from "@goat2/client-runtime/work-log/presentation";
 import type { WorkLogEntry } from "../../../../session-logic";
 import type { InlineToolOutputImageRef, MessagesTimelineRow } from "./types";
 

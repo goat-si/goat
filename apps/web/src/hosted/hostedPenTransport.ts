@@ -1,22 +1,22 @@
-// M6-LIVE Noise_IK E2EE HostClient Transport over `@goat/pen-protocol` (`TunnelClient` + `PenWebSocket`).
+// M6-LIVE Noise_IK E2EE HostClient Transport over `@goat2/pen-protocol` (`TunnelClient` + `PenWebSocket`).
 // Bridges authenticated hosted-web sessions (`hostedAuth.ts`) directly into `HostClient` (`HostProvider.tsx`):
 // POST /v2/ws-ticket -> /v2/tunnel/<nodeId> -> Noise_IK (with signed same-account `login.Assertion` for `goat2`)
 // -> PenStream -> HTTP/1.1 WebSocket upgrade `GET /ws` -> JSON `ClientFrame` / `HostFrame`.
-import { fromBase64Url } from "@goat/pen-protocol/client/bytes";
-import { KEY_LENGTH } from "@goat/pen-protocol/client/crypto";
-import { PenError } from "@goat/pen-protocol/client/errors";
-import { GOAT2_NOISE_PROTO, Kind } from "@goat/pen-protocol/client/noise";
-import { makePenWebSocketConstructor, type PenWebSocketLike } from "@goat/pen-protocol/client/pen-websocket";
-import { makePenFetch, type PenFetch } from "@goat/pen-protocol/client/pen-fetch";
-import type { Clock, Random } from "@goat/pen-protocol/client/runtime";
-import { openStream, type PenStream } from "@goat/pen-protocol/client/stream";
+import { fromBase64Url } from "@goat2/pen-protocol/client/bytes";
+import { KEY_LENGTH } from "@goat2/pen-protocol/client/crypto";
+import { PenError } from "@goat2/pen-protocol/client/errors";
+import { GOAT2_NOISE_PROTO, Kind } from "@goat2/pen-protocol/client/noise";
+import { makePenWebSocketConstructor, type PenWebSocketLike } from "@goat2/pen-protocol/client/pen-websocket";
+import { makePenFetch, type PenFetch } from "@goat2/pen-protocol/client/pen-fetch";
+import type { Clock, Random } from "@goat2/pen-protocol/client/runtime";
+import { openStream, type PenStream } from "@goat2/pen-protocol/client/stream";
 import {
   connectTunnelWithTicket,
   type PenTunnelClient,
   type TunnelFetchLike,
   type TunnelSocketFactory,
   type TunnelSocketLike,
-} from "@goat/pen-protocol/client/tunnel-client";
+} from "@goat2/pen-protocol/client/tunnel-client";
 import type { AccessRefusal, ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import {

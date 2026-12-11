@@ -1,16 +1,16 @@
 import { scheduledMemoryAccess } from "../settings/scheduledTaskPresentation";
-import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
-} from "@goat/client-runtime/state/provider-instance-display";
+} from "@goat2/client-runtime/state/provider-instance-display";
 import {
   resolveSubagentMetadata,
   subagentCardDetail,
-} from "@goat/client-runtime/state/subagent-display";
-import { formatSubagentEffort } from "@goat/client-runtime/state/thread-execution";
-import type { EnvironmentId, OrchestrationV2Subagent } from "@goat/contracts";
+} from "@goat2/client-runtime/state/subagent-display";
+import { formatSubagentEffort } from "@goat2/client-runtime/state/thread-execution";
+import type { EnvironmentId, OrchestrationV2Subagent } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 

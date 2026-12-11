@@ -1,6 +1,6 @@
 import { resolveNewTaskDraftWorkspace } from "../features/threads/new-task-context-presentation";
-import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId, MessageId, ProjectId } from "@goat/contracts";
+import type { EnvironmentShellStatus } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId, MessageId, ProjectId } from "@goat2/contracts";
 
 import { deriveUnsentThreadTitle } from "../lib/projectThreadStartTurn";
 import {

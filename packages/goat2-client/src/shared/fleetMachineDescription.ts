@@ -1,7 +1,7 @@
 import { englishFleetText, type FleetText } from "./fleetText.ts";
 import { BOAT_MACHINE_STATUS_LABEL, type BoatMachineIdentity } from "./cloudMachines.ts";
 
-/** A host's hardware shape, as packages/v1/contracts/src/environment.ts (EnvironmentMachineKind) lists them. */
+/** A host's hardware shape, as packages/contracts/src/environment.ts (EnvironmentMachineKind) lists them. */
 export type FleetHardwareKind =
   | "server"
   | "cloud"

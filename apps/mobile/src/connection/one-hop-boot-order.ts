@@ -1,4 +1,4 @@
-import { Persistence } from "@goat/client-runtime/platform";
+import { Persistence } from "@goat2/client-runtime/platform";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

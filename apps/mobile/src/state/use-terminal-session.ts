@@ -5,14 +5,14 @@ import {
   terminalOutputReplay,
   type KnownTerminalSession,
   type TerminalSessionState,
-} from "@goat/client-runtime/state/terminal";
+} from "@goat2/client-runtime/state/terminal";
 import {
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
   ThreadId,
   type EnvironmentId,
   type TerminalAttachInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useMemo } from "react";
 
 import { useEnvironmentQuery } from "./query";

@@ -33,7 +33,7 @@ vi.mock("expo", () => ({
 }));
 vi.mock("expo-image", () => ({ Image: { clearMemoryCache: mocks.clearMemoryCache } }));
 vi.mock("react-native-worklets", () => ({ scheduleOnUI: mocks.scheduleOnUI }));
-vi.mock("@goat/client-runtime/connection", () => ({ trimDefaultGoat2ThreadCursorStore: mocks.trim }));
+vi.mock("@goat2/client-runtime/connection", () => ({ trimDefaultGoat2ThreadCursorStore: mocks.trim }));
 vi.mock("expo-video", () => ({}));
 
 import { useUiRuntimeMemoryWarningGc } from "./useUiRuntimeMemoryWarningGc";

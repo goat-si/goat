@@ -4,8 +4,8 @@ import {
   VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ,
   type VoiceTranscriptionInput,
   type VoiceTranscriptionResult,
-} from "@goat/contracts";
-import { layerRemoteHttpClient } from "@goat/client-runtime/rpc";
+} from "@goat2/contracts";
+import { layerRemoteHttpClient } from "@goat2/client-runtime/rpc";
 import {
   VoiceTranscriptionError,
   createRemoteVoiceTranscriber,
@@ -18,7 +18,7 @@ import {
   type RemoteVoiceTranscriberOptions,
   type VoiceTranscriber,
   type VoiceTranscriptionOptions,
-} from "@goat/client-runtime/voice-input";
+} from "@goat2/client-runtime/voice-input";
 import { fetch as expoFetch } from "expo/fetch";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";

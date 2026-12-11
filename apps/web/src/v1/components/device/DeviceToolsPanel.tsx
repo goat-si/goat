@@ -1,6 +1,6 @@
 import { useWebT } from "~/seam/goat2/device/webI18n";
-import type { DeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess";
-import type { DevicePermission, DeviceSummary, DeviceTextSize } from "@goat/contracts";
+import type { DeviceHubAccess } from "@goat2/client-runtime/state/deviceHubAccess";
+import type { DevicePermission, DeviceSummary, DeviceTextSize } from "@goat2/contracts";
 import { ChevronDownIcon as ChevronDown, XIcon as X } from "~/components/solar";
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";

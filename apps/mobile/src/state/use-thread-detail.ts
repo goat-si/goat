@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
-import type { EnvironmentThreadStructure } from "@goat/client-runtime/state/shell";
+import type { PendingThreadRequests } from "@goat2/client-runtime/state/thread-requests";
+import type { EnvironmentThreadStructure } from "@goat2/client-runtime/state/shell";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
-} from "@goat/client-runtime/state/threads";
-import type { EnvironmentId, OrchestrationV2ThreadProjection, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/threads";
+import type { EnvironmentId, OrchestrationV2ThreadProjection, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 

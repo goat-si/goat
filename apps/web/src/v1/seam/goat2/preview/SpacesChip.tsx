@@ -4,7 +4,7 @@
 // Files, etc.), never floats over content: docks in a 24px bottom status bar strictly when another
 // space needs attention, pairing the #0169CC dot with a localized count label.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";

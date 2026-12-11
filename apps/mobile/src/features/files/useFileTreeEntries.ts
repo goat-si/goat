@@ -4,8 +4,8 @@ import {
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
 } from "@goat2/client/workspace-file-read";
-import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
-import { ProjectListEntriesError, type EnvironmentId, type ProjectEntry } from "@goat/contracts";
+import { executeAtomQuery } from "@goat2/client-runtime/state/runtime";
+import { ProjectListEntriesError, type EnvironmentId, type ProjectEntry } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Atom } from "effect/reactivity";

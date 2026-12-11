@@ -8,21 +8,21 @@
 import { DiffFileCollapseToggle } from "./diffs/DiffFileCollapseToggle";
 import { useWordWrap } from "~/hooks/useWordWrap";
 import { DiffFileHeaderSuffix } from "./diffs/DiffFileHeaderSuffix";
-import { GIT_REVIEW_SCOPES, type GitReviewScope } from "@goat/client-runtime/state/review";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { GIT_REVIEW_SCOPES, type GitReviewScope } from "@goat2/client-runtime/state/review";
+import { scopedThreadKey } from "@goat2/client-runtime/environment";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
 import type { FileDiffContentsLoader, FileDiffMetadata } from "@pierre/diffs";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import { safeErrorLogAttributes } from "@goat/client-runtime/errors";
+} from "@goat2/client-runtime/state/runtime";
+import { safeErrorLogAttributes } from "@goat2/client-runtime/errors";
 import {
   CHECKPOINT_DIFF_TRUNCATED_MARKER,
   type ScopedThreadRef,
   type RunId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   ArrowRightIcon,
   CheckIcon,
@@ -51,7 +51,7 @@ import {
   useDiffPanelStore,
 } from "../diffPanelStore";
 import { useLocalStorage } from "../hooks/useLocalStorage";
-import { isTestChangedFile } from "@goat/shared/changedFileKind";
+import { isTestChangedFile } from "@goat2/shared/changedFileKind";
 import { useHideTestFiles } from "./diffs/useHideTestFiles";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { useStableCallback } from "../hooks/useStableCallback";

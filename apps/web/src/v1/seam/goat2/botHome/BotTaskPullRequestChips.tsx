@@ -6,7 +6,7 @@
 // botWorkerPullRequests (pullRequestChips.ts) reads a worker's shell links: at most CHANNEL_BOT_ROW_PULL_REQUESTS rows,
 // the rest counted; a state this client does not know is left out, which the chip reads as "state unknown".
 // A host that does not send pullRequests yet shows no chips.
-import { CHANNEL_BOT_ROW_PULL_REQUESTS } from "@goat/contracts";
+import { CHANNEL_BOT_ROW_PULL_REQUESTS } from "@goat2/contracts";
 import { goatBotRowPullRequests } from "@goat2/client/bot-pull-request-chips";
 import { GoatBotPullRequestChips } from "../../../components/goatBot/GoatBotPullRequestChips.tsx";
 import { PULL_REQUEST_STATE_PRESENTATION, PullRequestGlyph } from "../../../components/pullRequest/pullRequestIcons.tsx";

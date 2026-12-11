@@ -1,16 +1,16 @@
-import { PrimaryConnectionTarget } from "@goat/client-runtime/connection";
-import { createEnvironmentThreadShellAtoms } from "@goat/client-runtime/state/threads";
+import { PrimaryConnectionTarget } from "@goat2/client-runtime/connection";
+import { createEnvironmentThreadShellAtoms } from "@goat2/client-runtime/state/threads";
 import {
   applyShellStreamEvent,
   createEnvironmentSnapshotAtom,
   EMPTY_SHELL_STATE,
   type EnvironmentShellState,
   type EnvironmentShellStatus,
-} from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/shell";
 import {
   v2ShellSnapshot,
   v2ThreadShell,
-} from "../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
+} from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect } from "@effect/vitest";
@@ -19,7 +19,7 @@ import {
   ThreadId,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { onTestFinished } from "vite-plus/test";
 
 import { subscribeComposerDraftModelReconciliation } from "../state/use-composer-drafts";

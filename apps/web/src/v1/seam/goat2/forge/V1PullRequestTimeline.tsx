@@ -3,7 +3,7 @@ import { useWebT } from "../../../../i18n/index";
 import { useEffect, useState } from "react";
 import type { PullRequestActivity, PullRequestDetail, PullRequestRef } from "@goat2/contracts-rs";
 import { Button } from "../../../components/ui/button";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
 import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
 import { PullRequestTimelineTab } from "../../../components/pullRequest/PullRequestTimelineTab";

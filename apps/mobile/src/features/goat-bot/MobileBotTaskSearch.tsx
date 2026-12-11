@@ -1,4 +1,4 @@
-import type { BotId, ChannelTaskId, EnvironmentId } from "@goat/contracts";
+import type { BotId, ChannelTaskId, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { KeyboardEvents } from "react-native-keyboard-controller";

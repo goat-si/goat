@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 
 export type ConnectHubIntent = "hub" | "change-hub" | "add-server" | "add-route";

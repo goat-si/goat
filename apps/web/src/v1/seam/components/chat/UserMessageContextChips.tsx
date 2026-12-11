@@ -5,7 +5,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // as a chip (v1's review-comment registry entry, UserMessageContextChips.tsx:503-545: icon, reviewCommentContextLabel,
 // "Review comment, <label>"), with the file, range and comment on hover. Other kinds still render nothing.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { KnownComposerContextRecord } from "@goat/contracts";
+import type { KnownComposerContextRecord } from "@goat2/contracts";
 
 import {
   BrowserUseIcon,

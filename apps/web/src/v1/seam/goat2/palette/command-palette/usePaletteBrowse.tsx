@@ -2,7 +2,7 @@
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { canPreloadBrowsePath } from "@goat2/client/connection-phase";
 import { filterFilesystemBrowseEntries } from "@goat2/client/filesystem-browse";
-import { AuthFilesystemReadScope, type EnvironmentId, type FilesystemBrowseEntry } from "@goat/contracts";
+import { AuthFilesystemReadScope, type EnvironmentId, type FilesystemBrowseEntry } from "@goat2/contracts";
 import { useEffect } from "react";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../../../state/filesystem";
 import { useEnvironmentQuery } from "../../../../state/query";

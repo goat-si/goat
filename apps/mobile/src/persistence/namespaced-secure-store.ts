@@ -1,4 +1,4 @@
-import { migratingStorage } from "@goat/client-runtime/storage-migration";
+import { migratingStorage } from "@goat2/client-runtime/storage-migration";
 import * as SecureStore from "expo-secure-store";
 import { withSimulatorKeychainFallback } from "./simulator-keychain-fallback";
 

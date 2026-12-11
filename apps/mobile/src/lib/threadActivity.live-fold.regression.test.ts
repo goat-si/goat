@@ -1,4 +1,4 @@
-import { RunId } from "@goat/contracts";
+import { RunId } from "@goat2/contracts";
 import { expect, it } from "vite-plus/test";
 import { deriveThreadFeedPresentation } from "./threadActivity";
 

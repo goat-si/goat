@@ -1,4 +1,4 @@
-import type { PullRequestCommit } from "@goat/contracts";
+import type { PullRequestCommit } from "@goat2/contracts";
 import { ChevronDownIcon } from "~/components/solar";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";

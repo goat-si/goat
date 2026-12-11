@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
+import { sortPinnedThreadsByOrderKey } from "@goat2/client-runtime/state/thread-sort";
 import { topOfPinnedRunOrderKey } from "./ThreadSidebarList.tsx";
 
 describe("pin order (v1 threadPinOrder.ts / threadSort.ts)", () => {

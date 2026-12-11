@@ -1,4 +1,4 @@
-import { createEnvironmentCatalogAtoms } from "@goat/client-runtime/state/connections";
+import { createEnvironmentCatalogAtoms } from "@goat2/client-runtime/state/connections";
 
 import { connectionAtomRuntime } from "./runtime";
 

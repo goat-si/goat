@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { TextInput, View } from "react-native";
-import type { EnvironmentId, ProjectId } from "@goat/contracts";
+import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { useProjects } from "../../state/entities";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SettingsActionRow } from "./components/SettingsActionRow";

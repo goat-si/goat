@@ -3,7 +3,7 @@
 // the thread, through artifact_create; a retry after a lost answer reuses the same request key, so it never writes twice.
 // Shown only when that machine's host has artifacts (host_status.artifacts, remoteArtifacts for another machine).
 import { useState } from "react";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { BookmarkIcon, CheckIcon } from "~/components/solar";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";

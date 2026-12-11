@@ -5,10 +5,11 @@
 // below (V1_NARROW_ENTRIES). tsconfig.v1.paths.json carries the same map as TypeScript paths; scripts/check-v1-graph.mjs
 // checks the three files agree and that every import of the v1 graph resolves under the rules below.
 // Lifted v1 contracts, shared, provider-* and source-control-* files live once, in their workspace packages
-// (packages/v1/<pkg>), where aliases.json points: importers there resolve through the same map, so their @goat/*
+// (packages/{contracts,shared,client-runtime,pen-protocol}), where aliases.json points: importers there resolve through the
+// same map, so their @goat2/*
 // imports reach the lifted modules like every other lifted file and the bundle holds one copy of each v1 module. Two
 // more rules keep the bundle what the web copies under src/v1 made it (devlog 2026-12-08-v1-packages-mirror-cleanup-phase2):
-// - their npm imports resolve from apps/web, as the copies' did, so the web's versions win (packages/v1/shared pins
+// - their npm imports resolve from apps/web, as the copies' did, so the web's versions win (packages/shared pins
 //   @noble/hashes 1.8.0, the web 2.4.0);
 // - a module the web answers from the seam (workspace-bridges.json, hand-maintained) replaces the
 //   package's file for every import from the package itself, relative ones included, where the copies had a re-export.
@@ -25,6 +26,10 @@ const V1_NARROW_ENTRIES = new Map<string, string>([
   ["@v1/rail-prefs", "railPrefsEntry.ts"],
   ["@v1/ui-helpers", "uiHelpersEntry.ts"],
 ]);
+
+// The relocated GOAT 1 workspace packages (formerly packages/v1/<pkg>). Only alias targets inside one of them mark it
+// as lifted; tsc-v1.mjs and check-v1-graph.mjs use the same list.
+const V1_PACKAGE_ROOT = /^packages\/(?:contracts|shared|client-runtime|pen-protocol)\//;
 
 export function v1Aliases(webRoot: string): Plugin {
   const repoRoot = path.resolve(webRoot, "../..");
@@ -46,7 +51,7 @@ export function v1Aliases(webRoot: string): Plugin {
     // modules and leaves their package's imports alone.
     const roots = new Set<string>();
     for (const target of Object.values(lifted)) {
-      const root = /^packages\/v1\/[^/]+\//.exec(target)?.[0];
+      const root = V1_PACKAGE_ROOT.exec(target)?.[0];
       if (root) roots.add(path.join(repoRoot, ...root.split("/").filter(Boolean)) + path.sep);
     }
     packageRoots = [...roots];

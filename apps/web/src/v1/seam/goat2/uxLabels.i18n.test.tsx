@@ -2,7 +2,7 @@
 import { act, createElement, createRef, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import ko from "../../../i18n/translations/ko.ts";
 import { setWebLocaleForTest } from "../../../i18n/index.ts";
 import { SidebarThreadHeader } from "../../components/sidebar/SidebarThreadHeader";

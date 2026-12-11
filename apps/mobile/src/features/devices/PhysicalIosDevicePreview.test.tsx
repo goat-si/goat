@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Option from "effect/Option";
-import { EnvironmentId, ThreadId, type DeviceServiceState } from "@goat/contracts";
+import { EnvironmentId, ThreadId, type DeviceServiceState } from "@goat2/contracts";
 
 const mocks = vi.hoisted(() => ({
   deviceState: null as DeviceServiceState | null,

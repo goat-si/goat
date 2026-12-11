@@ -1,6 +1,6 @@
 import { AboutSettingsScreen, V1Boundary } from "@v1/surfaces";
 import { useState } from "react";
-import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
+import { isReadyDesktopUpdateStatus, useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import {
   checkHostedWebUpdate,
@@ -80,7 +80,11 @@ export function AboutSettingsMain() {
     updates.state !== null && updates.state.enabled && updates.state.status !== "disabled",
   );
   const readyVersion = updates.state?.stagedVersion ?? updates.state?.downloadedVersion ?? null;
-  const ready = updates.summary.actionKind === "install" && readyVersion !== null;
+  const ready =
+    isReadyDesktopUpdateStatus(updates.state?.status) &&
+    updates.state?.errorContext !== "install" &&
+    updates.summary.actionKind === "install" &&
+    readyVersion !== null;
   const dismissed = ready && readyVersion === dismissedVersion;
 
   return (

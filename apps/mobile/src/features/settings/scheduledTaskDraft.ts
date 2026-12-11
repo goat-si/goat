@@ -1,4 +1,4 @@
-import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@goat/contracts";
+import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@goat2/contracts";
 import type {
   ModelSelection,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -9,13 +9,13 @@ import type {
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertSchedule,
   ScheduledTaskWebhookSignature,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
-import { DEFAULT_SERVER_SETTINGS } from "@goat/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@goat2/contracts";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
-} from "@goat/client-runtime/scheduled-task-webhook";
+} from "@goat2/client-runtime/scheduled-task-webhook";
 import {
   webhookFilterDrafts,
   webhookFilterDraftsChanged,
@@ -24,7 +24,7 @@ import {
 import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
-} from "@goat/shared/projectSettings";
+} from "@goat2/shared/projectSettings";
 import {
   buildModelOptions,
   resolveDefaultableModelSelection,

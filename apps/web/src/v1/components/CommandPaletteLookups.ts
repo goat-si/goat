@@ -1,4 +1,4 @@
-import type { FilesystemBrowseResult } from "@goat/contracts";
+import type { FilesystemBrowseResult } from "@goat2/contracts";
 
 export const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 export const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
@@ -7,7 +7,7 @@ import {
   type ClientSettings,
   type EnvironmentId,
   resolveEnvironmentMachineKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useClientSettings } from "../hooks/useSettings";

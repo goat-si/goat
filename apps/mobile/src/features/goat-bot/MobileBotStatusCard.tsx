@@ -9,9 +9,9 @@ import {
   type GoatBotDiagnosticTone,
   type GoatBotDiagnosticsInput,
   type GoatBotWaitingTurn,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type {
   BotId,
   BotProfile,
@@ -19,7 +19,7 @@ import type {
   EnvironmentId,
   SlackChannelStatusEvent,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";

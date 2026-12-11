@@ -16,7 +16,7 @@ import {
   ChannelTaskId,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";

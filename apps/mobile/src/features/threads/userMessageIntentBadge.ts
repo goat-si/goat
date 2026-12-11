@@ -1,4 +1,4 @@
-import type { OrchestrationV2UserMessageInputIntent } from "@goat/contracts";
+import type { OrchestrationV2UserMessageInputIntent } from "@goat2/contracts";
 
 export interface UserMessageIntentBadgePresentation {
   readonly label: string;

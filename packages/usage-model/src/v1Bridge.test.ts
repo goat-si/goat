@@ -9,8 +9,8 @@ import {
   ServerProviderUsageLimits,
   USAGE_CONTRACT_VERSION,
   UsageSummary,
-} from "@goat/contracts";
-import { mergeUsage } from "@goat/shared/usageMerge";
+} from "@goat2/contracts";
+import { mergeUsage } from "@goat2/shared/usageMerge";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vitest";
 import {
@@ -223,7 +223,7 @@ describe("mapProviderUsageWindowToV1 and providerUsageToV1Limits", () => {
 });
 
 describe("buildSnapshotUsageSummary", () => {
-  it("produces a schema-valid UsageSummary that merges cleanly through @goat/shared/usageMerge", () => {
+  it("produces a schema-valid UsageSummary that merges cleanly through @goat2/shared/usageMerge", () => {
     const entries = [
       makeProvider("codex", "codex"),
       makeProvider("claudeAgent", "claudeAgent"),

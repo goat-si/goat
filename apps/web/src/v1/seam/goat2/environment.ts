@@ -1,6 +1,6 @@
 // GOAT 2 runs one local host per app (docs/lanes/PART1.md fixed decisions), so the lifted v1 screens see exactly one
 // environment: this machine, whose owner holds every scope.
-import { AuthEnvironmentScope, EnvironmentId, type SessionGrantInput } from "@goat/contracts";
+import { AuthEnvironmentScope, EnvironmentId, type SessionGrantInput } from "@goat2/contracts";
 import { describedMachineKind, machineKind } from "../../../i18n/machine.ts";
 
 export const GOAT2_ENVIRONMENT_ID = EnvironmentId.make("goat2-local");

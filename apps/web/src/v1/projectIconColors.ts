@@ -1,5 +1,5 @@
 import { msg } from "gt-react";
-import type { ProjectIconColor } from "@goat/contracts";
+import type { ProjectIconColor } from "@goat2/contracts";
 
 export const PROJECT_ICON_COLORS: ReadonlyArray<{
   readonly value: ProjectIconColor;

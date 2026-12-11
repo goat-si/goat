@@ -67,27 +67,27 @@ import {
   ThreadId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
-} from "@goat/contracts";
-import { makeGoat2Wire } from "../../../../../packages/v1/client-runtime/src/goat2/wire.ts";
+} from "@goat2/contracts";
+import { makeGoat2Wire } from "../../../../../packages/client-runtime/src/goat2/wire.ts";
 import {
   createGoat2ShellCursorStore,
   subscribeGoat2Shell,
-} from "../../../../../packages/v1/client-runtime/src/goat2/shellMethod.ts";
+} from "../../../../../packages/client-runtime/src/goat2/shellMethod.ts";
 import {
   createGoat2ThreadCursorStore,
   loadEarlierGoat2ThreadHistory,
   subscribeGoat2Thread,
-} from "../../../../../packages/v1/client-runtime/src/goat2/threadMethod.ts";
+} from "../../../../../packages/client-runtime/src/goat2/threadMethod.ts";
 import {
   buildLiveStreamingScript,
   makeLongThreadHostDouble,
-} from "../../../../../packages/v1/client-runtime/src/goat2/testing/longThreadFixture.ts";
-import { applyOrchestrationV2ProjectionEvent } from "../../../../../packages/v1/client-runtime/src/state/orchestrationV2Projection.ts";
-import { createEnvironmentThreadDetailAtoms } from "../../../../../packages/v1/client-runtime/src/state/threadDetail.ts";
+} from "../../../../../packages/client-runtime/src/goat2/testing/longThreadFixture.ts";
+import { applyOrchestrationV2ProjectionEvent } from "../../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import { createEnvironmentThreadDetailAtoms } from "../../../../../packages/client-runtime/src/state/threadDetail.ts";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
-} from "../../../../../packages/v1/client-runtime/src/state/threadState.ts";
+} from "../../../../../packages/client-runtime/src/state/threadState.ts";
 import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
 import { createMobileGoat2CursorPersistence } from "../../connection/runtime";
 import {
@@ -108,7 +108,7 @@ import {
 } from "../../lib/markdownDocument";
 import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "../../lib/enrichedLinkPresentation";
-import { splitCodexArtifactTemplateMarkdown } from "@goat/shared/codexMarkdownDirectives";
+import { splitCodexArtifactTemplateMarkdown } from "@goat2/shared/codexMarkdownDirectives";
 import { splitLiveVisualBlocks } from "./AssistantMarkdownBlocks";
 
 const ENV = EnvironmentId.make("env-long-perf");

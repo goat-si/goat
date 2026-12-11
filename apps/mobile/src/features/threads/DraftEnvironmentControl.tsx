@@ -1,6 +1,6 @@
 import { Pressable } from "react-native";
-import type { EnvironmentMachineKind } from "@goat/contracts";
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
+import type { EnvironmentMachineKind } from "@goat2/contracts";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";

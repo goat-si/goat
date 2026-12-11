@@ -23,3 +23,11 @@ Use this playbook for native modal sheets, macOS XPC Open/Save panels (`NSOpenPa
 - For cross-platform file dialogs, observe the active sheet first, type the exact path without trailing `\n`, read the field value back via `app.observe()`, and confirm only after verifying the path matches verbatim.
 - Verify the resulting directory title or dialog dismissal with `app.observe()` or `app.waitFor(...)` before continuing.
 - For browser file inputs (`<input type="file">`), never open a native picker — use `await tab.upload(target, ["/abs/path"])` instead.
+
+## 4. What the Open/Save panel refuses (`save_panel_restricted`)
+- Open/Save panels are usable: set the file name, navigate with Go to Folder, and click Save or Open when the person asked for that file operation. The driver refuses only some names, paths and steps, before anything is sent, with the Tier 2 refusal `save_panel_restricted` (`res.verdict === "refused"`, `nothingSent: true`; with `{ throwOnRefusal: true }` it throws with `e.code`, `e.rawCode` and `e.detail`).
+- `res.detail` names the rule that fired when the driver reports it; without one, `detail` is absent and only `refusalCode` says `save_panel_restricted`:
+  - `dotfile_or_traversal`: a name or path segment starts with a dot (a hidden file or folder such as `.env` or `~/.ssh`) or the path has a `..` segment. Use a visible name and a plain absolute folder path; ask the person before working with a hidden file or folder.
+  - `unreadable_panel_folder`: the panel's current folder could not be read to check it. Move the panel to a known folder with Go to Folder (`cmd+shift+g`), observe, and try again; ask the person if it stays unreadable.
+  - `executable_extension`: the file name has an executable extension. Use a document extension, or ask the person to save or open that file themselves.
+- Never resend the refused input unchanged and never work around the rule (another path spelling, a symlink, typing into a different field). If the task needs exactly what was refused, dismiss the panel with Escape and ask the person.

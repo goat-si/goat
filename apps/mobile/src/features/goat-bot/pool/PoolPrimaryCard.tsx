@@ -3,7 +3,7 @@
 // now (the brain) and whether the primary computer is awake, then lets the owner pick the primary computer or Auto with
 // the desktop's flow: confirm, Switching, done with Switch back, or the host's reason with Try again. Drawn only while
 // the paired host sends poolBrain, so with the Pool off the Home is unchanged.
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import {
   poolAvailability,
   poolMachineName,

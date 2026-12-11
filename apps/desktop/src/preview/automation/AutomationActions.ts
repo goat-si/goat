@@ -240,7 +240,7 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "fillSecret" | "fillLogin" | "fillCard"> & {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard"> & {
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
@@ -830,7 +830,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
           const masked = maskAndAdmitJsonValue(ctx.sessions, ctx.threadKey, evaluated.value);
           if ("kind" in masked) return masked.reason === "redaction_refused" || masked.reason === "redaction_history_lost" ? { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: masked.reason }) } : unknownAfterDispatch();
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-          return { receipt, result: masked.value };
+          return { receipt, result: masked.value, ...(evaluated.readOnly === true ? { readOnly: true as const } : {}) };
         } catch {
           return unknownAfterDispatch();
         }
@@ -938,6 +938,23 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       if (probed === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
       if (probed === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
       return probed === "unavailable" ? refusal("unavailable", "Draggable probe unavailable.") : probed;
+    },
+    async probeClickTarget(ref, target, options) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      const probe = ctx.tabs.probeClickTarget;
+      if (!probe) return refusal("unavailable", "The click target probe is not wired on this desktop build.");
+      const left = options?.deadlineAt !== undefined ? Math.floor(options.deadlineAt - deadlineClock()) : undefined;
+      if (left !== undefined && left <= 0) return refusal("expired", "The deadline passed before the browser acted.");
+      const timeoutMs = Math.max(1, Math.min(options?.timeoutMs ?? 400, left ?? 400));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const probed = await Promise.race([
+        probe(ref.tabId, target.backendNodeId, { ...(target.frameId !== undefined ? { frameId: target.frameId } : {}), ...(options?.point ? { point: options.point } : {}) }),
+        new Promise<"unavailable">((resolve) => { timer = setTimeout(() => resolve("unavailable"), timeoutMs); }),
+      ]).finally(() => clearTimeout(timer));
+      if (probed === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+      if (probed === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+      return probed === "unavailable" ? refusal("unavailable", "Click target probe unavailable.") : { state: probed };
     },
     async scrollAtPoint(ref, input) {
       const checked = ctx.live(ref);

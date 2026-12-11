@@ -1,5 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, MemoryId, MemoryScope, MemorySpaceId } from "@goat/contracts";
+import type { EnvironmentId, MemoryId, MemoryScope, MemorySpaceId } from "@goat2/contracts";
 import {
   memoryProjectScope,
   canSubmitMemoryMove,
@@ -7,7 +7,7 @@ import {
   submitMemoryMoves,
   type MemoryMoveAttempts,
   type MemoryMoveCandidate,
-} from "@goat/client-runtime/memory-browsing";
+} from "@goat2/client-runtime/memory-browsing";
 import { memoryMoveOutcomeMessage } from "@goat2/client/memory-browsing";
 import { useContext, useState } from "react";
 import { Pressable } from "react-native";

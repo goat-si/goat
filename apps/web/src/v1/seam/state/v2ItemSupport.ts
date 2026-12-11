@@ -17,13 +17,13 @@ import {
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ThreadCard } from "../../../host/wire.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import {
   EMPTY_V2_ITEM_SUPPORT,
   type V2ItemSupport,
-} from "../../../../../../packages/v1/client-runtime/src/state/itemSupport";
+} from "../../../../../../packages/client-runtime/src/state/itemSupport";
 import {
   useTimelineIsGitRepo,
   useTimelineProjectedItems,

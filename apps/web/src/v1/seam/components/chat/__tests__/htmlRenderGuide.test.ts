@@ -3,7 +3,7 @@
 // visual shell tracks (a tab list container holding the triggers).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parseChartJson } from "@goat/shared/chartJson";
+import { parseChartJson } from "@goat2/shared/chartJson";
 import { describe, expect, it } from "vitest";
 
 const registry = JSON.parse(

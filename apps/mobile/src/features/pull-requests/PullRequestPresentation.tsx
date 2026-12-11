@@ -1,6 +1,6 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import type { ChangeRequestTerminology } from "@goat/client-runtime/source-control-clients";
-import type { PullRequestActor } from "@goat/contracts";
+import type { ChangeRequestTerminology } from "@goat2/client-runtime/source-control-clients";
+import type { PullRequestActor } from "@goat2/contracts";
 import IconAlertTriangle from "@tabler/icons-react-native/IconAlertTriangle";
 import { Image } from "expo-image";
 import { View } from "react-native";

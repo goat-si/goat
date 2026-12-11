@@ -9,15 +9,15 @@ import {
   type ProjectScopedServerSettingKey,
   type ServerSettings,
   type ServerSettingsPatch,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   builtInSkillEnvironmentPatch,
   builtInSkillProjectPatch,
-} from "@goat/client-runtime/built-in-skill-settings";
+} from "@goat2/client-runtime/built-in-skill-settings";
 import {
   clearProjectSettingsOverrides,
   resolveProjectSettings,
-} from "@goat/shared/projectSettings";
+} from "@goat2/shared/projectSettings";
 
 import type { SettingsTarget } from "./settings-environment-filter";
 

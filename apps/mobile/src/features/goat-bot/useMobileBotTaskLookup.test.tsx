@@ -1,4 +1,4 @@
-import type { BotWorkResult } from "@goat/contracts";
+import type { BotWorkResult } from "@goat2/contracts";
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -19,8 +19,8 @@ vi.mock("../../state/channels", () => ({
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => (atom === "lookup-permission" ? net.permitted : false),
 }));
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@goat/client-runtime/state/runtime")>();
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>();
   return {
     ...real,
     runAtomCommand: (_registry: unknown, _command: unknown, value: { input: never }) =>

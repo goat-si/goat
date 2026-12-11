@@ -3,7 +3,7 @@ import {
   ProviderDriverKind,
   type ServerProvider,
   type UsageProviderKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 export const PROVIDER_ORDER: readonly UsageProviderKind[] = [
   "codex",

@@ -1,4 +1,4 @@
-import type { ProviderLocalPreset } from "@goat/contracts";
+import type { ProviderLocalPreset } from "@goat2/contracts";
 
 export function localPresetDraft(preset: ProviderLocalPreset) {
   return {

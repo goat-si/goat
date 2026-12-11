@@ -2,7 +2,7 @@ import type {
   ServerProvider,
   ServerProviderVersionAdvisory,
   ServerProviderCompatibilityAdvisory,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 export const PROVIDER_STATUS_STYLES = {
   disabled: {

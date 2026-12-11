@@ -2,15 +2,15 @@ import { Goat2MachineIdentity } from "./goat2RuntimeBridge";
 import { setMobileFleetHidden } from "@goat2/client/fleet-interest";
 import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { makeMobileCloudSession } from "./cloud-session";
-import { ClientCapabilities, PlatformConnectionSource } from "@goat/client-runtime/platform";
+import { ClientCapabilities, PlatformConnectionSource } from "@goat2/client-runtime/platform";
 import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
   Connectivity,
   Wakeups,
-} from "@goat/client-runtime/connection";
-import { managedRelayAccountChanges, managedRelaySessionAtom } from "@goat/client-runtime/relay";
+} from "@goat2/client-runtime/connection";
+import { managedRelayAccountChanges, managedRelaySessionAtom } from "@goat2/client-runtime/relay";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

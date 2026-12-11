@@ -1,5 +1,5 @@
-import { TokenStore } from "@goat/client-runtime/authorization";
-import { ConnectionTransientError } from "@goat/client-runtime/connection";
+import { TokenStore } from "@goat2/client-runtime/authorization";
+import { ConnectionTransientError } from "@goat2/client-runtime/connection";
 import {
   decodeConnectionCatalogStorage,
   encodeConnectionCatalogStorage,
@@ -7,8 +7,8 @@ import {
   StoredConnectionCredential,
   type ConnectionCatalogDocument as ConnectionCatalogDocumentType,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
-} from "@goat/client-runtime/platform";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/platform";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";

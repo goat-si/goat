@@ -1,4 +1,4 @@
-import type { OrchestrationV2ProjectedTurnItem, RunId } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem, RunId } from "@goat2/contracts";
 
 import type { TimelineEntry } from "../../session-logic";
 import { goatThreadCallOf } from "./goatThreadCalls";

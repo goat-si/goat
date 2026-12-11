@@ -1,4 +1,4 @@
-import { ProjectScriptIcon, ThreadEnvMode } from "@goat/contracts";
+import { ProjectScriptIcon, ThreadEnvMode } from "@goat2/contracts";
 import type { Project } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 

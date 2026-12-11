@@ -1,7 +1,7 @@
-// Metro hands this module to every mobile import of @goat/shared/markdownMath (see
+// Metro hands this module to every mobile import of @goat2/shared/markdownMath (see
 // startup-module-redirects.js): composer tokens reach it from app start, and the real module's
 // remark-math import evaluates KaTeX. Text without a math opener never loads the parser.
-import type * as MarkdownMath from "@goat/shared/markdownMath";
+import type * as MarkdownMath from "@goat2/shared/markdownMath";
 
 type MarkdownMathModule = typeof MarkdownMath;
 
@@ -26,7 +26,7 @@ export function createDeferredMarkdownMath(load: () => MarkdownMathModule): Mark
 // The package export lists only an "import" condition, which a require() call does not match, so
 // this names the source file; metro.config.js leaves this module's own resolution alone.
 const deferred = createDeferredMarkdownMath(
-  () => require("../../../../packages/v1/shared/src/markdownMath.ts") as MarkdownMathModule,
+  () => require("../../../../packages/shared/src/markdownMath.ts") as MarkdownMathModule,
 );
 
 export const parseMarkdownWithMath = deferred.parseMarkdownWithMath;

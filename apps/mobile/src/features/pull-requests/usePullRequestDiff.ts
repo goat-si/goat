@@ -1,11 +1,11 @@
-import { retainWithheldDiffPaths } from "@goat/client-runtime/state/pull-requests";
-import type { ChangeRequestTerminology } from "@goat/client-runtime/source-control-clients";
+import { retainWithheldDiffPaths } from "@goat2/client-runtime/state/pull-requests";
+import type { ChangeRequestTerminology } from "@goat2/client-runtime/source-control-clients";
 import {
   EnvironmentId,
   ProjectId,
   type PullRequestListEntry,
   type PullRequestSummary,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Atom, type AsyncResult } from "effect/reactivity";
 import { useContext, useLayoutEffect, useMemo, useState } from "react";

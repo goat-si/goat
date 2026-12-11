@@ -41,8 +41,8 @@ describe("mobile database legacy cache migration", () => {
 });
 
 describe("offline pull request cache", () => {
-  const environmentId = "cached-environment" as import("@goat/contracts").EnvironmentId;
-  const otherEnvironment = "other-environment" as import("@goat/contracts").EnvironmentId;
+  const environmentId = "cached-environment" as import("@goat2/contracts").EnvironmentId;
+  const otherEnvironment = "other-environment" as import("@goat2/contracts").EnvironmentId;
 
   async function sqliteDatabase() {
     const { DatabaseSync } = await import("node:sqlite");
@@ -92,7 +92,7 @@ describe("offline pull request cache", () => {
 });
 
 describe("durable notes outbox migration", () => {
-  const environmentId = "notes-hub" as import("@goat/contracts").EnvironmentId;
+  const environmentId = "notes-hub" as import("@goat2/contracts").EnvironmentId;
   async function versionOneDatabase() {
     const { DatabaseSync } = await import("node:sqlite");
     const sqlite = new DatabaseSync(":memory:");
@@ -173,7 +173,7 @@ describe("durable notes outbox migration", () => {
 });
 
 describe("indexed tail-page query and SQLite LRU cache pruner", () => {
-  const environmentId = "fleet-host-1" as import("@goat/contracts").EnvironmentId;
+  const environmentId = "fleet-host-1" as import("@goat2/contracts").EnvironmentId;
 
   async function freshSqliteDatabase() {
     const { DatabaseSync } = await import("node:sqlite");

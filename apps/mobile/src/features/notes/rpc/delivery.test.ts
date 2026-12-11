@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { NoteConflictError, NoteError } from "@goat/contracts";
+import { NoteConflictError, NoteError } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import { document, edit } from "../test-fixtures";
 import { deliverNoteWrite } from "./delivery";

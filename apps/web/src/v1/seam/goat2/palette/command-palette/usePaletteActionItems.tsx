@@ -3,12 +3,12 @@ import { webThreadFollowPaletteItems } from "../../../../components/goatBot/goat
 import { browserClaimPaletteItem } from "../../../../components/preview/browserClaimPaletteItem";
 import { rightPanelPaletteItems } from "../../../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../../../components/settings/MemorySettings.logic";
-import { threadPullRequestLinkMode } from "@goat/client-runtime/thread-pull-request-compatibility";
-import { visibleThreadPullRequests } from "@goat/shared/threadPullRequests";
+import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
+import { visibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { threadIdCopyAction } from "../../../../lib/copyThreadReference";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   ActivityIcon,
   BrainIcon,

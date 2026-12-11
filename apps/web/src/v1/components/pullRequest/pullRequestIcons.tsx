@@ -8,7 +8,7 @@ import {
   UnlinkIcon as Unlink2Icon,
   TriangleAlertIcon,
 } from "~/components/solar";
-import type { PullRequestState } from "@goat/contracts";
+import type { PullRequestState } from "@goat2/contracts";
 
 export const PullRequestGlyph = {
   pullRequest: GitPullRequestArrowIcon,

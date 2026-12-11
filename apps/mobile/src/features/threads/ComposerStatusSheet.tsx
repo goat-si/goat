@@ -1,9 +1,9 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type {
   ModelSelection,
   ServerProvider,
   ThreadTokenUsageSnapshot,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useEffect, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";

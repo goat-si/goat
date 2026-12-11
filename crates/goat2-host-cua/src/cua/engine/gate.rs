@@ -691,6 +691,14 @@ impl CuaAppEngine {
             if driver_outcome_safety(Some(tool), &envelope, Some(&forwarded)).possible_commit {
                 error.effect_started = true;
             }
+            if crate::cua::desktop::expected_change::driver_reported_ambiguous_effect(
+                &envelope, &error,
+            ) {
+                return Ok(InputDispatch::Ambiguous {
+                    envelope,
+                    error: Box::new(error),
+                });
+            }
             return Err(app_error(&error));
         }
         Ok(InputDispatch::Envelope(envelope))

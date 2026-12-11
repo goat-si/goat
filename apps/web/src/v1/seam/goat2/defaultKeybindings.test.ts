@@ -2,7 +2,7 @@
 // The global core (rules that hold anywhere, not only in a feature's focus such as the terminal, file tree,
 // preview, usage page, model picker or composer) is about 35 commands; feature keys stay as feature defaults.
 import { describe, expect, it } from "vitest";
-import { DEFAULT_KEYBINDINGS, DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { DEFAULT_KEYBINDINGS, DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import { buildKeybindingRows } from "../../components/settings/KeybindingsSettings.logic";
 
 const FEATURE_CONTEXTS = [

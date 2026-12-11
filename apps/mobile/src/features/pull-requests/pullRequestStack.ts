@@ -1,5 +1,5 @@
-import type { ChangeRequestTerminology } from "@goat/client-runtime/source-control-clients";
-import type { PullRequestRef, PullRequestStack, ThreadPullRequestLink } from "@goat/contracts";
+import type { ChangeRequestTerminology } from "@goat2/client-runtime/source-control-clients";
+import type { PullRequestRef, PullRequestStack, ThreadPullRequestLink } from "@goat2/contracts";
 
 export function pullRequestStackMerge(
   stack: PullRequestStack,

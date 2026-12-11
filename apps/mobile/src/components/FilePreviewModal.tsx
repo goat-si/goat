@@ -1,4 +1,4 @@
-import { AssetWorkspaceAssetNotFoundError } from "@goat/contracts";
+import { AssetWorkspaceAssetNotFoundError } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import * as Dialog from "./ui/Dialog";
 import { useNavigation } from "@react-navigation/native";

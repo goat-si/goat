@@ -1,5 +1,5 @@
-import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { newTaskFlowKey } from "../threads/new-task-flow-state";

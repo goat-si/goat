@@ -2,9 +2,9 @@
 // apps/server/src/orchestration-v2/ThreadFind.ts:80-147 @ 916b5ccc1b2.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { InlineSkill } from "../composer/inlineSkills.ts";
-import { searchableMessageSegments, searchablePlanSegments } from "@goat/shared/threadFindText";
+import { searchableMessageSegments, searchablePlanSegments } from "@goat2/shared/threadFindText";
 import { countThreadSearchOccurrences } from "./threadSearchOccurrences";
 import { ThreadFindBar } from "../../../components/chat/ThreadFindBar.tsx";
 import { Button } from "../../../components/ui/button";

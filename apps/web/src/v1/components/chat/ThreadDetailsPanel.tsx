@@ -1,6 +1,6 @@
 import { ThreadDetailsLimits } from "./ThreadDetailsLimits";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
+import { scopeProjectRef } from "@goat2/client-runtime/environment";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
 import { useProject, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { ThreadDetailsThreadPrRows, threadShellHasPullRequest } from "./ThreadDetailsThreadPrRows";
 import type {
@@ -10,9 +10,9 @@ import type {
   ProjectScript,
   ResolvedKeybindingsConfig,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
-import { deriveCloudTaskState } from "@goat/client-runtime/state/cloud-task";
+import { deriveCloudTaskState } from "@goat2/client-runtime/state/cloud-task";
 import { useAtomValue } from "@effect/atom-react";
 import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useThreadProjection, useThreadShell } from "../../state/entities";
@@ -34,8 +34,8 @@ import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import type { MachineWithoutProject } from "../../lib/runOnArrival";
 
 const GitActionsControl = memo(BaseGitActionsControl);
-const EMPTY_PROVIDER_STATUSES: readonly import("@goat/contracts").ServerProvider[] = [];
-const EMPTY_USAGE_SOURCES: import("@goat/contracts").UsageLimitSourceSnapshots = [];
+const EMPTY_PROVIDER_STATUSES: readonly import("@goat2/contracts").ServerProvider[] = [];
+const EMPTY_USAGE_SOURCES: import("@goat2/contracts").UsageLimitSourceSnapshots = [];
 
 export interface ThreadDetailsPanelProps
   extends

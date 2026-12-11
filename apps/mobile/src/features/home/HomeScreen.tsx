@@ -11,10 +11,10 @@ import { THREAD_SIDEBAR_ROW_LAYOUT } from "../threads/threadListAnimations";
 import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
-} from "@goat/client-runtime/state/shell";
-import { pickableProjectGroups } from "@goat/client-runtime/state/project-grouping";
-import { threadSearchMatchKey } from "@goat/client-runtime/state/thread-search";
-import { type EnvironmentId, type SidebarProjectGroupingMode } from "@goat/contracts";
+} from "@goat2/client-runtime/state/shell";
+import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
+import { threadSearchMatchKey } from "@goat2/client-runtime/state/thread-search";
+import { type EnvironmentId, type SidebarProjectGroupingMode } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   use,

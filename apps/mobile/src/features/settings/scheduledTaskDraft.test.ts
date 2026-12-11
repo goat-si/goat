@@ -8,7 +8,7 @@ import {
   type ScheduledTask,
   ScheduledTaskId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   scheduledTaskDefaultModel,
   DEFAULT_SCHEDULE,

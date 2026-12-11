@@ -1,6 +1,6 @@
-import type { EnvironmentId } from "@goat/contracts";
-import { createEnvironmentProjectAtoms } from "@goat/client-runtime/state/projects";
-import { createProjectEnvironmentAtoms } from "@goat/client-runtime/state/projects";
+import type { EnvironmentId } from "@goat2/contracts";
+import { createEnvironmentProjectAtoms } from "@goat2/client-runtime/state/projects";
+import { createProjectEnvironmentAtoms } from "@goat2/client-runtime/state/projects";
 import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";

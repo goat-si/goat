@@ -1,8 +1,8 @@
-import { scopeProjectRef, scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef, scopedThreadKey, scopeThreadRef } from "@goat2/client-runtime/environment";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
-import { pullRequestDetailToVcsStatus } from "@goat/client-runtime/state/pull-requests";
+import { pullRequestDetailToVcsStatus } from "@goat2/client-runtime/state/pull-requests";
 import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
@@ -10,7 +10,7 @@ import {
   type ThreadLinkedPullRequest,
   type ThreadPullRequestLink,
   type VcsStatusResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { FolderGitIcon as FolderGit2Icon, TerminalIcon } from "~/components/solar";
 import { useEnvironment, usePrimaryEnvironmentId } from "../state/environments";
@@ -21,7 +21,7 @@ import {
   resolveThreadPullRequestBadge,
   type ThreadPullRequestBadge,
   visibleThreadPullRequests,
-} from "@goat/client-runtime/thread-pull-requests";
+} from "@goat2/client-runtime/thread-pull-requests";
 import { useRender } from "@base-ui/react/use-render";
 import { type AnimationEvent, type MouseEvent, type ReactElement } from "react";
 import { cn } from "../lib/utils";
@@ -32,7 +32,7 @@ import { linkedPullRequestDetailAtom, useSharedPullRequestSummary } from "../sta
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { vcsEnvironment } from "../state/vcs";
 import { useUiStateStore } from "../uiStateStore";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   pullRequestMatchesSearchQuery,
   resolveThreadLastVisitedAt,
@@ -152,7 +152,7 @@ export function linkedPullRequestSnapshotStatus(
 export {
   resolveThreadPullRequestBadge,
   type ThreadPullRequestBadge,
-} from "@goat/client-runtime/thread-pull-requests";
+} from "@goat2/client-runtime/thread-pull-requests";
 
 export interface ThreadPullRequestBadgePresentation {
   readonly Icon: PullRequestGlyphIcon;

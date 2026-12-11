@@ -1,8 +1,8 @@
 import {
   makeThreadRequestsResolvedAnnouncer,
   userInputDraftKey,
-} from "@goat/client-runtime/state/thread-requests";
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-requests";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 // The Decisions inbox writes a typed answer where the thread's question card keeps answers. A Stop

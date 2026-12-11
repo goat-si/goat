@@ -2,12 +2,12 @@
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
 // v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
-import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
+import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
-import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, subscribeNewThreadDraft, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
 import { InNewThreadHero } from "../goat2/inNewThreadHero";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -541,6 +541,6 @@ export function useAssistantMessageText(
 // tab is opened that way, it reads no turn items, so a tool-call selection finds no row and keeps its revision.
 export function useQuietThreadVisibleTurnItems(
   _ref: ScopedThreadRef | null,
-): ReadonlyArray<import("@goat/client-runtime/state/shell").ThreadStructureVisibleTurnItem> {
+): ReadonlyArray<import("@goat2/client-runtime/state/shell").ThreadStructureVisibleTurnItem> {
   return [];
 }

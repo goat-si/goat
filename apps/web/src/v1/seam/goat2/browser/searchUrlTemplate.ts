@@ -1,6 +1,6 @@
 // Search URL templates for the GOAT 2 browser address bar and the browser settings field. Same rules and output as
-// GOAT 1's isValidSearchUrlTemplate and resolveSearchUrlTemplate in packages/v1/shared/src/preview.ts, kept local so
-// the seam does not reach into packages/v1. resolveAddressBarInput and the preview URL errors it throws stay in the
+// GOAT 1's isValidSearchUrlTemplate and resolveSearchUrlTemplate in packages/shared/src/preview.ts, kept local so
+// the seam does not reach into the lifted v1 packages. resolveAddressBarInput and the preview URL errors it throws stay in the
 // GOAT 1 module: the lifted address error toast recognizes those errors by their tagged type.
 
 /** The browser search engine setting (same literals as GOAT 1's BrowserSearchEngine settings schema). */

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { createComputerUseHistoryCommand } from "@goat/client-runtime/state/computer-use-history";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { createComputerUseHistoryCommand } from "@goat2/client-runtime/state/computer-use-history";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useCallback, useState } from "react";
 import { Modal, Platform, View } from "react-native";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";

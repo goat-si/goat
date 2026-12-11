@@ -318,6 +318,7 @@ impl CuaAppEngine {
         {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
+            InputDispatch::Ambiguous { error, .. } => return Err(app_error(&error)),
         };
         if copies_clipboard {
             let before = inner.clipboard_copy_before.take().flatten();

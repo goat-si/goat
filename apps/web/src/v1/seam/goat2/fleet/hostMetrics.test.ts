@@ -1,6 +1,6 @@
 // hostMetrics.ts: exact values at the rounding and clamping edges, missing and invalid samples, and a parity sweep
-// against GOAT 1's packages/v1/client-runtime/src/state/host-metrics.ts.
-import * as v1 from "@goat/client-runtime/state/host-metrics";
+// against GOAT 1's packages/client-runtime/src/state/host-metrics.ts.
+import * as v1 from "@goat2/client-runtime/state/host-metrics";
 import { describe, expect, it } from "vitest";
 import { cpuPercent, loadPerCore, memoryPercent } from "./hostMetrics";
 

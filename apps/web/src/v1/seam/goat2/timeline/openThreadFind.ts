@@ -1,4 +1,4 @@
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   closeThreadFind,

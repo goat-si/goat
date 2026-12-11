@@ -2,8 +2,8 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";
-import type { AtomCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import type { AtomCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { currentGoat2InboxPort, currentGoat2InboxSource, type Goat2InboxResolve } from "../goat2/inbox/source";
 import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody } from "../goat2/dock/requests";

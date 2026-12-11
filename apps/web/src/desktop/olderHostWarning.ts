@@ -1,4 +1,4 @@
-import { compareSemverVersions, parseSemver } from "../../../../packages/v1/shared/src/semver.ts";
+import { compareSemverVersions, parseSemver } from "../../../../packages/shared/src/semver.ts";
 
 export function olderHostWarning(host: string, app: string, owner: string | null): boolean {
   const normalize = (version: string) => version.trim().replace(/^(?:goat2-)?v/, "");

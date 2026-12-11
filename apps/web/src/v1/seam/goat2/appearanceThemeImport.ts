@@ -10,7 +10,7 @@ import {
 import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";
 import { isVsCodeThemeFile, parseThemeImport, parseVsCodeThemeFile } from "../../vscodeThemeImport.ts";
 import { THEME_FILE_VERSION } from "../themePalette.ts";
-import { THEME_CSS_MAX_LENGTH } from "@goat/contracts";
+import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
 export const ACTIVE_THEME_PALETTE_STORAGE_KEY = "goat2:theme-palette";

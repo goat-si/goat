@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProviderDriverKind } from "@goat/contracts";
+import type { EnvironmentId, ProviderDriverKind } from "@goat2/contracts";
 import { InfoIcon } from "~/components/solar";
 
 import { serverEnvironment } from "../../state/server";

@@ -1,6 +1,6 @@
-// pullRequestAnchor.ts: GOAT 1's cases (packages/v1/shared/src/pullRequestAnchor.test.ts) for the two functions the
+// pullRequestAnchor.ts: GOAT 1's cases (packages/shared/src/pullRequestAnchor.test.ts) for the two functions the
 // seam calls, extra edge cases, and a parity sweep comparing the local copy with the GOAT 1 module.
-import * as v1 from "@goat/shared/pullRequestAnchor";
+import * as v1 from "@goat2/shared/pullRequestAnchor";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { parsePullRequestAnchor, pullRequestLinkCommit, type PullRequestAnchor } from "./pullRequestAnchor";
 

@@ -6,7 +6,7 @@ import {
   type ProjectReadFileResult,
   type ProjectWriteFileResult,
   GOAT_PROJECT_FILE_NAME,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -16,7 +16,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { projectEnvironment } from "~/state/projects";
 import { useProjectPathSearch } from "~/state/queries";
-import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
+import { executeAtomQuery } from "@goat2/client-runtime/state/runtime";
 import { revisionedQuery } from "~/state/revisionedQuery";
 
 import { useTimelineThreadId } from "~/state/queries";

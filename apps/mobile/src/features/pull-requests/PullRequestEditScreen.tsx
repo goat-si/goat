@@ -1,8 +1,8 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { capitalizeTerm, sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { capitalizeTerm, sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import type { PullRequestComment } from "@goat/contracts";
+import type { PullRequestComment } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";

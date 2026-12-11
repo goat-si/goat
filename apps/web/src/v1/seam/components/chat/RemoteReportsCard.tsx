@@ -2,7 +2,7 @@
 // source thread's title (opens it), its machine, a status pill and a short preview; the clean report body opens below.
 // Parsing is shared with the phone (@goat2/client/remote-reports).
 import { useState, useSyncExternalStore } from "react";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import {
   findRemoteReportSource,

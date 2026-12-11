@@ -5,8 +5,8 @@ import {
   pullRequestLinkCommit,
   resolvePullRequestReviewAnchor,
   type PullRequestAnchor,
-} from "@goat/shared/pullRequestAnchor";
-import { pullRequestConversationThreads, type PullRequestActivity } from "@goat/contracts";
+} from "@goat2/shared/pullRequestAnchor";
+import { pullRequestConversationThreads, type PullRequestActivity } from "@goat2/contracts";
 import type { ActivityFilter } from "./pullRequestActivityFilter";
 import type { GuideDiffFocus } from "./guide/guideDiffFocus";
 

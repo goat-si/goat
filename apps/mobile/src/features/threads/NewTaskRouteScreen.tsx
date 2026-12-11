@@ -10,14 +10,14 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { availableScratchWorkspaceRoot } from "@goat/client-runtime/operations/projects";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
-import { pickableProjectGroups } from "@goat/client-runtime/state/project-grouping";
+import { availableScratchWorkspaceRoot } from "@goat2/client-runtime/operations/projects";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
+import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

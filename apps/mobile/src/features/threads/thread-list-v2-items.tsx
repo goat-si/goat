@@ -4,7 +4,7 @@ import {
   retryQueuedMessage,
   UPLOAD_RETRY_EXHAUSTED_REASON,
 } from "../../state/threadOutboxRetryRequests";
-import { resolveThreadListRowStatus } from "@goat/client-runtime/state/thread-list-priority";
+import { resolveThreadListRowStatus } from "@goat2/client-runtime/state/thread-list-priority";
 import { ThreadRowMenu } from "./thread-row-menu";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { usePendingDraftBranch } from "./use-pending-draft-branch";
@@ -26,14 +26,14 @@ import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ThreadMoveDestination } from "./threadOrder";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { EnvironmentThreadSearchMatch } from "@goat/client-runtime/state/thread-search";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentThreadSearchMatch } from "@goat2/client-runtime/state/thread-search";
 import {
   resolveThreadWorkingStartedAt,
   threadRuntimeIsActive,
-} from "@goat/client-runtime/state/models";
-import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@goat/contracts";
-import { canSnooze } from "@goat/client-runtime/state/thread-settled";
+} from "@goat2/client-runtime/state/models";
+import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@goat2/contracts";
+import { canSnooze } from "@goat2/client-runtime/state/thread-settled";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ComponentProps } from "react";
 import {

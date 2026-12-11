@@ -5,8 +5,8 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import {
   MISSING_FILE_ACCESS_MESSAGE,
   TOOL_IMAGE_UNAVAILABLE_MESSAGE,
-} from "@goat/client-runtime/state/assets";
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/assets";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { Image } from "expo-image";
 import {
   createContext,

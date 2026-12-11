@@ -1,5 +1,5 @@
 // The phone router's first frame on a socket the caller owns: M-A's pairing probe and pending-machine recovery read
-// the machine's identity with it, and the session (makeGoat2Wire in @goat/client-runtime) applies the same rules.
+// the machine's identity with it, and the session (makeGoat2Wire in @goat2/client-runtime) applies the same rules.
 import { PHONE_WIRE_PROTOCOL_VERSION } from "../wire.ts";
 import { acceptPhoneHello, parseInboundFrame, type InboundFrameRejection, type PhoneHelloRefusal } from "../handshake.ts";
 

@@ -18,9 +18,9 @@ import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
   type ServerProvider,
-} from "@goat/contracts";
-import { sessionPermissionsUnavailableMessage } from "@goat/shared/authScopeOptions";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import { sessionPermissionsUnavailableMessage } from "@goat2/shared/authScopeOptions";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState, type ReactNode } from "react";
 import { Platform, View } from "react-native";

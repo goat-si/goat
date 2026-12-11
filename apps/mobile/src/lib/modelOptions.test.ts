@@ -8,7 +8,7 @@ import {
   type ModelSelection,
   type ServerConfig,
   type ServerSettings,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import {
   buildModelOptions,

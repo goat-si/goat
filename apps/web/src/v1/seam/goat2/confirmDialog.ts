@@ -1,6 +1,6 @@
 // Ported from GOAT v1 apps/web/src/confirmDialog.ts (goat 916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Drives the app-root themed ConfirmDialogHost; returns undefined when no host is mounted so callers can fall back.
-import type { ConfirmDialogOptions, ConfirmDialogVariant } from "@goat/contracts";
+import type { ConfirmDialogOptions, ConfirmDialogVariant } from "@goat2/contracts";
 
 export type ConfirmDialogState =
   | { readonly status: "idle" }

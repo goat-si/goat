@@ -1,6 +1,6 @@
-import { EnvironmentId } from "@goat/contracts";
-import { runAtomCommand } from "@goat/client-runtime/state/runtime";
-import { refreshUsageLimits } from "@goat/client-runtime/state/usage";
+import { EnvironmentId } from "@goat2/contracts";
+import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
+import { refreshUsageLimits } from "@goat2/client-runtime/state/usage";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import { serverEnvironment } from "../../state/server";

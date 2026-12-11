@@ -1,6 +1,6 @@
 import { useGT, msg, useMessages } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { supportsProviderHome } from "@goat/client-runtime/state/provider-instance-display";
+import { supportsProviderHome } from "@goat2/client-runtime/state/provider-instance-display";
 import { isMiniMaxCode } from "@goat/provider-acp-registry/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -12,7 +12,7 @@ import {
   type ProviderSettingsFormControl,
   type ProviderSettingsFormOption,
   type ProviderSettingsFormSchemaAnnotation,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { PlusIcon, XIcon } from "~/components/solar";
 
 import { cn } from "../../lib/utils";

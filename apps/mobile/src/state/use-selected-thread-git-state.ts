@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 
-import { dedupeRemoteBranchesWithLocalMatches } from "@goat/shared/git";
+import { dedupeRemoteBranchesWithLocalMatches } from "@goat2/shared/git";
 
 import { useBranches } from "./queries";
 import { useEnvironmentQuery } from "./query";

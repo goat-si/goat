@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 
 const getPreviewConfig = vi.fn(
   async (_environmentId: string, _profileId?: string, options?: { readonly tabNonce?: string }) => ({

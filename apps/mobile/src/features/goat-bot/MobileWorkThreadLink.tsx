@@ -1,6 +1,6 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { botWorkerPullRequests, goatBotRowPullRequests } from "@goat/client-runtime/goatBot";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { botWorkerPullRequests, goatBotRowPullRequests } from "@goat2/client-runtime/goatBot";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useThreadShell } from "../../state/entities";
 import { Pressable, Text } from "react-native";
 

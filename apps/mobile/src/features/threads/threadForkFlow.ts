@@ -7,11 +7,11 @@ import {
   type OrchestrationV2ThreadForkResult,
   type OrchestrationV2ThreadForkWorkspace,
   type RunId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 
 export interface ThreadForkRequest {

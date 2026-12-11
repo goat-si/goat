@@ -1,7 +1,7 @@
 // Unit tests for the INTERIM per-thread Browser tab registry (seam/previewStateStore.ts, P3-B slice 1): what is kept on
 // this device (tabId, url, title, favicon), what stays in the app session (desktop state, viewport), and v1's
 // applyPreviewDesktopState rule feeding it.
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DesktopPreviewOverlay } from "./previewStateStore";

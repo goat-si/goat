@@ -2,7 +2,7 @@
 // proxy routes, credential profiles) is not carried: GOAT 2 has one local host, which v1 calls the primary target,
 // with no profile and no extra routes. Type shapes follow v1 model.ts/catalog.ts; connectionStatusTitle keeps v1's
 // phase wording (presentation.ts:17-24).
-import type { DesktopSshEnvironmentTarget } from "@goat/contracts";
+import type { DesktopSshEnvironmentTarget } from "@goat2/contracts";
 import type * as Option from "effect/Option";
 import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 

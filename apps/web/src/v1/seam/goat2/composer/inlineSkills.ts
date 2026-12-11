@@ -1,6 +1,6 @@
 // Installed `$skill` tokens in message text and the label a skill shows. Same code as GOAT 1's
-// packages/v1/shared/src/inlineSkills.ts @916b5ccc1b2, kept local so the seam does not reach into packages/v1.
-import type { ServerProviderSkill } from "@goat/contracts";
+// packages/shared/src/inlineSkills.ts @916b5ccc1b2, kept local so the seam does not reach into the lifted v1 packages.
+import type { ServerProviderSkill } from "@goat2/contracts";
 
 export type InlineSkill = Pick<ServerProviderSkill, "name" | "displayName">;
 

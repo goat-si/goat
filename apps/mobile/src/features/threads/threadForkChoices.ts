@@ -1,6 +1,6 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import type { OrchestrationV2ThreadForkWorkspace } from "@goat/contracts";
-import type { ThreadForkAvailability } from "@goat/client-runtime/state/thread-workflows";
+import type { OrchestrationV2ThreadForkWorkspace } from "@goat2/contracts";
+import type { ThreadForkAvailability } from "@goat2/client-runtime/state/thread-workflows";
 
 // Copy follows the ChatGPT desktop app's fork menu, /fork options and "Fork chat from here" dialog.
 export const FORK_IN_NEW_WORKTREE_LABEL = "Fork thread in new worktree";

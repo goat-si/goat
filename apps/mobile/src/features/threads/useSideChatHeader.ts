@@ -1,4 +1,4 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { StackActions, useNavigation } from "@react-navigation/native";
 
 import { parentThreadIsBelow } from "../../lib/android-workspace-navigation";

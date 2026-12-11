@@ -6,7 +6,7 @@ import {
   mobileBotComputerStateText,
 } from "./mobileBotComputerRows";
 import { remoteMachineKey } from "../fleet/threadMachine";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 
 const hub = EnvironmentId.make("hub");
 const words = (rows: ReturnType<typeof mobileBotComputerRows>) =>

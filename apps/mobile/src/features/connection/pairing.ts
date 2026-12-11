@@ -1,6 +1,6 @@
 import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
 import { MOBILE_PAIRING_URL_PARAM } from "@goat2/client/mobile-pairing-link";
-import { readHostedPairingRequest } from "@goat/shared/remote";
+import { readHostedPairingRequest } from "@goat2/shared/remote";
 import * as Schema from "effect/Schema";
 
 /** App-link protocols whose `pair` URL wraps a pairing URL; GOAT 1 and T3 Code schemes are kept for older QR codes. goat-rename: legacy */

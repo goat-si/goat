@@ -1,4 +1,4 @@
-import type { ChannelQuestionId, ChannelTaskId } from "@goat/contracts";
+import type { ChannelQuestionId, ChannelTaskId } from "@goat2/contracts";
 import { useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 

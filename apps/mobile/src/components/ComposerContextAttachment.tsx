@@ -1,8 +1,8 @@
 import { Button } from "./ui/Button";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import * as Dialog from "./ui/Dialog";
-import type { ComposerContextRecord, EnvironmentId } from "@goat/contracts";
+import type { ComposerContextRecord, EnvironmentId } from "@goat2/contracts";
 import { Pressable, View } from "react-native";
 import { Image } from "expo-image";
 import { useEffect, useId, useState } from "react";

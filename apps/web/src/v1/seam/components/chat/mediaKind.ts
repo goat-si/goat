@@ -1,6 +1,6 @@
 // Whether an authored markdown media path or URL is an image, a video or audio. Same rules and output as GOAT 1's
-// mediaKindFromPath in packages/v1/shared/src/mediaPreview.ts (with mediaMimeType and the extension tables it uses),
-// kept local so the seam does not reach into packages/v1. Video extensions come from the seam's videoMime.ts copy.
+// mediaKindFromPath in packages/shared/src/mediaPreview.ts (with mediaMimeType and the extension tables it uses),
+// kept local so the seam does not reach into the lifted v1 packages. Video extensions come from the seam's videoMime.ts copy.
 import { videoMimeType } from "../../goat2/composer/videoMime.ts";
 
 const IMAGE_MIME_TYPE_BY_EXTENSION = new Map([

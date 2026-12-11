@@ -7,7 +7,7 @@ import { ThreadHandoffRow } from "../thread-handoff-row";
 import { ThreadGuestPendingMessage } from "../ThreadGuestShareBar";
 import { SecretRequestCard } from "../SecretRequestCard";
 import { WorktreeSetupFoldChip } from "../worktree-setup-card";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { TurnDiffStat } from "../TurnDiffStat";
 import { View } from "react-native";
 import {

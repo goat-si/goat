@@ -1,22 +1,22 @@
 import { useAtomMount } from "@effect/atom-react";
 import { useCallback, useMemo } from "react";
 
-import { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
-import { threadRuntimeHasInterruptibleRun } from "@goat/client-runtime/state/thread-execution";
+import { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
+import { threadRuntimeHasInterruptibleRun } from "@goat2/client-runtime/state/thread-execution";
 import {
   createVcsStatusRevalidationAtomFamily,
   type GitActionRequestInput,
   type VcsActionOperation,
   type VcsRef,
-} from "@goat/client-runtime/state/vcs";
+} from "@goat2/client-runtime/state/vcs";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   EnvironmentAuthorizationError,
   type GitRunStackedActionResult,
-} from "@goat/contracts";
-import { dedupeRemoteBranchesWithLocalMatches, sanitizeFeatureBranchName } from "@goat/shared/git";
+} from "@goat2/contracts";
+import { dedupeRemoteBranchesWithLocalMatches, sanitizeFeatureBranchName } from "@goat2/shared/git";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 

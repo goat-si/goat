@@ -3,7 +3,7 @@ import { lazy } from "react";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
 // entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
 import type * as Api from "./surfaces.types.ts";
@@ -12,7 +12,7 @@ export const appendArtifactRevisionDraft: typeof Api.appendArtifactRevisionDraft
   setComposerDraftText(composerDraftKeyForThread(threadId), (existing) => existing.trim() ? existing + "\n\n" + text : text);
 };
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
-import { ProviderInstanceId } from "@goat/contracts";
+import { ProviderInstanceId } from "@goat2/contracts";
 import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../packages/client-runtime/src/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "../../components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
@@ -139,7 +139,7 @@ import * as SideChat from "./sideChat/sideChatPort.ts";
 import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { joinPreviewAnnotations, messageWithPreviewAnnotations, PreviewAnnotationChips, previewAnnotationsSummary, removeThreadPreviewAnnotations, splitPreviewAnnotations, useThreadPreviewAnnotations } from "./browser/threadPreviewAnnotations.tsx";
-import type { PreviewAnnotationPayload } from "@goat/contracts";
+import type { PreviewAnnotationPayload } from "@goat2/contracts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
@@ -222,7 +222,7 @@ export {
 export { V1CommandPalette } from "./palette/V1CommandPalette.tsx";
 export { ProjectCloneToastCoordinator as V1ProjectCloneToastCoordinator } from "../../components/ProjectCloneToastCoordinator";
 export { setHostProjectClones } from "../state/projectClones";
-export { projectCloneProgressSummary } from "@goat/contracts";
+export { projectCloneProgressSummary } from "@goat2/contracts";
 export { resolveHostThreadSearcher } from "./palette/search.ts";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
 export const useNewThreadTarget: typeof Api.useNewThreadTarget = useNewTarget;

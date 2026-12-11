@@ -1,4 +1,4 @@
-import { isUsageLimitsCommand } from "@goat/shared/usageLimits";
+import { isUsageLimitsCommand } from "@goat2/shared/usageLimits";
 
 /** A typed GOAT command that send runs locally instead of sending to the provider. */
 export function resolveComposerSendIntercept(input: {

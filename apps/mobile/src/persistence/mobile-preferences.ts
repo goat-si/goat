@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { PullRequestSavedViewIdentity } from "@goat/client-runtime/pull-request-saved-views";
+import { PullRequestSavedViewIdentity } from "@goat2/client-runtime/pull-request-saved-views";
 import {
   PULL_REQUEST_SAVED_VIEWS_MAX_COUNT,
   PULL_REQUEST_VIEW_FIELD_MAX_LENGTH,
@@ -20,12 +20,12 @@ import {
   type ProviderInstanceId,
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
-} from "@goat/contracts";
-import { ToolCallVisibility } from "@goat/contracts/settings";
+} from "@goat2/contracts";
+import { ToolCallVisibility } from "@goat2/contracts/settings";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
-import { normalizeThemeId } from "@goat/shared/themePalettes";
+import { normalizeThemeId } from "@goat2/shared/themePalettes";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";

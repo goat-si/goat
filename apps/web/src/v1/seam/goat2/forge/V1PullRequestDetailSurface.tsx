@@ -39,11 +39,11 @@ import { PullRequestPeopleContext, type PullRequestPeopleControls } from "../../
 import { PullRequestReviewerPicker } from "../../../components/pullRequest/PullRequestReviewerPicker";
 import { PullRequestLabelPicker } from "../../../components/pullRequest/PullRequestLabelPicker";
 import { PullRequestThreadDialog } from "../../../components/PullRequestThreadDialog";
-import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goat2/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
 import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { usePrActions } from "./usePrActions.ts";
 import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";

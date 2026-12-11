@@ -1,10 +1,10 @@
-import type { EnvironmentId, UsageProviderKind } from "@goat/contracts";
+import type { EnvironmentId, UsageProviderKind } from "@goat2/contracts";
 import {
   isModelCostUnknown,
   type DailyTotals,
   type MergedUsage,
   type ModelTotals,
-} from "@goat/shared/usageMerge";
+} from "@goat2/shared/usageMerge";
 import {
   formatCount,
   formatDayShort,
@@ -12,7 +12,7 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
-} from "@goat/shared/usageFormat";
+} from "@goat2/shared/usageFormat";
 import { useState, type ReactNode } from "react";
 import { View } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";

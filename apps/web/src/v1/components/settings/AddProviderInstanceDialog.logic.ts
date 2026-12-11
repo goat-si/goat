@@ -2,7 +2,7 @@ import {
   PROVIDER_SIGN_IN_COMMANDS,
   type ProviderAuthState,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 export type WizardNavigation =
   | { readonly kind: "navigate"; readonly step: number }
@@ -98,7 +98,7 @@ export function updateProviderIdentityDraft(
   };
 }
 
-export { deriveAvailableInstanceId } from "@goat/client-runtime/provider-instance-ids";
+export { deriveAvailableInstanceId } from "@goat2/client-runtime/provider-instance-ids";
 
 export function isConfiguredAcpRegistryAgent(
   instances: Readonly<Record<string, { readonly driver: string; readonly config?: unknown }>>,

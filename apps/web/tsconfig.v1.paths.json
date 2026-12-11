@@ -38,333 +38,6 @@
       "@base-ui/react/tooltip": [
         "./src/v1/seam/base-ui/tooltip.ts"
       ],
-      "@goat/client-runtime/assembly-highlighting": [
-        "./../../packages/v1/client-runtime/src/assemblyHighlighting.ts"
-      ],
-      "@goat/client-runtime/change-request-links": [
-        "./../../packages/v1/client-runtime/src/changeRequestLinks.ts"
-      ],
-      "@goat/client-runtime/clock": [
-        "./src/v1/seam/packages/client-runtime/src/clock.ts"
-      ],
-      "@goat/client-runtime/device/duo-control": [
-        "./../../packages/v1/client-runtime/src/device/duoControl.ts"
-      ],
-      "@goat/client-runtime/device/duo-viewer": [
-        "./../../packages/v1/client-runtime/src/device/duoViewer.ts"
-      ],
-      "@goat/client-runtime/device/frame": [
-        "./src/v1/seam/packages/client-runtime/src/device/frame.ts"
-      ],
-      "@goat/client-runtime/device/model": [
-        "./../../packages/v1/client-runtime/src/device/model.ts"
-      ],
-      "@goat/client-runtime/device/phone-interaction": [
-        "./../../packages/v1/client-runtime/src/device/phoneInteraction.ts"
-      ],
-      "@goat/client-runtime/device/phone-viewer": [
-        "./src/v1/seam/packages/client-runtime/src/device/phoneViewer.ts"
-      ],
-      "@goat/client-runtime/device/screenshot": [
-        "./../../packages/v1/client-runtime/src/device/screenshot.ts"
-      ],
-      "@goat/client-runtime/device/shape-profile": [
-        "./../../packages/v1/client-runtime/src/device/shapeProfile.ts"
-      ],
-      "@goat/client-runtime/device/stream": [
-        "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
-      ],
-      "@goat/client-runtime/diff-count": [
-        "./../../packages/v1/client-runtime/src/diffCount.ts"
-      ],
-      "@goat/client-runtime/diff-file-order": [
-        "./../../packages/v1/client-runtime/src/diffFileOrder.ts"
-      ],
-      "@goat/client-runtime/environment": [
-        "./src/v1/seam/packages/client-runtime/src/environment/index.ts"
-      ],
-      "@goat/client-runtime/errors": [
-        "./../../packages/v1/client-runtime/src/errors/index.ts"
-      ],
-      "@goat/client-runtime/file-preview": [
-        "./../../packages/v1/client-runtime/src/filePreview.ts"
-      ],
-      "@goat/client-runtime/goatBot": [
-        "./src/v1/seam/packages/client-runtime/src/goatBot/index.ts"
-      ],
-      "@goat/client-runtime/goatToolSummary": [
-        "./../../packages/v1/client-runtime/src/goatToolSummary.ts"
-      ],
-      "@goat/client-runtime/handoff": [
-        "./../../packages/v1/client-runtime/src/handoff.ts"
-      ],
-      "@goat/client-runtime/hub-devices": [
-        "./../../packages/v1/client-runtime/src/hubDevices.ts"
-      ],
-      "@goat/client-runtime/image-attachment-size": [
-        "./../../packages/v1/client-runtime/src/imageAttachmentSize.ts"
-      ],
-      "@goat/client-runtime/locales": [
-        "./../../packages/v1/client-runtime/src/locales.ts"
-      ],
-      "@goat/client-runtime/markdown-images": [
-        "./../../packages/v1/client-runtime/src/markdownImages.ts"
-      ],
-      "@goat/client-runtime/media-actions": [
-        "./../../packages/v1/client-runtime/src/mediaActions.ts"
-      ],
-      "@goat/client-runtime/media-reference": [
-        "./../../packages/v1/client-runtime/src/mediaReference.ts"
-      ],
-      "@goat/client-runtime/media-source": [
-        "./../../packages/v1/client-runtime/src/mediaSource.ts"
-      ],
-      "@goat/client-runtime/model-short-name": [
-        "./../../packages/v1/client-runtime/src/modelShortName.ts"
-      ],
-      "@goat/client-runtime/model-traits": [
-        "./../../packages/v1/client-runtime/src/modelTraits.ts"
-      ],
-      "@goat/client-runtime/operations/projects": [
-        "./../../packages/v1/client-runtime/src/operations/projects.ts"
-      ],
-      "@goat/client-runtime/provider-instance-ids": [
-        "./../../packages/v1/client-runtime/src/providerInstanceIds.ts"
-      ],
-      "@goat/client-runtime/providerSkills": [
-        "./src/v1/seam/packages/client-runtime/src/providerSkills.ts"
-      ],
-      "@goat/client-runtime/providerUpdateRequiredModels": [
-        "./../../packages/v1/client-runtime/src/providerUpdateRequiredModels.ts"
-      ],
-      "@goat/client-runtime/pull-request-link-input": [
-        "./../../packages/v1/client-runtime/src/pullRequestLinkInput.ts"
-      ],
-      "@goat/client-runtime/pull-request-markdown": [
-        "./../../packages/v1/client-runtime/src/pullRequestMarkdown.ts"
-      ],
-      "@goat/client-runtime/pull-request-reactions": [
-        "./../../packages/v1/client-runtime/src/pullRequestReactions.ts"
-      ],
-      "@goat/client-runtime/pull-request-reviewers": [
-        "./../../packages/v1/client-runtime/src/pullRequestReviewers.ts"
-      ],
-      "@goat/client-runtime/source-control-clients": [
-        "./../../packages/v1/client-runtime/src/sourceControlClients.ts"
-      ],
-      "@goat/client-runtime/state/assets": [
-        "./src/v1/seam/packages/client-runtime/src/state/assets.ts"
-      ],
-      "@goat/client-runtime/state/attachmentUploadRegistry": [
-        "./../../packages/v1/client-runtime/src/state/attachmentUploadRegistry.ts"
-      ],
-      "@goat/client-runtime/state/attachments": [
-        "./src/v1/seam/packages/client-runtime/src/state/attachments.ts"
-      ],
-      "@goat/client-runtime/state/cloud-task": [
-        "./../../packages/v1/client-runtime/src/state/cloudTask.ts"
-      ],
-      "@goat/client-runtime/state/command-output": [
-        "./../../packages/v1/client-runtime/src/state/commandOutput.ts"
-      ],
-      "@goat/client-runtime/state/composer-dispatch": [
-        "./../../packages/v1/client-runtime/src/state/composerDispatch.ts"
-      ],
-      "@goat/client-runtime/state/context-window": [
-        "./../../packages/v1/client-runtime/src/state/contextWindow.ts"
-      ],
-      "@goat/client-runtime/state/deviceHubAccess": [
-        "./src/v1/seam/packages/client-runtime/src/state/deviceHubAccess.ts"
-      ],
-      "@goat/client-runtime/state/environment-hue": [
-        "./../../packages/v1/client-runtime/src/state/environmentHue.ts"
-      ],
-      "@goat/client-runtime/state/filesystem": [
-        "./src/v1/seam/packages/client-runtime/src/state/filesystem.ts"
-      ],
-      "@goat/client-runtime/state/fleet": [
-        "./../../packages/v1/client-runtime/src/state/fleet.ts"
-      ],
-      "@goat/client-runtime/state/fleet-connection": [
-        "./../../packages/v1/client-runtime/src/state/fleetConnection.ts"
-      ],
-      "@goat/client-runtime/state/fleet-heat": [
-        "./../../packages/v1/client-runtime/src/state/fleetHeat.ts"
-      ],
-      "@goat/client-runtime/state/fleet-host-health": [
-        "./../../packages/v1/client-runtime/src/state/fleetHostHealth.ts"
-      ],
-      "@goat/client-runtime/state/fleet-layout": [
-        "./../../packages/v1/client-runtime/src/state/fleetLayout.ts"
-      ],
-      "@goat/client-runtime/state/fleet-machine-description": [
-        "./../../packages/v1/client-runtime/src/state/fleetMachineDescription.ts"
-      ],
-      "@goat/client-runtime/state/host-metrics": [
-        "./../../packages/v1/client-runtime/src/state/host-metrics.ts"
-      ],
-      "@goat/client-runtime/state/launch-fold": [
-        "./../../packages/v1/client-runtime/src/state/launchFold.ts"
-      ],
-      "@goat/client-runtime/state/models": [
-        "./../../packages/v1/client-runtime/src/state/models.ts"
-      ],
-      "@goat/client-runtime/state/project-grouping": [
-        "./../../packages/v1/client-runtime/src/state/projectGrouping.ts"
-      ],
-      "@goat/client-runtime/state/projects": [
-        "./src/v1/seam/packages/client-runtime/src/state/projects.ts"
-      ],
-      "@goat/client-runtime/state/provider-instance-display": [
-        "./../../packages/v1/client-runtime/src/state/providerInstanceDisplay.ts"
-      ],
-      "@goat/client-runtime/state/pull-requests": [
-        "./src/v1/seam/packages/client-runtime/src/state/pullRequests.ts"
-      ],
-      "@goat/client-runtime/state/review": [
-        "./src/v1/seam/packages/client-runtime/src/state/review.ts"
-      ],
-      "@goat/client-runtime/state/runtime": [
-        "./src/v1/seam/packages/client-runtime/src/state/runtime.ts"
-      ],
-      "@goat/client-runtime/state/shell": [
-        "./src/v1/seam/packages/client-runtime/src/state/shell.ts"
-      ],
-      "@goat/client-runtime/state/subagent-display": [
-        "./../../packages/v1/client-runtime/src/state/subagentDisplay.ts"
-      ],
-      "@goat/client-runtime/state/subagentRuntime": [
-        "./../../packages/v1/client-runtime/src/state/subagentRuntime.ts"
-      ],
-      "@goat/client-runtime/state/terminal": [
-        "./src/v1/seam/packages/client-runtime/src/state/terminal.ts"
-      ],
-      "@goat/client-runtime/state/thread-activity-announcement": [
-        "./../../packages/v1/client-runtime/src/state/threadActivityAnnouncement.ts"
-      ],
-      "@goat/client-runtime/state/thread-checkpoints": [
-        "./../../packages/v1/client-runtime/src/state/threadCheckpoints.ts"
-      ],
-      "@goat/client-runtime/state/thread-execution": [
-        "./../../packages/v1/client-runtime/src/state/threadExecution.ts"
-      ],
-      "@goat/client-runtime/state/thread-inbox": [
-        "./../../packages/v1/client-runtime/src/state/threadInbox.ts"
-      ],
-      "@goat/client-runtime/state/thread-list-priority": [
-        "./../../packages/v1/client-runtime/src/state/threadListPriority.ts"
-      ],
-      "@goat/client-runtime/state/thread-requests": [
-        "./src/v1/seam/packages/client-runtime/src/state/threadRequests.ts"
-      ],
-      "@goat/client-runtime/state/thread-search": [
-        "./../../packages/v1/client-runtime/src/state/threadSearch.ts"
-      ],
-      "@goat/client-runtime/state/thread-settled": [
-        "./../../packages/v1/client-runtime/src/state/threadSettled.ts"
-      ],
-      "@goat/client-runtime/state/thread-sort": [
-        "./../../packages/v1/client-runtime/src/state/threadSort.ts"
-      ],
-      "@goat/client-runtime/state/thread-workflows": [
-        "./../../packages/v1/client-runtime/src/state/threadWorkflows.ts"
-      ],
-      "@goat/client-runtime/state/threads": [
-        "./src/v1/seam/packages/client-runtime/src/state/threads.ts"
-      ],
-      "@goat/client-runtime/state/turn-item-presentation": [
-        "./../../packages/v1/client-runtime/src/state/turnItemPresentation.ts"
-      ],
-      "@goat/client-runtime/state/unsent-question-answers": [
-        "./../../packages/v1/client-runtime/src/state/unsentQuestionAnswers.ts"
-      ],
-      "@goat/client-runtime/state/user-input-draft": [
-        "./../../packages/v1/client-runtime/src/state/userInputDraft.ts"
-      ],
-      "@goat/client-runtime/storage-migration": [
-        "./../../packages/v1/client-runtime/src/storageMigration.ts"
-      ],
-      "@goat/client-runtime/thread-link-paste": [
-        "./../../packages/v1/client-runtime/src/threadLinkPaste.ts"
-      ],
-      "@goat/client-runtime/thread-pull-request-compatibility": [
-        "./../../packages/v1/client-runtime/src/threadPullRequestCompatibility.ts"
-      ],
-      "@goat/client-runtime/thread-pull-requests": [
-        "./../../packages/v1/client-runtime/src/threadPullRequests.ts"
-      ],
-      "@goat/client-runtime/thread-reference": [
-        "./../../packages/v1/client-runtime/src/threadReference.ts"
-      ],
-      "@goat/client-runtime/user-message": [
-        "./../../packages/v1/client-runtime/src/userMessage.ts"
-      ],
-      "@goat/client-runtime/work-log/command-label": [
-        "./../../packages/v1/client-runtime/src/work-log/commandLabel.ts"
-      ],
-      "@goat/client-runtime/work-log/computer-use": [
-        "./../../packages/v1/client-runtime/src/work-log/computerUse.ts"
-      ],
-      "@goat/client-runtime/work-log/embedded-scripts": [
-        "./../../packages/v1/client-runtime/src/work-log/embeddedScripts.ts"
-      ],
-      "@goat/client-runtime/work-log/file-change-diff": [
-        "./../../packages/v1/client-runtime/src/work-log/fileChangeDiff.ts"
-      ],
-      "@goat/client-runtime/work-log/item-detail": [
-        "./../../packages/v1/client-runtime/src/work-log/itemDetail.ts"
-      ],
-      "@goat/client-runtime/work-log/line-counts": [
-        "./../../packages/v1/client-runtime/src/work-log/lineCounts.ts"
-      ],
-      "@goat/client-runtime/work-log/presentation": [
-        "./../../packages/v1/client-runtime/src/work-log/presentation.ts"
-      ],
-      "@goat/client-runtime/work-log/provider-error": [
-        "./../../packages/v1/client-runtime/src/work-log/providerError.ts"
-      ],
-      "@goat/client-runtime/work-log/scroll-anchor": [
-        "./../../packages/v1/client-runtime/src/work-log/scrollAnchor.ts"
-      ],
-      "@goat/client-runtime/work-log/tool-presentation": [
-        "./../../packages/v1/client-runtime/src/work-log/toolPresentation.ts"
-      ],
-      "@goat/client-runtime/work-log/turn-item-entry": [
-        "./../../packages/v1/client-runtime/src/work-log/turnItemEntry.ts"
-      ],
-      "@goat/client-runtime/work-log/user-input": [
-        "./../../packages/v1/client-runtime/src/work-log/userInput.ts"
-      ],
-      "@goat/client-runtime/workspace-basename-lookup": [
-        "./../../packages/v1/client-runtime/src/workspaceBasenameLookup.ts"
-      ],
-      "@goat/client-runtime/worktree-setup": [
-        "./../../packages/v1/client-runtime/src/worktreeSetup.ts"
-      ],
-      "@goat/contracts": [
-        "./../../packages/v1/contracts/src/index.ts"
-      ],
-      "@goat/contracts/agentSurface/callArguments": [
-        "./../../packages/v1/contracts/src/agentSurface/callArguments.ts"
-      ],
-      "@goat/contracts/agentSurface/callText": [
-        "./../../packages/v1/contracts/src/agentSurface/callText.ts"
-      ],
-      "@goat/contracts/agentSurface/html": [
-        "./../../packages/v1/contracts/src/agentSurface/html.ts"
-      ],
-      "@goat/contracts/agentSurface/resolve": [
-        "./../../packages/v1/contracts/src/agentSurface/resolve.ts"
-      ],
-      "@goat/contracts/legacyT3Names": [
-        "./../../packages/v1/contracts/src/legacyT3Names.ts"
-      ],
-      "@goat/contracts/relay": [
-        "./../../packages/v1/contracts/src/relay.ts"
-      ],
-      "@goat/contracts/settings": [
-        "./../../packages/v1/contracts/src/settings.ts"
-      ],
       "@goat/provider-acp-registry/client": [
         "./src/v1/seam/packages/provider-acp-registry/src/client.ts"
       ],
@@ -404,239 +77,566 @@
       "@goat/provider-pi/omo/client": [
         "./src/v1/seam/packages/provider-pi/src/omoClient.ts"
       ],
-      "@goat/shared/Array": [
-        "./../../packages/v1/shared/src/Array.ts"
+      "@goat2/client-runtime/assembly-highlighting": [
+        "./../../packages/client-runtime/src/assemblyHighlighting.ts"
       ],
-      "@goat/shared/advertisedEndpoint": [
-        "./../../packages/v1/shared/src/advertisedEndpoint.ts"
+      "@goat2/client-runtime/change-request-links": [
+        "./../../packages/client-runtime/src/changeRequestLinks.ts"
       ],
-      "@goat/shared/assistantCitations": [
-        "./../../packages/v1/shared/src/assistantCitations.ts"
+      "@goat2/client-runtime/clock": [
+        "./src/v1/seam/packages/client-runtime/src/clock.ts"
       ],
-      "@goat/shared/changedFileKind": [
-        "./../../packages/v1/shared/src/changedFileKind.ts"
+      "@goat2/client-runtime/device/duo-control": [
+        "./../../packages/client-runtime/src/device/duoControl.ts"
       ],
-      "@goat/shared/chartJson": [
-        "./../../packages/v1/shared/src/chartJson.ts"
+      "@goat2/client-runtime/device/duo-viewer": [
+        "./../../packages/client-runtime/src/device/duoViewer.ts"
       ],
-      "@goat/shared/chatList": [
-        "./../../packages/v1/shared/src/chatList.ts"
+      "@goat2/client-runtime/device/frame": [
+        "./src/v1/seam/packages/client-runtime/src/device/frame.ts"
       ],
-      "@goat/shared/claudeCompaction": [
-        "./../../packages/v1/shared/src/claudeCompaction.ts"
+      "@goat2/client-runtime/device/model": [
+        "./../../packages/client-runtime/src/device/model.ts"
       ],
-      "@goat/shared/cloneUrl": [
-        "./../../packages/v1/shared/src/cloneUrl.ts"
+      "@goat2/client-runtime/device/phone-interaction": [
+        "./../../packages/client-runtime/src/device/phoneInteraction.ts"
       ],
-      "@goat/shared/codexArtifactTemplates": [
-        "./../../packages/v1/shared/src/codexArtifactTemplates.ts"
+      "@goat2/client-runtime/device/phone-viewer": [
+        "./src/v1/seam/packages/client-runtime/src/device/phoneViewer.ts"
       ],
-      "@goat/shared/codexMarkdownDirectives": [
-        "./../../packages/v1/shared/src/codexMarkdownDirectives.ts"
+      "@goat2/client-runtime/device/screenshot": [
+        "./../../packages/client-runtime/src/device/screenshot.ts"
       ],
-      "@goat/shared/commandOutput": [
-        "./../../packages/v1/shared/src/commandOutput.ts"
+      "@goat2/client-runtime/device/shape-profile": [
+        "./../../packages/client-runtime/src/device/shapeProfile.ts"
       ],
-      "@goat/shared/composerContextClipboard": [
-        "./../../packages/v1/shared/src/composerContextClipboard.ts"
+      "@goat2/client-runtime/device/stream": [
+        "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
       ],
-      "@goat/shared/composerContextLegacy": [
-        "./../../packages/v1/shared/src/composerContextLegacy.ts"
+      "@goat2/client-runtime/diff-count": [
+        "./../../packages/client-runtime/src/diffCount.ts"
       ],
-      "@goat/shared/composerContextReferences": [
-        "./../../packages/v1/shared/src/composerContextReferences.ts"
+      "@goat2/client-runtime/diff-file-order": [
+        "./../../packages/client-runtime/src/diffFileOrder.ts"
       ],
-      "@goat/shared/composerTrigger": [
-        "./../../packages/v1/shared/src/composerTrigger.ts"
+      "@goat2/client-runtime/environment": [
+        "./src/v1/seam/packages/client-runtime/src/environment/index.ts"
       ],
-      "@goat/shared/delimitedPreview": [
-        "./../../packages/v1/shared/src/delimitedPreview.ts"
+      "@goat2/client-runtime/errors": [
+        "./../../packages/client-runtime/src/errors/index.ts"
       ],
-      "@goat/shared/diffCutLines": [
-        "./../../packages/v1/shared/src/diffCutLines.ts"
+      "@goat2/client-runtime/file-preview": [
+        "./../../packages/client-runtime/src/filePreview.ts"
       ],
-      "@goat/shared/favicon": [
-        "./../../packages/v1/shared/src/favicon.ts"
+      "@goat2/client-runtime/goatBot": [
+        "./src/v1/seam/packages/client-runtime/src/goatBot/index.ts"
       ],
-      "@goat/shared/fileLinks": [
-        "./../../packages/v1/shared/src/fileLinks.ts"
+      "@goat2/client-runtime/goatToolSummary": [
+        "./../../packages/client-runtime/src/goatToolSummary.ts"
       ],
-      "@goat/shared/filePreview": [
-        "./../../packages/v1/shared/src/filePreview.ts"
+      "@goat2/client-runtime/handoff": [
+        "./../../packages/client-runtime/src/handoff.ts"
       ],
-      "@goat/shared/git": [
-        "./../../packages/v1/shared/src/git.ts"
+      "@goat2/client-runtime/hub-devices": [
+        "./../../packages/client-runtime/src/hubDevices.ts"
       ],
-      "@goat/shared/goatBotPreviewText": [
-        "./../../packages/v1/shared/src/goatBotPreviewText.ts"
+      "@goat2/client-runtime/image-attachment-size": [
+        "./../../packages/client-runtime/src/imageAttachmentSize.ts"
       ],
-      "@goat/shared/goatMark": [
-        "./../../packages/v1/shared/src/goatMark.ts"
+      "@goat2/client-runtime/locales": [
+        "./../../packages/client-runtime/src/locales.ts"
       ],
-      "@goat/shared/goatMcpToolPresentation": [
+      "@goat2/client-runtime/markdown-images": [
+        "./../../packages/client-runtime/src/markdownImages.ts"
+      ],
+      "@goat2/client-runtime/media-actions": [
+        "./../../packages/client-runtime/src/mediaActions.ts"
+      ],
+      "@goat2/client-runtime/media-reference": [
+        "./../../packages/client-runtime/src/mediaReference.ts"
+      ],
+      "@goat2/client-runtime/media-source": [
+        "./../../packages/client-runtime/src/mediaSource.ts"
+      ],
+      "@goat2/client-runtime/model-short-name": [
+        "./../../packages/client-runtime/src/modelShortName.ts"
+      ],
+      "@goat2/client-runtime/model-traits": [
+        "./../../packages/client-runtime/src/modelTraits.ts"
+      ],
+      "@goat2/client-runtime/operations/projects": [
+        "./../../packages/client-runtime/src/operations/projects.ts"
+      ],
+      "@goat2/client-runtime/provider-instance-ids": [
+        "./../../packages/client-runtime/src/providerInstanceIds.ts"
+      ],
+      "@goat2/client-runtime/providerSkills": [
+        "./src/v1/seam/packages/client-runtime/src/providerSkills.ts"
+      ],
+      "@goat2/client-runtime/providerUpdateRequiredModels": [
+        "./../../packages/client-runtime/src/providerUpdateRequiredModels.ts"
+      ],
+      "@goat2/client-runtime/pull-request-link-input": [
+        "./../../packages/client-runtime/src/pullRequestLinkInput.ts"
+      ],
+      "@goat2/client-runtime/pull-request-markdown": [
+        "./../../packages/client-runtime/src/pullRequestMarkdown.ts"
+      ],
+      "@goat2/client-runtime/pull-request-reactions": [
+        "./../../packages/client-runtime/src/pullRequestReactions.ts"
+      ],
+      "@goat2/client-runtime/pull-request-reviewers": [
+        "./../../packages/client-runtime/src/pullRequestReviewers.ts"
+      ],
+      "@goat2/client-runtime/source-control-clients": [
+        "./../../packages/client-runtime/src/sourceControlClients.ts"
+      ],
+      "@goat2/client-runtime/state/assets": [
+        "./src/v1/seam/packages/client-runtime/src/state/assets.ts"
+      ],
+      "@goat2/client-runtime/state/attachmentUploadRegistry": [
+        "./../../packages/client-runtime/src/state/attachmentUploadRegistry.ts"
+      ],
+      "@goat2/client-runtime/state/attachments": [
+        "./src/v1/seam/packages/client-runtime/src/state/attachments.ts"
+      ],
+      "@goat2/client-runtime/state/cloud-task": [
+        "./../../packages/client-runtime/src/state/cloudTask.ts"
+      ],
+      "@goat2/client-runtime/state/command-output": [
+        "./../../packages/client-runtime/src/state/commandOutput.ts"
+      ],
+      "@goat2/client-runtime/state/composer-dispatch": [
+        "./../../packages/client-runtime/src/state/composerDispatch.ts"
+      ],
+      "@goat2/client-runtime/state/context-window": [
+        "./../../packages/client-runtime/src/state/contextWindow.ts"
+      ],
+      "@goat2/client-runtime/state/deviceHubAccess": [
+        "./src/v1/seam/packages/client-runtime/src/state/deviceHubAccess.ts"
+      ],
+      "@goat2/client-runtime/state/environment-hue": [
+        "./../../packages/client-runtime/src/state/environmentHue.ts"
+      ],
+      "@goat2/client-runtime/state/filesystem": [
+        "./src/v1/seam/packages/client-runtime/src/state/filesystem.ts"
+      ],
+      "@goat2/client-runtime/state/fleet": [
+        "./../../packages/client-runtime/src/state/fleet.ts"
+      ],
+      "@goat2/client-runtime/state/fleet-connection": [
+        "./../../packages/client-runtime/src/state/fleetConnection.ts"
+      ],
+      "@goat2/client-runtime/state/fleet-heat": [
+        "./../../packages/client-runtime/src/state/fleetHeat.ts"
+      ],
+      "@goat2/client-runtime/state/fleet-host-health": [
+        "./../../packages/client-runtime/src/state/fleetHostHealth.ts"
+      ],
+      "@goat2/client-runtime/state/fleet-layout": [
+        "./../../packages/client-runtime/src/state/fleetLayout.ts"
+      ],
+      "@goat2/client-runtime/state/fleet-machine-description": [
+        "./../../packages/client-runtime/src/state/fleetMachineDescription.ts"
+      ],
+      "@goat2/client-runtime/state/host-metrics": [
+        "./../../packages/client-runtime/src/state/host-metrics.ts"
+      ],
+      "@goat2/client-runtime/state/launch-fold": [
+        "./../../packages/client-runtime/src/state/launchFold.ts"
+      ],
+      "@goat2/client-runtime/state/models": [
+        "./../../packages/client-runtime/src/state/models.ts"
+      ],
+      "@goat2/client-runtime/state/project-grouping": [
+        "./../../packages/client-runtime/src/state/projectGrouping.ts"
+      ],
+      "@goat2/client-runtime/state/projects": [
+        "./src/v1/seam/packages/client-runtime/src/state/projects.ts"
+      ],
+      "@goat2/client-runtime/state/provider-instance-display": [
+        "./../../packages/client-runtime/src/state/providerInstanceDisplay.ts"
+      ],
+      "@goat2/client-runtime/state/pull-requests": [
+        "./src/v1/seam/packages/client-runtime/src/state/pullRequests.ts"
+      ],
+      "@goat2/client-runtime/state/review": [
+        "./src/v1/seam/packages/client-runtime/src/state/review.ts"
+      ],
+      "@goat2/client-runtime/state/runtime": [
+        "./src/v1/seam/packages/client-runtime/src/state/runtime.ts"
+      ],
+      "@goat2/client-runtime/state/shell": [
+        "./src/v1/seam/packages/client-runtime/src/state/shell.ts"
+      ],
+      "@goat2/client-runtime/state/subagent-display": [
+        "./../../packages/client-runtime/src/state/subagentDisplay.ts"
+      ],
+      "@goat2/client-runtime/state/subagentRuntime": [
+        "./../../packages/client-runtime/src/state/subagentRuntime.ts"
+      ],
+      "@goat2/client-runtime/state/terminal": [
+        "./src/v1/seam/packages/client-runtime/src/state/terminal.ts"
+      ],
+      "@goat2/client-runtime/state/thread-activity-announcement": [
+        "./../../packages/client-runtime/src/state/threadActivityAnnouncement.ts"
+      ],
+      "@goat2/client-runtime/state/thread-checkpoints": [
+        "./../../packages/client-runtime/src/state/threadCheckpoints.ts"
+      ],
+      "@goat2/client-runtime/state/thread-execution": [
+        "./../../packages/client-runtime/src/state/threadExecution.ts"
+      ],
+      "@goat2/client-runtime/state/thread-inbox": [
+        "./../../packages/client-runtime/src/state/threadInbox.ts"
+      ],
+      "@goat2/client-runtime/state/thread-list-priority": [
+        "./../../packages/client-runtime/src/state/threadListPriority.ts"
+      ],
+      "@goat2/client-runtime/state/thread-requests": [
+        "./src/v1/seam/packages/client-runtime/src/state/threadRequests.ts"
+      ],
+      "@goat2/client-runtime/state/thread-search": [
+        "./../../packages/client-runtime/src/state/threadSearch.ts"
+      ],
+      "@goat2/client-runtime/state/thread-settled": [
+        "./../../packages/client-runtime/src/state/threadSettled.ts"
+      ],
+      "@goat2/client-runtime/state/thread-sort": [
+        "./../../packages/client-runtime/src/state/threadSort.ts"
+      ],
+      "@goat2/client-runtime/state/thread-workflows": [
+        "./../../packages/client-runtime/src/state/threadWorkflows.ts"
+      ],
+      "@goat2/client-runtime/state/threads": [
+        "./src/v1/seam/packages/client-runtime/src/state/threads.ts"
+      ],
+      "@goat2/client-runtime/state/turn-item-presentation": [
+        "./../../packages/client-runtime/src/state/turnItemPresentation.ts"
+      ],
+      "@goat2/client-runtime/state/unsent-question-answers": [
+        "./../../packages/client-runtime/src/state/unsentQuestionAnswers.ts"
+      ],
+      "@goat2/client-runtime/state/user-input-draft": [
+        "./../../packages/client-runtime/src/state/userInputDraft.ts"
+      ],
+      "@goat2/client-runtime/storage-migration": [
+        "./../../packages/client-runtime/src/storageMigration.ts"
+      ],
+      "@goat2/client-runtime/thread-link-paste": [
+        "./../../packages/client-runtime/src/threadLinkPaste.ts"
+      ],
+      "@goat2/client-runtime/thread-pull-request-compatibility": [
+        "./../../packages/client-runtime/src/threadPullRequestCompatibility.ts"
+      ],
+      "@goat2/client-runtime/thread-pull-requests": [
+        "./../../packages/client-runtime/src/threadPullRequests.ts"
+      ],
+      "@goat2/client-runtime/thread-reference": [
+        "./../../packages/client-runtime/src/threadReference.ts"
+      ],
+      "@goat2/client-runtime/user-message": [
+        "./../../packages/client-runtime/src/userMessage.ts"
+      ],
+      "@goat2/client-runtime/work-log/command-label": [
+        "./../../packages/client-runtime/src/work-log/commandLabel.ts"
+      ],
+      "@goat2/client-runtime/work-log/computer-use": [
+        "./../../packages/client-runtime/src/work-log/computerUse.ts"
+      ],
+      "@goat2/client-runtime/work-log/embedded-scripts": [
+        "./../../packages/client-runtime/src/work-log/embeddedScripts.ts"
+      ],
+      "@goat2/client-runtime/work-log/file-change-diff": [
+        "./../../packages/client-runtime/src/work-log/fileChangeDiff.ts"
+      ],
+      "@goat2/client-runtime/work-log/item-detail": [
+        "./../../packages/client-runtime/src/work-log/itemDetail.ts"
+      ],
+      "@goat2/client-runtime/work-log/line-counts": [
+        "./../../packages/client-runtime/src/work-log/lineCounts.ts"
+      ],
+      "@goat2/client-runtime/work-log/presentation": [
+        "./../../packages/client-runtime/src/work-log/presentation.ts"
+      ],
+      "@goat2/client-runtime/work-log/provider-error": [
+        "./../../packages/client-runtime/src/work-log/providerError.ts"
+      ],
+      "@goat2/client-runtime/work-log/scroll-anchor": [
+        "./../../packages/client-runtime/src/work-log/scrollAnchor.ts"
+      ],
+      "@goat2/client-runtime/work-log/tool-presentation": [
+        "./../../packages/client-runtime/src/work-log/toolPresentation.ts"
+      ],
+      "@goat2/client-runtime/work-log/turn-item-entry": [
+        "./../../packages/client-runtime/src/work-log/turnItemEntry.ts"
+      ],
+      "@goat2/client-runtime/work-log/user-input": [
+        "./../../packages/client-runtime/src/work-log/userInput.ts"
+      ],
+      "@goat2/client-runtime/workspace-basename-lookup": [
+        "./../../packages/client-runtime/src/workspaceBasenameLookup.ts"
+      ],
+      "@goat2/client-runtime/worktree-setup": [
+        "./../../packages/client-runtime/src/worktreeSetup.ts"
+      ],
+      "@goat2/contracts": [
+        "./../../packages/contracts/src/index.ts"
+      ],
+      "@goat2/contracts/agentSurface/callArguments": [
+        "./../../packages/contracts/src/agentSurface/callArguments.ts"
+      ],
+      "@goat2/contracts/agentSurface/callText": [
+        "./../../packages/contracts/src/agentSurface/callText.ts"
+      ],
+      "@goat2/contracts/agentSurface/html": [
+        "./../../packages/contracts/src/agentSurface/html.ts"
+      ],
+      "@goat2/contracts/agentSurface/resolve": [
+        "./../../packages/contracts/src/agentSurface/resolve.ts"
+      ],
+      "@goat2/contracts/legacyT3Names": [
+        "./../../packages/contracts/src/legacyT3Names.ts"
+      ],
+      "@goat2/contracts/relay": [
+        "./../../packages/contracts/src/relay.ts"
+      ],
+      "@goat2/contracts/settings": [
+        "./../../packages/contracts/src/settings.ts"
+      ],
+      "@goat2/shared/Array": [
+        "./../../packages/shared/src/Array.ts"
+      ],
+      "@goat2/shared/advertisedEndpoint": [
+        "./../../packages/shared/src/advertisedEndpoint.ts"
+      ],
+      "@goat2/shared/assistantCitations": [
+        "./../../packages/shared/src/assistantCitations.ts"
+      ],
+      "@goat2/shared/changedFileKind": [
+        "./../../packages/shared/src/changedFileKind.ts"
+      ],
+      "@goat2/shared/chartJson": [
+        "./../../packages/shared/src/chartJson.ts"
+      ],
+      "@goat2/shared/chatList": [
+        "./../../packages/shared/src/chatList.ts"
+      ],
+      "@goat2/shared/claudeCompaction": [
+        "./../../packages/shared/src/claudeCompaction.ts"
+      ],
+      "@goat2/shared/cloneUrl": [
+        "./../../packages/shared/src/cloneUrl.ts"
+      ],
+      "@goat2/shared/codexArtifactTemplates": [
+        "./../../packages/shared/src/codexArtifactTemplates.ts"
+      ],
+      "@goat2/shared/codexMarkdownDirectives": [
+        "./../../packages/shared/src/codexMarkdownDirectives.ts"
+      ],
+      "@goat2/shared/commandOutput": [
+        "./../../packages/shared/src/commandOutput.ts"
+      ],
+      "@goat2/shared/composerContextClipboard": [
+        "./../../packages/shared/src/composerContextClipboard.ts"
+      ],
+      "@goat2/shared/composerContextLegacy": [
+        "./../../packages/shared/src/composerContextLegacy.ts"
+      ],
+      "@goat2/shared/composerContextReferences": [
+        "./../../packages/shared/src/composerContextReferences.ts"
+      ],
+      "@goat2/shared/composerTrigger": [
+        "./../../packages/shared/src/composerTrigger.ts"
+      ],
+      "@goat2/shared/delimitedPreview": [
+        "./../../packages/shared/src/delimitedPreview.ts"
+      ],
+      "@goat2/shared/diffCutLines": [
+        "./../../packages/shared/src/diffCutLines.ts"
+      ],
+      "@goat2/shared/favicon": [
+        "./../../packages/shared/src/favicon.ts"
+      ],
+      "@goat2/shared/fileLinks": [
+        "./../../packages/shared/src/fileLinks.ts"
+      ],
+      "@goat2/shared/filePreview": [
+        "./../../packages/shared/src/filePreview.ts"
+      ],
+      "@goat2/shared/git": [
+        "./../../packages/shared/src/git.ts"
+      ],
+      "@goat2/shared/goatBotPreviewText": [
+        "./../../packages/shared/src/goatBotPreviewText.ts"
+      ],
+      "@goat2/shared/goatMark": [
+        "./../../packages/shared/src/goatMark.ts"
+      ],
+      "@goat2/shared/goatMcpToolPresentation": [
         "./src/v1/seam/packages/shared/src/goatMcpToolPresentation.ts"
       ],
-      "@goat/shared/hostClassification": [
-        "./../../packages/v1/shared/src/hostClassification.ts"
+      "@goat2/shared/hostClassification": [
+        "./../../packages/shared/src/hostClassification.ts"
       ],
-      "@goat/shared/htmlRender": [
-        "./../../packages/v1/shared/src/htmlRender.ts"
+      "@goat2/shared/htmlRender": [
+        "./../../packages/shared/src/htmlRender.ts"
       ],
-      "@goat/shared/image": [
-        "./../../packages/v1/shared/src/image.ts"
+      "@goat2/shared/image": [
+        "./../../packages/shared/src/image.ts"
       ],
-      "@goat/shared/imageDimensions": [
-        "./../../packages/v1/shared/src/imageDimensions.ts"
+      "@goat2/shared/imageDimensions": [
+        "./../../packages/shared/src/imageDimensions.ts"
       ],
-      "@goat/shared/inlineSkills": [
-        "./../../packages/v1/shared/src/inlineSkills.ts"
+      "@goat2/shared/inlineSkills": [
+        "./../../packages/shared/src/inlineSkills.ts"
       ],
-      "@goat/shared/keybindings": [
-        "./../../packages/v1/shared/src/keybindings.ts"
+      "@goat2/shared/keybindings": [
+        "./../../packages/shared/src/keybindings.ts"
       ],
-      "@goat/shared/markdownFrontmatter": [
-        "./../../packages/v1/shared/src/markdownFrontmatter.ts"
+      "@goat2/shared/markdownFrontmatter": [
+        "./../../packages/shared/src/markdownFrontmatter.ts"
       ],
-      "@goat/shared/markdownLinks": [
-        "./../../packages/v1/shared/src/markdownLinks.ts"
+      "@goat2/shared/markdownLinks": [
+        "./../../packages/shared/src/markdownLinks.ts"
       ],
-      "@goat/shared/markdownMath": [
-        "./../../packages/v1/shared/src/markdownMath.ts"
+      "@goat2/shared/markdownMath": [
+        "./../../packages/shared/src/markdownMath.ts"
       ],
-      "@goat/shared/markdownPipeline": [
+      "@goat2/shared/markdownPipeline": [
         "./src/v1/seam/packages/shared/src/markdownPipeline.ts"
       ],
-      "@goat/shared/markdownTaskList": [
-        "./../../packages/v1/shared/src/markdownTaskList.ts"
+      "@goat2/shared/markdownTaskList": [
+        "./../../packages/shared/src/markdownTaskList.ts"
       ],
-      "@goat/shared/markdownWindowsPaths": [
-        "./../../packages/v1/shared/src/markdownWindowsPaths.ts"
+      "@goat2/shared/markdownWindowsPaths": [
+        "./../../packages/shared/src/markdownWindowsPaths.ts"
       ],
-      "@goat/shared/mcpApp": [
-        "./../../packages/v1/shared/src/mcpApp.ts"
+      "@goat2/shared/mcpApp": [
+        "./../../packages/shared/src/mcpApp.ts"
       ],
-      "@goat/shared/mediaPreview": [
-        "./../../packages/v1/shared/src/mediaPreview.ts"
+      "@goat2/shared/mediaPreview": [
+        "./../../packages/shared/src/mediaPreview.ts"
       ],
-      "@goat/shared/model": [
-        "./../../packages/v1/shared/src/model.ts"
+      "@goat2/shared/model": [
+        "./../../packages/shared/src/model.ts"
       ],
-      "@goat/shared/opencodexCompat": [
-        "./../../packages/v1/shared/src/opencodexCompat.ts"
+      "@goat2/shared/opencodexCompat": [
+        "./../../packages/shared/src/opencodexCompat.ts"
       ],
-      "@goat/shared/orchestrationTiming": [
-        "./../../packages/v1/shared/src/orchestrationTiming.ts"
+      "@goat2/shared/orchestrationTiming": [
+        "./../../packages/shared/src/orchestrationTiming.ts"
       ],
-      "@goat/shared/orchestrationV2ManualContinuation": [
-        "./../../packages/v1/shared/src/orchestrationV2ManualContinuation.ts"
+      "@goat2/shared/orchestrationV2ManualContinuation": [
+        "./../../packages/shared/src/orchestrationV2ManualContinuation.ts"
       ],
-      "@goat/shared/orchestrationV2PendingBackgroundWork": [
-        "./../../packages/v1/shared/src/orchestrationV2PendingBackgroundWork.ts"
+      "@goat2/shared/orchestrationV2PendingBackgroundWork": [
+        "./../../packages/shared/src/orchestrationV2PendingBackgroundWork.ts"
       ],
-      "@goat/shared/orchestrationV2ThreadError": [
-        "./../../packages/v1/shared/src/orchestrationV2ThreadError.ts"
+      "@goat2/shared/orchestrationV2ThreadError": [
+        "./../../packages/shared/src/orchestrationV2ThreadError.ts"
       ],
-      "@goat/shared/paletteSearch": [
-        "./../../packages/v1/shared/src/paletteSearch.ts"
+      "@goat2/shared/paletteSearch": [
+        "./../../packages/shared/src/paletteSearch.ts"
       ],
-      "@goat/shared/parseUrl": [
-        "./../../packages/v1/shared/src/parseUrl.ts"
+      "@goat2/shared/parseUrl": [
+        "./../../packages/shared/src/parseUrl.ts"
       ],
-      "@goat/shared/path": [
-        "./../../packages/v1/shared/src/path.ts"
+      "@goat2/shared/path": [
+        "./../../packages/shared/src/path.ts"
       ],
-      "@goat/shared/png": [
-        "./../../packages/v1/shared/src/png.ts"
+      "@goat2/shared/png": [
+        "./../../packages/shared/src/png.ts"
       ],
-      "@goat/shared/preview": [
-        "./../../packages/v1/shared/src/preview.ts"
+      "@goat2/shared/preview": [
+        "./../../packages/shared/src/preview.ts"
       ],
-      "@goat/shared/previewViewport": [
-        "./../../packages/v1/shared/src/previewViewport.ts"
+      "@goat2/shared/previewViewport": [
+        "./../../packages/shared/src/previewViewport.ts"
       ],
-      "@goat/shared/projectFavicon": [
-        "./../../packages/v1/shared/src/projectFavicon.ts"
+      "@goat2/shared/projectFavicon": [
+        "./../../packages/shared/src/projectFavicon.ts"
       ],
-      "@goat/shared/projectScripts": [
-        "./../../packages/v1/shared/src/projectScripts.ts"
+      "@goat2/shared/projectScripts": [
+        "./../../packages/shared/src/projectScripts.ts"
       ],
-      "@goat/shared/projectSettings": [
-        "./../../packages/v1/shared/src/projectSettings.ts"
+      "@goat2/shared/projectSettings": [
+        "./../../packages/shared/src/projectSettings.ts"
       ],
-      "@goat/shared/proposedPlanText": [
-        "./../../packages/v1/shared/src/proposedPlanText.ts"
+      "@goat2/shared/proposedPlanText": [
+        "./../../packages/shared/src/proposedPlanText.ts"
       ],
-      "@goat/shared/pullRequestAnchor": [
-        "./../../packages/v1/shared/src/pullRequestAnchor.ts"
+      "@goat2/shared/pullRequestAnchor": [
+        "./../../packages/shared/src/pullRequestAnchor.ts"
       ],
-      "@goat/shared/qrCode": [
-        "./../../packages/v1/shared/src/qrCode.ts"
+      "@goat2/shared/qrCode": [
+        "./../../packages/shared/src/qrCode.ts"
       ],
-      "@goat/shared/quotaVerdict": [
-        "./../../packages/v1/shared/src/quotaVerdict.ts"
+      "@goat2/shared/quotaVerdict": [
+        "./../../packages/shared/src/quotaVerdict.ts"
       ],
-      "@goat/shared/searchRanking": [
-        "./../../packages/v1/shared/src/searchRanking.ts"
+      "@goat2/shared/searchRanking": [
+        "./../../packages/shared/src/searchRanking.ts"
       ],
-      "@goat/shared/serverSettings": [
-        "./../../packages/v1/shared/src/serverSettings.ts"
+      "@goat2/shared/serverSettings": [
+        "./../../packages/shared/src/serverSettings.ts"
       ],
-      "@goat/shared/standingInstructions": [
-        "./../../packages/v1/shared/src/standingInstructions.ts"
+      "@goat2/shared/standingInstructions": [
+        "./../../packages/shared/src/standingInstructions.ts"
       ],
-      "@goat/shared/terminalLabels": [
-        "./../../packages/v1/shared/src/terminalLabels.ts"
+      "@goat2/shared/terminalLabels": [
+        "./../../packages/shared/src/terminalLabels.ts"
       ],
-      "@goat/shared/terminalOutput": [
-        "./../../packages/v1/shared/src/terminalOutput.ts"
+      "@goat2/shared/terminalOutput": [
+        "./../../packages/shared/src/terminalOutput.ts"
       ],
-      "@goat/shared/textDirection": [
-        "./../../packages/v1/shared/src/textDirection.ts"
+      "@goat2/shared/textDirection": [
+        "./../../packages/shared/src/textDirection.ts"
       ],
-      "@goat/shared/themePalettes": [
+      "@goat2/shared/themePalettes": [
         "./src/v1/seam/packages/shared/src/themePalettes.ts"
       ],
-      "@goat/shared/thirdPartyLicenses": [
-        "./../../packages/v1/shared/src/thirdPartyLicenses.ts"
+      "@goat2/shared/thirdPartyLicenses": [
+        "./../../packages/shared/src/thirdPartyLicenses.ts"
       ],
-      "@goat/shared/threadFindText": [
-        "./../../packages/v1/shared/src/threadFindText.ts"
+      "@goat2/shared/threadFindText": [
+        "./../../packages/shared/src/threadFindText.ts"
       ],
-      "@goat/shared/threadLaunchState": [
-        "./../../packages/v1/shared/src/threadLaunchState.ts"
+      "@goat2/shared/threadLaunchState": [
+        "./../../packages/shared/src/threadLaunchState.ts"
       ],
-      "@goat/shared/threadLinks": [
+      "@goat2/shared/threadLinks": [
         "./src/v1/seam/packages/shared/src/threadLinks.ts"
       ],
-      "@goat/shared/threadPullRequests": [
-        "./../../packages/v1/shared/src/threadPullRequests.ts"
+      "@goat2/shared/threadPullRequests": [
+        "./../../packages/shared/src/threadPullRequests.ts"
       ],
-      "@goat/shared/threadSearch": [
-        "./../../packages/v1/shared/src/threadSearch.ts"
+      "@goat2/shared/threadSearch": [
+        "./../../packages/shared/src/threadSearch.ts"
       ],
-      "@goat/shared/toolActivity": [
-        "./../../packages/v1/shared/src/toolActivity.ts"
+      "@goat2/shared/toolActivity": [
+        "./../../packages/shared/src/toolActivity.ts"
       ],
-      "@goat/shared/toolOutput": [
-        "./../../packages/v1/shared/src/toolOutput.ts"
+      "@goat2/shared/toolOutput": [
+        "./../../packages/shared/src/toolOutput.ts"
       ],
-      "@goat/shared/turnCapabilities": [
-        "./../../packages/v1/shared/src/turnCapabilities.ts"
+      "@goat2/shared/turnCapabilities": [
+        "./../../packages/shared/src/turnCapabilities.ts"
       ],
-      "@goat/shared/usageFormat": [
-        "./../../packages/v1/shared/src/usageFormat.ts"
+      "@goat2/shared/usageFormat": [
+        "./../../packages/shared/src/usageFormat.ts"
       ],
-      "@goat/shared/usageLimits": [
-        "./../../packages/v1/shared/src/usageLimits.ts"
+      "@goat2/shared/usageLimits": [
+        "./../../packages/shared/src/usageLimits.ts"
       ],
-      "@goat/shared/usageLimitsBoard": [
-        "./../../packages/v1/shared/src/usageLimitsBoard.ts"
+      "@goat2/shared/usageLimitsBoard": [
+        "./../../packages/shared/src/usageLimitsBoard.ts"
       ],
-      "@goat/shared/usageMerge": [
-        "./../../packages/v1/shared/src/usageMerge.ts"
+      "@goat2/shared/usageMerge": [
+        "./../../packages/shared/src/usageMerge.ts"
       ],
-      "@goat/shared/video": [
-        "./../../packages/v1/shared/src/video.ts"
+      "@goat2/shared/video": [
+        "./../../packages/shared/src/video.ts"
       ],
       "@noble/hashes/sha2": [
         "./src/v1/seam/npm/noble-hashes-sha2.ts"

@@ -2,7 +2,7 @@
 // host defers the switch to the next turn); the chat says so above the message box and offers Switch now, which stops
 // the running turn so the switch applies at once. Red-first: written before GoatBotScreen showed the line.
 import "./goatBotScreenTestHarness";
-import type { BotProfile } from "@goat/contracts";
+import type { BotProfile } from "@goat2/contracts";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 

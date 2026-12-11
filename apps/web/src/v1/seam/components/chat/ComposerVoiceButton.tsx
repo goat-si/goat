@@ -4,7 +4,7 @@ import { webT } from "../../../../i18n/index.ts";
 // When the host has a speech engine but no model yet (status `catalog`), the button opens the voice model dialog, and a
 // right-click always does (GOAT 1's mic context menu "Manage voice models", ComposerVoiceButton.tsx:129-143 @ 916b5ccc1b2).
 import { useId, useState, useSyncExternalStore } from "react";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../../../../host/desktopHostEndpoint.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { useWebT } from "../../../../i18n/index.ts";

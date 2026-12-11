@@ -1,5 +1,5 @@
 import { useWebT } from "~/seam/goat2/device/webI18n";
-import type { DeviceHostSummary, DevicePlatform } from "@goat/contracts";
+import type { DeviceHostSummary, DevicePlatform } from "@goat2/contracts";
 import {
   BellIcon as Bell,
   CameraIcon as Camera,

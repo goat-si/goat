@@ -3,7 +3,7 @@ import { createRef, type ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, EnvironmentId } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, EnvironmentId } from "@goat2/contracts";
 
 const mocks = vi.hoisted(() => ({
   isGoat2: true,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ProviderInstanceId } from "@goat/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";

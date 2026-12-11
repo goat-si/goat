@@ -3,7 +3,7 @@ import { hashSource } from "generaltranslation/id";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { BotId, EnvironmentId } from "@goat/contracts";
+import { BotId, EnvironmentId } from "@goat2/contracts";
 import { SafeGTContext, type SafeGTFn } from "../../i18n/safeGT";
 import ko from "../../i18n/translations/ko.json";
 

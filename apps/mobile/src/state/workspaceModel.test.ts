@@ -1,6 +1,6 @@
-import { EMPTY_SHELL_STATE, type EnvironmentShellSummary } from "@goat/client-runtime/state/shell";
-import { BearerConnectionProfile, BearerConnectionTarget } from "@goat/client-runtime/connection";
-import { EnvironmentId } from "@goat/contracts";
+import { EMPTY_SHELL_STATE, type EnvironmentShellSummary } from "@goat2/client-runtime/state/shell";
+import { BearerConnectionProfile, BearerConnectionTarget } from "@goat2/client-runtime/connection";
+import { EnvironmentId } from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 

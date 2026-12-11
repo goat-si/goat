@@ -15,7 +15,7 @@ import {
   type UsageProviderKind,
   type UsageSource,
   type UsageSummary,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   driverToUsageProviderKind,
   inferDriverFromInstanceId,

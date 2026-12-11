@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { botManageFailure, deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { BotProfile, EnvironmentId, ModelSelection } from "@goat/contracts";
+import { botManageFailure, deriveGoatBotModelSettings } from "@goat2/client-runtime/goatBot";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { BotProfile, EnvironmentId, ModelSelection } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { Alert } from "react-native";

@@ -1,4 +1,4 @@
-import type { ProviderInstanceId } from "@goat/contracts";
+import type { ProviderInstanceId } from "@goat2/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 
