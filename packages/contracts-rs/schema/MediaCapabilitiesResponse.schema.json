@@ -83,6 +83,22 @@
           },
           "type": "array"
         },
+        "routeDetail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routeKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaRouteKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "supportsAudio": {
           "type": "boolean"
         },
@@ -147,6 +163,74 @@
           "type": "string"
         }
       ]
+    },
+    "MediaProviderStatus": {
+      "description": "Per-provider detection, Vault key presence, and user ON/OFF toggle state.",
+      "properties": {
+        "detected": {
+          "description": "True when the CLI is signed in, local OpenCodex is verified, or the API key is configured.",
+          "type": "boolean"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "enabled": {
+          "description": "User-controlled Media Studio ON/OFF switch (defaults to true).",
+          "type": "boolean"
+        },
+        "hasStoredKey": {
+          "default": false,
+          "description": "True when a key is persisted in the host secrets vault (enables Delete action; never exposes plaintext).",
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "ready": {
+          "description": "Effective readiness (`detected && enabled`).",
+          "type": "boolean"
+        },
+        "routeDetail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routeKind": {
+          "$ref": "#/$defs/MediaRouteKind"
+        },
+        "secretName": {
+          "description": "Allowlisted vault secret name for BYOK API key providers (absent for BYOS/OpenCodex).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "displayName",
+        "routeKind",
+        "detected",
+        "enabled",
+        "ready"
+      ],
+      "type": "object"
+    },
+    "MediaRouteKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "byok",
+            "byos_cli",
+            "opencodex"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -155,6 +239,12 @@
     "models": {
       "items": {
         "$ref": "#/$defs/MediaModelCapability"
+      },
+      "type": "array"
+    },
+    "providers": {
+      "items": {
+        "$ref": "#/$defs/MediaProviderStatus"
       },
       "type": "array"
     }

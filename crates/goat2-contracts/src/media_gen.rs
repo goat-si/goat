@@ -42,12 +42,24 @@ crate::open_enum! {
 }
 
 crate::open_enum! {
+    /// Execution route backing a media generation model.
+    pub enum MediaRouteKind {
+        Byok => "byok",
+        ByosCli => "byos_cli",
+        OpenCodex => "opencodex",
+    }
+}
+
+crate::open_enum! {
     /// Caller-selectable provider route for media generation.
     pub enum MediaProviderChoice {
         Auto => "auto",
         OpenAi => "openai",
         Google => "google",
         Xai => "xai",
+        CodexCli => "codex_cli",
+        AntigravityCli => "antigravity_cli",
+        OpenCodex => "opencodex",
         LocalCli => "local_cli",
     }
 }
@@ -362,6 +374,12 @@ pub struct MediaModelCapability {
     pub configured: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub route_kind: Option<MediaRouteKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub route_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub required_secret_name: Option<String>,
     pub max_reference_images: u8,
     pub supports_transparent_background: bool,
@@ -381,11 +399,45 @@ pub struct MediaModelCapability {
     pub r2v_max_resolution: Option<String>,
 }
 
+/// Per-provider detection, Vault key presence, and user ON/OFF toggle state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProviderStatus {
+    pub provider: String,
+    pub display_name: String,
+    pub route_kind: MediaRouteKind,
+    /// True when the CLI is signed in, local OpenCodex is verified, or the API key is configured.
+    pub detected: bool,
+    /// User-controlled Media Studio ON/OFF switch (defaults to true).
+    pub enabled: bool,
+    /// Effective readiness (`detected && enabled`).
+    pub ready: bool,
+    /// Allowlisted vault secret name for BYOK API key providers (absent for BYOS/OpenCodex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret_name: Option<String>,
+    /// True when a key is persisted in the host secrets vault (enables Delete action; never exposes plaintext).
+    #[serde(default)]
+    pub has_stored_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub route_detail: Option<String>,
+}
+
+/// Body of `PATCH /api/media-gen/providers/{provider}` toggling a provider ON or OFF.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProviderPreferenceArgs {
+    pub enabled: bool,
+}
+
 /// Capability discovery response for Web and Mobile media-gen controls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaCapabilitiesResponse {
     pub models: Vec<MediaModelCapability>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<MediaProviderStatus>,
 }
 
 /// Input payload for saving a generated thread media blob to a workspace path.

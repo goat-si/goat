@@ -8,8 +8,8 @@ import {
 } from "@goat2/client";
 import { useEnvironments } from "../../state/environments";
 import { isGoat2PenTarget } from "../settings/SettingsRouteScreen.logic";
-import { deleteMobileMediaItem, editMobileImage, fetchMobileMediaLibrary, generateMobileImage, generateMobileVideo, updateMobileMediaItem, uploadMobileMediaInput } from "./api";
-import { useMobileMediaCapabilities, type MobileMediaCapabilitiesState } from "./capabilitiesStore";
+import { deleteMobileMediaItem, deleteMobileMediaProviderKey, editMobileImage, fetchMobileMediaLibrary, generateMobileImage, generateMobileVideo, saveMobileMediaProviderKey, setMobileMediaProviderEnabled, updateMobileMediaItem, uploadMobileMediaInput } from "./api";
+import { applyMobileMediaCapabilities, useMobileMediaCapabilities, type MobileMediaCapabilitiesState } from "./capabilitiesStore";
 import { getMobileMediaStudioDraft, subscribeMobileMediaStudioDraft, updateMobileMediaStudioDraft } from "./events";
 
 export interface MobileMediaStudioController {
@@ -21,6 +21,9 @@ export interface MobileMediaStudioController {
   readonly capabilities: MobileMediaCapabilitiesState;
   generate(): { readonly ok: true } | { readonly ok: false; readonly code: string };
   addReferenceBytes(bytes: Uint8Array, mimeType: string, localPreviewUri: string): Promise<boolean>;
+  toggleProvider(provider: string, enabled: boolean): Promise<void>;
+  saveProviderKey(provider: string, apiKey: string): Promise<void>;
+  deleteProviderKey(provider: string): Promise<void>;
 }
 
 type Entry = { target: Goat2PenConnectionTarget; store: MediaStudioStore };
@@ -87,6 +90,26 @@ export function useMobileMediaStudio(environmentId: EnvironmentId): MobileMediaS
         updateMobileMediaStudioDraft(environmentId, (current) => ({ ...current, references: [...current.references, { path: uploaded.path, previewUrl: localPreviewUri }] }));
         return true;
       } catch { return false; }
+    },
+    async toggleProvider(provider, enabled) {
+      const updated = await setMobileMediaProviderEnabled(entry.target, provider, enabled);
+      applyMobileMediaCapabilities(environmentId, updated);
+      if (!enabled) {
+        updateMobileMediaStudioDraft(environmentId, (current) =>
+          current.provider === provider ? { ...current, provider: null, modelId: null, resolution: null, durationSeconds: null } : current,
+        );
+      }
+    },
+    async saveProviderKey(provider, apiKey) {
+      const updated = await saveMobileMediaProviderKey(entry.target, provider, apiKey);
+      applyMobileMediaCapabilities(environmentId, updated);
+    },
+    async deleteProviderKey(provider) {
+      const updated = await deleteMobileMediaProviderKey(entry.target, provider);
+      applyMobileMediaCapabilities(environmentId, updated);
+      updateMobileMediaStudioDraft(environmentId, (current) =>
+        current.provider === provider ? { ...current, provider: null, modelId: null, resolution: null, durationSeconds: null } : current,
+      );
     },
   };
 }

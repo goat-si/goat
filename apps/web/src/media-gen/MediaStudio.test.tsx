@@ -215,6 +215,93 @@ describe("Media Studio page", () => {
     expect(onConnectKey).toHaveBeenCalledTimes(1);
     await view.unmount();
   });
+
+  it("shows only configured models grouped by route and manages providers & keys in the right panel", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:41234/ws", token: "tok" };
+    let codexEnabled = true;
+    let openaiHasKey = false;
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const buildCaps = () => ({
+      models: [
+        model({ provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: codexEnabled }),
+        model({ provider: "antigravity_cli", modelId: "antigravity-cli-image", displayName: "Antigravity CLI Image", routeKind: "byos_cli", configured: false }),
+        model({ provider: "opencodex", modelId: "cursor/gemini-3-pro-image-preview", displayName: "gemini-3-pro-image-preview", routeKind: "opencodex", configured: true }),
+        model({ provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6 Sunburst", routeKind: "byok", configured: openaiHasKey }),
+      ],
+      providers: [
+        { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: codexEnabled, ready: codexEnabled, hasStoredKey: false, routeDetail: "codex CLI" },
+        { provider: "opencodex", displayName: "OpenCodex", routeKind: "opencodex", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "127.0.0.1:10100" },
+        { provider: "openai", displayName: "OpenAI", routeKind: "byok", detected: openaiHasKey, enabled: true, ready: openaiHasKey, secretName: "OPENAI_API_KEY", hasStoredKey: openaiHasKey, routeDetail: "OPENAI_API_KEY" },
+      ],
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+      const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.endsWith("/api/media-gen/capabilities")) return json(buildCaps());
+      if (url.includes("/api/media-gen/library")) return json({ items: [], total: 0 });
+      if (url.endsWith("/api/media-gen/providers/codex_cli") && method === "PATCH") {
+        codexEnabled = Boolean((body as { enabled?: boolean })?.enabled);
+        return json(buildCaps());
+      }
+      if (url.endsWith("/api/media-gen/providers/openai/key") && method === "PUT") {
+        openaiHasKey = true;
+        return json(buildCaps());
+      }
+      if (url.endsWith("/api/media-gen/providers/openai/key") && method === "DELETE") {
+        openaiHasKey = false;
+        return json(buildCaps());
+      }
+      return json({});
+    });
+
+    const MediaStudioMode = await loadStudio();
+    const onConnectKey = vi.fn();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey }));
+    await settle();
+
+    // Unconfigured models (antigravity_cli, openai) are hidden from picker; BYOS + OpenCodex are visible and grouped.
+    expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-model="cursor/gemini-3-pro-image-preview"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-model="antigravity-cli-image"]')).toBeNull();
+    expect(view.container.querySelector('[data-media-model="gpt-image-2.6-sunburst"]')).toBeNull();
+    expect(view.container.querySelector('[data-media-route-group="byos_cli"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-route-group="opencodex"]')).not.toBeNull();
+    expect(view.container.querySelector("[data-media-connect-key]")).toBeNull();
+
+    // Open right-side Providers panel and toggle Codex CLI OFF.
+    await act(async () => {
+      (view.container.querySelector("[data-media-providers-toggle]") as HTMLElement).click();
+    });
+    expect(view.container.querySelector("[data-media-providers-panel]")).not.toBeNull();
+    await act(async () => {
+      (view.container.querySelector('[data-media-provider-toggle="codex_cli"]') as HTMLElement).click();
+    });
+    await settle();
+    expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).toBeNull();
+
+    // Save OpenAI key inline -> input clears, model appears under API key group, Remove button appears.
+    const keyInput = view.container.querySelector('[data-media-key-input="openai"]') as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(keyInput, "sk-inline-test");
+      keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (view.container.querySelector('[data-media-key-save="openai"]') as HTMLElement).click();
+    });
+    await settle();
+    expect(calls.some((c) => c.url.endsWith("/api/media-gen/providers/openai/key") && c.method === "PUT")).toBe(true);
+    expect(keyInput.value).toBe("");
+    expect(view.container.querySelector('[data-media-model="gpt-image-2.6-sunburst"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-route-group="byok"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-key-remove="openai"]')).not.toBeNull();
+    expect(onConnectKey).not.toHaveBeenCalled();
+
+    await view.unmount();
+  });
 });
 
 describe("chat card and composer button", () => {

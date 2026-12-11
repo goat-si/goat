@@ -30,6 +30,21 @@
           "type": "string"
         }
       ]
+    },
+    "MediaRouteKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "byok",
+            "byos_cli",
+            "opencodex"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -100,6 +115,22 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "routeDetail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "routeKind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MediaRouteKind"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "supportsAudio": {
       "type": "boolean"

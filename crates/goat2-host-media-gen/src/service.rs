@@ -8,13 +8,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use goat2_contracts::{
     MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaCapabilitiesResponse,
     MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaGenerationResult,
-    MediaKind, MediaOperation, MediaSaveOutputResult, RuntimeMode, SecretPlaintext, ThreadId,
+    MediaKind, MediaOperation, MediaSaveOutputResult, RuntimeMode, SecretPlaintext, SecretScope,
+    ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
-use goat2_host_secrets::{ManagedSecretsVault, system_clock};
+use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
 use serde_json::json;
 use tokio::sync::Semaphore;
 
+use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_PROVIDER};
+use crate::byos::codex_cli::{self, CODEX_CLI_PROVIDER};
+use crate::byos::probe::{ByosRuntime, LiveProbeCache, LiveRoutesSnapshot, merge_capabilities};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
@@ -23,10 +27,13 @@ use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input, read_video_input};
+use crate::provider_prefs::{load_prefs, save_prefs};
+use crate::providers::opencodex::{self, OPENCODEX_PROVIDER};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
 use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
 use crate::validate::{
-    ValidatedImageRequest, validate_edit_image, validate_generate_image, validate_generate_video,
+    ValidatedImageRequest, validate_edit_image_live, validate_generate_image_live,
+    validate_generate_video_live,
 };
 
 #[path = "service_persist.rs"]
@@ -58,6 +65,7 @@ struct SharedMediaRuntime {
     image_slots: Arc<Semaphore>,
     video_slots: Arc<Semaphore>,
     idempotency: Arc<IdempotencyCache>,
+    live_probe_cache: Arc<LiveProbeCache>,
 }
 
 static SHARED_RUNTIMES: OnceLock<Mutex<HashMap<PathBuf, SharedMediaRuntime>>> = OnceLock::new();
@@ -72,6 +80,7 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
             image_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_JOBS)),
             video_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_VIDEO_JOBS)),
             idempotency: Arc::new(IdempotencyCache::default()),
+            live_probe_cache: Arc::new(LiveProbeCache::default()),
         })
         .clone()
 }
@@ -86,15 +95,17 @@ pub struct MediaExecutionContext {
     pub is_phone_caller: bool,
 }
 
-/// Layer 2 host service for official BYOK media generation, editing, and output saving.
+/// Layer 2 host service for official BYOK, OpenCodex loopback, and BYOS CLI media generation.
 pub struct MediaGenService {
     assets: Arc<AssetService>,
     data_dir: PathBuf,
     endpoints: ProviderEndpoints,
     allow_env_fallback: bool,
+    byos_runtime: ByosRuntime,
     image_slots: Arc<Semaphore>,
     video_slots: Arc<Semaphore>,
     idempotency: Arc<IdempotencyCache>,
+    live_probe_cache: Arc<LiveProbeCache>,
 }
 
 impl MediaGenService {
@@ -105,18 +116,37 @@ impl MediaGenService {
             data_dir,
             endpoints: ProviderEndpoints::default(),
             allow_env_fallback: true,
+            byos_runtime: ByosRuntime::default(),
             image_slots: rt.image_slots,
             video_slots: rt.video_slots,
             idempotency: rt.idempotency,
+            live_probe_cache: rt.live_probe_cache,
         }
     }
 
-    /// Construct with custom endpoints (used by offline mock HTTP tests).
+    /// Construct with custom endpoints (used by offline mock BYOK HTTP tests; disables live host CLI probes).
     pub fn with_endpoints(
         assets: Arc<AssetService>,
         data_dir: PathBuf,
         endpoints: ProviderEndpoints,
         allow_env_fallback: bool,
+    ) -> Self {
+        Self::with_byos_runtime(
+            assets,
+            data_dir,
+            endpoints,
+            allow_env_fallback,
+            ByosRuntime::disabled_for_tests(),
+        )
+    }
+
+    /// Construct with injected [ByosRuntime] (mock CLI runner, peer verifier, and isolated homes).
+    pub fn with_byos_runtime(
+        assets: Arc<AssetService>,
+        data_dir: PathBuf,
+        endpoints: ProviderEndpoints,
+        allow_env_fallback: bool,
+        byos_runtime: ByosRuntime,
     ) -> Self {
         let rt = shared_runtime_for(&data_dir);
         Self {
@@ -124,37 +154,160 @@ impl MediaGenService {
             data_dir,
             endpoints,
             allow_env_fallback,
+            byos_runtime,
             image_slots: rt.image_slots,
             video_slots: rt.video_slots,
             idempotency: rt.idempotency,
+            live_probe_cache: rt.live_probe_cache,
         }
     }
 
-    /// Return the full capability catalog annotated with live secret readiness.
+    /// Return the static BYOK capability catalog annotated with secret readiness.
     pub fn capabilities(&self) -> MediaCapabilitiesResponse {
         build_capabilities(|name| self.has_allowlisted_secret(name))
     }
 
-    /// Generate an image via official BYOK APIs and persist it into thread blobs (+ optional `output_path`).
+    /// Return the live capability catalog across BYOK Vault, verified OpenCodex loopback, and
+    /// signed-in BYOS CLIs, filtered by persisted ON/OFF provider preferences (15s single-flight cache).
+    pub async fn capabilities_live(&self) -> MediaCapabilitiesResponse {
+        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
+        let prefs = load_prefs(&self.data_dir);
+        merge_capabilities(
+            |name| self.has_allowlisted_secret(name),
+            |name| self.has_vault_secret(name),
+            &live,
+            &prefs,
+        )
+    }
+
+    /// Invalidate the shared 15s live capability cache immediately.
+    pub async fn invalidate_live_capabilities_cache(&self) {
+        self.live_probe_cache.invalidate().await;
+    }
+
+    /// Toggle an allowlisted media provider ON or OFF and return updated live capabilities.
+    pub async fn set_provider_enabled(
+        &self,
+        provider: &str,
+        enabled: bool,
+    ) -> Result<MediaCapabilitiesResponse, MediaGenError> {
+        let mut prefs = load_prefs(&self.data_dir);
+        prefs.set_enabled(provider, enabled)?;
+        save_prefs(&self.data_dir, &prefs)?;
+        Ok(self.capabilities_live().await)
+    }
+
+    /// Store or rotate a BYOK API key strictly in `ManagedSecretsVault` under the hardcoded
+    /// allowlisted secret name for `provider` (`openai`, `google`, `xai`), enable that provider,
+    /// and return updated live capabilities (never returning plaintext).
+    pub async fn set_provider_api_key(
+        &self,
+        provider: &str,
+        raw_api_key: &str,
+    ) -> Result<MediaCapabilitiesResponse, MediaGenError> {
+        let (canonical_provider, secret_name, domain) = byok_key_spec(provider)?;
+        let trimmed = raw_api_key.trim();
+        if trimmed.is_empty() {
+            return Err(MediaGenError::InvalidRequest(
+                "API key cannot be empty.".into(),
+            ));
+        }
+        let vault = ManagedSecretsVault::open(self.data_dir.join("secrets"), system_clock())
+            .map_err(|_| MediaGenError::Storage("Could not open host secrets vault.".into()))?;
+        let entries = vault
+            .list()
+            .map_err(|_| MediaGenError::Storage("Could not list host secrets vault.".into()))?;
+        let value = SecretPlaintext::new(trimmed.to_owned());
+        if let Some(existing) = entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(secret_name))
+        {
+            vault.rotate(&existing.id, value).map_err(|_| {
+                MediaGenError::Storage("Could not update API key in host secrets vault.".into())
+            })?;
+        } else {
+            vault
+                .create(CreateManagedSecretInput {
+                    name: secret_name.to_owned(),
+                    scope: SecretScope::Global,
+                    domain: Some(domain.to_owned()),
+                    description: Some("Media Studio API key".to_owned()),
+                    value,
+                })
+                .map_err(|_| {
+                    MediaGenError::Storage("Could not save API key in host secrets vault.".into())
+                })?;
+        }
+        let mut prefs = load_prefs(&self.data_dir);
+        prefs.set_enabled(canonical_provider, true)?;
+        save_prefs(&self.data_dir, &prefs)?;
+        Ok(self.capabilities_live().await)
+    }
+
+    /// Revoke the stored BYOK API key for `provider` (`openai`, `google`, `xai`) from
+    /// `ManagedSecretsVault` (idempotent if absent) and return updated live capabilities.
+    pub async fn delete_provider_api_key(
+        &self,
+        provider: &str,
+    ) -> Result<MediaCapabilitiesResponse, MediaGenError> {
+        let (_, secret_name, _) = byok_key_spec(provider)?;
+        let vault = ManagedSecretsVault::open(self.data_dir.join("secrets"), system_clock())
+            .map_err(|_| MediaGenError::Storage("Could not open host secrets vault.".into()))?;
+        let entries = vault
+            .list()
+            .map_err(|_| MediaGenError::Storage("Could not list host secrets vault.".into()))?;
+        if let Some(existing) = entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(secret_name))
+        {
+            vault.revoke(&existing.id).map_err(|_| {
+                MediaGenError::Storage("Could not remove API key from host secrets vault.".into())
+            })?;
+        }
+        Ok(self.capabilities_live().await)
+    }
+
+    fn enforce_pre_spawn_guards(
+        ctx: &MediaExecutionContext,
+        output_path: Option<&str>,
+    ) -> Result<(), MediaGenError> {
+        if let Some(thread_id) = &ctx.thread_id {
+            validate_thread_id(thread_id)?;
+        }
+        if ctx.is_plan_mode {
+            return Err(MediaGenError::PathDenied(
+                "Media generation is blocked in Plan mode.".into(),
+            ));
+        }
+        if ctx.thread_id.is_none() && output_path.is_some() {
+            return Err(MediaGenError::PathDenied(
+                "Studio cannot save to an arbitrary path.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Generate an image via official BYOK, verified OpenCodex, or BYOS CLI routes and persist it.
     pub async fn generate_image(
         &self,
         ctx: &MediaExecutionContext,
         args: &MediaGenerateImageArgs,
     ) -> Result<MediaGenerationResult, MediaGenError> {
-        if let Some(thread_id) = &ctx.thread_id {
-            validate_thread_id(thread_id)?;
-        }
-        if ctx.thread_id.is_none() && args.output_path.is_some() {
-            return Err(MediaGenError::PathDenied(
-                "Studio cannot save to an arbitrary path.".into(),
-            ));
-        }
+        Self::enforce_pre_spawn_guards(ctx, args.output_path.as_deref())?;
         let policy = self.save_policy(ctx);
-        let validated =
-            validate_generate_image(args, &policy, |name| self.has_allowlisted_secret(name))?;
+        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
+        let prefs = load_prefs(&self.data_dir);
+        let validated = validate_generate_image_live(
+            args,
+            &policy,
+            |name| self.has_allowlisted_secret(name),
+            &live,
+            &prefs,
+        )?;
         self.execute_image(
             ctx,
             validated,
+            &live,
             MediaOperation::GenerateImage,
             args.client_request_id.as_deref(),
             &json!(args),
@@ -162,26 +315,27 @@ impl MediaGenService {
         .await
     }
 
-    /// Edit an image via official BYOK APIs and persist it into thread blobs (+ optional `output_path`).
+    /// Edit an image via official BYOK, verified OpenCodex, or BYOS CLI routes and persist it.
     pub async fn edit_image(
         &self,
         ctx: &MediaExecutionContext,
         args: &MediaEditImageArgs,
     ) -> Result<MediaGenerationResult, MediaGenError> {
-        if let Some(thread_id) = &ctx.thread_id {
-            validate_thread_id(thread_id)?;
-        }
-        if ctx.thread_id.is_none() && args.output_path.is_some() {
-            return Err(MediaGenError::PathDenied(
-                "Studio cannot save to an arbitrary path.".into(),
-            ));
-        }
+        Self::enforce_pre_spawn_guards(ctx, args.output_path.as_deref())?;
         let policy = self.save_policy(ctx);
-        let validated =
-            validate_edit_image(args, &policy, |name| self.has_allowlisted_secret(name))?;
+        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
+        let prefs = load_prefs(&self.data_dir);
+        let validated = validate_edit_image_live(
+            args,
+            &policy,
+            |name| self.has_allowlisted_secret(name),
+            &live,
+            &prefs,
+        )?;
         self.execute_image(
             ctx,
             validated,
+            &live,
             MediaOperation::EditImage,
             args.client_request_id.as_deref(),
             &json!(args),
@@ -195,17 +349,15 @@ impl MediaGenService {
         ctx: &MediaExecutionContext,
         args: &MediaGenerateVideoArgs,
     ) -> Result<MediaGenerationResult, MediaGenError> {
-        if let Some(thread_id) = &ctx.thread_id {
-            validate_thread_id(thread_id)?;
-        }
-        if ctx.thread_id.is_none() && args.output_path.is_some() {
-            return Err(MediaGenError::PathDenied(
-                "Studio cannot save to an arbitrary path.".into(),
-            ));
-        }
+        Self::enforce_pre_spawn_guards(ctx, args.output_path.as_deref())?;
         let policy = self.save_policy(ctx);
-        let validated =
-            validate_generate_video(args, &policy, |name| self.has_allowlisted_secret(name))?;
+        let prefs = load_prefs(&self.data_dir);
+        let validated = validate_generate_video_live(
+            args,
+            &policy,
+            |name| self.has_allowlisted_secret(name),
+            &prefs,
+        )?;
 
         let cache_key = args
             .client_request_id
@@ -406,6 +558,7 @@ impl MediaGenService {
         &self,
         ctx: &MediaExecutionContext,
         validated: ValidatedImageRequest,
+        live: &LiveRoutesSnapshot,
         operation: MediaOperation,
         client_request_id: Option<&str>,
         raw_payload: &serde_json::Value,
@@ -462,7 +615,7 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
-            match validated.profile.provider {
+            let outcome = match validated.provider.as_str() {
                 "openai" => {
                     let key = self.require_secret(SECRET_OPENAI_API_KEY)?;
                     openai::run_image(
@@ -472,7 +625,7 @@ impl MediaGenService {
                         &key,
                         &self.endpoints,
                     )
-                    .await?
+                    .await
                 }
                 "google" => {
                     let key = self.require_secret(SECRET_GEMINI_API_KEY)?;
@@ -483,16 +636,64 @@ impl MediaGenService {
                         &key,
                         &self.endpoints,
                     )
-                    .await?
+                    .await
                 }
                 "xai" => {
                     let key = self.require_secret(SECRET_XAI_API_KEY)?;
-                    xai::run_image(&validated, &references, &key, &self.endpoints).await?
+                    xai::run_image(&validated, &references, &key, &self.endpoints).await
                 }
-                other => {
-                    return Err(MediaGenError::UnsupportedCapability(format!(
-                        "Unsupported image provider '{other}'."
-                    )));
+                OPENCODEX_PROVIDER => {
+                    let Some(info) = live.opencodex.as_ref() else {
+                        self.invalidate_live_capabilities_cache().await;
+                        return Err(MediaGenError::AuthMissing(
+                            "Local OpenCodex router is not available.".into(),
+                        ));
+                    };
+                    opencodex::run_image(
+                        &validated,
+                        &references,
+                        info,
+                        self.byos_runtime.peer_verifier.as_ref(),
+                    )
+                    .await
+                }
+                CODEX_CLI_PROVIDER => {
+                    codex_cli::run_image(
+                        &validated,
+                        &references,
+                        self.byos_runtime.cli_runner.as_ref(),
+                        self.byos_runtime.codex_home.as_deref(),
+                    )
+                    .await
+                }
+                ANTIGRAVITY_CLI_PROVIDER => {
+                    antigravity_cli::run_image(
+                        &validated,
+                        &references,
+                        self.byos_runtime.cli_runner.as_ref(),
+                        self.byos_runtime.agy_brain_dir.as_deref(),
+                    )
+                    .await
+                }
+                other => Err(MediaGenError::UnsupportedCapability(format!(
+                    "Unsupported image provider '{other}'."
+                ))),
+            };
+            match outcome {
+                Ok(out) => out,
+                Err(err) => {
+                    // Execution-time revalidation: invalidate cached live probes immediately if
+                    // a live CLI or OpenCodex route fails auth or availability.
+                    if matches!(
+                        validated.provider.as_str(),
+                        OPENCODEX_PROVIDER | CODEX_CLI_PROVIDER | ANTIGRAVITY_CLI_PROVIDER
+                    ) && matches!(
+                        err,
+                        MediaGenError::AuthMissing(_) | MediaGenError::Provider(_)
+                    ) {
+                        self.invalidate_live_capabilities_cache().await;
+                    }
+                    return Err(err);
                 }
             }
         };
@@ -508,8 +709,8 @@ impl MediaGenService {
             ctx,
             MediaKind::Image,
             operation,
-            validated.profile.provider,
-            validated.profile.model_id,
+            &validated.provider,
+            &validated.model_id,
             &validated.prompt,
             validated.aspect_ratio.clone(),
             references.len() as u32,
@@ -575,13 +776,21 @@ impl MediaGenService {
         )
     }
 
+    fn has_vault_secret(&self, name: &str) -> bool {
+        if !Self::is_allowlisted_secret(name) {
+            return false;
+        }
+        ManagedSecretsVault::open(self.data_dir.join("secrets"), system_clock())
+            .ok()
+            .and_then(|vault| vault.has_secret_by_name(name).ok())
+            .unwrap_or(false)
+    }
+
     fn has_allowlisted_secret(&self, name: &str) -> bool {
         if !Self::is_allowlisted_secret(name) {
             return false;
         }
-        if let Ok(vault) = ManagedSecretsVault::open(self.data_dir.join("secrets"), system_clock())
-            && vault.has_secret_by_name(name).unwrap_or(false)
-        {
+        if self.has_vault_secret(name) {
             return true;
         }
         self.allow_env_fallback
@@ -611,8 +820,25 @@ impl MediaGenService {
     fn require_secret(&self, name: &str) -> Result<SecretPlaintext, MediaGenError> {
         self.read_allowlisted_secret(name).ok_or_else(|| {
             MediaGenError::AuthMissing(format!(
-                "Missing required API key '{name}'. Add it in Settings > Secrets."
+                "Missing required API key '{name}'. Add it in Media Studio or Settings > Secrets."
             ))
         })
+    }
+}
+
+fn byok_key_spec(
+    provider: &str,
+) -> Result<(&'static str, &'static str, &'static str), MediaGenError> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "openai" => Ok(("openai", SECRET_OPENAI_API_KEY, "api.openai.com")),
+        "google" => Ok((
+            "google",
+            SECRET_GEMINI_API_KEY,
+            "generativelanguage.googleapis.com",
+        )),
+        "xai" => Ok(("xai", SECRET_XAI_API_KEY, "api.x.ai")),
+        other => Err(MediaGenError::InvalidRequest(format!(
+            "Provider '{other}' does not accept a direct API key."
+        ))),
     }
 }

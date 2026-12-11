@@ -1,0 +1,272 @@
+//! Official subscription CLI (BYOS) adapters and live capability probing.
+//!
+//! Security boundary:
+//! - Every subprocess resolves its executable via `goat2_engine_api::path_env::resolve_program`
+//!   and spawns inside `goat2_engine_api::spawn_guard::{ProcessTree, spawn_locked, NoConsoleWindow}`
+//!   with `stdin(Stdio::null())`, `kill_on_drop(true)`, and a hard timeout.
+//! - Every generated image read back from disk goes through `inputs::read_confined_file_under_root`
+//!   (anchored component walk with `openat` + `O_DIRECTORY | O_NOFOLLOW` + `fstat` on Unix, and
+//!   canonical-root containment + reparse-point refusal on Windows), bounded by
+//!   `MEDIA_GENERATED_IMAGE_MAX_BYTES` and verified with `inputs::sniff_image_mime`.
+//! - All subprocess execution is abstracted behind [ByosCliRunner] so CI tests run 100% offline
+//!   and deterministically without real CLIs or paid vendor APIs.
+
+pub mod antigravity_cli;
+pub mod codex_cli;
+pub mod probe;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime};
+
+use async_trait::async_trait;
+use goat2_contracts::MEDIA_GENERATED_IMAGE_MAX_BYTES;
+use goat2_engine_api::path_env::resolve_program;
+use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, ProcessTree, spawn_locked};
+
+use crate::error::MediaGenError;
+use crate::inputs::{AdmittedMediaInput, read_confined_file_under_root, sniff_image_mime};
+
+/// Specification for one bounded non-interactive CLI invocation.
+#[derive(Debug, Clone)]
+pub struct CliCommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub env_remove: Vec<String>,
+    pub env_remove_prefixes: Vec<String>,
+    pub env_set: BTreeMap<String, String>,
+    pub timeout: Duration,
+}
+
+/// Captured output of a bounded CLI invocation.
+#[derive(Debug, Clone)]
+pub struct CliCommandOutput {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CliCommandOutput {
+    pub fn success(&self) -> bool {
+        self.exit_code == Some(0)
+    }
+}
+
+/// Dependency-injection seam for official BYOS CLI subprocesses.
+#[async_trait]
+pub trait ByosCliRunner: Send + Sync {
+    /// Return the resolved executable path when `program` is installed on `PATH`.
+    fn which(&self, program: &str) -> Option<PathBuf>;
+
+    /// Execute `spec` with hard timeout and kill-on-drop process-tree teardown.
+    async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError>;
+}
+
+/// Production runner backed by `goat2_engine_api::path_env` and `spawn_guard::ProcessTree`.
+#[derive(Debug, Default)]
+pub struct SystemByosCliRunner;
+
+#[async_trait]
+impl ByosCliRunner for SystemByosCliRunner {
+    fn which(&self, program: &str) -> Option<PathBuf> {
+        let path_env = std::env::var_os("PATH");
+        resolve_program(Path::new(program), path_env.as_deref(), None).ok()
+    }
+
+    async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {
+        let path_env = std::env::var_os("PATH");
+        let resolved = resolve_program(
+            Path::new(&spec.program),
+            path_env.as_deref(),
+            spec.cwd.as_deref(),
+        )
+        .map_err(|_| {
+            MediaGenError::AuthMissing(format!(
+                "CLI '{}' is not installed or not found on PATH.",
+                spec.program
+            ))
+        })?;
+
+        let mut cmd = tokio::process::Command::new(&resolved);
+        cmd.args(&spec.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .no_console_window();
+        if let Some(cwd) = &spec.cwd {
+            cmd.current_dir(cwd);
+        }
+        // Always scrub inherited GOAT host runtime secrets/identity before spawning external CLIs.
+        for (key, _) in std::env::vars_os() {
+            if let Some(k) = key.to_str() {
+                let is_goat_host_var = k.starts_with("GOAT2_")
+                    || k == "ELECTRON_RUN_AS_NODE"
+                    || spec
+                        .env_remove_prefixes
+                        .iter()
+                        .any(|prefix| k.starts_with(prefix));
+                if is_goat_host_var {
+                    cmd.env_remove(k);
+                }
+            }
+        }
+        for key in &spec.env_remove {
+            cmd.env_remove(key);
+        }
+        for (k, v) in &spec.env_set {
+            cmd.env(k, v);
+        }
+
+        let (child, tree) =
+            ProcessTree::spawn(&mut cmd, |c| spawn_locked(|| c.spawn())).map_err(|e| {
+                MediaGenError::Provider(format!("Failed to start '{}': {e}", spec.program))
+            })?;
+
+        let output = match tokio::time::timeout(spec.timeout, tree.wait_with_output(child)).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return Err(MediaGenError::Provider(format!(
+                    "Failed waiting for '{}': {e}",
+                    spec.program
+                )));
+            }
+            Err(_) => {
+                return Err(MediaGenError::Timeout(format!(
+                    "CLI '{}' timed out after {}s.",
+                    spec.program,
+                    spec.timeout.as_secs()
+                )));
+            }
+        };
+
+        Ok(CliCommandOutput {
+            exit_code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+/// Validate that a provider-returned thread/conversation id is a safe single path segment.
+pub(crate) fn is_safe_single_segment(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && !raw.starts_with('.')
+        && !raw.contains("..")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Stage already-admitted reference images into `<workdir>/inputs/ref_<idx>.<ext>`.
+pub(crate) fn stage_reference_images(
+    workdir: &Path,
+    references: &[AdmittedMediaInput],
+) -> Result<Vec<PathBuf>, MediaGenError> {
+    if references.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = workdir.join("inputs");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| MediaGenError::Storage(format!("Failed to prepare CLI input folder: {e}")))?;
+    let mut staged = Vec::with_capacity(references.len());
+    for (idx, img) in references.iter().enumerate() {
+        let ext = match img.mime_type {
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "png",
+        };
+        let path = dir.join(format!("ref_{idx}.{ext}"));
+        std::fs::write(&path, &img.bytes).map_err(|e| {
+            MediaGenError::Storage(format!("Failed to write staged reference image: {e}"))
+        })?;
+        staged.push(path);
+    }
+    Ok(staged)
+}
+
+/// Locate the newest regular raster image under `root` (and optional `sub_segments` subdirectory)
+/// created at or after `not_before`, then read it safely via anchored `openat` + `O_NOFOLLOW` +
+/// `fstat` and verify its magic bytes.
+pub(crate) fn find_and_read_generated_image(
+    root: &Path,
+    sub_segments: &[String],
+    not_before: Option<SystemTime>,
+) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
+    let mut dir = root.to_path_buf();
+    for seg in sub_segments {
+        if !is_safe_single_segment(seg) {
+            return Err(MediaGenError::PathDenied(
+                "Generated image directory segment is invalid.".into(),
+            ));
+        }
+        dir.push(seg);
+    }
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(it) => it,
+        Err(_) => return Ok(None),
+    };
+    let mut best: Option<(SystemTime, String)> = None;
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".png")
+            || lower.ends_with(".webp")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg"))
+        {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if let Some(floor) = not_before
+            && mtime < floor
+        {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(prev, _)| mtime >= *prev) {
+            best = Some((mtime, name));
+        }
+    }
+    let Some((_, file_name)) = best else {
+        return Ok(None);
+    };
+    let mut segments = sub_segments.to_vec();
+    segments.push(file_name);
+    let bytes = read_confined_file_under_root(root, &segments, MEDIA_GENERATED_IMAGE_MAX_BYTES)?;
+    let mime = sniff_image_mime(&bytes).ok_or_else(|| {
+        MediaGenError::Provider("CLI generated file is not a supported raster image.".into())
+    })?;
+    Ok(Some((bytes, mime)))
+}
+
+/// Resolve the user's home directory without relying on external crates.
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+}

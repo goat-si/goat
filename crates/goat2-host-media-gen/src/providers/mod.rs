@@ -9,6 +9,7 @@
 
 pub mod google;
 pub mod openai;
+pub mod opencodex;
 pub mod xai;
 
 use std::time::Duration;

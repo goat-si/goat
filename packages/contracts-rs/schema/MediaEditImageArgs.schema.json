@@ -8,6 +8,9 @@
             "openai",
             "google",
             "xai",
+            "codex_cli",
+            "antigravity_cli",
+            "opencodex",
             "local_cli"
           ],
           "type": "string"

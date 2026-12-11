@@ -2,13 +2,19 @@
 
 use super::*;
 
-fn availability(entry: &Value, caller: &api::Caller, switches: Switches) -> Value {
+fn availability(entry: &Value, caller: &api::Caller, switches: &Switches) -> Value {
     if let Some(refusal) = entry["path"]
         .as_str()
         .and_then(goat2_contracts::SlackToolTier::of_path)
         .and_then(|tier| switches.slack.refusal(tier))
     {
         return json!({"now": false, "reason": refusal.message});
+    }
+    if entry["path"]
+        .as_str()
+        .is_some_and(|p| switches.media.hides(p))
+    {
+        return json!({"now": false, "reason": "No configured media provider is enabled for this operation on this host."});
     }
     if !switches.artifacts
         && entry["path"]
@@ -67,7 +73,7 @@ fn availability(entry: &Value, caller: &api::Caller, switches: Switches) -> Valu
 pub(super) fn is_available_to_caller(
     entry: &Value,
     caller: &api::Caller,
-    switches: Switches,
+    switches: &Switches,
 ) -> bool {
     availability(entry, caller, switches)["now"] == true
 }
@@ -78,13 +84,14 @@ pub(super) fn is_available_to_caller(
 pub(in crate::mcp) fn listed_in_full(
     entry: &Value,
     caller: Option<&api::Caller>,
-    switches: Switches,
+    switches: &Switches,
 ) -> bool {
     match caller {
         Some(caller) => is_available_to_caller(entry, caller, switches),
         None => {
             let path = entry["path"].as_str().unwrap_or("");
             !switches.slack.hides(path)
+                && !switches.media.hides(path)
                 && (switches.artifacts || !super::super::artifacts::handles(path))
                 && (switches.proposals || !matches!(path, "bot.propose" | "bot.proposals"))
                 && path != "thread.report_result"
@@ -92,19 +99,19 @@ pub(in crate::mcp) fn listed_in_full(
     }
 }
 
-/// Whether goat_describe shows `e` at all. A Slack tool the host's Slack gate holds back is left
-/// out entirely (no entry, resource, nearest or search hit), so an unconnected host carries no
-/// Slack tool text.
+/// Whether goat_describe shows `e` at all. A Slack or Media tool whose host gate holds it back is
+/// left out entirely (no entry, resource, nearest or search hit).
 pub(super) fn visible_in_describe(
     e: &Value,
     screen_capable: bool,
     code_mode_exposed: bool,
-    slack: goat2_contracts::SlackToolGate,
+    switches: &Switches,
 ) -> bool {
     let p = e["path"].as_str().unwrap_or("");
     (screen_capable || p != "screen.run")
         && (code_mode_exposed || p != "code.run")
-        && !slack.hides(p)
+        && !switches.slack.hides(p)
+        && !switches.media.hides(p)
 }
 
 pub(super) fn described(
@@ -112,7 +119,7 @@ pub(super) fn described(
     detail: &str,
     path: bool,
     caller: &api::Caller,
-    switches: Switches,
+    switches: &Switches,
     include_output_schema: bool,
     topic: Option<&str>,
 ) -> Value {
@@ -142,6 +149,9 @@ pub(super) fn described(
             if let Some(shapes) = goat2_host_mcp_catalog::shapes::argument_shapes(e) {
                 obj.insert("argumentShapes".to_owned(), shapes);
             }
+            if let Some(p) = e["path"].as_str() {
+                switches.media.apply_to_described_entry(p, obj);
+            }
         }
         return out;
     }
@@ -166,6 +176,11 @@ pub(super) fn described(
             if let Some(shapes) = goat2_host_mcp_catalog::shapes::argument_shapes(e) {
                 result["argumentShapes"] = shapes;
             }
+        }
+        if let Some(obj) = result.as_object_mut()
+            && let Some(p) = e["path"].as_str()
+        {
+            switches.media.apply_to_described_entry(p, obj);
         }
     }
     result
@@ -218,7 +233,7 @@ pub(super) fn nearest(
     query: &str,
     screen_capable: bool,
     code_mode_exposed: bool,
-    switches: Switches,
+    switches: &Switches,
 ) -> Vec<&'static str> {
     let needle: String = query
         .trim()
@@ -232,7 +247,7 @@ pub(super) fn nearest(
     let needle_prefix = needle.split(['.', '_']).next().unwrap_or("");
     let mut scored: Vec<(usize, bool, bool, &'static str)> = registry()
         .iter()
-        .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack))
+        .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed, switches))
         .filter_map(|e| {
             let path = e["path"].as_str()?;
             let spellings = entry_spellings(e);

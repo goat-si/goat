@@ -31,6 +31,13 @@ function setStateForKey(key: string, next: MobileMediaCapabilitiesState): void {
   emit();
 }
 
+export function applyMobileMediaCapabilities(
+  key: string,
+  data: MediaCapabilitiesResponse,
+): void {
+  setStateForKey(key, { status: "ready", data, error: null });
+}
+
 export function ensureMobileMediaCapabilitiesLoaded(
   key: string,
   target: Goat2PenConnectionTarget,

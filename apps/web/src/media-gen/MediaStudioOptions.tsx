@@ -2,25 +2,46 @@
 // model, ratio, quality, count, length) plus the reference / mask slots. One implementation, two placements.
 import type { ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
-import { HintTooltip } from "../HintTooltip.tsx";
 import {
+  groupMediaModelsByRoute,
   MEDIA_STUDIO_MAX_COUNT,
   MEDIA_STUDIO_MODES,
   mediaAspect,
+  mediaModelKey,
+  mediaModelRouteKind,
   type MediaModelCapability,
+  type MediaRouteKind,
   type MediaStudioMode,
   type MediaStudioReference,
 } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
-import { CloseSmallIcon, KeyIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph, SparkleIcon } from "./icons.tsx";
+import { CloseSmallIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph, SparkleIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
 import { useMediaFileSrc } from "./useMediaFileSrc.ts";
 
-const PROVIDER_DRIVER: Record<string, string> = { openai: "codex", xai: "grok" };
+const PROVIDER_DRIVER: Record<string, string> = {
+  openai: "codex",
+  codex_cli: "codex",
+  opencodex: "codex",
+  antigravity_cli: "antigravity",
+  xai: "grok",
+};
 
 export function MediaProviderMark({ provider, size = 13 }: { readonly provider: string; readonly size?: number }) {
   const driver = PROVIDER_DRIVER[provider];
   return driver ? <ProviderGlyph driver={driver} size={size} /> : <SparkleIcon className="size-3.5" />;
+}
+
+export function routeGroupLabelKey(routeKind: MediaRouteKind) {
+  if (routeKind === "byos_cli") return "mediaGen.route.byosCli" as const;
+  if (routeKind === "opencodex") return "mediaGen.route.opencodex" as const;
+  return "mediaGen.route.byok" as const;
+}
+
+export function routeShortLabelKey(routeKind: MediaRouteKind) {
+  if (routeKind === "byos_cli") return "mediaGen.route.shortCli" as const;
+  if (routeKind === "opencodex") return "mediaGen.route.shortLocal" as const;
+  return "mediaGen.route.shortApi" as const;
 }
 
 export function modeLabelKey(mode: MediaStudioMode) {
@@ -49,36 +70,43 @@ export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode;
 
 export function ModelOptions({
   models,
-  activeId,
+  activeKey,
   onPick,
 }: {
   readonly models: ReadonlyArray<MediaModelCapability>;
-  readonly activeId: string | null;
+  readonly activeKey: string | null;
   readonly onPick: (model: MediaModelCapability) => void;
 }) {
   const t = useWebT();
+  const configured = models.filter((m) => m.configured);
+  const groups = groupMediaModelsByRoute(configured);
   return (
     <div role="radiogroup" aria-label={t("mediaGen.studio.model")} className="ms-list" data-media-model-picker="">
-      {models.map((m) => (
-        <button
-          key={m.modelId}
-          type="button"
-          role="radio"
-          aria-checked={m.modelId === activeId}
-          className="ms-row"
-          data-media-model={m.modelId}
-          onClick={() => onPick(m)}
-        >
-          <MediaProviderMark provider={m.provider} />
-          <span className="ms-row-label">{m.displayName}</span>
-          {m.configured ? null : (
-            <HintTooltip label={t("mediaGen.studio.needsKey")}>
-              <span className="ms-row-meta" aria-label={t("mediaGen.studio.needsKey")}>
-                <KeyIcon className="size-3" />
-              </span>
-            </HintTooltip>
-          )}
-        </button>
+      {groups.map((group) => (
+        <div key={group.routeKind} className="ms-group" data-media-route-group={group.routeKind}>
+          <div className="ms-group-label">{t(routeGroupLabelKey(group.routeKind))}</div>
+          {group.models.map((m) => {
+            const key = mediaModelKey(m);
+            const routeKind = mediaModelRouteKind(m);
+            return (
+              <button
+                key={key}
+                type="button"
+                role="radio"
+                aria-checked={key === activeKey}
+                className="ms-row"
+                data-media-model={m.modelId}
+                data-media-provider={m.provider}
+                data-media-route-kind={routeKind}
+                onClick={() => onPick(m)}
+              >
+                <MediaProviderMark provider={m.provider} />
+                <span className="ms-row-label">{m.displayName}</span>
+                <span className="ms-row-meta">{t(routeShortLabelKey(routeKind))}</span>
+              </button>
+            );
+          })}
+        </div>
       ))}
     </div>
   );

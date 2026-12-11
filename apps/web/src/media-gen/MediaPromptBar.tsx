@@ -2,7 +2,7 @@
 // (⌘/Ctrl+Enter generates), summary chips that open small option menus, and Generate. Without a key for the chosen
 // model it offers one action, Connect API key.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { mediaAspect } from "@goat2/client";
+import { mediaAspect, mediaModelKey, mediaModelRouteKind } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { ChevronDownIcon, KeyIcon, RatioGlyph, SparkleIcon } from "./icons.tsx";
@@ -15,6 +15,7 @@ import {
   modeLabelKey,
   RatioOptions,
   ReferenceSlots,
+  routeShortLabelKey,
 } from "./MediaStudioOptions.tsx";
 import { useMediaStudioFocusNonce } from "./studio.ts";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
@@ -96,7 +97,7 @@ export function MediaPromptBar({
     menu === "mode" ? (
       <ModePicker mode={draft.mode} onChange={(m) => { studio.setMode(m); setMenu(null); }} />
     ) : menu === "model" ? (
-      <ModelOptions models={studio.models} activeId={model?.modelId ?? null} onPick={(m) => { studio.patch({ modelId: m.modelId }); setMenu(null); }} />
+      <ModelOptions models={studio.models} activeKey={model ? mediaModelKey(model) : null} onPick={(m) => { studio.selectModel(m); setMenu(null); }} />
     ) : menu === "ratio" ? (
       <RatioOptions ratios={studio.ratios} value={ratio} onPick={(r) => { studio.patch({ aspectRatio: r }); setMenu(null); }} />
     ) : menu === "count" ? (
@@ -170,7 +171,8 @@ export function MediaPromptBar({
                 {model ? (
                   <button type="button" className="ms-chip" aria-expanded={menu === "model"} onClick={() => toggle("model")} data-media-chip="model">
                     <MediaProviderMark provider={model.provider} size={12} />
-                    {model.displayName}
+                    <span>{model.displayName}</span>
+                    <span className="ms-chip-meta">{t(routeShortLabelKey(mediaModelRouteKind(model)))}</span>
                   </button>
                 ) : null}
                 {studio.ratios.length > 0 ? (

@@ -54,6 +54,11 @@ function getSnapshot(): MediaCapabilitiesState {
   return state;
 }
 
+export function applyMediaCapabilities(data: MediaCapabilitiesResponse): void {
+  state = { status: "ready", data, error: null };
+  emit();
+}
+
 export function useMediaCapabilities(): MediaCapabilitiesState {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

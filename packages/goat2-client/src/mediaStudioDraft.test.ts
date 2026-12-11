@@ -26,11 +26,35 @@ const item: MediaLibraryItem = {
 };
 
 describe("media studio draft", () => {
-  it("resolves the chosen model or the first configured one", () => {
-    expect(resolveMediaStudioModel(caps, { mode: "image", modelId: null })?.modelId).toBe("img-1");
-    expect(resolveMediaStudioModel(caps, { mode: "image", modelId: "off" })?.modelId).toBe("off");
-    expect(resolveMediaStudioModel(caps, { mode: "video", modelId: "img-1" })?.modelId).toBe("vid-1");
-    expect(resolveMediaStudioModel(null, { mode: "image", modelId: null })).toBeNull();
+  it("resolves composite (provider, modelId) without silent fallback on stale or colliding selections", () => {
+    expect(resolveMediaStudioModel(caps, { mode: "image", provider: null, modelId: null })?.modelId).toBe("img-1");
+    // Unconfigured explicit selection returns null instead of silently billing another route.
+    expect(resolveMediaStudioModel(caps, { mode: "image", provider: "openai", modelId: "off" })).toBeNull();
+    // Stale model from another mode does not silently switch to video model.
+    expect(resolveMediaStudioModel(caps, { mode: "video", provider: "openai", modelId: "img-1" })).toBeNull();
+    expect(resolveMediaStudioModel(caps, { mode: "video", provider: null, modelId: null })?.modelId).toBe("vid-1");
+    expect(resolveMediaStudioModel(null, { mode: "image", provider: null, modelId: null })).toBeNull();
+
+    // Cross-route collision: same modelId active on both OpenAI BYOK and OpenCodex requires provider.
+    const colliding: MediaCapabilitiesResponse = {
+      models: [
+        model({ provider: "openai", modelId: "gpt-image-2.6-sunburst", routeKind: "byok" }),
+        model({ provider: "opencodex", modelId: "gpt-image-2.6-sunburst", routeKind: "opencodex" }),
+      ],
+    };
+    expect(resolveMediaStudioModel(colliding, { mode: "image", provider: null, modelId: "gpt-image-2.6-sunburst" })).toBeNull();
+    expect(resolveMediaStudioModel(colliding, { mode: "image", provider: "opencodex", modelId: "gpt-image-2.6-sunburst" })?.provider).toBe("opencodex");
+    expect(resolveMediaStudioModel(colliding, { mode: "image", provider: "openai", modelId: "gpt-image-2.6-sunburst" })?.provider).toBe("openai");
+  });
+
+  it("preserves BYOS CLI and OpenCodex providers in built requests", () => {
+    const codexCli = model({ provider: "codex_cli", modelId: "codex-cli-image", routeKind: "byos_cli" });
+    const res = buildMediaStudioRequest({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "minimal compass" }, codexCli);
+    expect(res).toEqual({
+      ok: true,
+      count: 1,
+      request: { operation: "generate_image", args: { prompt: "minimal compass", model: "codex-cli-image", provider: "codex_cli", aspectRatio: "1:1" } },
+    });
   });
 
   it("orders ratios with the studio's preference first", () => {

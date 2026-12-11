@@ -71,7 +71,7 @@ pub async fn run_image(
     }
 
     let mut body = json!({
-        "model": req.profile.model_id,
+        "model": req.model_id,
         "input": input_blocks,
         "response_format": response_format,
     });
