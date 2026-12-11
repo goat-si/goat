@@ -61,8 +61,10 @@ export function ThreadFind({ enabled, threadKey, historyThreadId = null, items, 
   // Escape inside a dialog (history search opened from the bar), menu or popover closes that first; the bar stays for the next Escape.
   useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !isImeComposingEvent(e) && !(e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]'))) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
   const index = selected ? Math.max(0, matches.findIndex((match) => match.entryId === selected.entryId && match.occurrence === selected.occurrence)) : initialFindIndex(items, matches, stored.start);
-  // The match find opens on stays selected as older pages add matches before it: only the count changes.
-  const opening = selected || selectedScope !== selectionScope ? undefined : matches[index];
+  // The match find opens on stays selected as older pages add matches before it: only the count changes. A start
+  // on a page not loaded yet (a search result's message) keeps the selection open until that page arrives.
+  const startResolved = !stored.start || !hasOlder || findStartAnchor(items, stored.start) >= 0;
+  const opening = selected || selectedScope !== selectionScope || !startResolved ? undefined : matches[index];
   if (opening) setSelected({ entryId: opening.entryId, occurrence: opening.occurrence });
   const error = Boolean(query.trim()) && hasOlder && (failed || !connected);
   const waiting = Boolean(query.trim()) && hasOlder && !error;
@@ -83,14 +85,19 @@ export function ThreadFind({ enabled, threadKey, historyThreadId = null, items, 
 export function initialFindIndex(items: readonly OrchestrationV2ProjectedTurnItem[], matches: ReturnType<typeof findProjectedMatches>, start: { entryId: string; occurrence: number } | undefined): number {
   if (!start) return 0;
   const ids: string[] = items.map(({ item }) => item.type === "user_message" || item.type === "assistant_message" ? item.messageId : item.id);
-  const anchor = items.findIndex(({ item }) =>
+  const anchor = findStartAnchor(items, start);
+  if (anchor < 0) return 0;
+  const index = matches.findIndex((match) => { const position = ids.indexOf(match.entryId); return position > anchor || (position === anchor && match.occurrence >= start.occurrence); });
+  return index < 0 ? 0 : index;
+}
+
+/** The position of find's start message among the loaded items, or -1 while its page is not loaded. */
+function findStartAnchor(items: readonly OrchestrationV2ProjectedTurnItem[], start: { entryId: string }): number {
+  return items.findIndex(({ item }) =>
     item.type === "user_message"
       ? item.messageId === start.entryId || item.id === `input:${start.entryId}`
       : item.type === "assistant_message"
         ? item.messageId === start.entryId
         : item.id === start.entryId,
   );
-  if (anchor < 0) return 0;
-  const index = matches.findIndex((match) => { const position = ids.indexOf(match.entryId); return position > anchor || (position === anchor && match.occurrence >= start.occurrence); });
-  return index < 0 ? 0 : index;
 }

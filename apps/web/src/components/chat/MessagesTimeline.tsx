@@ -856,9 +856,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     : undefined;
   const maintainVisibleContentPosition = {
     data: true,
-    // Find places the active match itself and measures it again after rows
-    // settle; the list's size anchoring would move it a second time.
-    size: !findActive,
+    size: true,
     shouldRestorePosition: shouldRestoreVisibleContentPosition,
   };
   const timelineListFooter = (
@@ -1477,8 +1475,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
               {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={endMaintenance}
-              // Find keeps the data anchoring: an older page that find reads while it is open
-              // would otherwise push the rows under the reader down by the page's height.
+              // Find keeps the anchoring: an older page that find reads while it is open would
+              // otherwise push the rows under the reader down by the page's height.
               maintainVisibleContentPosition={
                 citationPositioning ||
                 (restoringThreadPosition && rememberedPosition?.atEnd === false)

@@ -34,11 +34,11 @@ Baseline: `origin/goat2` at `6a2386c01f9`.
 
 ## Decisions
 
-- Keep data anchoring (`maintainVisibleContentPosition.data`) on while find is open; size anchoring stays off so
-  find alone places the match and re-measures it a frame later.
+- Keep visible-content anchoring on while find is open, as outside find.
 - Remove the paging pin; a rendered match is reached by scrolling the scroll node by its measured distance (no pending
   list target); a reveal finishes only after its own jump lands; a jump that ends with the match's row off the DOM
-  jumps again to the row's current index, at most twice.
+  jumps again to the row's current index, at most twice. After a reveal, a settle window (30 frames, at most 5
+  corrections) keeps the match in view while rows measure; reader input in the timeline ends it.
 - The match find opens on becomes the selection, so older matches only change the count.
 - `useTimelineFollow` takes `suspended` (find open): end reports do not re-arm follow; closing find (same thread)
   follows the live end only when the reader is at the end, else stays released. A thread switch keeps that thread's
@@ -57,3 +57,21 @@ Baseline: `origin/goat2` at `6a2386c01f9`.
 - After the fix: the browser file passes 3/3 in three consecutive runs; find, follow, shortcut and IME unit suites,
   the timeline, bot chat and agent browser suites (24 files), the find-bar end-to-end spec (10 tests), the web
   typecheck, `pnpm run check:ratchets` and `pnpm run check:i18n` pass.
+
+## Review round 1 (2026-12-12)
+
+Independent review (Codex gpt-6.1-terra, high) of `82f282b5204`: APPROVE, no P0/P1. Two P2s fixed forward before
+the pull request opened:
+
+- The pinned opening match took over before a search result's message loaded from an older page. The pin now waits
+  until the start message is loaded (or no older page is left). Proof: `ThreadFindStart.test.tsx` fails on
+  `82f282b5204` (selection stayed on the loaded page's match) and passes after.
+- Reader input ended only the settle window, so a pending jump or its retry could still pull the view. Reader input
+  in the timeline now yields the current search until the next step or query. Proof:
+  `useThreadFindNavigation.test.tsx` fails on `82f282b5204` (a second jump after the reader scrolled) and passes
+  after.
+- Size anchoring stays on during find: turning it off let rows measured after an older page landed shift a reader
+  who had scrolled away; the settle watch keeps the match in its band instead.
+
+Follow-up (observed, not in scope): outside find, a reader a few hundred pixels above the live end of a streaming
+thread loses their row when an older page lands (2,000 px and more in the same harness without find).

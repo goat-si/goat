@@ -17,6 +17,8 @@ type FindEntries = readonly { readonly id: string }[];
 
 interface RevealInputs {
   readonly matchKey: string | null;
+  /** The search the match belongs to (navigation and query): a step or a new query starts a new one. */
+  readonly searchKey: string;
   readonly rowIndex: number;
   readonly entries: FindEntries;
   readonly listReady: boolean;
@@ -40,6 +42,8 @@ interface RevealState {
   revealedMatch: string | null;
   /** The revealed match kept in view while rows settle; reader input ends it. */
   settling: { key: string; framesLeft: number; correctionsLeft: number } | null;
+  /** The search the reader took over by scrolling or clicking in the timeline: its matches stay where they are. */
+  yieldedSearch: string | null;
 }
 
 /** How far the match is outside the band the reveal keeps it in, or null when it cannot be measured. */
@@ -83,6 +87,7 @@ function revealThreadFindMatch(
     state.settling = null;
     return;
   }
+  if (state.yieldedSearch === inputs.searchKey) return;
   const list = listRef.current;
   const stillCurrent = () =>
     list !== null && listRef.current === list && readInputs().matchKey === matchKey;
@@ -215,7 +220,8 @@ export function useThreadFindNavigation({
       }
     | undefined;
 }) {
-  const matchKey = match ? `${navigationId}:${query}:${match.entryId}:${match.occurrence}` : null;
+  const searchKey = `${navigationId}:${query}`;
+  const matchKey = match ? `${searchKey}:${match.entryId}:${match.occurrence}` : null;
   const stateRef = useRef<RevealState>({
     positioning: null,
     jumps: 0,
@@ -223,20 +229,27 @@ export function useThreadFindNavigation({
     activeRange: null,
     revealedMatch: null,
     settling: null,
+    yieldedSearch: null,
   });
   const readInputs = useEffectEvent((): RevealInputs => ({
     matchKey,
+    searchKey,
     rowIndex,
     entries,
     listReady,
     contentInsetEndAdjustment,
     container,
   }));
-  // oxlint-disable-next-line goat/react-effect-budget -- reader input in the timeline ends the settle window, so a reveal never pulls against the reader's own scroll
+  // oxlint-disable-next-line goat/react-effect-budget -- reader input in the timeline hands the current search's positioning to the reader, so a reveal never pulls against the reader's own scroll
   useEffect(() => {
     if (!container) return;
-    const readerTookOver = () => {
-      stateRef.current.settling = null;
+    const readerTookOver = (event: Event) => {
+      // Typing and clicking in the find bar drive find; they are not the reader scrolling.
+      if (event.target instanceof Element && event.target.closest("[data-thread-find-bar]")) return;
+      // Pending jumps, retries and the settle window of this search stop; the next step or query reveals again.
+      const state = stateRef.current;
+      state.settling = null;
+      state.yieldedSearch = readInputs().searchKey;
     };
     const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
     for (const type of events) container.addEventListener(type, readerTookOver, { passive: true, capture: true });
@@ -283,11 +296,12 @@ export function useThreadFindNavigation({
   useEffect(() => {
     reveal(stateRef.current.activeRange, {
       matchKey,
+      searchKey,
       rowIndex,
       entries,
       listReady,
       contentInsetEndAdjustment,
       container,
     });
-  }, [container, matchKey, rowIndex, entries, listReady, contentInsetEndAdjustment]);
+  }, [container, matchKey, searchKey, rowIndex, entries, listReady, contentInsetEndAdjustment]);
 }

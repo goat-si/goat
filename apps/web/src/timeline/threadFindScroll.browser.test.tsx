@@ -182,5 +182,3 @@ function rowTop(scroller: HTMLElement, id: string): number | null {
   const row = scroller.querySelector<HTMLElement>('[data-timeline-row-id="' + CSS.escape(id) + '"]')
   return row ? row.getBoundingClientRect().top - scroller.getBoundingClientRect().top : null
 }
-
-
