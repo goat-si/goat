@@ -17,7 +17,7 @@ pub const ARTIFACTS_CAPABILITY: &str = "artifacts/1";
 
 /// Schema marker of the artifact store (`artifacts.sqlite` `user_version`). Forward-only.
 /// 1: P1-A tables; 2: `artifacts.origin` (P1-B); 3: `blobs.unreferenced_at_ms` (P1-C GC grace).
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 3;
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 4;
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
