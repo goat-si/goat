@@ -18,7 +18,7 @@ Observed: `crates/goat2-host-cua/src/cua/status.rs` waited for the host Automati
 - Debugger ownership is proved by Chrome itself: only the attaching extension may send to or detach a tab. Reconciliation no longer filters on `extensionId`, skips tabs the manager holds, and reports only detaches that succeeded. An attach that meets this extension's own stale attachment detaches it once and attaches again; another debugger keeps `attach_failed`.
 
 ## Active Branches/SHAs
-`goat2_pr074-cua-tcc-preflight-mv3-recovery`: chrome-ext RED `1aa1395ace7`, fix `d0074d4276d`; Automation RED `d2d5c7a2cb4`; bounded-check RED `23e1775c489`, fix `29bf872b738`; worker-restart RED `21e1fe1a80a`, fix `2b550905afe`.
+`goat2_pr074-cua-tcc-preflight-mv3-recovery`: chrome-ext RED `1aa1395ace7`, fix `d0074d4276d`; Automation RED `d2d5c7a2cb4`; bounded-check RED `23e1775c489`, fix `29bf872b738`; worker-restart RED `21e1fe1a80a`, fix `2b550905afe`; Settings pending flag and end-to-end Settings read test `1e74e37d12b` (written after the fix: a guard, not a RED proof).
 
 ## Verification Proofs
 `cargo test -p goat2-host-cua automation_probe_does_not_block_status_when_slow` on the inherited implementation with the new test: FAILED, 0 passed; 1 failed. The assertion reported `slow automation probe blocked the status answer`. The fake signals startup before the paused clock is advanced; it makes no OS permission probe.
@@ -30,6 +30,8 @@ On `23e1775c489` (seam keeps the unbounded wait), each new test binary run alone
 On `21e1fe1a80a`, `pnpm --filter @goat2/chrome-extension exec vitest run src/__tests__/debugger.test.ts`: 2 failed, 19 passed. The restart command test got "Another debugger is already attached" and the reconciliation test adopted `[]`. The six other new tests (attach failure, foreign debugger, lost attachment, user cancel, closed target, reattach refusal) passed on the existing code: they are coverage.
 
 On `2b550905afe`: `cargo test -p goat2-host-cua` 871 passed, 0 failed, 7 ignored; `pnpm --filter @goat2/chrome-extension test` 7 files, 52 tests passed; `cargo fmt --all --check` exit 0; `cargo clippy -p goat2-host-cua --all-targets --no-deps -- -D warnings` clean. Without `--no-deps` clippy stops in the untouched dependency `crates/goat2-host-kit/src/appearance_theme_set.rs:82` (`unnecessary if let`), present on the baseline.
+
+Final gates on `1e74e37d12b`: `cargo fmt --all --check` exit 0; `cargo test -p goat2-host-cua` 872 passed, 0 failed, 7 ignored; `cargo clippy -p goat2-host-cua --all-targets --no-deps -- -D warnings` and the same for `goat2-host-core` exit 0; `cargo test -p goat2-host-core computer_use` 7 passed; `pnpm --filter @goat2/chrome-extension test` 7 files, 52 tests passed; `pnpm -r typecheck`, `pnpm run check:ratchets`, `pnpm run check:i18n` exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 
 NOT RUN: real macOS TCC behavior (Automation, Accessibility, Screen Recording prompts or stuck reads), a real Chrome worker restart, Windows and Linux host runs, independent review.
 
