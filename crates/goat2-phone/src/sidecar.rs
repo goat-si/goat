@@ -40,8 +40,8 @@ pub use secret_fill::{PrepareFillSecretResult, SidecarCapabilities};
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
 use uds::{
-    map_fill_uds_error, map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied,
-    uds_roundtrip, wait_for_sidecar_ready,
+    UdsPeerIdentity, map_fill_uds_error, map_uds_error, phone_err_to_lock_denied,
+    uds_err_to_lock_denied, uds_roundtrip, wait_for_sidecar_ready,
 };
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
@@ -201,13 +201,32 @@ pub(crate) struct SidecarInstanceKey {
     pub peer_pid: Option<i32>,
 }
 
+impl SidecarInstanceKey {
+    /// Returns `true` when `probe_peer` and `post` describe the exact same live daemon
+    /// socket inode and peer PID as `self` (no replacement before, during, or after probe).
+    pub(crate) fn matches_probe_and_post(&self, probe_peer: UdsPeerIdentity, post: &Self) -> bool {
+        let pid_compatible = match (self.peer_pid, probe_peer.peer_pid, post.peer_pid) {
+            (None, a, b) => a == b,
+            (Some(pre), a, b) => Some(pre) == a && a == b,
+        };
+        #[cfg(unix)]
+        let inode_match = self.socket_dev == probe_peer.socket_dev
+            && probe_peer.socket_dev == post.socket_dev
+            && self.socket_ino == probe_peer.socket_ino
+            && probe_peer.socket_ino == post.socket_ino;
+        #[cfg(not(unix))]
+        let inode_match = true;
+        self.socket_path == post.socket_path && inode_match && pid_compatible
+    }
+}
+
 /// Supervised UDS NDJSON RPC transport to the standalone `agent-iphone` sidecar binary.
 pub struct SidecarTransport {
     config: SidecarConfig,
     spawned: Mutex<Option<SpawnedSidecar>>,
     next_id: AtomicU64,
     daemon_generation: AtomicU64,
-    last_peer_pid: StdMutex<Option<i32>>,
+    last_peer_identity: StdMutex<Option<UdsPeerIdentity>>,
 }
 
 impl std::fmt::Debug for SidecarTransport {
@@ -261,13 +280,16 @@ impl SidecarTransport {
             spawned: Mutex::new(None),
             next_id: AtomicU64::new(1),
             daemon_generation: AtomicU64::new(1),
-            last_peer_pid: StdMutex::new(None),
+            last_peer_identity: StdMutex::new(None),
         }
     }
 
     fn bump_daemon_generation(&self) {
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
-        *self.last_peer_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .last_peer_identity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Returns the current live sidecar instance key (generation + socket path/inode + peer PID).
@@ -280,7 +302,21 @@ impl SidecarTransport {
                 .map_err(|e| PhoneError::Transport(format!("stat UDS socket: {e}")))?;
             (meta.dev(), meta.ino())
         };
-        let peer_pid = *self.last_peer_pid.lock().unwrap_or_else(|e| e.into_inner());
+        let peer_pid = {
+            let last = *self
+                .last_peer_identity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match last {
+                #[cfg(unix)]
+                Some(id) if id.socket_dev == socket_dev && id.socket_ino == socket_ino => {
+                    id.peer_pid
+                }
+                #[cfg(not(unix))]
+                Some(id) => id.peer_pid,
+                _ => None,
+            }
+        };
         let daemon_generation = self.daemon_generation.load(Ordering::SeqCst);
         Ok(SidecarInstanceKey {
             daemon_generation,
@@ -441,22 +477,28 @@ impl SidecarTransport {
         Ok(socket_path)
     }
 
-    /// Sends one NDJSON RPC request over the sidecar UDS socket and returns the parsed envelope.
-    pub async fn call_raw(&self, method: &str, params: Value) -> Result<UdsResponse, PhoneError> {
+    /// Sends one NDJSON RPC request over the sidecar UDS socket and returns both the parsed
+    /// envelope and the observed socket peer identity.
+    pub(super) async fn call_raw_with_identity(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
         let socket_path = self.ensure_socket().await?;
         let req = UdsRequest::new(self.alloc_id(), method, params);
         match uds_roundtrip(&socket_path, &req, self.config.request_timeout).await {
-            Ok((resp, peer_pid)) => {
-                let mut pid_slot = self.last_peer_pid.lock().unwrap_or_else(|e| e.into_inner());
-                if let (Some(prev), Some(curr)) = (*pid_slot, peer_pid)
-                    && prev != curr
+            Ok((resp, peer_id)) => {
+                let mut slot = self
+                    .last_peer_identity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(prev) = *slot
+                    && prev != peer_id
                 {
                     self.daemon_generation.fetch_add(1, Ordering::SeqCst);
                 }
-                if peer_pid.is_some() {
-                    *pid_slot = peer_pid;
-                }
-                Ok(resp)
+                *slot = Some(peer_id);
+                Ok((resp, peer_id))
             }
             Err(err) => {
                 if matches!(err, PhoneError::Transport(_)) {
@@ -465,6 +507,13 @@ impl SidecarTransport {
                 Err(err)
             }
         }
+    }
+
+    /// Sends one NDJSON RPC request over the sidecar UDS socket and returns the parsed envelope.
+    pub async fn call_raw(&self, method: &str, params: Value) -> Result<UdsResponse, PhoneError> {
+        self.call_raw_with_identity(method, params)
+            .await
+            .map(|(resp, _)| resp)
     }
 
     async fn call_result(&self, method: &str, params: Value) -> Result<Value, PhoneError> {

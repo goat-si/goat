@@ -49,18 +49,31 @@ struct FakeSidecarState {
     unblock_touch_move: Arc<Notify>,
     /// If non-zero, switches `live_bundle` to `com.apple.Passwords` after this many `touchMove`s.
     deny_after_n_moves: AtomicUsize,
+    /// If non-zero, locks the device (same bundle) after this many `touchMove`s.
+    lock_after_n_moves: AtomicUsize,
     seen_moves: AtomicUsize,
     touch_begin_unknown: AtomicBool,
     touch_cancel_fail: AtomicBool,
+    block_touch_cancel: AtomicBool,
+    touch_cancel_entered_tx: mpsc::UnboundedSender<()>,
+    unblock_touch_cancel: Arc<Notify>,
+    hold_next_interactive_observe: AtomicBool,
+    observe_held_tx: mpsc::UnboundedSender<()>,
+    release_held_observe: Arc<Notify>,
     live_input_unimplemented: AtomicBool,
 }
 
+struct FakeSidecarChannels {
+    touch_cancel_rx: mpsc::UnboundedReceiver<Value>,
+    touch_cancel_entered_rx: mpsc::UnboundedReceiver<()>,
+    observe_held_rx: mpsc::UnboundedReceiver<()>,
+}
+
 impl FakeSidecarState {
-    fn new(
-        caps: FakeCaps,
-        honor_background_flag: bool,
-    ) -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
+    fn new(caps: FakeCaps, honor_background_flag: bool) -> (Arc<Self>, FakeSidecarChannels) {
         let (touch_cancel_tx, touch_cancel_rx) = mpsc::unbounded_channel();
+        let (touch_cancel_entered_tx, touch_cancel_entered_rx) = mpsc::unbounded_channel();
+        let (observe_held_tx, observe_held_rx) = mpsc::unbounded_channel();
         let state = Arc::new(Self {
             caps: Mutex::new(caps),
             honor_background_flag: AtomicBool::new(honor_background_flag),
@@ -79,12 +92,26 @@ impl FakeSidecarState {
             block_touch_move: AtomicBool::new(false),
             unblock_touch_move: Arc::new(Notify::new()),
             deny_after_n_moves: AtomicUsize::new(0),
+            lock_after_n_moves: AtomicUsize::new(0),
             seen_moves: AtomicUsize::new(0),
             touch_begin_unknown: AtomicBool::new(false),
             touch_cancel_fail: AtomicBool::new(false),
+            block_touch_cancel: AtomicBool::new(false),
+            touch_cancel_entered_tx,
+            unblock_touch_cancel: Arc::new(Notify::new()),
+            hold_next_interactive_observe: AtomicBool::new(false),
+            observe_held_tx,
+            release_held_observe: Arc::new(Notify::new()),
             live_input_unimplemented: AtomicBool::new(false),
         });
-        (state, touch_cancel_rx)
+        (
+            state,
+            FakeSidecarChannels {
+                touch_cancel_rx,
+                touch_cancel_entered_rx,
+                observe_held_rx,
+            },
+        )
     }
 }
 
@@ -93,6 +120,8 @@ struct FakeSidecar {
     sock: std::path::PathBuf,
     state: Arc<FakeSidecarState>,
     touch_cancel_rx: mpsc::UnboundedReceiver<Value>,
+    touch_cancel_entered_rx: mpsc::UnboundedReceiver<()>,
+    observe_held_rx: mpsc::UnboundedReceiver<()>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -109,7 +138,7 @@ fn spawn_fake_sidecar_at(
     honor_background_flag: bool,
 ) -> FakeSidecar {
     let listener = UnixListener::bind(&sock).unwrap();
-    let (state, touch_cancel_rx) = FakeSidecarState::new(caps, honor_background_flag);
+    let (state, channels) = FakeSidecarState::new(caps, honor_background_flag);
     let srv_state = Arc::clone(&state);
 
     let task = tokio::spawn(async move {
@@ -160,6 +189,14 @@ fn spawn_fake_sidecar_at(
                         st.observe_calls.lock().unwrap().push(params.clone());
                         let is_bg = st.honor_background_flag.load(Ordering::SeqCst)
                             && params.get("background").and_then(Value::as_bool) == Some(true);
+                        if !is_bg
+                            && st
+                                .hold_next_interactive_observe
+                                .swap(false, Ordering::SeqCst)
+                        {
+                            let _ = st.observe_held_tx.send(());
+                            st.release_held_observe.notified().await;
+                        }
                         let snap = if is_bg {
                             let n = st.next_bg_seq.fetch_add(1, Ordering::SeqCst) + 1;
                             format!("bg_probe_{n:04}")
@@ -222,8 +259,57 @@ fn spawn_fake_sidecar_at(
                     }
                     "act" => {
                         st.act_calls.lock().unwrap().push(params.clone());
+                        let c = *st.caps.lock().unwrap();
                         let cmd_type = params["command"]["type"].as_str().unwrap_or("");
-                        if cmd_type == "tap" {
+                        let live_fg = st.live_bundle.lock().unwrap().clone();
+                        let expected_fg = params
+                            .get("expectedForegroundBundle")
+                            .and_then(Value::as_str);
+                        if c.dispatch_security_guard && st.locked.load(Ordering::SeqCst) {
+                            json!({
+                                "id": id,
+                                "ok": true,
+                                "result": {
+                                    "verdict": "refused",
+                                    "effect": "not_sent",
+                                    "snapshotId": null,
+                                    "errorCode": "device_locked",
+                                    "nothingSent": true,
+                                    "detail": { "method": format!("phone.{cmd_type}"), "reason": "device locked at dispatch" }
+                                }
+                            })
+                        } else if c.dispatch_security_guard
+                            && st.secure_screen.load(Ordering::SeqCst)
+                        {
+                            json!({
+                                "id": id,
+                                "ok": true,
+                                "result": {
+                                    "verdict": "refused",
+                                    "effect": "not_sent",
+                                    "snapshotId": null,
+                                    "errorCode": "secure_screen_detected",
+                                    "nothingSent": true,
+                                    "detail": { "method": format!("phone.{cmd_type}"), "reason": "secure screen at dispatch" }
+                                }
+                            })
+                        } else if c.fg_binding
+                            && let Some(exp) = expected_fg
+                            && live_fg.as_deref() != Some(exp)
+                        {
+                            json!({
+                                "id": id,
+                                "ok": true,
+                                "result": {
+                                    "verdict": "refused",
+                                    "effect": "not_sent",
+                                    "snapshotId": null,
+                                    "errorCode": "foreground_changed",
+                                    "nothingSent": true,
+                                    "detail": { "method": format!("phone.{cmd_type}"), "reason": "foreground mismatch at dispatch" }
+                                }
+                            })
+                        } else if cmd_type == "tap" {
                             let req_snap = params["command"]["snapshotId"].as_str();
                             let active = st.active_snapshot.lock().unwrap().clone();
                             if req_snap != active.as_deref() {
@@ -286,6 +372,10 @@ fn spawn_fake_sidecar_at(
                             {
                                 json!({ "id": id, "ok": true, "result": { "effect": "unknown" } })
                             } else if ev_type == "touchCancel" {
+                                let _ = st.touch_cancel_entered_tx.send(());
+                                if st.block_touch_cancel.load(Ordering::SeqCst) {
+                                    st.unblock_touch_cancel.notified().await;
+                                }
                                 let _ = st.touch_cancel_tx.send(params.clone());
                                 if st.touch_cancel_fail.load(Ordering::SeqCst) {
                                     json!({
@@ -303,6 +393,10 @@ fn spawn_fake_sidecar_at(
                                     if deny_at > 0 && count == deny_at {
                                         *st.live_bundle.lock().unwrap() =
                                             Some("com.apple.Passwords".to_owned());
+                                    }
+                                    let lock_at = st.lock_after_n_moves.load(Ordering::SeqCst);
+                                    if lock_at > 0 && count == lock_at {
+                                        st.locked.store(true, Ordering::SeqCst);
                                     }
                                     if st.block_touch_move.load(Ordering::SeqCst) {
                                         st.touch_move_notify.notify_waiters();
@@ -331,7 +425,9 @@ fn spawn_fake_sidecar_at(
         _dir: dir,
         sock,
         state,
-        touch_cancel_rx,
+        touch_cancel_rx: channels.touch_cancel_rx,
+        touch_cancel_entered_rx: channels.touch_cancel_entered_rx,
+        observe_held_rx: channels.observe_held_rx,
         task,
     }
 }
@@ -407,12 +503,12 @@ async fn place_swipe_routes_atomically_when_sidecar_advertises_atomic_swipe_and_
 
 #[tokio::test]
 async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move() {
-    // 1) Sidecar with foregroundBinding: true (without atomicSwipeMotionEdge) relies on daemon
-    //    per-TouchMove foreground binding with zero per-TouchMove client observe calls.
+    // 1) Sidecar with BOTH foregroundBinding + dispatchSecurityGuard (without atomicSwipeMotionEdge)
+    //    relies on daemon atomic per-TouchMove checks with zero per-TouchMove client observe calls.
     let srv_fg = spawn_fake_sidecar(
         FakeCaps {
             fg_binding: true,
-            dispatch_security_guard: false,
+            dispatch_security_guard: true,
             atomic_swipe: false,
             background_observe: true,
         },
@@ -441,13 +537,12 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
         .await;
     assert_eq!(receipt.verdict, CommandVerdict::Confirmed);
     let obs_calls = srv_fg.state.observe_calls.lock().unwrap().clone();
-    // 1 caller observe + 1 pre-TouchBegin background probe; 0 per-TouchMove observes.
+    // 1 caller observe; 0 pre-TouchBegin and 0 per-TouchMove client observes.
     assert_eq!(
         obs_calls.len(),
-        2,
-        "foregroundBinding sidecar must not run per-TouchMove observes: {obs_calls:?}"
+        1,
+        "foregroundBinding + dispatchSecurityGuard sidecar must not run per-TouchMove observes: {obs_calls:?}"
     );
-    assert_eq!(obs_calls[1]["background"], json!(true));
     assert_eq!(
         adapter_fg
             .cached_snapshot_id(DEVICE)
@@ -455,6 +550,120 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
             .map(SnapshotId::as_str),
         Some("snap_0001")
     );
+
+    // 1b) Sidecar with foregroundBinding: true ONLY (dispatchSecurityGuard: false):
+    //     a same-bundle transition to locked mid-gesture MUST abort before the next TouchMove!
+    let srv_fg_only = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: false,
+            atomic_swipe: false,
+            background_observe: true,
+        },
+        true,
+    );
+    srv_fg_only
+        .state
+        .lock_after_n_moves
+        .store(1, Ordering::SeqCst);
+    let adapter_fg_only = Goat2PhoneAdapter::with_sidecar_socket(&srv_fg_only.sock);
+    assert_eq!(
+        adapter_fg_only.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    let locked_mid = adapter_fg_only
+        .swipe_with_options(
+            target.clone(),
+            SwipeRequest {
+                start_x: 200.0,
+                start_y: 700.0,
+                end_x: 200.0,
+                end_y: 250.0,
+                duration_ms: 120,
+                motion: SwipeMotion::Place,
+                edge: DigitizerEdge::None,
+            },
+        )
+        .await;
+    assert_eq!(locked_mid.verdict, CommandVerdict::Unverifiable);
+    assert!(adapter_fg_only.is_tainted(DEVICE).await.unwrap());
+    let fg_only_live = srv_fg_only.state.live_input_calls.lock().unwrap().clone();
+    assert_eq!(
+        fg_only_live
+            .iter()
+            .filter(|e| e["event"]["type"] == "touchMove")
+            .count(),
+        1,
+        "without dispatchSecurityGuard, same-bundle lock must abort before 2nd TouchMove: {fg_only_live:?}"
+    );
+    assert!(
+        fg_only_live
+            .iter()
+            .any(|e| e["event"]["type"] == "touchCancel")
+    );
+
+    // 1c) Even with BOTH foregroundBinding + dispatchSecurityGuard, a dynamic custom PolicyGuard
+    //     flipping mid-gesture MUST abort before the next TouchMove!
+    struct FlippingPolicy(Arc<AtomicBool>);
+    impl PolicyGuard for FlippingPolicy {
+        fn profile_name(&self) -> &str {
+            "flipping_test"
+        }
+        fn evaluate(&self, ctx: &PolicyContext) -> PolicyDecision {
+            if ctx.method == "phone.live_input" && self.0.swap(true, Ordering::SeqCst) {
+                return PolicyDecision::Deny {
+                    code: "dynamic_mid_gesture_deny".to_owned(),
+                    reason: "custom host policy flipped mid-gesture".to_owned(),
+                };
+            }
+            PolicyDecision::Allow
+        }
+    }
+    let flipped = Arc::new(AtomicBool::new(false));
+    let srv_dyn = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: false,
+            background_observe: true,
+        },
+        true,
+    );
+    let adapter_dyn = Goat2PhoneAdapter::new(Goat2PhoneConfig {
+        sidecar: crate::SidecarConfig::attach_socket(&srv_dyn.sock),
+        policy_guard: Some(Arc::new(FlippingPolicy(Arc::clone(&flipped)))),
+        ..Goat2PhoneConfig::default()
+    });
+    assert_eq!(
+        adapter_dyn.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    let dyn_aborted = adapter_dyn
+        .swipe_with_options(
+            target.clone(),
+            SwipeRequest {
+                start_x: 200.0,
+                start_y: 700.0,
+                end_x: 200.0,
+                end_y: 250.0,
+                duration_ms: 120,
+                motion: SwipeMotion::Place,
+                edge: DigitizerEdge::None,
+            },
+        )
+        .await;
+    assert_eq!(dyn_aborted.verdict, CommandVerdict::Unverifiable);
+    assert!(adapter_dyn.is_tainted(DEVICE).await.unwrap());
+    let dyn_live = srv_dyn.state.live_input_calls.lock().unwrap().clone();
+    assert_eq!(
+        dyn_live
+            .iter()
+            .filter(|e| e["event"]["type"] == "touchMove")
+            .count(),
+        1,
+        "dynamic custom policy must run per TouchMove and abort before 2nd move: {dyn_live:?}"
+    );
+    assert!(dyn_live.iter().any(|e| e["event"]["type"] == "touchCancel"));
 
     // 2) Legacy sidecar (no foregroundBinding): MUST NOT skip probes on a time interval.
     //    Switching to com.apple.Passwords right after the 1st TouchMove aborts BEFORE the 2nd TouchMove.
@@ -1132,4 +1341,432 @@ async fn swipe_crossing_secure_box_and_unimplemented_nondefault_swipe_fail_close
         srv_unimpl.state.act_calls.lock().unwrap().is_empty(),
         "unsupported Place/edge must not silently fall back to legacy act(swipe)"
     );
+}
+
+#[tokio::test]
+async fn held_observe_across_release_untainted_begin_window_and_overlapping_clear_protection() {
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+
+    // 1) R2-P1-4 + R2-P1-5: Ambiguous TouchBegin installs pending-release taint BEFORE awaiting
+    //    TouchCancel (zero untainted interval), AND an observe() started BEFORE TouchCancel
+    //    completes whose response arrives AFTER release MUST NOT clear taint!
+    let mut srv = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: false,
+            background_observe: true,
+        },
+        true,
+    );
+    srv.state.touch_begin_unknown.store(true, Ordering::SeqCst);
+    srv.state.block_touch_cancel.store(true, Ordering::SeqCst);
+    let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&srv.sock));
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+
+    let swipe_adapter = Arc::clone(&adapter);
+    let swipe_target = target.clone();
+    let swipe_task = tokio::spawn(async move {
+        swipe_adapter
+            .swipe_with_options(
+                swipe_target,
+                SwipeRequest {
+                    start_x: 200.0,
+                    start_y: 700.0,
+                    end_x: 200.0,
+                    end_y: 250.0,
+                    duration_ms: 120,
+                    motion: SwipeMotion::Place,
+                    edge: DigitizerEdge::None,
+                },
+            )
+            .await
+    });
+
+    // Wait until TouchCancel is actively in flight on the fake sidecar.
+    tokio::time::timeout(Duration::from_secs(2), srv.touch_cancel_entered_rx.recv())
+        .await
+        .expect("timed out waiting for TouchCancel entry")
+        .unwrap();
+
+    // While TouchCancel is still in flight, session MUST ALREADY be tainted (zero untainted window)!
+    assert!(adapter.is_tainted(DEVICE).await.unwrap());
+    let concurrent_act = adapter
+        .act(
+            target.clone(),
+            PhoneCommand::PressKey {
+                key: "Return".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(concurrent_act.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        concurrent_act.error_code.as_deref(),
+        Some("tainted_session")
+    );
+    assert!(concurrent_act.nothing_sent);
+
+    // Start an observe() BEFORE TouchCancel finishes and hold its response across release.
+    srv.state
+        .hold_next_interactive_observe
+        .store(true, Ordering::SeqCst);
+    let obs_adapter = Arc::clone(&adapter);
+    let obs_target = target.clone();
+    let held_obs_task = tokio::spawn(async move { obs_adapter.observe(obs_target).await });
+    tokio::time::timeout(Duration::from_secs(2), srv.observe_held_rx.recv())
+        .await
+        .expect("timed out waiting for held observe")
+        .unwrap();
+
+    // Now unblock TouchCancel and let the ambiguous swipe finish!
+    srv.state.block_touch_cancel.store(false, Ordering::SeqCst);
+    srv.state.unblock_touch_cancel.notify_waiters();
+    let swipe_res = swipe_task.await.unwrap();
+    assert_eq!(swipe_res.verdict, CommandVerdict::Unverifiable);
+
+    // Now let the held observe() response arrive AFTER release completed!
+    srv.state.release_held_observe.notify_waiters();
+    let held_obs = held_obs_task.await.unwrap();
+    assert_eq!(held_obs.verdict, CommandVerdict::Confirmed);
+    let held_snap = held_obs.snapshot_id.unwrap();
+
+    // Held observe started BEFORE release MUST be rejected with StaleSnapshot!
+    let stale_err = adapter
+        .clear_taint(DEVICE, &held_snap)
+        .await
+        .expect_err("observation started before TouchCancel completion must not clear taint");
+    assert!(
+        matches!(stale_err, PhoneError::StaleSnapshot { .. }),
+        "expected StaleSnapshot for held pre-release observe, got {stale_err:?}"
+    );
+    assert!(adapter.is_tainted(DEVICE).await.unwrap());
+
+    // 2) R2-P1-3: Overlapping taint installed while an earlier clear_taint is waiting for release
+    //    MUST NOT have its pending_release erased or taint cleared by the older clear_taint!
+    let mut srv2 = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: false,
+            background_observe: true,
+        },
+        true,
+    );
+    srv2.state.touch_begin_unknown.store(true, Ordering::SeqCst);
+    srv2.state.block_touch_cancel.store(true, Ordering::SeqCst);
+    let adapter2 = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&srv2.sock));
+    assert_eq!(
+        adapter2.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+
+    let sw2_adapter = Arc::clone(&adapter2);
+    let sw2_target = target.clone();
+    let sw2_task = tokio::spawn(async move {
+        sw2_adapter
+            .swipe_with_options(
+                sw2_target,
+                SwipeRequest {
+                    start_x: 200.0,
+                    start_y: 700.0,
+                    end_x: 200.0,
+                    end_y: 250.0,
+                    duration_ms: 120,
+                    motion: SwipeMotion::Place,
+                    edge: DigitizerEdge::None,
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), srv2.touch_cancel_entered_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Start clear_taint while taint #1's TouchCancel is in flight (blocks waiting on watch::Receiver).
+    let clr_adapter = Arc::clone(&adapter2);
+    let clr_task = tokio::spawn(async move {
+        clr_adapter
+            .clear_taint(DEVICE, &SnapshotId::new("snap_0099").unwrap())
+            .await
+    });
+    tokio::task::yield_now().await;
+
+    // Simulate a newer overlapping taint (#2) with its own unconfirmed pending release before
+    // taint #1's TouchCancel finishes.
+    let (_tx2, rx2) = tokio::sync::watch::channel(Some(Err(())));
+    adapter2.mark_adapter_tainted_with_release(
+        DEVICE,
+        Some(crate::adapter::PendingContactRelease {
+            status: rx2,
+            control_epoch: 7,
+            contact_id: 1,
+            expected_fg: Some("com.example.shop".to_owned()),
+            use_sidecar: true,
+        }),
+    );
+
+    // Unblock taint #1's TouchCancel -> older clear_taint wakes up, sees taint_id mismatch,
+    // returns Err(TaintedSession) and MUST leave taint #2's pending release intact!
+    srv2.state.block_touch_cancel.store(false, Ordering::SeqCst);
+    srv2.state.touch_cancel_fail.store(true, Ordering::SeqCst);
+    srv2.state.unblock_touch_cancel.notify_waiters();
+    let _ = sw2_task.await.unwrap();
+    let old_clear_err = clr_task
+        .await
+        .unwrap()
+        .expect_err("older clear_taint must fail when superseded by a newer taint");
+    assert!(
+        matches!(old_clear_err, PhoneError::TaintedSession { .. }),
+        "expected TaintedSession on superseded clear_taint, got {old_clear_err:?}"
+    );
+    assert!(adapter2.is_tainted(DEVICE).await.unwrap());
+
+    // Newer taint #2 still requires confirmed release (fails while touch_cancel_fail == true).
+    let fresh_obs = adapter2.observe(target).await;
+    let fresh_snap = fresh_obs.snapshot_id.unwrap();
+    let still_unconfirmed = adapter2
+        .clear_taint(DEVICE, &fresh_snap)
+        .await
+        .expect_err("newer taint's unconfirmed pending_release must remain intact");
+    assert!(matches!(
+        still_unconfirmed,
+        PhoneError::TaintedSession { .. }
+    ));
+}
+
+#[tokio::test]
+async fn mid_probe_daemon_replacement_fails_closed_without_inheriting_old_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("mid-probe.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let sock_for_srv = sock.clone();
+
+    // First listener accepts "status", replaces the socket file on disk with a brand-new
+    // legacy listener BEFORE replying `{ foregroundBinding: true }`, simulating a mid-probe swap.
+    let swap_done = Arc::new(Notify::new());
+    let swap_done_srv = Arc::clone(&swap_done);
+    let legacy_acts = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let legacy_acts_srv = Arc::clone(&legacy_acts);
+
+    let srv_task = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let req: Value = serde_json::from_str(line.trim()).unwrap();
+                let id = req["id"].clone();
+                // Replace the socket inode BEFORE replying with the old daemon's capabilities!
+                drop(listener);
+                let _ = std::fs::remove_file(&sock_for_srv);
+                let legacy_listener = UnixListener::bind(&sock_for_srv).unwrap();
+                let acts_ref = Arc::clone(&legacy_acts_srv);
+                tokio::spawn(async move {
+                    while let Ok((s, _)) = legacy_listener.accept().await {
+                        let (rh, mut wh) = s.into_split();
+                        let mut r = BufReader::new(rh);
+                        let mut l = String::new();
+                        if r.read_line(&mut l).await.unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let rq: Value = serde_json::from_str(l.trim()).unwrap();
+                        let rid = rq["id"].clone();
+                        let resp = match rq["method"].as_str().unwrap_or("") {
+                            "status" => json!({
+                                "id": rid,
+                                "ok": true,
+                                "result": { "status": "ready", "capabilities": { "foregroundBinding": false } }
+                            }),
+                            "act" => {
+                                acts_ref.lock().unwrap().push(rq["params"].clone());
+                                json!({ "id": rid, "ok": true, "result": { "verdict": "confirmed", "effect": "done", "snapshotId": null, "errorCode": null, "nothingSent": false, "detail": {} } })
+                            }
+                            _ => {
+                                json!({ "id": rid, "ok": false, "error": { "code": "method_not_found", "message": "unknown" } })
+                            }
+                        };
+                        let mut b = serde_json::to_vec(&resp).unwrap();
+                        b.push(b'\n');
+                        let _ = wh.write_all(&b).await;
+                    }
+                });
+                swap_done_srv.notify_waiters();
+                let old_reply = json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "status": "ready",
+                        "capabilities": {
+                            "foregroundBinding": true,
+                            "dispatchSecurityGuard": true
+                        }
+                    }
+                });
+                let mut out = serde_json::to_vec(&old_reply).unwrap();
+                out.push(b'\n');
+                let _ = write_half.write_all(&out).await;
+                let _ = write_half.flush().await;
+            }
+        }
+    });
+
+    let strict =
+        Goat2PhoneAdapter::with_sidecar_socket(&sock).with_require_device_foreground_binding(true);
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+    let res = strict
+        .act(
+            target,
+            PhoneCommand::PressKey {
+                key: "Return".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(res.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        res.error_code.as_deref(),
+        Some("foreground_binding_unsupported"),
+        "mid-probe daemon swap must fail closed instead of attaching old capabilities to replacement"
+    );
+    assert!(res.nothing_sent);
+    assert!(legacy_acts.lock().unwrap().is_empty());
+    srv_task.abort();
+}
+
+#[tokio::test]
+async fn swipe_rechecks_newly_appeared_secure_box_and_first_legacy_tap_fails_closed() {
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+
+    // 1) R2-P1-6: Initial observe() has NO secure boxes. Before atomic Place and default Flick
+    //    swipes (dispatchSecurityGuard: false), a password box appears in the same app. The fresh
+    //    probe discovers it and act(Swipe) MUST refuse with policy_denied (0 act RPCs).
+    let srv_box = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: false,
+            atomic_swipe: true,
+            background_observe: true,
+        },
+        true,
+    );
+    let box_adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv_box.sock);
+    assert_eq!(
+        box_adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+
+    // Secure box appears after caller's last observe(), inside the same app.
+    srv_box
+        .state
+        .include_secure_box
+        .store(true, Ordering::SeqCst);
+
+    for (motion, edge) in [
+        (SwipeMotion::Place, DigitizerEdge::Bottom),
+        (SwipeMotion::Flick, DigitizerEdge::None),
+    ] {
+        let refused = box_adapter
+            .swipe_with_options(
+                target.clone(),
+                SwipeRequest {
+                    start_x: 20.0,
+                    start_y: 70.0,
+                    end_x: 220.0,
+                    end_y: 70.0,
+                    duration_ms: 200,
+                    motion,
+                    edge,
+                },
+            )
+            .await;
+        assert_eq!(refused.verdict, CommandVerdict::Refused);
+        assert_eq!(
+            refused.error_code.as_deref(),
+            Some("policy_denied"),
+            "fresh probe discovering a new secure box must block crossing {motion:?} swipe before act"
+        );
+        assert!(refused.nothing_sent);
+    }
+    assert!(srv_box.state.act_calls.lock().unwrap().is_empty());
+
+    // 2) R2-P2-1: Tap as the FIRST action after observe() on a true legacy daemon
+    //    (backgroundObserve: false, ignores background: true and advances ring to snap_0002)
+    //    MUST fail closed with stale_snapshot and send 0 act RPCs!
+    let srv_legacy = spawn_fake_sidecar(FakeCaps::default(), false);
+    let legacy_adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv_legacy.sock);
+    let obs = legacy_adapter.observe(target.clone()).await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+    assert_eq!(
+        obs.snapshot_id.as_ref().map(SnapshotId::as_str),
+        Some("snap_0001")
+    );
+    let first_tap = legacy_adapter
+        .act(
+            target.clone(),
+            PhoneCommand::Tap {
+                ref_id: "@e1".to_owned(),
+                snapshot_id: None,
+            },
+        )
+        .await;
+    assert_eq!(first_tap.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        first_tap.error_code.as_deref(),
+        Some("stale_snapshot"),
+        "first tap after unnegotiated legacy probe advances ring must fail closed"
+    );
+    assert!(first_tap.nothing_sent);
+    assert!(srv_legacy.state.act_calls.lock().unwrap().is_empty());
+
+    // 3) R2-P2-2: Fast-path sidecar (foregroundBinding + dispatchSecurityGuard) enforces same-bundle
+    //    lock & secure-screen transitions at dispatch!
+    let srv_fast = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: true,
+            background_observe: true,
+        },
+        true,
+    );
+    let fast_adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv_fast.sock);
+    assert_eq!(
+        fast_adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    srv_fast.state.locked.store(true, Ordering::SeqCst);
+    let locked_at_dispatch = fast_adapter
+        .act(
+            target.clone(),
+            PhoneCommand::PressKey {
+                key: "Return".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(locked_at_dispatch.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        locked_at_dispatch.error_code.as_deref(),
+        Some("device_locked")
+    );
+    assert!(locked_at_dispatch.nothing_sent);
+
+    srv_fast.state.locked.store(false, Ordering::SeqCst);
+    srv_fast.state.secure_screen.store(true, Ordering::SeqCst);
+    let secure_at_dispatch = fast_adapter
+        .act(
+            target,
+            PhoneCommand::PressKey {
+                key: "Return".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(secure_at_dispatch.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        secure_at_dispatch.error_code.as_deref(),
+        Some("secure_screen_detected")
+    );
+    assert!(secure_at_dispatch.nothing_sent);
 }

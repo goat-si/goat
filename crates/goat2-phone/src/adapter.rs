@@ -36,7 +36,7 @@ type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
 /// Pending contact-release confirmation tracked when an in-flight `live_input` gesture is
 /// cancelled or ends with an ambiguous `TouchBegin` outcome.
 #[derive(Debug, Clone)]
-pub(super) struct PendingContactRelease {
+pub(crate) struct PendingContactRelease {
     /// `None` while the cleanup `TouchCancel` is in flight;
     /// `Some(Ok(released_at_gen))` once `TouchCancel` returned `ActionEffect::Done`;
     /// `Some(Err(()))` if `TouchCancel` failed, returned non-Done, or could not spawn.
@@ -50,6 +50,9 @@ pub(super) struct PendingContactRelease {
 /// Fail-closed taint record stamped at the exact moment a session becomes tainted.
 #[derive(Debug, Clone)]
 pub(super) struct AdapterTaint {
+    /// Unique monotonic identifier for this taint instance (used for compare-and-update
+    /// so concurrent taints/recoveries never erase a newer taint or pending contact release).
+    pub taint_id: u64,
     /// Monotonic observation generation active at taint time (observations with `gen <= tainted_at_gen`
     /// cannot clear this taint).
     pub tainted_at_gen: u64,
@@ -99,8 +102,10 @@ pub struct Goat2PhoneAdapter {
     ios_handle: PhysicalIosSidecarHandle,
     /// Fail-closed taint shadow for multi-step paced swipes interrupted after `TouchBegin`.
     adapter_tainted: Arc<StdMutex<BTreeMap<String, AdapterTaint>>>,
-    /// Monotonic sequence stamped on every confirmed interactive observation so observations
-    /// taken before or concurrently with a taint/cancel event can never clear taint.
+    /// Monotonic identifier generator for [`AdapterTaint`] compare-and-update ordering.
+    taint_seq: Arc<AtomicU64>,
+    /// Monotonic sequence stamped at observation capture start and taint/release completion so
+    /// observations started before taint or contact release can never clear taint.
     obs_seq: Arc<AtomicU64>,
     /// Bounded history of interactive observation generations per `(device_id, snapshot_id)`.
     observed_snapshot_gens: Arc<StdMutex<SnapshotGenMap>>,
@@ -163,6 +168,7 @@ impl Goat2PhoneAdapter {
             sidecar,
             ios_handle,
             adapter_tainted: Arc::new(StdMutex::new(BTreeMap::new())),
+            taint_seq: Arc::new(AtomicU64::new(0)),
             obs_seq: Arc::new(AtomicU64::new(0)),
             observed_snapshot_gens: Arc::new(StdMutex::new(BTreeMap::new())),
             last_observed: Arc::new(StdMutex::new(BTreeMap::new())),
@@ -224,6 +230,7 @@ impl Goat2PhoneAdapter {
             sidecar,
             ios_handle,
             adapter_tainted: Arc::new(StdMutex::new(BTreeMap::new())),
+            taint_seq: Arc::new(AtomicU64::new(0)),
             obs_seq: Arc::new(AtomicU64::new(0)),
             observed_snapshot_gens: Arc::new(StdMutex::new(BTreeMap::new())),
             last_observed: Arc::new(StdMutex::new(BTreeMap::new())),

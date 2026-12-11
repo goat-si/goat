@@ -19,6 +19,7 @@ struct TouchCancelGuard {
     sidecar: Arc<SidecarTransport>,
     engine: Arc<CommandEngine>,
     adapter_tainted: Arc<StdMutex<BTreeMap<String, AdapterTaint>>>,
+    taint_seq: Arc<AtomicU64>,
     last_observed: Arc<StdMutex<BTreeMap<String, CachedObservationGuard>>>,
     obs_seq: Arc<AtomicU64>,
 }
@@ -34,7 +35,8 @@ impl Drop for TouchCancelGuard {
         if !self.armed {
             return;
         }
-        let tainted_at_gen = self.obs_seq.load(Ordering::SeqCst);
+        let taint_id = self.taint_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let tainted_at_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let snapshot_id = self
             .last_observed
             .lock()
@@ -68,7 +70,8 @@ impl Drop for TouchCancelGuard {
                         .await
                 };
                 if res == Ok(ActionEffect::Done) {
-                    let _ = tx.send(Some(Ok(obs_seq.load(Ordering::SeqCst))));
+                    let released_gen = obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = tx.send(Some(Ok(released_gen)));
                 } else {
                     let _ = tx.send(Some(Err(())));
                 }
@@ -82,6 +85,7 @@ impl Drop for TouchCancelGuard {
             .insert(
                 self.device_id.clone(),
                 AdapterTaint {
+                    taint_id,
                     tainted_at_gen,
                     snapshot_id,
                     pending_release: Some(PendingContactRelease {
@@ -97,10 +101,13 @@ impl Drop for TouchCancelGuard {
 }
 
 impl Goat2PhoneAdapter {
-    fn check_cached_swipe_security(
+    pub(super) fn check_cached_swipe_security_coords(
         &self,
         device_id: &str,
-        request: &SwipeRequest,
+        start_x: f64,
+        start_y: f64,
+        end_x: f64,
+        end_y: f64,
     ) -> Option<CommandReceipt> {
         let cached = self
             .last_observed
@@ -121,15 +128,11 @@ impl Goat2PhoneAdapter {
                 }),
             });
         }
-        if cached.secure_boxes.iter().any(|b| {
-            segment_intersects_box(
-                request.start_x,
-                request.start_y,
-                request.end_x,
-                request.end_y,
-                b,
-            )
-        }) {
+        if cached
+            .secure_boxes
+            .iter()
+            .any(|b| segment_intersects_box(start_x, start_y, end_x, end_y, b))
+        {
             return Some(CommandReceipt {
                 verdict: CommandVerdict::Refused,
                 effect: ActionEffect::NotSent,
@@ -145,6 +148,20 @@ impl Goat2PhoneAdapter {
         None
     }
 
+    fn check_cached_swipe_security(
+        &self,
+        device_id: &str,
+        request: &SwipeRequest,
+    ) -> Option<CommandReceipt> {
+        self.check_cached_swipe_security_coords(
+            device_id,
+            request.start_x,
+            request.start_y,
+            request.end_x,
+            request.end_y,
+        )
+    }
+
     async fn confirm_touch_cancel_and_taint(
         &self,
         device_id: &str,
@@ -153,6 +170,19 @@ impl Goat2PhoneAdapter {
         expected_fg: Option<&str>,
         use_sidecar: bool,
     ) {
+        // Install pending-release taint synchronously BEFORE awaiting TouchCancel so no
+        // concurrent caller can enter an input path while contact release is in flight.
+        let (tx, rx) = tokio::sync::watch::channel::<Option<Result<u64, ()>>>(None);
+        let taint_id = self.mark_adapter_tainted_with_release(
+            device_id,
+            Some(PendingContactRelease {
+                status: rx,
+                control_epoch,
+                contact_id,
+                expected_fg: expected_fg.map(str::to_owned),
+                use_sidecar,
+            }),
+        );
         let cancel = LiveInputEvent::TouchCancel { contact_id };
         let res = if use_sidecar {
             self.sidecar
@@ -164,19 +194,20 @@ impl Goat2PhoneAdapter {
                 .await
         };
         if res == Ok(ActionEffect::Done) {
-            self.mark_adapter_tainted(device_id);
+            let released_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = tx.send(Some(Ok(released_gen)));
+            if let Some(stored) = self
+                .adapter_tainted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(device_id)
+                && stored.taint_id == taint_id
+            {
+                stored.tainted_at_gen = stored.tainted_at_gen.max(released_gen);
+                stored.pending_release = None;
+            }
         } else {
-            let (_tx, rx) = tokio::sync::watch::channel(Some(Err(())));
-            self.mark_adapter_tainted_with_release(
-                device_id,
-                Some(PendingContactRelease {
-                    status: rx,
-                    control_epoch,
-                    contact_id,
-                    expected_fg: expected_fg.map(str::to_owned),
-                    use_sidecar,
-                }),
-            );
+            let _ = tx.send(Some(Err(())));
         }
     }
 
@@ -356,6 +387,7 @@ impl Goat2PhoneAdapter {
                 sidecar: Arc::clone(&self.sidecar),
                 engine: Arc::clone(&self.engine),
                 adapter_tainted: Arc::clone(&self.adapter_tainted),
+                taint_seq: Arc::clone(&self.taint_seq),
                 last_observed: Arc::clone(&self.last_observed),
                 obs_seq: Arc::clone(&self.obs_seq),
             };
@@ -609,9 +641,27 @@ impl Goat2PhoneAdapter {
                 Some(fg.to_owned())
             } else if matches!(event, LiveInputEvent::TouchMove { .. })
                 && let Some(fg) = preverified_fg
-                && self.sidecar_supports_foreground_binding().await
+                && {
+                    let caps = self.sidecar_capabilities().await;
+                    caps.foreground_binding && caps.dispatch_security_guard
+                }
             {
-                // Sidecar enforces `expectedForegroundBundle` atomically on-device per TouchMove.
+                // Sidecar enforces foreground, lock state, secure screen, and curtain atomically
+                // per TouchMove; host policy_guard still evaluates every move so dynamic/custom
+                // host policies remain enforced mid-gesture.
+                if let PolicyDecision::Deny { code, reason } =
+                    self.policy_guard.evaluate(&PolicyContext {
+                        device_id: device_id.to_owned(),
+                        platform: Platform::PhysicalIos,
+                        foreground_bundle: Some(fg.to_owned()),
+                        allow_control: true,
+                        method: "phone.live_input".to_owned(),
+                        is_mutating: true,
+                        secret_handle: None,
+                    })
+                {
+                    return Err(PhoneError::PolicyDenied { code, reason });
+                }
                 Some(fg.to_owned())
             } else {
                 let target = CommandTarget::with_epoch(device_id, control_epoch);

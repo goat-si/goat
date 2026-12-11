@@ -32,9 +32,9 @@ impl Goat2PhoneAdapter {
         &self,
         device_id: &str,
         mut guard: CachedObservationGuard,
+        capture_started_gen: u64,
     ) {
-        let obs_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        guard.generation = obs_gen;
+        guard.generation = capture_started_gen;
         if let Some(snap) = guard.snapshot_id.clone() {
             let mut gens = self
                 .observed_snapshot_gens
@@ -42,12 +42,12 @@ impl Goat2PhoneAdapter {
                 .unwrap_or_else(|e| e.into_inner());
             let list = gens.entry(device_id.to_owned()).or_default();
             if let Some(existing) = list.iter_mut().find(|(id, _)| *id == snap) {
-                existing.1 = obs_gen;
+                existing.1 = capture_started_gen;
             } else {
                 if list.len() >= 32 {
                     list.remove(0);
                 }
-                list.push((snap, obs_gen));
+                list.push((snap, capture_started_gen));
             }
         }
         self.last_observed
@@ -64,15 +64,16 @@ impl Goat2PhoneAdapter {
     }
 
     pub(super) fn mark_adapter_tainted(&self, device_id: &str) {
-        self.mark_adapter_tainted_with_release(device_id, None);
+        let _ = self.mark_adapter_tainted_with_release(device_id, None);
     }
 
-    pub(super) fn mark_adapter_tainted_with_release(
+    pub(crate) fn mark_adapter_tainted_with_release(
         &self,
         device_id: &str,
         pending_release: Option<PendingContactRelease>,
-    ) {
-        let tainted_at_gen = self.obs_seq.load(Ordering::SeqCst);
+    ) -> u64 {
+        let taint_id = self.taint_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let tainted_at_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let snap = self
             .last_observed
             .lock()
@@ -85,11 +86,13 @@ impl Goat2PhoneAdapter {
             .insert(
                 device_id.to_owned(),
                 AdapterTaint {
+                    taint_id,
                     tainted_at_gen,
                     snapshot_id: snap,
                     pending_release,
                 },
             );
+        taint_id
     }
 
     /// Returns whether `device_id` is tainted after an [`ActionEffect::Unknown`].
@@ -162,7 +165,7 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .cloned();
-        let mut required_gen: Option<u64> = None;
+        let mut clearing_taint_id: Option<u64> = None;
         if let Some(mut taint) = existing_taint {
             if let Some(mut pending) = taint.pending_release.take() {
                 let outcome = loop {
@@ -196,7 +199,7 @@ impl Goat2PhoneAdapter {
                                 .await
                         };
                         if retry_res == Ok(ActionEffect::Done) {
-                            self.obs_seq.load(Ordering::SeqCst)
+                            self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1
                         } else {
                             return Err(PhoneError::TaintedSession {
                                 call_id: 0,
@@ -207,14 +210,23 @@ impl Goat2PhoneAdapter {
                     }
                 };
                 taint.tainted_at_gen = taint.tainted_at_gen.max(released_at_gen);
-                if let Some(stored) = self
+                let mut tainted_map = self
                     .adapter_tainted
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get_mut(device_id)
-                {
-                    stored.tainted_at_gen = stored.tainted_at_gen.max(taint.tainted_at_gen);
-                    stored.pending_release = None;
+                    .unwrap_or_else(|e| e.into_inner());
+                match tainted_map.get_mut(device_id) {
+                    Some(stored) if stored.taint_id == taint.taint_id => {
+                        stored.tainted_at_gen = stored.tainted_at_gen.max(taint.tainted_at_gen);
+                        stored.pending_release = None;
+                    }
+                    Some(_) => {
+                        return Err(PhoneError::TaintedSession {
+                            call_id: 0,
+                            reason: "a newer taint occurred while confirming contact release; retry recovery"
+                                .to_owned(),
+                        });
+                    }
+                    None => {}
                 }
             }
             if taint.snapshot_id.as_ref() == Some(observed_snapshot_id) {
@@ -240,7 +252,7 @@ impl Goat2PhoneAdapter {
                     got: observed_snapshot_id.as_str().to_owned(),
                 });
             }
-            required_gen = Some(taint.tainted_at_gen);
+            clearing_taint_id = Some(taint.taint_id);
         }
         if self.use_sidecar_for(device_id).await {
             if self.has_active_sidecar().await {
@@ -257,15 +269,20 @@ impl Goat2PhoneAdapter {
             .adapter_tainted
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let should_remove = match (tainted.get(device_id), required_gen) {
-            (Some(current), Some(cleared_gen)) => {
-                current.tainted_at_gen <= cleared_gen && current.pending_release.is_none()
+        match (tainted.get(device_id), clearing_taint_id) {
+            (Some(current), Some(expected_id))
+                if current.taint_id == expected_id && current.pending_release.is_none() =>
+            {
+                tainted.remove(device_id);
             }
-            (Some(_), None) => false,
-            (None, _) => false,
-        };
-        if should_remove {
-            tainted.remove(device_id);
+            (Some(_), _) => {
+                return Err(PhoneError::TaintedSession {
+                    call_id: 0,
+                    reason: "a newer taint occurred during clear_taint; session remains tainted"
+                        .to_owned(),
+                });
+            }
+            (None, _) => {}
         }
         Ok(())
     }
@@ -423,6 +440,9 @@ impl Goat2PhoneAdapter {
     ) -> CommandReceipt {
         let target = target.into();
         let device_id = target.device_id.clone();
+        // Stamp observation generation BEFORE dispatching the capture so a response that arrives
+        // after a concurrent taint or TouchCancel release can never pass as a post-release capture.
+        let capture_started_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
             self.note_sidecar_device(&device_id);
             match self
@@ -440,7 +460,7 @@ impl Goat2PhoneAdapter {
         if receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
             let fg_bundle = guard.foreground_bundle.clone();
-            self.record_observed_snapshot(&device_id, guard);
+            self.record_observed_snapshot(&device_id, guard, capture_started_gen);
             if let PolicyDecision::Deny { code, reason } =
                 self.policy_guard.evaluate(&PolicyContext {
                     device_id: device_id.clone(),
@@ -502,7 +522,7 @@ impl Goat2PhoneAdapter {
     }
 
     pub(super) async fn sidecar_capabilities(&self) -> SidecarCapabilities {
-        let Ok(instance_key) = self.sidecar.instance_key().await else {
+        let Ok(pre_key) = self.sidecar.instance_key().await else {
             *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return SidecarCapabilities::default();
         };
@@ -511,25 +531,41 @@ impl Goat2PhoneAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            && *cached_key == instance_key
+            && *cached_key == pre_key
         {
             return *cached_caps;
         }
-        match self.sidecar.probe_capabilities().await {
-            Ok(caps) => {
-                if let Ok(post_key) = self.sidecar.instance_key().await {
+        match self.sidecar.probe_capabilities_with_identity().await {
+            Ok((probed, probe_peer)) => match self.sidecar.instance_key().await {
+                Ok(post_key) if pre_key.matches_probe_and_post(probe_peer, &post_key) => {
                     *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some((post_key, caps));
-                } else {
-                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        Some((post_key, probed));
+                    probed
                 }
-                caps
-            }
+                _ => {
+                    // Daemon identity changed or disappeared mid-probe: never attach old capabilities
+                    // to a replacement daemon; fail closed until a clean probe completes.
+                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    SidecarCapabilities::default()
+                }
+            },
             Err(PhoneError::Unimplemented(_)) => {
+                // Legacy daemon lacking both `status` and `ping`: fail closed to default capabilities,
+                // caching only when the live daemon inode/path remained stable across the probe.
                 let caps = SidecarCapabilities::default();
                 if let Ok(post_key) = self.sidecar.instance_key().await {
-                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some((post_key, caps));
+                    #[cfg(unix)]
+                    let stable = pre_key.socket_path == post_key.socket_path
+                        && pre_key.socket_dev == post_key.socket_dev
+                        && pre_key.socket_ino == post_key.socket_ino;
+                    #[cfg(not(unix))]
+                    let stable = pre_key.socket_path == post_key.socket_path;
+                    if stable {
+                        *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((post_key, caps));
+                    } else {
+                        *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
                 } else {
                     *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
@@ -540,10 +576,6 @@ impl Goat2PhoneAdapter {
                 SidecarCapabilities::default()
             }
         }
-    }
-
-    pub(super) async fn sidecar_supports_foreground_binding(&self) -> bool {
-        self.sidecar_capabilities().await.foreground_binding
     }
 
     /// Merges live security fields from an internal `background: true` foreground probe into

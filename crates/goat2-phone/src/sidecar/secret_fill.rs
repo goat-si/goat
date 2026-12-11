@@ -208,11 +208,34 @@ impl SidecarTransport {
         }
     }
 
-    /// Probes the sidecar's `status` endpoint for advertised capability flags
-    /// (`capabilities.foregroundBinding`, `capabilities.dispatchSecurityGuard`,
-    /// `capabilities.atomicSwipeMotionEdge`, `capabilities.backgroundObserve`).
-    pub async fn probe_capabilities(&self) -> Result<SidecarCapabilities, PhoneError> {
-        let val = self.status().await?;
+    /// Probes the sidecar's `status` endpoint (falling back to `ping`) and returns both the
+    /// advertised capabilities and the exact peer socket identity that answered the probe.
+    pub(crate) async fn probe_capabilities_with_identity(
+        &self,
+    ) -> Result<(SidecarCapabilities, super::uds::UdsPeerIdentity), PhoneError> {
+        let (resp, mut peer_id) = self.call_raw_with_identity("status", json!({})).await?;
+        let val = if resp.ok {
+            resp.result.unwrap_or(Value::Null)
+        } else if resp
+            .error
+            .as_ref()
+            .is_some_and(|e| e.code == "method_not_found")
+        {
+            let (ping_resp, ping_peer) = self.call_raw_with_identity("ping", json!({})).await?;
+            if ping_peer != peer_id {
+                return Err(PhoneError::Transport(
+                    "sidecar identity changed between status and ping probe".to_owned(),
+                ));
+            }
+            peer_id = ping_peer;
+            if ping_resp.ok {
+                ping_resp.result.unwrap_or(Value::Null)
+            } else {
+                return Err(super::uds::map_uds_error(ping_resp.error));
+            }
+        } else {
+            return Err(super::uds::map_uds_error(resp.error));
+        };
         let caps = val.get("capabilities");
         let fg_cap = caps
             .and_then(|c| c.get("foregroundBinding"))
@@ -235,12 +258,22 @@ impl SidecarTransport {
             .and_then(|c| c.get("backgroundObserve"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        Ok(SidecarCapabilities {
-            foreground_binding: fg_cap.or(fg_top).unwrap_or(false),
-            dispatch_security_guard,
-            atomic_swipe_motion_edge: atomic_swipe,
-            background_observe,
-        })
+        Ok((
+            SidecarCapabilities {
+                foreground_binding: fg_cap.or(fg_top).unwrap_or(false),
+                dispatch_security_guard,
+                atomic_swipe_motion_edge: atomic_swipe,
+                background_observe,
+            },
+            peer_id,
+        ))
+    }
+
+    /// Probes the sidecar's `status` endpoint for advertised capability flags
+    /// (`capabilities.foregroundBinding`, `capabilities.dispatchSecurityGuard`,
+    /// `capabilities.atomicSwipeMotionEdge`, `capabilities.backgroundObserve`).
+    pub async fn probe_capabilities(&self) -> Result<SidecarCapabilities, PhoneError> {
+        Ok(self.probe_capabilities_with_identity().await?.0)
     }
 
     /// Probes the sidecar's `status` endpoint for explicit `capabilities.foregroundBinding: true`

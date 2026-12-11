@@ -45,6 +45,11 @@ impl Goat2PhoneAdapter {
             .await;
         }
         let is_observe = matches!(command, PhoneCommand::Observe);
+        let observe_started_gen = if is_observe {
+            self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            0
+        };
         let is_mutating = command.is_mutating();
         // Releasing the HID session is not an input (it stays allowed on a tainted session), but
         // once it is dispatched its outcome is as uncertain as any input: classify transport
@@ -284,6 +289,51 @@ impl Goat2PhoneAdapter {
             } else {
                 None
             };
+            // If an unnegotiated legacy foreground probe invalidated the cached snapshot after
+            // we bound an implicit/cached ref snapshot above, fail closed instead of sending a
+            // stale snapshot ID to the daemon.
+            if let PhoneCommand::Tap {
+                snapshot_id: Some(bound),
+                ..
+            }
+            | PhoneCommand::Fill {
+                snapshot_id: Some(bound),
+                ..
+            } = &command
+                && cached_snapshot.as_ref() == Some(bound)
+                && self.cached_snapshot_id(&device_id).is_none()
+            {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("stale_snapshot".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": method,
+                        "reason": "legacy foreground probe invalidated cached snapshot; re-observe before targeting an @eN ref",
+                    }),
+                };
+            }
+            // Re-screen swipe trajectories against the freshly probed security state so a secure
+            // element that appeared since the last caller observation cannot be crossed.
+            if let PhoneCommand::Swipe {
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                ..
+            } = &command
+                && let Some(refusal) = self.check_cached_swipe_security_coords(
+                    &device_id,
+                    f64::from(*start_x),
+                    f64::from(*start_y),
+                    f64::from(*end_x),
+                    f64::from(*end_y),
+                )
+            {
+                return refusal;
+            }
             let act_fg = if matches!(command, PhoneCommand::OpenApp { .. }) {
                 None
             } else {
@@ -320,7 +370,7 @@ impl Goat2PhoneAdapter {
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
-            self.record_observed_snapshot(&device_id, guard);
+            self.record_observed_snapshot(&device_id, guard, observe_started_gen);
         }
         receipt
     }
