@@ -70,10 +70,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       "auto-settle",
       "copy",
       "project-settings",
+      "clear-session",
       "archive",
       "delete",
     ]);
-    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "mark-unread", "auto-settle", "copy", "project-settings", "archive", "delete"]) live(items, id);
+    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "mark-unread", "auto-settle", "copy", "project-settings", "clear-session", "archive", "delete"]) live(items, id);
     expect(byId(items, "settle")?.label).toBe("Mark done");
     // Copy thread is first-class (owner 2026-12-10); the Copy submenu keeps the rest.
     expect(byId(items, "copy-thread")?.label).toBe("Copy thread");
@@ -92,6 +93,9 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       expect(item?.detail).toBe(`${item?.label} on Remote Mac needs a newer GOAT 2 on this machine`);
     }
     for (const item of byId(items, "snooze")!.children!) expect(item.disabled).toBe(true);
+    // Clear session (#5215) runs on the thread's machine only through a host that forwards thread commands.
+    expect(byId(items, "clear-session")?.disabled).toBe(true);
+    live(threadMenuItems(remote, NOW, { ...options, remoteThreadCommands: true }).items, "clear-session");
     // Archive and delete run on the thread's machine (host_status.remoteDeleteArchive; HostClient refuses an older host).
     for (const id of ["find", "mark-unread", "filter-by-project", "copy", "copy-path", "copy-branch", "copy-thread", "copy-thread-id", "archive", "delete"]) live(items, id);
     const alternate = threadMenuItems(card({ ...remote, pinnedAt: "2026-11-30T07:00:00Z", settledOverride: "settled", snoozedUntil: "2026-11-30T10:00:00Z" }), NOW).items;

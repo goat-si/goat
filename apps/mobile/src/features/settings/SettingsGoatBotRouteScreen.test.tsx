@@ -743,7 +743,17 @@ it("offers Archive for active member bots (never main) and folds archived ones u
     icon: "archivebox",
   });
   // Archived bots stay folded away until asked for.
-  expect(screen.titles).toEqual(["Profile", "Member bots", "Archived bots", "Computers", "Messages", "Workers", "Model", "Visibility"]);
+  expect(screen.titles).toEqual([
+    "Profile",
+    "Session and memory",
+    "Member bots",
+    "Archived bots",
+    "Computers",
+    "Messages",
+    "Workers",
+    "Model",
+    "Visibility",
+  ]);
   expect(screen.rowByLabel("Docs Helper, Restore")).toBe(null);
   await screen.pressRowByLabel("Archived (1), Show");
   expect(screen.rowByLabel("Docs Helper, Restore")).toEqual({
