@@ -61,6 +61,37 @@ const toggle = (box: HTMLElement) => box.querySelector<HTMLButtonElement>("[data
 /** The toggle's pressed state, once the surface has drawn and measured itself. */
 const pressed = (box: HTMLElement) => toggle(box)?.getAttribute("aria-pressed") ?? null;
 
+it("bounds mounted file rows and navigates to the last row in a large folder", async () => {
+  const box = document.createElement("div");
+  box.style.cssText = "display:flex;width:900px;height:500px";
+  document.body.append(box);
+  const root = createRoot(box);
+  const world = demoWorld();
+  world.hostFiles = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`/large/file-${String(i).padStart(4, "0")}.txt`, "content"]));
+  const client = new HostClient(new FakeHost(world, {}), { outbox: memoryStorage(), cache: null, demo: "test" });
+  cleanups.push(() => { root.unmount(); box.remove(); client.close(); });
+  root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
+        <V1FilesSurface cwd="/large" surfaceId="large-files" threadRef={threadRef} />
+      </V1Boundary>
+    </HostProvider>,
+  );
+  const shadow = () => box.querySelector("file-tree-container")?.shadowRoot;
+  await expect.poll(() => shadow()?.querySelectorAll('[role="treeitem"]').length ?? 0).toBeGreaterThan(0);
+  expect(shadow()!.querySelectorAll('[role="treeitem"]').length).toBeLessThan(100);
+  const treeElement = shadow()!.querySelector<HTMLElement>('[role="tree"]')!;
+  treeElement.focus();
+  treeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, composed: true }));
+  await expect.poll(() => Boolean(shadow()?.querySelector('[data-item-path="file-4999.txt"]'))).toBe(true);
+  treeElement.dispatchEvent(new KeyboardEvent("keydown", { key: " ", ctrlKey: true, bubbles: true, composed: true }));
+  await expect.poll(() => shadow()?.querySelector('[data-item-path="file-4999.txt"]')?.getAttribute("aria-selected")).toBe("true");
+  const rowRect = shadow()!.querySelector<HTMLElement>('[data-item-path="file-4999.txt"]')!.getBoundingClientRect();
+  const treeRect = treeElement.getBoundingClientRect();
+  expect(rowRect.bottom).toBeLessThanOrEqual(treeRect.bottom);
+  expect(rowRect.top).toBeGreaterThanOrEqual(treeRect.top);
+});
+
 it("draws v1's tree at the right edge, 216px wide, and lists the workspace", async () => {
   const { box } = mount(900);
   await expect.poll(() => treeOpen(box)).toBe(true);
