@@ -475,3 +475,36 @@ fn gc_definitions_read_the_folder_the_running_manager_uses() {
         "manager's unit folder not read: {found}"
     );
 }
+#[cfg(unix)]
+#[test]
+fn gc_definitions_read_every_folder_the_running_manager_lists() {
+    const CHILD: &str = "GOAT2_TEST_GC_MANAGER_DIRS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let config_units = home.path().join(".config/systemd/user");
+        let share_units = home.path().join(".local/share/systemd/user");
+        fs::create_dir_all(&config_units).unwrap();
+        fs::create_dir_all(&share_units).unwrap();
+        fs::write(
+            share_units.join("goat2-other.service"),
+            "[Service]\nExecStart=/opt/goat/versions/v1/goat2-host serve\n",
+        )
+        .unwrap();
+        let systemctl = "case \"$*\" in *show-environment*) exit 0;; *--version*) echo 'systemd 255 (255.4-1)'; exit 0;; esac; exit 1";
+        let busctl = format!(
+            "echo '{{\"type\":\"as\",\"data\":[\"{}\",\"/etc/systemd/user\",\"{}\"]}}'",
+            config_units.display(),
+            share_units.display()
+        );
+        let fake = fake_manager(home.path(), systemctl, &busctl);
+        run_isolated(
+            "update::activation::tests::gc_definitions_read_every_folder_the_running_manager_lists",
+            CHILD,
+            home.path(),
+            &fake,
+        );
+        return;
+    }
+    let found = format!("{:?}", service_definition_texts());
+    assert!(found.contains("versions/v1/goat2-host"), "a unit folder the manager lists was not read: {found}");
+}
