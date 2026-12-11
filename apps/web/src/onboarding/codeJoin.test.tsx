@@ -15,9 +15,9 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { CODE_JOIN_DISMISSED_KEY, CodeJoinGate } from "./CodeJoinGate.tsx";
 import { CodeJoinDock } from "./CodeJoinDock.tsx";
-import { preloadAddMachineDialog } from "../fleet/useAddMachine";
+import { prefetchAddMachineDialog } from "../fleet/useAddMachine";
 // The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
-beforeAll(() => preloadAddMachineDialog(), 30_000);
+beforeAll(() => prefetchAddMachineDialog(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

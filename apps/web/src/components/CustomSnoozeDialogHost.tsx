@@ -15,8 +15,8 @@ const CustomSnoozeDialog = deferredSurface(
   () => import("./CustomSnoozeDialog.tsx").then((m) => m.CustomSnoozeDialog),
   { failed: DeferredLoadFailedToast },
 );
-/** Fetch the dialog ahead of use (tests that render it synchronously); a request fetches it too. */
-export const preloadCustomSnoozeDialog = (): Promise<void> => CustomSnoozeDialog.preload();
+/** Fetch the dialog ahead of a request (pointing at "Custom…"). Never rejects: a failed fetch shows when requested. */
+export const prefetchCustomSnoozeDialog = (): Promise<void> => CustomSnoozeDialog.preload().catch(() => undefined);
 
 export function requestCustomSnooze(): Promise<SnoozeChoice | null> {
   useRequest.getState().request?.resolve(null);

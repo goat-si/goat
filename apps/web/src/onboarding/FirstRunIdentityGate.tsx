@@ -47,9 +47,10 @@ const IdentityEditorOverlay = deferredSurface(
   () => import("./OnboardingIdentity.tsx").then((m) => identityEditorOverlay(m.OnboardingIdentity)),
   { failed: DeferredLoadFailedToast },
 );
-/** Fetch the welcome flow and the identity editor ahead of use (tests that render them synchronously). */
-export const preloadFirstRunIdentityViews = (): Promise<void> =>
-  Promise.all([WelcomePopup.preload(), IdentityEditorOverlay.preload()]).then(() => undefined);
+/** Fetch the welcome flow and the identity editor ahead of use (the account menu opening, which offers both). Never
+ * rejects: a failed fetch shows when the gate shows the view. */
+export const prefetchFirstRunIdentityViews = (): Promise<void> =>
+  Promise.all([WelcomePopup.preload(), IdentityEditorOverlay.preload()]).then(() => undefined, () => undefined);
 
 export function FirstRunIdentityGate({ onHome = () => {} }: { readonly onHome?: () => void }) {
   const { state, save } = useMachineIdentity();

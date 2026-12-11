@@ -22,8 +22,8 @@ const AddMachineDialog = deferredSurface<Parameters<typeof AddMachineDialogCompo
   () => import("./AddMachineDialog.tsx").then((m) => m.AddMachineDialog),
   { failed: DeferredLoadFailedToast },
 );
-/** Fetch the dialog ahead of use (tests that render it synchronously); opening it fetches it too. */
-export const preloadAddMachineDialog = (): Promise<void> => AddMachineDialog.preload();
+/** Fetch the dialog ahead of an open (pointing at or focusing Add a machine). Never rejects: a failed fetch shows on open. */
+export const prefetchAddMachineDialog = (): Promise<void> => AddMachineDialog.preload().catch(() => undefined);
 
 type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
 type Capability = "sshConnect" | "tailnetPeers" | "codeJoin" | "machineInvite";

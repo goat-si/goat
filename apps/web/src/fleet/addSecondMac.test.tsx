@@ -16,10 +16,10 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { loadWebLocale, setWebLocaleForTest, useWebT } from "../i18n/index.ts";
 import ko from "../i18n/translations/ko.ts";
-import { useAddMachine, preloadAddMachineDialog } from "./useAddMachine.tsx";
+import { useAddMachine, prefetchAddMachineDialog } from "./useAddMachine.tsx";
 import { useFleetFeed } from "./useFleetFeed.ts";
 // The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
-beforeAll(() => preloadAddMachineDialog(), 30_000);
+beforeAll(() => prefetchAddMachineDialog(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

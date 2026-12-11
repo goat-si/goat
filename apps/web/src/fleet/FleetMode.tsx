@@ -18,7 +18,7 @@ import { MachinesSettingsMain, type MachinesSubpage } from "../settings/Machines
 import { resolveLiveFleetHubCallbacks } from "./fleetControlClient.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Button, INK, LINE, text } from "../providers/ui.tsx";
-import { addMachineFleet, useAddMachine } from "./useAddMachine.tsx";
+import { addMachineFleet, prefetchAddMachineDialog, useAddMachine } from "./useAddMachine.tsx";
 import { FleetControlBand } from "./FleetControlBand.tsx";
 import { FleetDevicesTab } from "./FleetDevicesTab.tsx";
 import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
@@ -229,7 +229,7 @@ export function FleetWorkspaceContent({
         {...(showDevicesTab ? { devicesPanel: <FleetDevicesTab /> } : {})}
         routingPanel={<TailscaleProxyRoutingSection />}
         tableFooter={tableFooter}
-        headerAction={addMachine.available ? <span data-fleet-add-machine=""><Button onClick={addMachine.open}>{webT("fleet.add.open")}</Button></span> : null}
+        headerAction={addMachine.available ? <span data-fleet-add-machine="" onPointerEnter={() => void prefetchAddMachineDialog()} onFocus={() => void prefetchAddMachineDialog()}><Button onClick={addMachine.open}>{webT("fleet.add.open")}</Button></span> : null}
       />
       {addMachine.dialog}
     </V1Boundary>

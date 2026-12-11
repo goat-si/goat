@@ -12,11 +12,11 @@ import { memoryStorage } from "./host/outbox.ts";
 import type { ConnectionState, Transport } from "./host/transport.ts";
 import type { ClientFrame, HostFrame } from "./host/wire.ts";
 import { setWebLocaleForTest } from "./i18n/index.ts";
-import { FirstRunIdentityGate, preloadFirstRunIdentityViews } from "./onboarding/FirstRunIdentityGate.tsx";
+import { FirstRunIdentityGate, prefetchFirstRunIdentityViews } from "./onboarding/FirstRunIdentityGate.tsx";
 import { __resetThemeStoreForTests } from "./hooks/useTheme.ts";
 import { RailAccountMenu } from "./RailAccountMenu.tsx";
 // The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
-beforeAll(() => preloadFirstRunIdentityViews(), 30_000);
+beforeAll(() => prefetchFirstRunIdentityViews(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
