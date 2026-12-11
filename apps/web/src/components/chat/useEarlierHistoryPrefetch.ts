@@ -71,15 +71,26 @@ export function useEarlierHistoryPrefetch(input: {
         }
       : null,
   );
+  const isLoading = useStableCallback(() => history?.loading === true);
   const load = useStableCallback(() => {
     if (!history) return;
     const node = viewportRef.current?.scrollNode;
-    pendingRef.current = {
+    const pending: PendingPrepend = {
       oldestEntryId,
       anchor: node ? captureTimelineAnchor(node) : null,
       sawLoading: false,
     };
+    pendingRef.current = pending;
     history.onLoadEarlier();
+    // A load refused before it started (the post-send settle) leaves no page to hold the row through; a later
+    // prepend from elsewhere (a sent call's reveal, which scrolls to its own target) must not be corrected.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (pendingRef.current === pending && !pending.sawLoading && !isLoading()) {
+          pendingRef.current = null;
+        }
+      }),
+    );
   });
   const followReadingRow = useStableCallback(() => {
     const pending = pendingRef.current;
