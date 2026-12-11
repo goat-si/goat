@@ -115,6 +115,7 @@ const MobileDatabaseOperation = Schema.Literals([
   "clear-cache-kind",
   "clear-environment-cache",
   "clear-all-caches",
+  "reclaim-space",
   "inspect-caches",
   "load-preferences",
   "save-preferences",
@@ -321,6 +322,8 @@ export class MobileDatabase extends Context.Service<
       environmentId: EnvironmentId,
     ) => Effect.Effect<void, MobileDatabaseError>;
     readonly clearAllCaches: Effect.Effect<void, MobileDatabaseError>;
+    /** Returns the pages a clear freed to the phone: rewrites the file and empties the WAL. */
+    readonly reclaimSpace?: Effect.Effect<void, MobileDatabaseError>;
     readonly inspectCaches: Effect.Effect<
       ReadonlyArray<ClientCacheSummaryRow>,
       MobileDatabaseError
@@ -342,7 +345,14 @@ const makeAvailable = Effect.gen(function* () {
       try: openMigratedMobileDatabase,
       catch: databaseError("open"),
     }),
-    (openDatabase) => Effect.promise(() => openDatabase.closeAsync()).pipe(Effect.ignore),
+    // Refresh planner statistics and fold the WAL back into the file before the connection goes.
+    (openDatabase) =>
+      Effect.promise(() =>
+        openDatabase.execAsync("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);"),
+      ).pipe(
+        Effect.ignore,
+        Effect.andThen(Effect.promise(() => openDatabase.closeAsync()).pipe(Effect.ignore)),
+      ),
   );
 
   yield* Effect.tryPromise({
@@ -404,6 +414,8 @@ const makeAvailable = Effect.gen(function* () {
           await database.execAsync(`PRAGMA user_version = ${DATABASE_SCHEMA_VERSION};`);
         }
       }
+      // SQLite's recommended call for a long-lived connection: analyze only what the indexes need.
+      await database.execAsync("PRAGMA optimize=0x10002;");
     },
     catch: databaseError("migrate"),
   });
@@ -841,6 +853,11 @@ const makeAvailable = Effect.gen(function* () {
       },
       catch: databaseError("clear-all-caches"),
     }).pipe(Effect.asVoid),
+    reclaimSpace: Effect.tryPromise({
+      // VACUUM writes the compacted file through the WAL; the truncating checkpoint then empties it.
+      try: () => database.execAsync("VACUUM; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;"),
+      catch: databaseError("reclaim-space"),
+    }).pipe(Effect.asVoid),
     inspectCaches: Effect.tryPromise({
       try: () =>
         database.getAllAsync<unknown>(
@@ -919,6 +936,7 @@ function makeUnavailable(error: MobileDatabaseError): MobileDatabase["Service"] 
     clearCacheKind: () => fail,
     clearEnvironmentCache: () => fail,
     clearAllCaches: fail,
+    reclaimSpace: fail,
     inspectCaches: fail,
     loadPreferencesJson: fail,
     savePreferencesJson: () => fail,
