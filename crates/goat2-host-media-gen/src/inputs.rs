@@ -297,8 +297,82 @@ fn collect_relative_segments(rel: &Path) -> Result<Vec<String>, MediaGenError> {
     Ok(out)
 }
 
+/// Open a regular file strictly confined under `root` via anchored component walk (`openat` +
+/// `O_DIRECTORY | O_NOFOLLOW` on Unix; canonical containment + reparse-point check on Windows)
+/// and `fstat` regular-file/size checks on the opened descriptor.
+pub(crate) fn open_confined_file_under_root(
+    root: &Path,
+    segments: &[String],
+    max_bytes: usize,
+) -> Result<(File, std::fs::Metadata), MediaGenError> {
+    if segments.is_empty() {
+        return Err(MediaGenError::PathDenied(
+            "Confined file path must name a file.".into(),
+        ));
+    }
+    for seg in segments {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.contains('/')
+            || seg.contains('\\')
+            || seg.contains('\0')
+            || seg.chars().any(char::is_control)
+        {
+            return Err(MediaGenError::PathDenied(
+                "Confined file path contains an invalid segment.".into(),
+            ));
+        }
+    }
+    let file = open_anchored_nofollow(root, segments)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| MediaGenError::PathDenied("Could not inspect confined file.".into()))?;
+    if !meta.is_file() {
+        return Err(MediaGenError::PathDenied(
+            "Confined path is not a regular file.".into(),
+        ));
+    }
+    if meta.len() == 0 {
+        return Err(MediaGenError::InvalidRequest(
+            "Confined file is empty.".into(),
+        ));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(MediaGenError::InvalidRequest(format!(
+            "Confined file exceeds maximum size of {} bytes.",
+            max_bytes
+        )));
+    }
+    Ok((file, meta))
+}
+
+/// Read a bounded regular file strictly confined under `root`.
+pub(crate) fn read_confined_file_under_root(
+    root: &Path,
+    segments: &[String],
+    max_bytes: usize,
+) -> Result<Vec<u8>, MediaGenError> {
+    let (mut file, meta) = open_confined_file_under_root(root, segments, max_bytes)?;
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    let mut handle = file.by_ref().take(max_bytes as u64 + 1);
+    handle
+        .read_to_end(&mut buf)
+        .map_err(|_| MediaGenError::Storage("Failed to read confined file.".into()))?;
+    if buf.len() > max_bytes {
+        return Err(MediaGenError::InvalidRequest(format!(
+            "Confined file exceeds maximum size of {} bytes.",
+            max_bytes
+        )));
+    }
+    Ok(buf)
+}
+
 #[cfg(unix)]
-fn open_anchored_nofollow(root: &Path, segments: &[String]) -> Result<File, MediaGenError> {
+pub(crate) fn open_anchored_nofollow(
+    root: &Path,
+    segments: &[String],
+) -> Result<File, MediaGenError> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -363,7 +437,10 @@ fn open_anchored_nofollow(root: &Path, segments: &[String]) -> Result<File, Medi
 }
 
 #[cfg(not(unix))]
-fn open_anchored_nofollow(root: &Path, segments: &[String]) -> Result<File, MediaGenError> {
+pub(crate) fn open_anchored_nofollow(
+    root: &Path,
+    segments: &[String],
+) -> Result<File, MediaGenError> {
     let canon_root = std::fs::canonicalize(root)
         .map_err(|_| MediaGenError::PathDenied("Workspace or blobs root does not exist.".into()))?;
     let mut target = canon_root.clone();
@@ -371,9 +448,16 @@ fn open_anchored_nofollow(root: &Path, segments: &[String]) -> Result<File, Medi
         target.push(seg);
         let meta = std::fs::symlink_metadata(&target)
             .map_err(|_| MediaGenError::PathDenied("Media input file not found.".into()))?;
-        if meta.file_type().is_symlink() {
+        #[cfg(windows)]
+        let is_reparse = {
+            use std::os::windows::fs::MetadataExt as _;
+            (meta.file_attributes() & 0x0400) != 0
+        };
+        #[cfg(not(windows))]
+        let is_reparse = false;
+        if meta.file_type().is_symlink() || is_reparse {
             return Err(MediaGenError::PathDenied(
-                "Media input may not traverse a symlink.".into(),
+                "Media input may not traverse a symlink or reparse point.".into(),
             ));
         }
     }

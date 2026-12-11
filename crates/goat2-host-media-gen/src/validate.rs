@@ -1,25 +1,36 @@
-//! Zero-latency offline validation for image and video generation parameters.
+//! Zero-latency offline & live-route validation for image and video generation parameters.
 //!
-//! Enforces model-level capability rules, sunset notices, parameter conflict guards,
-//! reference limits, keyframe grid spacing, and pre-billing `output_path` checks before
-//! any paid vendor HTTP call is issued.
+//! Enforces composite `(provider, model)` identity (preventing cross-route collisions),
+//! model-level capability rules, sunset notices, parameter conflict guards, reference limits,
+//! keyframe grid spacing, provider ON/OFF preferences, and pre-billing/pre-spawn `output_path`
+//! checks before any paid vendor HTTP call or BYOS CLI subprocess is issued.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 use goat2_contracts::{
     MEDIA_PROMPT_MAX_CHARS, MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs,
-    MediaProviderChoice,
+    MediaModelCapability, MediaProviderChoice,
 };
 
-use crate::capabilities::{MediaKindSpec, ModelProfile, default_model_for, find_model};
+use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_MODEL_ID, ANTIGRAVITY_CLI_PROVIDER};
+use crate::byos::codex_cli::{self, CODEX_CLI_MODEL_ID, CODEX_CLI_PROVIDER};
+use crate::byos::grok_cli::{self, GROK_CLI_MODEL_ID, GROK_CLI_PROVIDER};
+use crate::byos::probe::LiveRoutesSnapshot;
+use crate::capabilities::{
+    MODEL_PROFILES, MediaKindSpec, ModelProfile, SECRET_VERTEX_ACCESS_TOKEN, SECRET_VERTEX_PROJECT,
+    default_model_for, find_model, to_wire_capability,
+};
 use crate::error::MediaGenError;
+use crate::provider_prefs::MediaProviderPrefs;
 use crate::save_path::{SavePathPolicy, validate_output_path};
 
-/// Validated image request ready for execution.
+/// Validated image request ready for execution across BYOK or BYOS CLI routes.
 #[derive(Debug, Clone)]
 pub struct ValidatedImageRequest {
-    pub profile: &'static ModelProfile,
+    pub provider: String,
+    pub model_id: String,
+    pub needs_local_mask_composite: bool,
     pub is_edit: bool,
     pub prompt: String,
     pub reference_images: Vec<String>,
@@ -31,7 +42,7 @@ pub struct ValidatedImageRequest {
     pub output_path: Option<PathBuf>,
 }
 
-/// Validated video request ready for execution.
+/// Validated video request ready for execution (official BYOK APIs only).
 #[derive(Debug, Clone)]
 pub struct ValidatedVideoRequest {
     pub profile: &'static ModelProfile,
@@ -46,6 +57,76 @@ pub struct ValidatedVideoRequest {
     pub audio: Option<bool>,
     pub source_video_path: Option<String>,
     pub output_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedImageCandidate {
+    cap: MediaModelCapability,
+    needs_local_mask_composite: bool,
+}
+
+impl ResolvedImageCandidate {
+    fn from_byok(profile: &'static ModelProfile, configured: bool) -> Self {
+        Self {
+            cap: to_wire_capability(profile, configured),
+            needs_local_mask_composite: profile.needs_local_mask_composite,
+        }
+    }
+
+    fn from_cap(cap: MediaModelCapability) -> Self {
+        Self {
+            cap,
+            needs_local_mask_composite: false,
+        }
+    }
+
+    fn satisfies_auto_constraints(
+        &self,
+        transparent_background: bool,
+        has_mask: bool,
+        ref_count: usize,
+        aspect_ratio: Option<&str>,
+        resolution: Option<&str>,
+    ) -> bool {
+        if ref_count > usize::from(self.cap.max_reference_images) {
+            return false;
+        }
+        if has_mask && !self.cap.supports_mask {
+            return false;
+        }
+        if transparent_background && !self.cap.supports_transparent_background {
+            return false;
+        }
+        if let Some(ar) = aspect_ratio
+            && !self.cap.aspect_ratios.is_empty()
+            && !self
+                .cap
+                .aspect_ratios
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(ar))
+        {
+            return false;
+        }
+        if let Some(res) = resolution
+            && !self.cap.resolutions.is_empty()
+            && !self
+                .cap
+                .resolutions
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(res))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+fn byok_has_secret(profile: &ModelProfile, has_secret: &impl Fn(&str) -> bool) -> bool {
+    if profile.required_secret == SECRET_VERTEX_ACCESS_TOKEN {
+        has_secret(SECRET_VERTEX_ACCESS_TOKEN) && has_secret(SECRET_VERTEX_PROJECT)
+    } else {
+        has_secret(profile.required_secret)
+    }
 }
 
 fn validate_prompt(raw: &str) -> Result<String, MediaGenError> {
@@ -63,21 +144,311 @@ fn validate_prompt(raw: &str) -> Result<String, MediaGenError> {
     Ok(trimmed.to_owned())
 }
 
-fn resolve_profile(
+// discipline-allow: suppression-reason composite route resolver evaluates explicit provider, explicit model collisions, and auto priority cleanly in one place
+#[allow(clippy::too_many_arguments)]
+fn resolve_image_candidate(
     provider: Option<&MediaProviderChoice>,
     model: Option<&str>,
-    kind: MediaKindSpec,
-    has_secret: impl Fn(&str) -> bool,
-) -> Result<&'static ModelProfile, MediaGenError> {
+    transparent_background: bool,
+    has_mask: bool,
+    ref_count: usize,
+    aspect_ratio: Option<&str>,
+    resolution: Option<&str>,
+    has_secret: &impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+) -> Result<ResolvedImageCandidate, MediaGenError> {
     if let Some(MediaProviderChoice::LocalCli) = provider {
         return Err(MediaGenError::UnsupportedCapability(
-            "provider='local_cli' runs through native CLI tool passthrough, not direct BYOK API calls. Choose 'auto', 'google', 'openai', or 'xai'.".into(),
+            "provider='local_cli' is deprecated. Choose 'codex_cli', 'antigravity_cli', 'grok_cli', 'auto', 'google', 'openai', or 'xai'.".into(),
+        ));
+    }
+    if let Some(MediaProviderChoice::Unknown(other)) = provider {
+        return Err(MediaGenError::UnsupportedCapability(format!(
+            "Unsupported media provider '{other}'."
+        )));
+    }
+
+    let model_id = model.map(str::trim).filter(|m| !m.is_empty());
+
+    // 1. Explicit provider -> resolve strictly within that provider (zero cross-route failover).
+    match provider {
+        Some(MediaProviderChoice::CodexCli) => {
+            if let Some(m) = model_id
+                && !m.eq_ignore_ascii_case(CODEX_CLI_MODEL_ID)
+            {
+                return Err(MediaGenError::ParamConflict(format!(
+                    "Model '{m}' does not belong to provider '{CODEX_CLI_PROVIDER}'."
+                )));
+            }
+            if !prefs.is_enabled(CODEX_CLI_PROVIDER) {
+                return Err(MediaGenError::AuthMissing(
+                    "Codex CLI is turned off in Media Studio settings.".into(),
+                ));
+            }
+            if !live.codex_cli_logged_in {
+                return Err(MediaGenError::AuthMissing(
+                    "Codex CLI is not signed in. Run `codex login` to use codex_cli.".into(),
+                ));
+            }
+            return Ok(ResolvedImageCandidate::from_cap(codex_cli::capability(
+                true,
+            )));
+        }
+        Some(MediaProviderChoice::AntigravityCli) => {
+            if let Some(m) = model_id
+                && !m.eq_ignore_ascii_case(ANTIGRAVITY_CLI_MODEL_ID)
+            {
+                return Err(MediaGenError::ParamConflict(format!(
+                    "Model '{m}' does not belong to provider '{ANTIGRAVITY_CLI_PROVIDER}'."
+                )));
+            }
+            if !prefs.is_enabled(ANTIGRAVITY_CLI_PROVIDER) {
+                return Err(MediaGenError::AuthMissing(
+                    "Antigravity CLI is turned off in Media Studio settings.".into(),
+                ));
+            }
+            if !live.antigravity_cli_logged_in {
+                return Err(MediaGenError::AuthMissing(
+                    "Antigravity CLI is not signed in. Run `agy login` to use antigravity_cli."
+                        .into(),
+                ));
+            }
+            return Ok(ResolvedImageCandidate::from_cap(
+                antigravity_cli::capability(true),
+            ));
+        }
+        Some(MediaProviderChoice::GrokCli) => {
+            if let Some(m) = model_id
+                && !m.eq_ignore_ascii_case(GROK_CLI_MODEL_ID)
+            {
+                return Err(MediaGenError::ParamConflict(format!(
+                    "Model '{m}' does not belong to provider '{GROK_CLI_PROVIDER}'."
+                )));
+            }
+            if !prefs.is_enabled(GROK_CLI_PROVIDER) {
+                return Err(MediaGenError::AuthMissing(
+                    "Grok CLI is turned off in Media Studio settings.".into(),
+                ));
+            }
+            if !live.grok_cli_logged_in {
+                return Err(MediaGenError::AuthMissing(
+                    "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
+                ));
+            }
+            return Ok(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
+        }
+        Some(
+            p @ (MediaProviderChoice::OpenAi
+            | MediaProviderChoice::Google
+            | MediaProviderChoice::Xai),
+        ) => {
+            let prov_str = p.as_str();
+            if !prefs.is_enabled(prov_str) {
+                return Err(MediaGenError::AuthMissing(format!(
+                    "Provider '{prov_str}' is turned off in Media Studio settings."
+                )));
+            }
+            let profile = match model_id {
+                Some(m) => {
+                    let prof = find_model(m).ok_or_else(|| {
+                        MediaGenError::UnsupportedCapability(format!(
+                            "Unknown or unsupported media model '{m}'."
+                        ))
+                    })?;
+                    if prof.kind != MediaKindSpec::Image {
+                        return Err(MediaGenError::ParamConflict(format!(
+                            "Model '{}' does not support image generation.",
+                            prof.model_id
+                        )));
+                    }
+                    if !prof.provider.eq_ignore_ascii_case(prov_str) {
+                        return Err(MediaGenError::ParamConflict(format!(
+                            "Model '{}' belongs to provider '{}', not '{prov_str}'.",
+                            prof.model_id, prof.provider
+                        )));
+                    }
+                    prof
+                }
+                None => default_model_for(prov_str, MediaKindSpec::Image).ok_or_else(|| {
+                    MediaGenError::UnsupportedCapability(format!(
+                        "Provider '{prov_str}' does not support image generation."
+                    ))
+                })?,
+            };
+            let ready = byok_has_secret(profile, has_secret);
+            return Ok(ResolvedImageCandidate::from_byok(profile, ready));
+        }
+        None | Some(MediaProviderChoice::Auto) => {}
+        Some(MediaProviderChoice::LocalCli | MediaProviderChoice::Unknown(_)) => unreachable!(),
+    }
+
+    // 2. Unspecified provider (`auto`) with explicit `model`: composite lookup with collision guard.
+    if let Some(m) = model_id {
+        let mut ready_matches: Vec<ResolvedImageCandidate> = Vec::new();
+        let mut static_match: Option<ResolvedImageCandidate> = None;
+
+        if let Some(prof) = find_model(m) {
+            if prof.kind != MediaKindSpec::Image {
+                return Err(MediaGenError::ParamConflict(format!(
+                    "Model '{}' does not support image generation.",
+                    prof.model_id
+                )));
+            }
+            let enabled = prefs.is_enabled(prof.provider);
+            let ready = enabled && byok_has_secret(prof, has_secret);
+            let cand = ResolvedImageCandidate::from_byok(prof, ready);
+            if ready {
+                ready_matches.push(cand.clone());
+            }
+            if enabled {
+                static_match = Some(cand);
+            }
+        }
+        if m.eq_ignore_ascii_case(CODEX_CLI_MODEL_ID) {
+            let ready = live.codex_cli_logged_in && prefs.is_enabled(CODEX_CLI_PROVIDER);
+            if ready {
+                ready_matches.push(ResolvedImageCandidate::from_cap(codex_cli::capability(
+                    true,
+                )));
+            } else {
+                return Err(MediaGenError::AuthMissing(
+                    "Codex CLI is not signed in or is turned off in Media Studio settings.".into(),
+                ));
+            }
+        }
+        if m.eq_ignore_ascii_case(ANTIGRAVITY_CLI_MODEL_ID) {
+            let ready =
+                live.antigravity_cli_logged_in && prefs.is_enabled(ANTIGRAVITY_CLI_PROVIDER);
+            if ready {
+                ready_matches.push(ResolvedImageCandidate::from_cap(
+                    antigravity_cli::capability(true),
+                ));
+            } else {
+                return Err(MediaGenError::AuthMissing(
+                    "Antigravity CLI is not signed in or is turned off in Media Studio settings."
+                        .into(),
+                ));
+            }
+        }
+        if m.eq_ignore_ascii_case(GROK_CLI_MODEL_ID) {
+            let ready = live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER);
+            if ready {
+                ready_matches.push(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
+            } else {
+                return Err(MediaGenError::AuthMissing(
+                    "Grok CLI is not signed in or is turned off in Media Studio settings.".into(),
+                ));
+            }
+        }
+
+        if ready_matches.len() > 1 {
+            let routes: Vec<&str> = ready_matches
+                .iter()
+                .map(|c| c.cap.provider.as_str())
+                .collect();
+            return Err(MediaGenError::ParamConflict(format!(
+                "Model '{m}' is available on multiple configured routes ({}). Pass 'provider' explicitly to choose a route.",
+                routes.join(", ")
+            )));
+        }
+        if let Some(one) = ready_matches.into_iter().next() {
+            return Ok(one);
+        }
+        if let Some(fallback_static) = static_match {
+            return Ok(fallback_static);
+        }
+        if let Some(prof) = find_model(m)
+            && !prefs.is_enabled(prof.provider)
+        {
+            return Err(MediaGenError::AuthMissing(format!(
+                "Provider '{}' for model '{}' is turned off in Media Studio settings.",
+                prof.provider, prof.model_id
+            )));
+        }
+        return Err(MediaGenError::UnsupportedCapability(format!(
+            "Unknown or unsupported media model '{m}'."
+        )));
+    }
+
+    // 3. `auto` with no explicit model: priority BYOK -> BYOS CLI matching constraints.
+    let mut ready_candidates: Vec<ResolvedImageCandidate> = Vec::new();
+    for prov in ["google", "openai", "xai"] {
+        if !prefs.is_enabled(prov) {
+            continue;
+        }
+        for prof in MODEL_PROFILES
+            .iter()
+            .filter(|p| p.provider == prov && p.kind == MediaKindSpec::Image)
+        {
+            if byok_has_secret(prof, has_secret) {
+                ready_candidates.push(ResolvedImageCandidate::from_byok(prof, true));
+            }
+        }
+    }
+    if live.codex_cli_logged_in && prefs.is_enabled(CODEX_CLI_PROVIDER) {
+        ready_candidates.push(ResolvedImageCandidate::from_cap(codex_cli::capability(
+            true,
+        )));
+    }
+    if live.antigravity_cli_logged_in && prefs.is_enabled(ANTIGRAVITY_CLI_PROVIDER) {
+        ready_candidates.push(ResolvedImageCandidate::from_cap(
+            antigravity_cli::capability(true),
+        ));
+    }
+    if live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER) {
+        ready_candidates.push(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
+    }
+
+    if ready_candidates.is_empty() {
+        return Err(MediaGenError::AuthMissing(
+            "No enabled media image provider is ready. Sign in to Codex, Antigravity, or Grok CLI, or add an API key in Media Studio."
+                .into(),
         ));
     }
 
-    if kind == MediaKindSpec::Video
-        && (matches!(provider, Some(MediaProviderChoice::OpenAi))
-            || model.is_some_and(|m| m.to_ascii_lowercase().starts_with("sora")))
+    let trimmed_ar = aspect_ratio.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_res = resolution.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(matched) = ready_candidates.into_iter().find(|c| {
+        c.satisfies_auto_constraints(
+            transparent_background,
+            has_mask,
+            ref_count,
+            trimmed_ar,
+            trimmed_res,
+        )
+    }) {
+        return Ok(matched);
+    }
+
+    Err(MediaGenError::UnsupportedCapability(
+        "None of the currently enabled media providers support all requested image options (e.g. transparentBackground, mask, aspectRatio, resolution, or reference count)."
+            .into(),
+    ))
+}
+
+fn resolve_video_profile(
+    provider: Option<&MediaProviderChoice>,
+    model: Option<&str>,
+    has_secret: &impl Fn(&str) -> bool,
+    prefs: &MediaProviderPrefs,
+) -> Result<&'static ModelProfile, MediaGenError> {
+    if matches!(
+        provider,
+        Some(
+            MediaProviderChoice::LocalCli
+                | MediaProviderChoice::CodexCli
+                | MediaProviderChoice::AntigravityCli
+                | MediaProviderChoice::GrokCli
+        )
+    ) {
+        return Err(MediaGenError::UnsupportedCapability(
+            "Video generation is only supported via official BYOK video providers ('xai' or 'google')."
+                .into(),
+        ));
+    }
+    if matches!(provider, Some(MediaProviderChoice::OpenAi))
+        || model.is_some_and(|m| m.to_ascii_lowercase().starts_with("sora"))
     {
         return Err(MediaGenError::DeprecatedOrShutdown(
             "OpenAI video generation (Sora / v1/videos) is permanently sunset. Use xAI (grok-imagine-video-1.5) or Google (gemini-omni-1.2-flash / veo-3.1-generate-001).".into(),
@@ -90,14 +461,10 @@ fn resolve_profile(
                 "Unknown or unsupported media model '{model_id}'."
             ))
         })?;
-        if profile.kind != kind {
+        if profile.kind != MediaKindSpec::Video {
             return Err(MediaGenError::ParamConflict(format!(
-                "Model '{}' does not support {} generation.",
-                profile.model_id,
-                match kind {
-                    MediaKindSpec::Image => "image",
-                    MediaKindSpec::Video => "video",
-                }
+                "Model '{}' does not support video generation.",
+                profile.model_id
             )));
         }
         if let Some(p) = provider
@@ -111,47 +478,56 @@ fn resolve_profile(
                 p.as_str()
             )));
         }
+        if !prefs.is_enabled(profile.provider) {
+            return Err(MediaGenError::AuthMissing(format!(
+                "Provider '{}' is turned off in Media Studio settings.",
+                profile.provider
+            )));
+        }
         return Ok(profile);
     }
 
     match provider {
-        Some(MediaProviderChoice::OpenAi) => default_model_for("openai", kind).ok_or_else(|| {
-            MediaGenError::UnsupportedCapability("OpenAI does not support this media kind.".into())
-        }),
-        Some(MediaProviderChoice::Google) => default_model_for("google", kind).ok_or_else(|| {
-            MediaGenError::UnsupportedCapability("Google does not support this media kind.".into())
-        }),
-        Some(MediaProviderChoice::Xai) => default_model_for("xai", kind).ok_or_else(|| {
-            MediaGenError::UnsupportedCapability("xAI does not support this media kind.".into())
-        }),
+        Some(MediaProviderChoice::Google) => {
+            if !prefs.is_enabled("google") {
+                return Err(MediaGenError::AuthMissing(
+                    "Provider 'google' is turned off in Media Studio settings.".into(),
+                ));
+            }
+            default_model_for("google", MediaKindSpec::Video).ok_or_else(|| {
+                MediaGenError::UnsupportedCapability("Google does not support video.".into())
+            })
+        }
+        Some(MediaProviderChoice::Xai) => {
+            if !prefs.is_enabled("xai") {
+                return Err(MediaGenError::AuthMissing(
+                    "Provider 'xai' is turned off in Media Studio settings.".into(),
+                ));
+            }
+            default_model_for("xai", MediaKindSpec::Video).ok_or_else(|| {
+                MediaGenError::UnsupportedCapability("xAI does not support video.".into())
+            })
+        }
         Some(MediaProviderChoice::Unknown(other)) => Err(MediaGenError::UnsupportedCapability(
             format!("Unsupported media provider '{other}'."),
         )),
         None | Some(MediaProviderChoice::Auto) => {
-            // Direct-first selection: pick the first configured official provider for this kind.
-            let order: &[&str] = match kind {
-                MediaKindSpec::Image => &["google", "openai", "xai"],
-                MediaKindSpec::Video => &["xai", "google"],
-            };
-            for prov in order {
-                if let Some(profile) = default_model_for(prov, kind)
-                    && has_secret(profile.required_secret)
+            for prov in ["xai", "google"] {
+                if !prefs.is_enabled(prov) {
+                    continue;
+                }
+                if let Some(profile) = default_model_for(prov, MediaKindSpec::Video)
+                    && byok_has_secret(profile, has_secret)
                 {
                     return Ok(profile);
                 }
             }
-            let first = order
-                .first()
-                .and_then(|p| default_model_for(p, kind))
-                .ok_or_else(|| {
-                    MediaGenError::AuthMissing("No media provider configured.".into())
-                })?;
-            Err(MediaGenError::AuthMissing(format!(
-                "No configured BYOK media API key found. Add {} (or another supported key) in Settings > Secrets.",
-                first.required_secret
-            )))
+            Err(MediaGenError::AuthMissing(
+                "No configured BYOK media video API key found. Add XAI_API_KEY or GEMINI_API_KEY in Media Studio."
+                    .into(),
+            ))
         }
-        Some(MediaProviderChoice::LocalCli) => unreachable!(),
+        Some(_) => unreachable!(),
     }
 }
 
@@ -160,22 +536,45 @@ pub fn validate_generate_image(
     policy: &SavePathPolicy,
     has_secret: impl Fn(&str) -> bool,
 ) -> Result<ValidatedImageRequest, MediaGenError> {
+    validate_generate_image_live(
+        args,
+        policy,
+        has_secret,
+        &LiveRoutesSnapshot::default(),
+        &MediaProviderPrefs::default(),
+    )
+}
+
+pub fn validate_generate_image_live(
+    args: &MediaGenerateImageArgs,
+    policy: &SavePathPolicy,
+    has_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+) -> Result<ValidatedImageRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
-    let profile = resolve_profile(
+    let transparent = args.transparent_background.unwrap_or(false);
+    let resolved = resolve_image_candidate(
         args.provider.as_ref(),
         args.model.as_deref(),
-        MediaKindSpec::Image,
-        has_secret,
+        transparent,
+        false,
+        args.reference_images.len(),
+        args.aspect_ratio.as_deref(),
+        args.resolution.as_deref(),
+        &has_secret,
+        live,
+        prefs,
     )?;
     validate_image_common(
-        profile,
+        resolved,
         !args.reference_images.is_empty(),
         prompt,
         &args.reference_images,
         None,
         args.aspect_ratio.as_deref(),
         args.resolution.as_deref(),
-        args.transparent_background.unwrap_or(false),
+        transparent,
         args.output_format.as_deref(),
         args.output_path.as_deref(),
         policy,
@@ -187,27 +586,55 @@ pub fn validate_edit_image(
     policy: &SavePathPolicy,
     has_secret: impl Fn(&str) -> bool,
 ) -> Result<ValidatedImageRequest, MediaGenError> {
+    validate_edit_image_live(
+        args,
+        policy,
+        has_secret,
+        &LiveRoutesSnapshot::default(),
+        &MediaProviderPrefs::default(),
+    )
+}
+
+pub fn validate_edit_image_live(
+    args: &MediaEditImageArgs,
+    policy: &SavePathPolicy,
+    has_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+) -> Result<ValidatedImageRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
     if args.reference_images.is_empty() {
         return Err(MediaGenError::InvalidRequest(
             "media.edit_image requires at least one image in referenceImages.".into(),
         ));
     }
-    let profile = resolve_profile(
+    let transparent = args.transparent_background.unwrap_or(false);
+    let has_mask = args
+        .mask_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let resolved = resolve_image_candidate(
         args.provider.as_ref(),
         args.model.as_deref(),
-        MediaKindSpec::Image,
-        has_secret,
+        transparent,
+        has_mask,
+        args.reference_images.len(),
+        args.aspect_ratio.as_deref(),
+        args.resolution.as_deref(),
+        &has_secret,
+        live,
+        prefs,
     )?;
     validate_image_common(
-        profile,
+        resolved,
         true,
         prompt,
         &args.reference_images,
         args.mask_path.as_deref(),
         args.aspect_ratio.as_deref(),
         args.resolution.as_deref(),
-        args.transparent_background.unwrap_or(false),
+        transparent,
         args.output_format.as_deref(),
         args.output_path.as_deref(),
         policy,
@@ -217,7 +644,7 @@ pub fn validate_edit_image(
 // discipline-allow: suppression-reason shared image/edit validation helper checks each validated request field explicitly
 #[allow(clippy::too_many_arguments)]
 fn validate_image_common(
-    profile: &'static ModelProfile,
+    resolved: ResolvedImageCandidate,
     is_edit: bool,
     prompt: String,
     reference_images: &[String],
@@ -229,11 +656,12 @@ fn validate_image_common(
     output_path: Option<&str>,
     policy: &SavePathPolicy,
 ) -> Result<ValidatedImageRequest, MediaGenError> {
-    if reference_images.len() > usize::from(profile.max_reference_images) {
+    let cap = &resolved.cap;
+    if reference_images.len() > usize::from(cap.max_reference_images) {
         return Err(MediaGenError::InvalidRequest(format!(
             "Model '{}' accepts at most {} reference images (got {}).",
-            profile.model_id,
-            profile.max_reference_images,
+            cap.model_id,
+            cap.max_reference_images,
             reference_images.len()
         )));
     }
@@ -241,10 +669,10 @@ fn validate_image_common(
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_owned);
-    if mask.is_some() && !profile.supports_mask {
+    if mask.is_some() && !cap.supports_mask {
         return Err(MediaGenError::UnsupportedCapability(format!(
             "Model '{}' does not support mask inpainting. Use gemini-nano-banana-3 or gpt-image-2.6-sunburst.",
-            profile.model_id
+            cap.model_id
         )));
     }
     let format = output_format
@@ -257,10 +685,10 @@ fn validate_image_common(
         )));
     }
     if transparent_background {
-        if !profile.supports_transparent_background {
+        if !cap.supports_transparent_background {
             return Err(MediaGenError::UnsupportedCapability(format!(
-                "Model '{}' does not support transparentBackground. Use gemini-nano-banana-3 or gpt-image-2.6-sunburst.",
-                profile.model_id
+                "Model '{}' does not support transparentBackground. Use gemini-nano-banana-3, gpt-image-2.6-*, or codex_cli.",
+                cap.model_id
             )));
         }
         if matches!(format.as_str(), "jpeg" | "jpg") {
@@ -270,27 +698,29 @@ fn validate_image_common(
         }
     }
     if let Some(ar) = aspect_ratio.map(str::trim).filter(|s| !s.is_empty())
-        && !profile
+        && !cap.aspect_ratios.is_empty()
+        && !cap
             .aspect_ratios
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(ar))
     {
         return Err(MediaGenError::InvalidRequest(format!(
             "Aspect ratio '{ar}' is not supported by '{}'. Allowed: {}.",
-            profile.model_id,
-            profile.aspect_ratios.join(", ")
+            cap.model_id,
+            cap.aspect_ratios.join(", ")
         )));
     }
     if let Some(res) = resolution.map(str::trim).filter(|s| !s.is_empty())
-        && !profile
+        && !cap.resolutions.is_empty()
+        && !cap
             .resolutions
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(res))
     {
         return Err(MediaGenError::InvalidRequest(format!(
             "Resolution '{res}' is not supported by '{}'. Allowed: {}.",
-            profile.model_id,
-            profile.resolutions.join(", ")
+            cap.model_id,
+            cap.resolutions.join(", ")
         )));
     }
     let resolved_output = match output_path.map(str::trim).filter(|p| !p.is_empty()) {
@@ -299,7 +729,9 @@ fn validate_image_common(
     };
 
     Ok(ValidatedImageRequest {
-        profile,
+        provider: resolved.cap.provider,
+        model_id: resolved.cap.model_id,
+        needs_local_mask_composite: resolved.needs_local_mask_composite,
         is_edit,
         prompt,
         reference_images: reference_images.to_vec(),
@@ -325,12 +757,21 @@ pub fn validate_generate_video(
     policy: &SavePathPolicy,
     has_secret: impl Fn(&str) -> bool,
 ) -> Result<ValidatedVideoRequest, MediaGenError> {
+    validate_generate_video_live(args, policy, has_secret, &MediaProviderPrefs::default())
+}
+
+pub fn validate_generate_video_live(
+    args: &MediaGenerateVideoArgs,
+    policy: &SavePathPolicy,
+    has_secret: impl Fn(&str) -> bool,
+    prefs: &MediaProviderPrefs,
+) -> Result<ValidatedVideoRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
-    let profile = resolve_profile(
+    let profile = resolve_video_profile(
         args.provider.as_ref(),
         args.model.as_deref(),
-        MediaKindSpec::Video,
-        has_secret,
+        &has_secret,
+        prefs,
     )?;
 
     let duration = args.duration_seconds.unwrap_or_else(|| {

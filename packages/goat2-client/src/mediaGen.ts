@@ -14,6 +14,9 @@ import type {
   MediaModelCapability,
   MediaOperation,
   MediaProviderChoice,
+  MediaProviderPreferenceArgs,
+  MediaProviderStatus,
+  MediaRouteKind,
   MediaSaveOutputArgs,
   MediaSaveOutputResult,
   MediaVideoKeyframe,
@@ -35,6 +38,9 @@ export type {
   MediaModelCapability,
   MediaOperation,
   MediaProviderChoice,
+  MediaProviderPreferenceArgs,
+  MediaProviderStatus,
+  MediaRouteKind,
   MediaSaveOutputArgs,
   MediaSaveOutputResult,
   MediaVideoKeyframe,
@@ -328,6 +334,32 @@ export function extractMediaGenCardData(item: MediaGenDynamicToolLike): MediaGen
   };
 }
 
+export const MEDIA_ROUTE_ORDER: ReadonlyArray<MediaRouteKind> = ["byos_cli", "byok"];
+
+export interface MediaModelRouteGroup {
+  readonly routeKind: MediaRouteKind;
+  readonly models: ReadonlyArray<MediaModelCapability>;
+}
+
+/** Stable composite identity `(provider, modelId)` preventing cross-route collisions. */
+export function mediaModelKey(model: Pick<MediaModelCapability, "provider" | "modelId">): string {
+  return `${model.provider}:${model.modelId}`;
+}
+
+export function mediaModelRouteKind(model: Pick<MediaModelCapability, "provider" | "routeKind">): MediaRouteKind {
+  if (model.routeKind === "byos_cli" || model.routeKind === "byok") {
+    return model.routeKind;
+  }
+  if (
+    model.provider === "codex_cli" ||
+    model.provider === "antigravity_cli" ||
+    model.provider === "grok_cli"
+  ) {
+    return "byos_cli";
+  }
+  return "byok";
+}
+
 export function filterMediaModels(
   capabilities: MediaCapabilitiesResponse | null | undefined,
   operation: MediaOperation,
@@ -336,12 +368,41 @@ export function filterMediaModels(
   return capabilities.models.filter((model) => model.operations.includes(operation));
 }
 
+/** Only logged-in / key-configured AND user-enabled models for `operation`. */
+export function filterConfiguredMediaModels(
+  capabilities: MediaCapabilitiesResponse | null | undefined,
+  operation: MediaOperation,
+): ReadonlyArray<MediaModelCapability> {
+  return filterMediaModels(capabilities, operation).filter((model) => model.configured);
+}
+
+/** Group models by execution route (`byos_cli` -> `byok`), omitting empty groups. */
+export function groupMediaModelsByRoute(
+  models: ReadonlyArray<MediaModelCapability>,
+): ReadonlyArray<MediaModelRouteGroup> {
+  const buckets = new Map<MediaRouteKind, MediaModelCapability[]>();
+  for (const model of models) {
+    const kind = mediaModelRouteKind(model);
+    const list = buckets.get(kind) ?? [];
+    list.push(model);
+    buckets.set(kind, list);
+  }
+  const groups: MediaModelRouteGroup[] = [];
+  for (const routeKind of MEDIA_ROUTE_ORDER) {
+    const list = buckets.get(routeKind);
+    if (list && list.length > 0) {
+      groups.push({ routeKind, models: list });
+    }
+  }
+  return groups;
+}
+
 export function defaultMediaModel(
   capabilities: MediaCapabilitiesResponse | null | undefined,
   operation: MediaOperation,
 ): MediaModelCapability | null {
-  const models = filterMediaModels(capabilities, operation);
-  return models.find((m) => m.configured) ?? models[0] ?? null;
+  const configured = filterConfiguredMediaModels(capabilities, operation);
+  return configured[0] ?? null;
 }
 
 export function isSunsetMediaModel(model: string | null | undefined): boolean {

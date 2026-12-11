@@ -80,13 +80,14 @@ fn multi_tier_retention_keeps_exact_all_and_partial_in_order() {
 
 #[test]
 fn levenshtein_nearest_suggests_typos_and_hides_screen_when_incapable() {
-    let send_near = nearest("thred.send", true, false, Switches::ALL);
+    let all = Switches::all_for_tests();
+    let send_near = nearest("thred.send", true, false, &all);
     assert_eq!(send_near.first().copied(), Some("thread.send"));
-    let launch_near = nearest("thread.launc", true, false, Switches::ALL);
+    let launch_near = nearest("thread.launc", true, false, &all);
     assert_eq!(launch_near.first().copied(), Some("thread.launch"));
-    let screen_ok = nearest("screen.ru", true, false, Switches::ALL);
+    let screen_ok = nearest("screen.ru", true, false, &all);
     assert_eq!(screen_ok.first().copied(), Some("screen.run"));
-    let screen_hidden = nearest("screen.ru", false, false, Switches::ALL);
+    let screen_hidden = nearest("screen.ru", false, false, &all);
     assert!(!screen_hidden.contains(&"screen.run"));
 }
 
@@ -165,8 +166,9 @@ fn proposal_availability_tracks_host_switch() {
                     &caller,
                     true,
                     false,
-                    Switches {
+                    &Switches {
                         slack: Default::default(),
+                        media: Default::default(),
                         proposals: enabled,
                         artifacts: true,
                     },
@@ -188,8 +190,9 @@ fn proposal_availability_tracks_host_switch() {
         &caller,
         true,
         false,
-        Switches {
+        &Switches {
             slack: Default::default(),
+            media: Default::default(),
             proposals: false,
             artifacts: true,
         },
@@ -500,4 +503,179 @@ fn tier1_describe_output_schema_opt_in_and_screen_topics_work() {
         let res = serde_json::to_value(describe(&bad, &caller, true, true)).unwrap();
         assert_eq!(res["error"]["reason"], "invalid_params", "{bad}: {res}");
     }
+}
+
+#[test]
+fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
+    use crate::mcp::media_gen::{MediaGateModel, MediaOpGate, MediaToolGate};
+    let caller = test_caller(ThreadKind::Bot);
+
+    // 1. Empty gate: media resource and all 3 media.* tools are completely hidden.
+    let empty_switches = Switches {
+        slack: Default::default(),
+        media: MediaToolGate::empty(),
+        proposals: false,
+        artifacts: false,
+    };
+    let surface = serde_json::to_value(describe_with_proposals(
+        &json!({}),
+        &caller,
+        true,
+        false,
+        &empty_switches,
+    ))
+    .unwrap();
+    assert!(
+        !surface["value"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["resource"] == "media")
+    );
+    let paths_missing = serde_json::to_value(describe_with_proposals(
+        &json!({"paths": ["media.generate_image", "media.generate_video"], "detail": "full"}),
+        &caller,
+        true,
+        false,
+        &empty_switches,
+    ))
+    .unwrap();
+    assert!(
+        paths_missing["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        paths_missing["value"]["missing"].as_array().unwrap().len(),
+        2
+    );
+    assert!(
+        !nearest("media.generate_imag", true, false, &empty_switches)
+            .contains(&"media.generate_image")
+    );
+
+    // 2. Image-only BYOS gate: image & edit visible with filtered enum + availableModels; video hidden.
+    let codex_model = MediaGateModel {
+        provider: "codex_cli".into(),
+        model_id: "codex-cli-image".into(),
+        display_name: "Codex CLI Image".into(),
+        route_kind: Some("byos_cli".into()),
+        route_detail: Some("codex CLI".into()),
+        supports_transparent_background: true,
+        supports_mask: false,
+    };
+    let image_only = Switches {
+        slack: Default::default(),
+        media: MediaToolGate {
+            generate_image: MediaOpGate {
+                providers: vec!["codex_cli".into()],
+                models: vec![codex_model.clone()],
+            },
+            edit_image: MediaOpGate {
+                providers: vec!["codex_cli".into()],
+                models: vec![codex_model],
+            },
+            generate_video: MediaOpGate::default(),
+        },
+        proposals: false,
+        artifacts: false,
+    };
+    let full = serde_json::to_value(describe_with_proposals(
+        &json!({"path": "media.generate_image", "detail": "full"}),
+        &caller,
+        true,
+        false,
+        &image_only,
+    ))
+    .unwrap();
+    let entry = &full["value"]["entry"];
+    assert_eq!(entry["path"], "media.generate_image");
+    assert_eq!(
+        entry["inputSchema"]["properties"]["provider"]["enum"],
+        json!(["auto", "codex_cli"])
+    );
+    assert_eq!(
+        entry["inputSchema"]["properties"]["model"]["enum"],
+        json!(["codex-cli-image"])
+    );
+    assert_eq!(entry["availableModels"].as_array().unwrap().len(), 1);
+    assert_eq!(entry["availableModels"][0]["provider"], "codex_cli");
+    assert_eq!(entry["availableModels"][0]["modelId"], "codex-cli-image");
+    assert_eq!(entry["availableModels"][0]["routeKind"], "byos_cli");
+
+    // Verify `tools/list` schema narrowing (`filter_listed_schema`) restricts provider/model enums
+    // AND preserves exact `(provider, modelId)` pairing via `x-availableModels`.
+    let paired_gate = MediaToolGate {
+        generate_image: MediaOpGate {
+            providers: vec!["openai".into(), "grok_cli".into()],
+            models: vec![
+                MediaGateModel {
+                    provider: "openai".into(),
+                    model_id: "gpt-image-2.6-sunburst".into(),
+                    display_name: "GPT Image 2.6".into(),
+                    route_kind: Some("byok".into()),
+                    route_detail: Some("OPENAI_API_KEY".into()),
+                    supports_transparent_background: true,
+                    supports_mask: true,
+                },
+                MediaGateModel {
+                    provider: "grok_cli".into(),
+                    model_id: "grok-cli-image".into(),
+                    display_name: "Grok CLI Image".into(),
+                    route_kind: Some("byos_cli".into()),
+                    route_detail: Some("grok CLI".into()),
+                    supports_transparent_background: false,
+                    supports_mask: false,
+                },
+            ],
+        },
+        edit_image: MediaOpGate::default(),
+        generate_video: MediaOpGate::default(),
+    };
+    let mut listed = json!({
+        "type": "object",
+        "properties": {
+            "provider": { "type": "string", "enum": ["auto", "openai", "google", "codex_cli", "grok_cli"] },
+            "model": { "type": "string", "description": "Model id." }
+        }
+    });
+    paired_gate.filter_listed_schema("media.generate_image", listed.as_object_mut().unwrap());
+    assert_eq!(
+        listed["properties"]["provider"]["enum"],
+        json!(["auto", "openai", "grok_cli"])
+    );
+    assert_eq!(
+        listed["properties"]["model"]["enum"],
+        json!(["gpt-image-2.6-sunburst", "grok-cli-image"])
+    );
+    assert_eq!(listed["x-availableModels"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["x-availableModels"][0]["provider"], "openai");
+    assert_eq!(listed["x-availableModels"][1]["provider"], "grok_cli");
+    assert!(
+        listed["properties"]["model"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("openai:gpt-image-2.6-sunburst, grok_cli:grok-cli-image")
+    );
+
+    // Video stays hidden when only image models are configured.
+    let video_missing = serde_json::to_value(describe_with_proposals(
+        &json!({"paths": ["media.generate_video"], "detail": "full"}),
+        &caller,
+        true,
+        false,
+        &image_only,
+    ))
+    .unwrap();
+    assert!(
+        video_missing["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        video_missing["value"]["missing"].as_array().unwrap().len(),
+        1
+    );
 }

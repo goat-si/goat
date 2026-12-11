@@ -1,0 +1,28 @@
+{
+  "name": "@goat2/browser-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./shared/browserPolicy": "./src/shared/browserPolicy.ts",
+    "./shared/cdpPayloadScrub": "./src/shared/cdpPayloadScrub.ts",
+    "./shared/secretForms": "./src/shared/secretForms.ts",
+    "./shared/cookieValues": "./src/shared/cookieValues.ts",
+    "./shared/pageSecrets": "./src/shared/pageSecrets.ts",
+    "./shared/readOnlyEvaluate": "./src/shared/readOnlyEvaluate.ts",
+    "./shared/clickTargetProbe": "./src/shared/clickTargetProbe.ts",
+    "./shared/dragProbe": "./src/shared/dragProbe.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "sync:js": "node scripts/sync-direct-cdp-js.mjs --write",
+    "check:parity": "node scripts/sync-direct-cdp-js.mjs --check"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
