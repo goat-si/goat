@@ -693,7 +693,7 @@ describe("packagePlatformRelease", () => {
       assert.equal(sawWrapper, true);
       assert.equal(sawDesktopEntry, true);
       // Electron takes the app's Linux identity (notification desktop-entry, Wayland app_id, X11 WM_CLASS, launcher
-      // badge) from desktopName; without it the name falls back to "goat-2-nightly.desktop", which nothing ships.
+      // badge) from desktopName; without it Electron falls back to a slug of the product name, which no shipped entry has.
       assert.equal((appPackage as Record<string, unknown> | null)?.desktopName, "goat2-desktop-nightly.desktop");
       assert.equal(sawPubKey, true);
       assert.equal(removedDefaultAsar, true);
