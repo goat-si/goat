@@ -411,7 +411,7 @@ export async function serveExtendedTabOp(input: {
         // A target in view but covered is refused before anything goes out. After the scroll into view, a target
         // still clipped or covered is refused before any mouse event as scrolled_* (the scroll went out, no click).
         const coveredInPlace = async (before: { readonly x: number; readonly y: number; readonly backendNodeId: number; readonly frameId?: string }) =>
-          (await clickTargetBlocked(port, lease, tabRef, target, before, deadline)) === "occluded" ? refused("occluded") : null;
+          (await clickTargetBlocked(port, lease, tabRef, target, before, deadline, true)) === "occluded" ? refused("occluded") : null;
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, coveredInPlace);
         if ("kind" in pt) return pt;
         const blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline);

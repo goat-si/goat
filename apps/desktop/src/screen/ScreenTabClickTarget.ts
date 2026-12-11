@@ -12,6 +12,8 @@ export async function clickTargetBlocked(
   target: ScreenTabTarget,
   point: { readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string },
   deadline: number,
+  /** Before the scroll only "occluded" matters, which the viewport fallback can never answer: skip that read. */
+  probeOnly = false,
 ): Promise<"not_in_viewport" | "occluded" | null> {
   if (target.kind === "point" || point.backendNodeId === undefined) return null;
   // The click point is in the top-level viewport (frame quads are translated there, OopifRouting.ts). The probe tells
@@ -27,6 +29,7 @@ export async function clickTargetBlocked(
       if (probed.state === "visible") return null;
     }
   }
+  if (probeOnly) return null;
   const metrics = await lease.send("Page.getLayoutMetrics", {});
   if (isRefusal(metrics)) return null;
   const viewport = (metrics.result["cssLayoutViewport"] ?? metrics.result["layoutViewport"]) as
