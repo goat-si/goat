@@ -115,6 +115,9 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   let refreshFlight: Promise<void> | undefined;
   let refreshAgain = false;
   let pollUntil = 0;
+  // A sign-in this store started whose pending state no successful status read has shown yet: it keeps the poll alive
+  // when the first read after the login request fails.
+  let startedSignIn: string | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
   const set = (next: Partial<McpOAuthSnapshot>) => {
@@ -124,7 +127,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
 
   const schedulePoll = () => {
     if (pollTimer !== null || listeners.size === 0) return;
-    const pending = Object.values(snapshot.connections).some((c) => c.state === "pending");
+    const pending = startedSignIn !== null || Object.values(snapshot.connections).some((c) => c.state === "pending");
     if (!pending || now() > pollUntil) return;
     pollTimer = setTimeout(() => {
       pollTimer = null;
@@ -167,6 +170,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
         schedulePoll();
         return;
       }
+      startedSignIn = null;
       set({ phase: "ready", connections });
       schedulePoll();
     } catch {
@@ -200,6 +204,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       }
       deps.openUrl(url);
       pollUntil = Math.min(started.expiresAtMs, now() + 10 * 60_000);
+      startedSignIn = server;
       set({ busy: null });
       // An earlier status read may predate the login request.
       await refresh();
