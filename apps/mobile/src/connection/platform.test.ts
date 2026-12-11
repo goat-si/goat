@@ -544,7 +544,7 @@ describe("mobile connection platform wakeups and network transitions", () => {
       for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "WIFI" });
       await new Promise((resolve) => setImmediate(resolve));
       // A "wifi" or "cellular" state would unpause the room's socket and its ping ticker while GOAT is in the background.
-      expect(native.updateActiveAccountRoomsNetworkState.mock.calls.map(([state]) => state)).toEqual(["offline"]);
+      expect(native.updateActiveAccountRoomsNetworkState.mock.calls.map((call) => (call as ReadonlyArray<unknown>)[0])).toEqual(["offline"]);
     } finally {
       await Effect.runPromise(Fiber.interrupt(fiber));
     }
