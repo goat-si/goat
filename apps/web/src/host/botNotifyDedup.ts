@@ -5,6 +5,7 @@ export {
   botResultWatermarkSeed,
   createBotNotifyDeduper,
   createBotResultWatermarks,
+  isBotNoReplyPlaceholder,
   normalizeBotBubbleText,
   userMessageIdForRequest,
   type BotNotifyDeduper,

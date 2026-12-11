@@ -36,6 +36,42 @@ pub fn is_silent_reply(text: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
 
+/// Whole replies a model writes when it means to say nothing at all (Codex models told to "end
+/// your turn silently with NO final message" write one instead of nothing), matched after the
+/// wrapping in [NO_REPLY_WRAPPING] is dropped, `_`/`-` read as spaces, case ignored.
+const NO_REPLY_PHRASES: [&str; 8] = [
+    "no response",
+    "no reply",
+    "no final message",
+    "no further response",
+    "no response needed",
+    "no reply needed",
+    "응답 없음",
+    "답변 없음",
+];
+
+/// Characters that may wrap a placeholder: brackets, emphasis, quotes and closing punctuation (never
+/// backticks: a marker quoted as code is ordinary text, as in [is_silent_reply]).
+const NO_REPLY_WRAPPING: &[char] = &[
+    '(', ')', '[', ']', '<', '>', '*', '_', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
+];
+
+/// Whether a bot's whole final message says nothing for the person: a silent marker
+/// ([is_silent_reply]) or a placeholder such as "No response." or "(no reply)". Such a message is
+/// never sent as the bot's reply. Only the whole reply matches: "No response from the server yet."
+/// is an answer. The bot chat applies the same rule (`@goat2/client` `isBotNoReplyPlaceholder`).
+pub fn is_no_reply_placeholder(text: &str) -> bool {
+    if is_silent_reply(text) {
+        return true;
+    }
+    let core = text
+        .trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c))
+        .replace(['_', '-'], " ")
+        .to_lowercase();
+    let core = core.split_whitespace().collect::<Vec<_>>().join(" ");
+    NO_REPLY_PHRASES.contains(&core.as_str())
+}
+
 /// Parses a standalone `<decision>NOTIFY</decision>` or `<decision>DONT_NOTIFY</decision>` element
 /// outside fenced markdown code blocks (` ``` ` / `~~~`) and inline backticks, matching only when
 /// it is the final non-empty line outside code blocks.
@@ -213,5 +249,33 @@ mod tests {
         );
         assert_eq!(prose.push("!"), StreamHoldAction::Emit("!".into()));
         assert_eq!(prose.finish(), Some(String::new()));
+    }
+
+    #[test]
+    fn no_reply_placeholders_match_whole_replies_only() {
+        for placeholder in [
+            "NO_REPLY",
+            "No response.",
+            "(no response)",
+            "*No reply.*",
+            "[no_response]",
+            "No final message.",
+            "  no-reply  ",
+            "[SILENT]",
+            "nothing_to_do",
+            "(응답 없음)",
+        ] {
+            assert!(is_no_reply_placeholder(placeholder), "{placeholder:?}");
+        }
+        for answer in [
+            "",
+            "No response from the staging server yet.",
+            "No.",
+            "None.",
+            "I sent no reply because the thread was closed.",
+            "```\nNO_REPLY\n```",
+        ] {
+            assert!(!is_no_reply_placeholder(answer), "{answer:?}");
+        }
     }
 }

@@ -156,11 +156,13 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
 }
 
 #[tokio::test]
-async fn a_person_message_to_a_bot_keeps_its_answer_even_when_it_reads_like_a_marker() {
+/// A person's message is never left in silence (the rule this test kept since W3-Routines S3a), and a bare marker is no
+/// answer either (goat2_fix-bot-codex-no-response): the person hears that the bot finished without a reply.
+async fn a_person_message_to_a_bot_gets_an_honest_line_never_a_bare_marker() {
     let (_dir, host, fake) = open_host(false).await;
     let thread = create_bot_thread(&host, "direct-bot").await;
 
-    // Direct: the person's own message answered with a marker still gets that answer.
+    // Direct: the person's own message answered with only a marker gets the honest line.
     person_says(
         &host,
         &thread,
@@ -175,7 +177,7 @@ async fn a_person_message_to_a_bot_keeps_its_answer_even_when_it_reads_like_a_ma
         &host,
         &thread,
         "the direct answer",
-        |e| matches!(e, LogEvent::UserNotified(n) if n.text == "nothing_to_do"),
+        |e| matches!(e, LogEvent::UserNotified(n) if n.text == crate::bot::guards::SESSION_NO_REPLY),
     )
     .await;
 
@@ -210,12 +212,30 @@ async fn a_person_message_to_a_bot_keeps_its_answer_even_when_it_reads_like_a_ma
     .await;
     assert!(fake.finish_turn(&thread, "[SILENT]"));
     wait_settled(svc, &created.scheduled_task_id).await;
-    wait_for_line(
-        &host,
-        &thread,
-        "the mixed run's answer",
-        |e| matches!(e, LogEvent::UserNotified(n) if n.text == "[SILENT]"),
-    )
-    .await;
+    // The mixed run's line is the second one (the first answered the direct message).
+    let no_reply_lines = |lines: &[goat2_contracts::LogLine]| {
+        lines
+            .iter()
+            .filter(|l| matches!(&l.event, LogEvent::UserNotified(n) if n.text == crate::bot::guards::SESSION_NO_REPLY))
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let lines = loop {
+        let lines = host.store().read_after(&thread, 0).unwrap();
+        if no_reply_lines(&lines) == 2 {
+            break lines;
+        }
+        // discipline-allow: test-wall-clock deadline of a bounded wait loop
+        assert!(
+            Instant::now() < deadline,
+            "the mixed run's line never reached the log"
+        );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(
+        !lines.iter().any(|l| matches!(&l.event, LogEvent::UserNotified(n) if n.text == "nothing_to_do" || n.text == "[SILENT]")),
+        "a bare marker never reaches the person"
+    );
     host.shutdown().await;
 }
