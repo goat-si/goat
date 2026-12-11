@@ -129,6 +129,28 @@ describe("ArtifactsFeedController", () => {
     expect(h.feed().scopes.local?.deletedArtifactIds).not.toContain("a");
   });
 
+  it("tombstones an artifact a complete re-list no longer has, and only a complete one", async () => {
+    // Deleted while this client was away: no artifact_updated ever arrives, only its absence from the re-list.
+    const h = harness([
+      { artifacts: [record("a", 2), record("b", 1)] },
+      { artifacts: [record("b", 1)] },
+    ]);
+    h.controller.onOpen(); h.status({ artifacts: true }); h.controller.use(null);
+    await h.answerList();
+    h.controller.onFrame({ type: "error", subId: subIdOf(h.sent)!, code: "artifacts_resync", message: "" } as unknown as HostFrame);
+    await h.answerList();
+    expect(h.feed().scopes.local?.artifacts.map((a) => a.artifactId)).toEqual(["b"]);
+    expect(h.feed().scopes.local?.deletedArtifactIds).toEqual(["a"]);
+
+    // A re-list cut short by the page cap proves nothing about absence: no tombstone.
+    const capped = harness([{ artifacts: [record("a", 2)] }, ...Array.from({ length: 20 }, (_, i) => ({ artifacts: [record("x" + i, 1)], nextCursor: "c" + i }))]);
+    capped.controller.onOpen(); capped.status({ artifacts: true }); capped.controller.use(null);
+    await capped.answerList();
+    capped.controller.onFrame({ type: "error", subId: subIdOf(capped.sent)!, code: "artifacts_resync", message: "" } as unknown as HostFrame);
+    for (let i = 0; i < 20; i += 1) await capped.answerList();
+    expect(capped.feed().scopes.local?.deletedArtifactIds).toEqual([]);
+  });
+
   it("serves another machine only when the host forwards artifacts, and stops watching status when unused", () => {
     const h = harness([]);
     h.controller.onOpen();

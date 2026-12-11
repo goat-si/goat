@@ -260,6 +260,8 @@ export class ArtifactsFeedController {
       cursor = value?.artifactList?.nextCursor ?? undefined;
       if (!cursor) break;
     }
+    // Deleted while no feed reached this client (offline, a resync): only a complete re-list shows its absence.
+    if (!cursor) for (const id of scope.byId.keys()) if (!listed.has(id) && !scope.fresh.has(id)) scope.tombstones.add(id);
     const next = new Map<string, ArtifactRecord>();
     for (const [id, artifact] of listed) if (!scope.deleted.has(id)) next.set(id, artifact);
     for (const id of scope.fresh) {
