@@ -1411,3 +1411,246 @@ async fn usage_notification_does_not_rearm_deferred_finalize() {
         "usage must not postpone a settled turn"
     );
 }
+
+#[tokio::test]
+async fn fail_process_marks_closing_before_emitting_turn_finished() {
+    let (shared, mut rx) = test_shared();
+    shared.state.lock().expect("state").turn = Some(active_turn(1, "hello"));
+    assert!(!shared.closing.load(Ordering::SeqCst));
+    // Calling settle_with_closing(..., true) without terminate() proves closing is flipped
+    // under the state lock before TurnFinished is emitted.
+    assert!(shared.settle_with_closing("turn-1", 1, Err("boom".into()), true));
+    assert!(
+        shared.closing.load(Ordering::SeqCst),
+        "closing must be set before TurnFinished is emitted on restart/teardown settle"
+    );
+    let saw_finished = std::iter::from_fn(|| rx.try_recv().ok())
+        .any(|e| matches!(e, EngineEvent::TurnFinished { .. }));
+    assert!(saw_finished);
+
+    // Rejected steer that rolls back to an earlier active prompt must NOT mark closing.
+    let (shared2, _rx2) = test_shared();
+    let mut turn2 = active_turn(1, "hello");
+    turn2.active_prompts.insert(1);
+    turn2.prompt_seq = 2;
+    turn2.active_prompts.insert(2);
+    shared2.state.lock().expect("state").turn = Some(turn2);
+    assert!(!shared2.settle_with_closing("turn-1", 2, Err("busy".into()), true));
+    assert!(
+        !shared2.closing.load(Ordering::SeqCst),
+        "rolled-back rejected steer must not mark session closing"
+    );
+}
+
+#[tokio::test]
+async fn unhandled_ext_notification_does_not_rearm_deferred_finalize() {
+    let (shared, _rx) = test_shared();
+    let mut turn = active_turn(1, "hello");
+    turn.prompt_settled = Some(Ok(json!({"stopReason": "end_turn"})));
+    shared.state.lock().expect("state").turn = Some(turn);
+    shared.rearm_deferred_finalize();
+    let generation = shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_ref()
+        .unwrap()
+        .finalize_generation;
+    shared.on_notification("vendor/unhandled_ping", json!({"ok": true}));
+    let after = shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_ref()
+        .unwrap()
+        .finalize_generation;
+    assert_eq!(
+        after, generation,
+        "unhandled ext_notification with zero events must not postpone deferred finalize"
+    );
+}
+
+#[tokio::test]
+async fn has_pending_background_work_includes_running_carryover_subagents() {
+    let (shared, _rx) = test_shared();
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    assert!(!session.has_pending_background_work());
+    {
+        let mut state = shared.state.lock().expect("state");
+        let mut out = Vec::new();
+        let mut turn = active_turn(1, "hello");
+        let mut turn_ref = Some(crate::subagents::TurnRef {
+            turn_id: "turn-1",
+            projector: &mut turn.projector,
+        });
+        state.subagents.root_tool(
+            shared.flavor.as_ref(),
+            false,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-bg-sub",
+                "name": "task",
+                "title": "Background subagent",
+                "status": "in_progress",
+                "rawInput": {"description": "run task", "subagent_type": "explore"}
+            }),
+            &mut turn_ref,
+            &mut out,
+        );
+    }
+    assert!(
+        session.has_pending_background_work(),
+        "running subagent with state.turn == None must prevent host idle eviction"
+    );
+}
+
+#[test]
+fn generic_acp_v2_subagent_events_handle_null_state_and_direction_guards() {
+    use crate::registry::agents::claude::extract_claude_subagent_session_event;
+    // 1) session_message sent BY child itself must be ignored (direction guard).
+    let self_sent = json!({
+        "sessionId": "child-1",
+        "update": {
+            "sessionUpdate": "session_message",
+            "messageId": "m-1",
+            "senderSessionId": "child-1",
+            "content": [{"type": "text", "text": "outbound reply"}]
+        }
+    });
+    assert!(
+        extract_claude_subagent_session_event(&self_sent).is_none(),
+        "outbound session_message from child must be ignored"
+    );
+
+    // 2) session_message addressed to another recipient must be ignored.
+    let wrong_recipient = json!({
+        "sessionId": "child-1",
+        "update": {
+            "sessionUpdate": "session_message",
+            "messageId": "m-2",
+            "senderSessionId": "root",
+            "recipientSessionId": "child-2",
+            "content": [{"type": "text", "text": "for sibling"}]
+        }
+    });
+    assert!(
+        extract_claude_subagent_session_event(&wrong_recipient).is_none(),
+        "session_message addressed to another session must be ignored"
+    );
+
+    // 3) subagent_update with omitted/null state and title must still parse (not return None).
+    let title_only = json!({
+        "sessionId": "root",
+        "update": {
+            "sessionUpdate": "subagent_update",
+            "sessionId": "child-1",
+            "title": "Analyzing module",
+            "state": null
+        }
+    });
+    assert!(
+        extract_claude_subagent_session_event(&title_only).is_some(),
+        "subagent_update with null state and title should be accepted"
+    );
+}
+
+#[test]
+fn prompt_rpc_error_preserves_structured_data_and_redacts_secrets_and_provider_tokens() {
+    let msg = shared_prompt::format_prompt_rpc_error(
+        "Request failed with Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig and sk-providerSecret123456",
+        Some(&json!({
+            "details": "context limit exceeded for token=secret-tok-999 x-api-key: raw-key-abc123"
+        })),
+        &["secret-tok-999".into()],
+    );
+    assert!(msg.contains("context limit exceeded"), "{msg}");
+    assert!(!msg.contains("secret-tok-999"), "{msg}");
+    assert!(!msg.contains("eyJhbGciOiJIUzI1NiJ9"), "{msg}");
+    assert!(!msg.contains("sk-providerSecret123456"), "{msg}");
+    assert!(!msg.contains("raw-key-abc123"), "{msg}");
+}
+
+#[test]
+fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let empty_audio = dir.path().join("empty.wav");
+    std::fs::write(&empty_audio, b"").expect("write empty");
+    let bad_pdf = dir.path().join("broken.pdf");
+    std::fs::write(&bad_pdf, b"not-a-pdf-header").expect("write bad pdf");
+    let huge_audio = dir.path().join("huge.mp3");
+    let file = std::fs::File::create(&huge_audio).expect("create huge");
+    file.set_len(21 * 1024 * 1024).expect("set_len");
+
+    let init = InitializeInfo {
+        prompt_image: true,
+        prompt_audio: true,
+        prompt_embedded_context: true,
+        ..Default::default()
+    };
+    let inputs_with = |id: &str, name: &str, mime: &str| {
+        vec![EngineInput {
+            input_id: InputId::from("in-1"),
+            text: "Please inspect this attachment".into(),
+            attachments: vec![goat2_contracts::ChatAttachment {
+                id: id.into(),
+                kind: goat2_contracts::ChatAttachmentType::File,
+                name: name.into(),
+                mime_type: mime.into(),
+                size_bytes: 128,
+            }],
+            source: goat2_contracts::InputSource::User,
+        }]
+    };
+
+    let empty_err = shared_prompt::build_prompt_blocks_with_resolver(
+        &inputs_with("a-empty", "empty.wav", "audio/wav"),
+        None,
+        &init,
+        |_| Some(empty_audio.clone()),
+    )
+    .expect_err("empty audio attachment must fail instead of silently dropping");
+    assert!(empty_err.contains("empty.wav"), "{empty_err}");
+
+    let pdf_err = shared_prompt::build_prompt_blocks_with_resolver(
+        &inputs_with("a-pdf", "broken.pdf", "application/pdf"),
+        None,
+        &init,
+        |_| Some(bad_pdf.clone()),
+    )
+    .expect_err("invalid PDF attachment must fail instead of silently dropping");
+    assert!(pdf_err.contains("broken.pdf"), "{pdf_err}");
+
+    let huge_err = shared_prompt::build_prompt_blocks_with_resolver(
+        &inputs_with("a-huge", "huge.mp3", "audio/mpeg"),
+        None,
+        &init,
+        |_| Some(huge_audio.clone()),
+    )
+    .expect_err("oversized audio attachment must fail instead of silently dropping");
+    assert!(huge_err.contains("huge.mp3"), "{huge_err}");
+}
+
+#[test]
+fn text_generation_declines_legacy_elicitation_with_action_envelope() {
+    use super::shared_requests::text_generation_request_reply;
+    assert_eq!(
+        text_generation_request_reply("session/elicitation"),
+        Some(json!({ "action": { "action": "decline" } }))
+    );
+    assert_eq!(
+        text_generation_request_reply("_session/elicitation"),
+        Some(json!({ "action": { "action": "decline" } }))
+    );
+    assert_eq!(
+        text_generation_request_reply("elicitation/create"),
+        Some(json!({ "action": "decline" }))
+    );
+    assert_eq!(
+        text_generation_request_reply("session/request_permission"),
+        Some(json!({ "outcome": { "outcome": "cancelled" } }))
+    );
+}

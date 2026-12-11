@@ -1241,9 +1241,23 @@ impl SubagentTracker {
             SubagentSessionEvent::State {
                 child_session_id,
                 status,
+                title,
                 result,
                 ..
-            } => self.child_state(flavor, &child_session_id, status, result, turn, out),
+            } => {
+                if let Some(new_title) = title
+                    && let Some(index) = self.by_child(&child_session_id)
+                    && self.subagents[index].title.as_deref() != Some(new_title.as_str())
+                {
+                    self.subagents[index].title = Some(new_title);
+                    if status.is_none() {
+                        self.emit_live(index, turn, out);
+                    }
+                }
+                if let Some(status) = status {
+                    self.child_state(flavor, &child_session_id, status, result, turn, out);
+                }
+            }
             SubagentSessionEvent::Delegation {
                 child_session_id,
                 delegation_id,
@@ -1334,6 +1348,14 @@ impl SubagentTracker {
         self.subagents
             .iter()
             .any(|s| s.owner_turn_id == turn_id && blocks_settlement(s.status.clone()))
+    }
+
+    /// True while any tracked subagent (including carried-over background subagents after their
+    /// parent turn settled) is still non-terminal.
+    pub fn has_running(&self) -> bool {
+        self.subagents
+            .iter()
+            .any(|s| !is_terminal(s.status.clone()))
     }
 
     /// Before the turn's projector finishes: held tools that never became subagents are tools.

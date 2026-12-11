@@ -385,7 +385,8 @@ pub enum SubagentSessionEvent {
     State {
         child_session_id: String,
         parent_session_id: Option<String>,
-        status: TurnItemStatus,
+        status: Option<TurnItemStatus>,
+        title: Option<String>,
         result: Option<String>,
     },
     /// The parent handed the child its prompt; `delegation_id` is the parent's Agent/Task tool id.
@@ -849,8 +850,8 @@ pub trait AcpFlavor: Send + Sync + 'static {
         false
     }
     /// v1 `extractSubagentSessionEvent`. `params` is the whole `session/update` params object.
-    fn extract_subagent_session_event(&self, _params: &Value) -> Option<SubagentSessionEvent> {
-        None
+    fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
+        crate::registry::agents::claude::extract_claude_subagent_session_event(params)
     }
     /// v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`, `adapter.ts:6394-6407`):
     /// when a turn completes, any remaining non-terminal subagent belonging to that turn

@@ -94,37 +94,66 @@ pub fn extract_claude_subagent_session_event(params: &Value) -> Option<SubagentS
     match update.get("sessionUpdate").and_then(Value::as_str)? {
         "subagent_update" => {
             let child = update.get("sessionId")?.as_str()?.to_owned();
-            let state = update.get("state")?.as_object()?;
-            let kind = state.get("state")?.as_str()?;
-            let stop = match state.get("stopReason") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) => Some(s.as_str()),
-                Some(_) => return None,
-            };
-            let error = match state.get("error") {
-                None | Some(Value::Null) => None,
-                Some(error) => Some(error.get("message")?.as_str()?.to_owned()),
-            };
-            let unfinished = stop.and_then(unfinished_stop_message);
-            let status = if kind == "running" || kind == "requires_action" {
-                TurnItemStatus::Running
-            } else if stop == Some("error") || unfinished.is_some() {
-                TurnItemStatus::Failed
-            } else if stop == Some("cancelled") || kind == "unknown" {
-                TurnItemStatus::Cancelled
-            } else {
-                TurnItemStatus::Completed
+            let title = update
+                .get("title")
+                .or_else(|| update.get("description"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let (status, result) = match update.get("state") {
+                None | Some(Value::Null) => {
+                    title.as_ref()?;
+                    (None, None)
+                }
+                Some(raw_state) => {
+                    let state = raw_state.as_object()?;
+                    let kind = state.get("state")?.as_str()?;
+                    let stop = match state.get("stopReason") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) => Some(s.as_str()),
+                        Some(_) => return None,
+                    };
+                    let error = match state.get("error") {
+                        None | Some(Value::Null) => None,
+                        Some(error) => Some(error.get("message")?.as_str()?.to_owned()),
+                    };
+                    let unfinished = stop.and_then(unfinished_stop_message);
+                    let status = if kind == "running" || kind == "requires_action" {
+                        TurnItemStatus::Running
+                    } else if stop == Some("error") || unfinished.is_some() {
+                        TurnItemStatus::Failed
+                    } else if stop == Some("cancelled") || kind == "unknown" {
+                        TurnItemStatus::Cancelled
+                    } else {
+                        TurnItemStatus::Completed
+                    };
+                    (
+                        Some(status),
+                        error.or_else(|| unfinished.map(str::to_owned)),
+                    )
+                }
             };
             Some(SubagentSessionEvent::State {
                 child_session_id: child,
                 parent_session_id: session.map(str::to_owned),
                 status,
-                result: error.or_else(|| unfinished.map(str::to_owned)),
+                title,
+                result,
             })
         }
         "session_message" => {
+            let child = session?;
             let delegation_id = update.get("messageId")?.as_str()?.to_owned();
-            let parent = optional_string(update.as_object()?, "senderSessionId").ok()?;
+            let obj = update.as_object()?;
+            let parent = optional_string(obj, "senderSessionId").ok()?;
+            let recipient = optional_string(obj, "recipientSessionId").ok()?;
+            // Direction guard: ignore outbound messages sent by the child itself or addressed to
+            // a different session so they never overwrite the child's inbound delegation.
+            if parent.as_deref() == Some(child) || recipient.as_deref().is_some_and(|r| r != child)
+            {
+                return None;
+            }
             let blocks = update.get("content")?.as_array()?;
             let mut texts = Vec::new();
             for block in blocks {
@@ -141,7 +170,7 @@ pub fn extract_claude_subagent_session_event(params: &Value) -> Option<SubagentS
                 }
             }
             Some(SubagentSessionEvent::Delegation {
-                child_session_id: session?.to_owned(),
+                child_session_id: child.to_owned(),
                 parent_session_id: parent,
                 delegation_id,
                 prompt: texts.join("\n"),
@@ -207,7 +236,7 @@ mod tests {
     fn child_state_and_delegation_events() {
         let state = |state: Value| json!({"sessionId": "root", "update": {"sessionUpdate": "subagent_update", "sessionId": "child", "state": state}});
         let event = |s| match extract_claude_subagent_session_event(&state(s)).unwrap() {
-            SubagentSessionEvent::State { status, result, .. } => (status, result),
+            SubagentSessionEvent::State { status, result, .. } => (status.unwrap(), result),
             other => panic!("{other:?}"),
         };
         assert_eq!(

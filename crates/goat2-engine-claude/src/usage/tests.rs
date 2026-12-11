@@ -354,3 +354,19 @@ fn rate_limit_event_scales_fraction_and_merges_windows() {
         ]
     );
 }
+
+#[test]
+fn auto_compact_window_accepts_k_and_m_shorthand_suffixes() {
+    let empty_settings = Map::new();
+    let resolve = |raw: &str| {
+        resolve_auto_compact_window("claude-sonnet-4-5", &empty_settings, &[], &|k| {
+            (k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW").then(|| raw.to_owned())
+        })
+    };
+    assert_eq!(resolve("200k"), Some(200_000));
+    assert_eq!(resolve("200K"), Some(200_000));
+    assert_eq!(resolve("1m"), Some(1_000_000));
+    assert_eq!(resolve("1M"), Some(1_000_000));
+    assert_eq!(resolve("50k"), None);
+    assert_eq!(resolve("0200k"), None);
+}

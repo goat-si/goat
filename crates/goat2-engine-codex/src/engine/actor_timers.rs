@@ -93,9 +93,12 @@ impl Actor {
             Err(CallError::SendRefused) => self.finish_dispatch(TurnStartResult::Declined {
                 reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
             }),
-            Err(CallError::Rpc(error)) => self.finish_dispatch(TurnStartResult::Declined {
-                reason: error.message,
-            }),
+            Err(CallError::Rpc(error)) => {
+                let reason = crate::retry::active_writer_message(error.code, &error.message)
+                    .map(str::to_owned)
+                    .unwrap_or(error.message);
+                self.finish_dispatch(TurnStartResult::Declined { reason });
+            }
             Err(error) => self.finish_dispatch(TurnStartResult::Unknown {
                 reason: error.to_string(),
             }),

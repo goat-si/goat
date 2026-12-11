@@ -227,6 +227,165 @@ async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
 }
 
 #[tokio::test]
+async fn non_engine_runless_request_refuses_switch_without_interrupting_active_run() {
+    use std::time::Duration;
+
+    use goat2_contracts::{
+        ClientFrame, LogEvent, ModelSelection, ProviderInstanceId, RequestId, RequestKind,
+        RequestOpened, RuntimeMode, ThreadKind,
+    };
+    use tokio::sync::oneshot;
+
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+    };
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    host.command(ClientFrame::SetProviderInstance {
+        req_id: "r".into(),
+        client_request_id: "add-codex-2-runless".into(),
+        instance_id: "codex-2".into(),
+        driver: "codex".into(),
+        acp_agent_id: None,
+        enabled: true,
+        display_name: Some("Account 2".into()),
+        config: Default::default(),
+        environment: Vec::new(),
+        machine: None,
+    })
+    .await
+    .unwrap();
+
+    let thread_id = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "start-runless-blocker".into(),
+            kind: ThreadKind::User,
+            title: Some("runless blocker".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("hello".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    let mut poll = tokio::time::interval(Duration::from_millis(10));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.active_turn(&thread_id).is_none() {
+            poll.tick().await;
+        }
+    })
+    .await
+    .expect("active turn started");
+
+    host.append(
+        &thread_id,
+        vec![LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            computer_use_app: None,
+            opened_at: None,
+            request_id: RequestId::new("req-host-runless"),
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Host question".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
+            code_cell_approval: None,
+        })],
+    )
+    .expect("append non-engine runless request");
+
+    let actor = host.actor(&thread_id).unwrap();
+    let (tx, rx) = oneshot::channel();
+    actor
+        .send(Msg::SwitchProvider {
+            selection: ModelSelection {
+                instance_id: ProviderInstanceId::new("codex-2"),
+                model: "gpt-6.1-alpha".into(),
+                options: None,
+            },
+            defer_if_busy: false,
+            runtime_mode: None,
+            follow_up_mode: None,
+            reply: tx,
+        })
+        .unwrap();
+
+    let err = rx
+        .await
+        .unwrap()
+        .expect_err("switch must be refused while a non-engine runless request is open");
+    assert_eq!(err.code, Reason::InvalidRequest);
+    assert!(
+        err.message.contains("Answer the open request"),
+        "unexpected refusal message: {}",
+        err.message
+    );
+    assert!(
+        fake.active_turn(&thread_id).is_some(),
+        "active engine turn must not be interrupted when switch is refused"
+    );
+    assert!(
+        host.store()
+            .fold(&thread_id)
+            .unwrap()
+            .active_run_id
+            .is_some(),
+        "active run must remain running"
+    );
+
+    fake.finish_turn(&thread_id, "done");
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold_thread() {
     use std::time::Duration;
 

@@ -178,8 +178,8 @@ impl Shared {
                 for event in events {
                     self.on_flavor_event(event);
                 }
-                self.rearm_deferred_finalize();
                 if had_events {
+                    self.rearm_deferred_finalize();
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }

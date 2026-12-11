@@ -1613,3 +1613,224 @@ fn detects_plan_mode_from_runtime_mode_or_model_options() {
     );
     assert!(!is_plan_engine_config(&unrelated));
 }
+
+#[tokio::test]
+async fn dropped_interrupt_clears_abort_pending_via_guard() {
+    let (session, mut outbound) = test_session();
+    {
+        let mut interrupt = Box::pin(session.interrupt("turn"));
+        let msg = tokio::select! {
+            _ = &mut interrupt => panic!("interrupt must wait for abort response"),
+            msg = outbound.recv() => msg.expect("abort request"),
+        };
+        let Inbound::Record(req) = msg else {
+            panic!("expected abort record");
+        };
+        assert_eq!(req["type"], "abort");
+        assert!(session.shared.lock().await.abort_pending);
+    }
+    assert!(
+        !session.shared.lock().await.abort_pending,
+        "dropping interrupt future must clear abort_pending"
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn unowned_wake_buffer_compacts_deltas_and_adopts_settled_output() {
+    let (session, mut outbound) = test_session();
+    session.shared.lock().await.turn = None;
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let task = tokio::spawn(pump(
+        in_rx,
+        VecDeque::new(),
+        session.shared.clone(),
+        event_tx,
+        session.client.clone(),
+    ));
+    in_tx
+        .send(Inbound::Record(json!({"type": "agent_start"})))
+        .unwrap();
+    let EngineEvent::ContinuationRequested { key, .. } = events.recv().await.expect("wake offer")
+    else {
+        panic!("expected ContinuationRequested");
+    };
+    for i in 0..4_200 {
+        in_tx
+            .send(Inbound::Record(json!({
+                "type": "message_update",
+                "assistantMessageEvent": {
+                    "type": "text_delta",
+                    "contentIndex": 0,
+                    "delta": format!("chunk-{i} ")
+                }
+            })))
+            .unwrap();
+    }
+    in_tx
+        .send(Inbound::Record(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "text_end",
+                "contentIndex": 0,
+                "content": "final wake output"
+            }
+        })))
+        .unwrap();
+    in_tx
+        .send(Inbound::Record(json!({
+            "type": "message_end",
+            "message": {"role": "assistant", "stopReason": "stop"}
+        })))
+        .unwrap();
+    in_tx
+        .send(Inbound::Record(json!({"type": "agent_settled"})))
+        .unwrap();
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    session
+        .shared
+        .lock()
+        .await
+        .barriers
+        .insert("wake-sync".into(), barrier_tx);
+    in_tx
+        .send(Inbound::Record(json!({
+            "type": "response",
+            "id": "wake-sync",
+            "success": true,
+            "data": {"isStreaming": false}
+        })))
+        .unwrap();
+    barrier_rx.await.unwrap();
+    let len = session
+        .shared
+        .lock()
+        .await
+        .wake
+        .as_ref()
+        .map(|(_, records)| records.len())
+        .unwrap_or(0);
+    assert!(len <= 4_096, "wake record buffer must stay bounded: {len}");
+
+    // Adopt the settled wake via start_continuation: idle probe must start and finish the turn
+    // with the preserved final output.
+    let res = session
+        .start_continuation(
+            &key,
+            Vec::new(),
+            &TurnSettings {
+                model: "m".into(),
+                provider_options: None,
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: None,
+                sandbox_network_access: false,
+                cwd: "/tmp".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(res, TurnStartResult::Accepted { .. }),
+        "expected continuation accepted: {res:?}"
+    );
+    let Inbound::Record(probe) = tokio::time::timeout(Duration::from_secs(3), outbound.recv())
+        .await
+        .expect("idle probe must be sent for settled wake")
+        .expect("probe record")
+    else {
+        panic!("expected get_state probe record");
+    };
+    assert_eq!(probe["type"], "get_state");
+    in_tx
+        .send(Inbound::Record(json!({
+            "type": "response",
+            "id": probe["id"],
+            "success": true,
+            "data": {"isStreaming": false, "isCompacting": false, "pendingMessageCount": 0}
+        })))
+        .unwrap();
+
+    let mut saw_final_text = false;
+    let mut saw_finished = false;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(3), events.recv())
+        .await
+        .expect("event before finish")
+    {
+        match ev {
+            EngineEvent::ItemCompleted { item, .. } => {
+                if let goat2_contracts::TurnItemBody::AssistantMessage { text } = item.body
+                    && text.contains("final wake output")
+                {
+                    saw_final_text = true;
+                }
+            }
+            EngineEvent::TurnFinished { .. } => {
+                saw_finished = true;
+                break;
+            }
+            EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+            _ => {}
+        }
+    }
+    assert!(saw_final_text, "preserved text_end content must be emitted");
+    assert!(saw_finished, "adopted settled wake must finish cleanly");
+    drop(in_tx);
+    task.await.unwrap();
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn unowned_wake_non_delta_overflow_fails_session_visibly() {
+    let (session, _outbound) = test_session();
+    session.shared.lock().await.turn = None;
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let task = tokio::spawn(pump(
+        in_rx,
+        VecDeque::new(),
+        session.shared.clone(),
+        event_tx,
+        session.client.clone(),
+    ));
+    in_tx
+        .send(Inbound::Record(json!({"type": "agent_start"})))
+        .unwrap();
+    for i in 0..4_100 {
+        in_tx
+            .send(Inbound::Record(json!({
+                "type": "message_end",
+                "message": {"role": "assistant", "stopReason": "stop", "n": i}
+            })))
+            .unwrap();
+    }
+    let mut withdrawn = false;
+    let mut exited_reason = None;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(3), events.recv())
+        .await
+        .expect("overflow event")
+    {
+        match ev {
+            EngineEvent::ContinuationWithdrawn { .. } => withdrawn = true,
+            EngineEvent::Exited { reason } => {
+                exited_reason = Some(reason);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(withdrawn, "overflow must withdraw pending continuation");
+    let reason = exited_reason.expect("overflow must exit visibly");
+    assert!(
+        reason.contains("buffered event limit"),
+        "unexpected exit reason: {reason}"
+    );
+    drop(in_tx);
+    task.await.unwrap();
+    session.shutdown().await;
+}
+
+#[test]
+fn pi_capabilities_advertise_native_resume() {
+    let caps = crate::capabilities::for_driver(&EngineDriver::Pi).expect("pi capabilities");
+    assert_eq!(caps.turns.supports_native_resume, Some(true));
+}

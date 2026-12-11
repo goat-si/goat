@@ -146,9 +146,9 @@ impl Inner {
                 }
                 let attempt_result = tokio::select! {
                     _ = self.shutdown.cancelled() => return,
-                    result = tokio::time::timeout(10 * SECOND, runtime.reconnect()) => result,
+                    result = runtime.reconnect_with(10 * SECOND, None) => result,
                 };
-                if matches!(attempt_result, Ok(Ok(()))) {
+                if attempt_result.is_ok() {
                     reconnected = true;
                     break;
                 }
@@ -699,6 +699,9 @@ impl Inner {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        if name == "question" {
+            return;
+        }
         let state = part.get("state").cloned().unwrap_or(Value::Null);
         let now = self.now();
         let Some(turn) = st.active.as_mut() else {

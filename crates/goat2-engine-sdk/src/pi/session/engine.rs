@@ -116,13 +116,6 @@ impl EngineSession for PiSession {
                     reason: "Pi has unowned native activity".into(),
                 };
             }
-            let wake = state.wake.take();
-            if let Some((key, _)) = &wake {
-                state.unowned = false;
-                let _ = self
-                    .events
-                    .send(EngineEvent::ContinuationWithdrawn { key: key.clone() });
-            }
             state.translator.start_turn();
             state.turn = Some(turn.clone());
             state.last_turn = Some(turn.clone());
@@ -152,11 +145,21 @@ impl EngineSession for PiSession {
             // The writer holds the permit across the prompt's write and flush.
             let sent = self.client.send_under(&request, permit).await;
             if let Err(error) = sent {
+                state.turn = None;
+                state.pending_prompts.remove(&id);
+                if matches!(error, CallError::SendRefused) {
+                    return TurnStartResult::Declined {
+                        reason: error.to_string(),
+                    };
+                }
                 return TurnStartResult::Unknown {
                     reason: error.to_string(),
                 };
             }
-            if let Some((_, records)) = wake {
+            let wake = state.wake.take();
+            if let Some((key, records)) = wake {
+                state.unowned = false;
+                let _ = self.events.send(EngineEvent::ContinuationWithdrawn { key });
                 for record in records {
                     if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                         state.settled = Some(record);
@@ -361,9 +364,32 @@ impl EngineSession for PiSession {
             state.abort_pending = true;
             state.idle_probe = None;
         }
+        struct AbortPendingGuard {
+            shared: Arc<Mutex<Shared>>,
+            disarmed: bool,
+        }
+        impl Drop for AbortPendingGuard {
+            fn drop(&mut self) {
+                if !self.disarmed {
+                    if let Ok(mut state) = self.shared.try_lock() {
+                        state.abort_pending = false;
+                    } else {
+                        let shared = Arc::clone(&self.shared);
+                        tokio::spawn(async move {
+                            shared.lock().await.abort_pending = false;
+                        });
+                    }
+                }
+            }
+        }
+        let mut abort_guard = AbortPendingGuard {
+            shared: Arc::clone(&self.shared),
+            disarmed: false,
+        };
         if let Err(error) = self.client.call(json!({"type":"abort"})).await {
             self.finish_abort(turn_id, matches!(error, CallError::Remote(_)))
                 .await;
+            abort_guard.disarmed = true;
             return Err(err(error));
         }
         let cleared = self
@@ -372,6 +398,7 @@ impl EngineSession for PiSession {
             .await
             .map_err(err);
         self.finish_abort(turn_id, false).await;
+        abort_guard.disarmed = true;
         cleared.map(|_| ())
     }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
