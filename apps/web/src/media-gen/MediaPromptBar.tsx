@@ -106,7 +106,7 @@ export function MediaPromptBar({
     ) : menu === "quality" ? (
       <ChoiceChips label={t("mediaGen.studio.quality")} options={resolutions} value={draft.resolution} onPick={(r) => { studio.patch({ resolution: r }); setMenu(null); }} />
     ) : menu === "add" ? (
-      <div className="flex flex-col gap-0.5">
+      <div className="ms-list">
         <button type="button" className="ms-row" onClick={() => { setMenu(null); onAddFile(); }} data-media-add-upload="">
           <span className="ms-row-label">{t("mediaGen.studio.upload")}</span>
         </button>

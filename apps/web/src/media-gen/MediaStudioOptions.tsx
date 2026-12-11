@@ -58,7 +58,7 @@ export function ModelOptions({
 }) {
   const t = useWebT();
   return (
-    <div role="radiogroup" aria-label={t("mediaGen.studio.model")} className="flex flex-col gap-0.5" data-media-model-picker="">
+    <div role="radiogroup" aria-label={t("mediaGen.studio.model")} className="ms-list" data-media-model-picker="">
       {models.map((m) => (
         <button
           key={m.modelId}
@@ -141,7 +141,7 @@ function ReferenceThumb({ reference, onRemove }: { readonly reference: MediaStud
   const src = remote ? fetched : (reference.previewUrl ?? null);
   return (
     <span className="ms-ref" data-media-reference={reference.path}>
-      {src ? <img src={src} alt="" /> : <MediaImageIcon className="m-auto size-4" />}
+      {src ? <img src={src} alt="" /> : <MediaImageIcon className="size-4" />}
       <button type="button" className="ms-ref-remove" aria-label={t("mediaGen.studio.removeReference")} onClick={onRemove}>
         <CloseSmallIcon className="size-2.5" />
       </button>

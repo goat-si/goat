@@ -33,7 +33,8 @@ function resolveEndpoint(): ResolvedEndpoint | null {
   }
   const base = hostHttpBase();
   if (!base) return null;
-  return { base, fetchFn: fetch, token: hostAuthToken() };
+  // Bound: a browser's fetch throws "Illegal invocation" when called as a method of another object.
+  return { base, fetchFn: fetch.bind(globalThis), token: hostAuthToken() };
 }
 
 export function isMediaGenApiAvailable(): boolean {

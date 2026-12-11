@@ -8,7 +8,7 @@
   --media-chip-bg-hover: rgb(12 12 14 / 76%);
   --media-chip-fg: rgb(255 255 255 / 96%);
   --media-shimmer: rgb(0 0 0 / 5%);
-  --media-lightbox-bg: rgb(10 10 11 / 97%);
+  --media-lightbox-bg: rgb(12 12 13);
   --media-lightbox-fg: rgb(255 255 255 / 94%);
   --media-lightbox-muted: rgb(255 255 255 / 58%);
   --media-lightbox-faint: rgb(255 255 255 / 38%);
@@ -20,7 +20,7 @@
 html.dark {
   --media-tile-bg: rgb(255 255 255 / 4%);
   --media-shimmer: rgb(255 255 255 / 6%);
-  --media-lightbox-bg: rgb(2 2 3 / 97%);
+  --media-lightbox-bg: rgb(4 4 5);
 }
 
 /* ---------- Page ---------- */
@@ -644,6 +644,7 @@ html.dark .ms-capsule {
 }
 
 .ms-seg-btn {
+  white-space: nowrap;
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
@@ -871,8 +872,27 @@ video.ms-lb-media {
 
 .ms-ins-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-ins-primary {
+  display: flex;
+  gap: 6px;
+}
+
+.ms-ins-primary [data-media-action="download"] {
+  flex: 1 1 auto;
+}
+
+.ms-ins-tools {
+  display: flex;
   gap: 4px;
+  justify-content: space-between;
+}
+
+.ms-ins-tools .ms-icon-btn {
+  flex: 1 1 0%;
 }
 
 .ms-icon-btn {
@@ -1038,4 +1058,24 @@ video.ms-lb-media {
   align-items: center;
   display: flex;
   gap: 8px;
+}
+
+/* Layout helpers: this page renders outside the v1 boundary, so it does not rely on utility classes. */
+.ms-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ms-ref {
+  align-items: center;
+  color: var(--fg-muted);
+  display: flex;
+  justify-content: center;
 }

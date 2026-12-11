@@ -61,11 +61,14 @@ export function MediaInspector({
   return (
     <div className="ms-inspector" data-media-inspector={item.id}>
       <div className="ms-ins-actions">
+        <div className="ms-ins-primary">
         {extra}
         <button type="button" className="ms-icon-btn" data-primary="" data-media-action="download" disabled={downloading} onClick={() => void handleDownload()}>
           <DownloadIcon className="size-3.5" />
           <span>{downloadFailed ? t("mediaGen.action.retry") : t("mediaGen.action.download")}</span>
         </button>
+        </div>
+        <div className="ms-ins-tools">
         <HintButton
           type="button"
           className="ms-icon-btn"
@@ -103,10 +106,11 @@ export function MediaInspector({
             <TrashIcon className="size-3.5" />
           </HintButton>
         )}
+        </div>
       </div>
 
       {item.prompt ? (
-        <div className="flex flex-col gap-1.5">
+        <div className="ms-stack">
           <p className="ms-ins-prompt" data-expanded={expanded ? "" : undefined} data-media-prompt="">
             {item.prompt}
           </p>
