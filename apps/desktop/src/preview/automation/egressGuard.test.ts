@@ -582,4 +582,132 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
     assert.equal(blocked.length, 1);
     dispose();
   });
+  it("Wave 19: a person's LAN tab keeps its own-origin worker egress once no agent tab is active, never while one is", async () => {
+    type BeforeReqFn = (
+      details: Partial<Electron.OnBeforeRequestListenerDetails>,
+      cb: (response: Electron.CallbackResponse) => void,
+    ) => void;
+    type BeforeRedirFn = (details: Partial<Electron.OnBeforeRedirectListenerDetails>) => void;
+    const hooks: { beforeRequest: BeforeReqFn | null; beforeRedirect: BeforeRedirFn | null } = {
+      beforeRequest: null,
+      beforeRedirect: null,
+    };
+    const session = {
+      webRequest: {
+        onBeforeRequest: (fn: BeforeReqFn | null) => { hooks.beforeRequest = fn; },
+        onBeforeRedirect: (fn: BeforeRedirFn | null) => { hooks.beforeRedirect = fn; },
+        onCompleted: () => {},
+        onErrorOccurred: () => {},
+      },
+    };
+    const tab = (id: number, url: string) => ({
+      id,
+      session,
+      isDestroyed: () => false,
+      getURL: () => url,
+      on: () => {},
+      once: () => {},
+      off: () => {},
+    });
+    let agentActive = true;
+    let dnsGate: Promise<void> | undefined;
+    const lookup = async (host: string) => {
+      if (dnsGate) await dnsGate;
+      if (host === "nas.local") return [{ address: "192.168.1.60", family: 4 }];
+      if (host === "rebind.local") return [{ address: "169.254.169.254", family: 4 }];
+      if (host === "loop.local") return [{ address: "127.0.0.1", family: 4 }];
+      return [{ address: "93.184.216.34", family: 4 }];
+    };
+    const blocked: string[] = [];
+    const common = { lookup, onBlocked: (url: string) => blocked.push(url) };
+    const disposers = [
+      // The agent works in the LAN tab, then hands it back to the person.
+      attachAgentEgressGuard(tab(951, "http://192.168.1.50:8080/app") as never, { ...common, isAgent: () => agentActive }),
+      attachAgentEgressGuard(tab(952, "http://nas.local:5000/") as never, { ...common, isAgent: () => false }),
+      attachAgentEgressGuard(tab(953, "http://[fd12:3456::7]:8443/") as never, { ...common, isAgent: () => false }),
+      attachAgentEgressGuard(tab(954, "http://169.254.169.254/") as never, { ...common, isAgent: () => false }),
+      attachAgentEgressGuard(tab(955, "http://rebind.local/") as never, { ...common, isAgent: () => false }),
+      attachAgentEgressGuard(tab(956, "http://loop.local/") as never, { ...common, isAgent: () => false }),
+    ];
+    const runReq = (details: Partial<Electron.OnBeforeRequestListenerDetails>) =>
+      new Promise<Electron.CallbackResponse>((resolve) => hooks.beforeRequest!(details, resolve));
+    let nextId = 3000;
+    const worker = (
+      url: string,
+      initiatorOrigin: string | undefined,
+      extra: Partial<Electron.OnBeforeRequestListenerDetails> = {},
+    ) =>
+      runReq({
+        id: nextId++,
+        url,
+        resourceType: "xhr",
+        ...(initiatorOrigin !== undefined ? { initiatorOrigin } : {}),
+        ...extra,
+      });
+
+    // While an agent tab is active, every worker request to a private address stays cancelled.
+    for (const [url, initiator] of [
+      ["http://192.168.1.50:8080/api", "http://192.168.1.50:8080"],
+      ["http://nas.local:5000/api", "http://nas.local:5000"],
+      ["http://[fd12:3456::7]:8443/api", "http://[fd12:3456::7]:8443"],
+    ] as const) {
+      assert.equal((await worker(url, initiator)).cancel, true, "active agent: " + url);
+      assert.equal((await worker(url, initiator, { webContentsId: -1 })).cancel, true, "active agent (wcId -1): " + url);
+    }
+
+    agentActive = false;
+    // No agent tab is active: a person's open LAN page reaches its own origin from its workers.
+    for (const [url, initiator] of [
+      ["http://192.168.1.50:8080/api", "http://192.168.1.50:8080"],
+      ["ws://192.168.1.50:8080/live", "http://192.168.1.50:8080"],
+      ["http://nas.local:5000/api", "http://nas.local:5000"],
+      ["http://[fd12:3456::7]:8443/api", "http://[fd12:3456::7]:8443"],
+    ] as const) {
+      assert.notEqual((await worker(url, initiator)).cancel, true, "person LAN same-origin: " + url);
+    }
+    assert.notEqual(
+      (await worker("http://192.168.1.50:8080/api", undefined, { referrer: "http://192.168.1.50:8080/app" })).cancel,
+      true,
+      "person LAN same-origin via referrer",
+    );
+
+    // Everything else stays fail-closed.
+    for (const [url, initiator, why] of [
+      ["http://192.168.1.1/admin", "http://192.168.1.50:8080", "cross-origin LAN target"],
+      ["http://192.168.1.50:9090/api", "http://192.168.1.50:8080", "same host, other port"],
+      ["https://192.168.1.50:8080/api", "http://192.168.1.50:8080", "same host, other scheme"],
+      ["http://192.168.1.77/api", "http://192.168.1.77", "LAN origin no person tab has open"],
+      ["http://169.254.169.254/latest/meta-data/", "http://169.254.169.254", "link-local IMDS person tab"],
+      ["http://rebind.local/", "http://rebind.local", "LAN hostname resolving to IMDS"],
+      ["http://loop.local/", "http://loop.local", "LAN hostname resolving to loopback"],
+      ["http://10.0.0.1/internal", "https://evil.example", "public initiator"],
+      ["http://192.168.1.50:8080/api", undefined, "no initiator"],
+      ["http://192.168.1.50:8080/api", "null", "opaque initiator"],
+    ] as const) {
+      assert.equal((await worker(url, initiator)).cancel, true, why);
+    }
+
+    // A redirect bounce into the person's LAN origin from elsewhere stays cancelled.
+    hooks.beforeRedirect!({ id: 3999, url: "https://evil.example/bounce", redirectURL: "http://192.168.1.50:8080/admin" });
+    assert.equal(
+      (await runReq({ id: 3999, url: "http://192.168.1.50:8080/admin", resourceType: "xhr", initiatorOrigin: "http://192.168.1.50:8080" })).cancel,
+      true,
+      "redirect bounce into the LAN origin",
+    );
+
+    // An agent that becomes active while the DNS check is pending ends the exception before admission.
+    let releaseDns: (() => void) | undefined;
+    dnsGate = new Promise<void>((resolve) => { releaseDns = resolve; });
+    const racing = worker("http://nas.local:5000/api", "http://nas.local:5000");
+    await new Promise((resolve) => setImmediate(resolve));
+    agentActive = true;
+    releaseDns!();
+    assert.equal((await racing).cancel, true, "agent became active during the DNS check");
+    dnsGate = undefined;
+
+    // The agent stays: the exception is gone.
+    assert.equal((await worker("http://192.168.1.50:8080/api", "http://192.168.1.50:8080")).cancel, true, "agent active again");
+    assert.ok(blocked.length > 0);
+    for (const dispose of disposers) dispose();
+  });
 });

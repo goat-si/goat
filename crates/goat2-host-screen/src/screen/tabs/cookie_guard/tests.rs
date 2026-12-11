@@ -1,0 +1,171 @@
+//! Wave 19: container flow through array methods and iteration, and linear-time analysis of deeply
+//! nested delimiters. Every case here is mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+
+use std::time::{Duration, Instant};
+
+use super::is_blocked_cookie_evaluate_expression as blocked;
+
+const CONTAINER_FLOW_BLOCKED: &[&str] = &[
+    "[document].at(0).cookie",
+    "[document].pop().cookie",
+    "[document].shift().cookie",
+    "[document].slice(0, 1)[0].cookie",
+    "[document].slice(0,1)[0].cookie",
+    "[document].find(Boolean).cookie",
+    "[document].filter(Boolean).at(-1).cookie",
+    "[document].reverse()[0].cookie",
+    "[document].concat([]).pop().cookie",
+    "[document].values().next().value.cookie",
+    "for (const x of [document]) x.cookie",
+    "for (let x of [document]) { x.cookie }",
+    "for (const [x] of [[document]]) x.cookie",
+    "for (const w of [window]) w.localStorage.getItem('t')",
+    "[document].map(x => x.cookie)",
+    "[document].map((x) => x.cookie)",
+    "[document].forEach(function (x) { x.cookie })",
+    "[document].reduce((acc, d) => d.cookie, '')",
+    "[window].map((w) => w.localStorage)",
+    "const arr = [document]; const [x] = arr; x.cookie",
+    "const arr = [document]; arr.slice(0, 1)[0].cookie",
+    "const arr = [document]; for (const x of arr) x.cookie",
+    "const arr = [document]; arr.find(Boolean).cookie",
+    "const arr = [document]; arr.map((d) => d.cookie)",
+    "const a = [window]; const [w] = a; w.localStorage",
+    "[...[document]][0].cookie",
+    "const arr = [...[document]]; arr.pop().cookie",
+    "Array.from([document]).pop().cookie",
+    "Array.of(document).at(0).cookie",
+    "new Set([document]).forEach((d) => d.cookie)",
+    "const { 0: d } = [document]; d.cookie",
+    "[navigator].at(0).credentials.get({ password: true })",
+    "[performance].pop().getEntries()",
+    "[document].map(x=>x)[0].cookie",
+    "[document].flatMap(x=>[x])[0].cookie",
+    "[document].reduce((a,x)=>x).cookie",
+    "[document].reduceRight((a, x) => x, null).cookie",
+    "[window].map((w) => w)[0].localStorage",
+    "const arr = [document]; arr.map((d) => d).pop().cookie",
+];
+
+const CONTAINER_FLOW_ALLOWED: &[&str] = &[
+    "[document].map((d) => d.title)",
+    "for (const d of [document]) d.title",
+    "[document].at(0).title",
+    "[1, 2, 3].map((x) => x * 2)",
+    "[document.title].map((t) => t.length)",
+    "for (const el of document.querySelectorAll('li')) el.textContent",
+    "document.querySelectorAll('a').forEach((a) => a.href)",
+    "let nodes = [document]; for (const root of nodes) { root.querySelectorAll('li') } nodes = nodes.filter((el) => el && el.nodeType === 1); const [only] = nodes; only.textContent",
+    "let nodes = [document]; nodes = nodes.slice(i, i + 1); const [only] = nodes; only.querySelectorAll('a').length",
+];
+
+#[test]
+fn container_flow_through_array_methods_and_iteration_is_blocked() {
+    let missed: Vec<&str> = CONTAINER_FLOW_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    assert!(missed.is_empty(), "not blocked: {missed:#?}");
+}
+
+#[test]
+fn benign_container_and_iteration_use_stays_allowed() {
+    let refused: Vec<&str> = CONTAINER_FLOW_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
+}
+
+fn nested(open: &str, inner: &str, close: &str, depth: usize) -> String {
+    let mut out = String::with_capacity((open.len() + close.len()) * depth + inner.len());
+    for _ in 0..depth {
+        out.push_str(open);
+    }
+    out.push_str(inner);
+    for _ in 0..depth {
+        out.push_str(close);
+    }
+    out
+}
+
+/// Deeply nested input must be analyzed in about linear time. Before Wave 19 every opener rescanned
+/// its whole group (and classification unwrapped every remaining level again), so 8000 nested
+/// parentheses took tens of seconds. The bound is two orders of magnitude above the linear cost.
+/// Classifications nested deeper than `MAX_HOST_NESTING` (arrays in arrays, groups in groups,
+/// getPrototypeOf of getPrototypeOf) are refused instead of recursing without bound.
+#[test]
+fn deeply_nested_delimiters_are_analyzed_without_quadratic_rescans() {
+    let depth = 8_000;
+    let shapes: Vec<(&str, String, bool)> = vec![
+        (
+            "parens around document",
+            nested("(", "document", ")", depth) + ".cookie",
+            true,
+        ),
+        ("parens around a name", nested("(", "x", ")", depth), false),
+        ("brackets", nested("[", "x", "]", depth), true),
+        ("braces", nested("{", "x", "}", depth), false),
+        ("calls", nested("f(", "x", ")", depth), false),
+        (
+            "arrow params",
+            "const g = ".to_string() + &nested("(a) => (", "a", ")", depth),
+            false,
+        ),
+        (
+            "getPrototypeOf",
+            nested("Object.getPrototypeOf(", "x", ")", depth / 4),
+            true,
+        ),
+        (
+            "Reflect.get",
+            nested("Reflect.get(", "x", ", 'title')", depth / 4),
+            false,
+        ),
+        ("call groups", nested("(", "x", ")(y)", depth), true),
+        ("with", nested("with (", "o", ") {}", depth / 2), false),
+        (
+            "returns",
+            "const h = ".to_string() + &nested("() => { return ", "1", " }", depth / 2),
+            false,
+        ),
+        (
+            "array literals with methods",
+            nested("[", "x", "].at(0)", depth / 2),
+            true,
+        ),
+        (
+            "brackets within the nesting bound",
+            nested("[", "x", "]", 32),
+            false,
+        ),
+        (
+            "getPrototypeOf within the nesting bound",
+            nested("Object.getPrototypeOf(", "x", ")", 32),
+            false,
+        ),
+        (
+            "document within the nesting bound",
+            nested("[", "document", "]", 32) + ".length",
+            false,
+        ),
+        (
+            "document within the nesting bound, read",
+            nested("[", "document", "]", 32) + "[0]",
+            true,
+        ),
+    ];
+    for (name, expr, expect_blocked) in shapes {
+        let started = Instant::now();
+        let verdict = blocked(&expr);
+        let took = started.elapsed();
+        assert_eq!(verdict, expect_blocked, "{name}");
+        assert!(
+            took < Duration::from_secs(3),
+            "{name}: {} chars took {took:?}",
+            expr.len()
+        );
+    }
+}

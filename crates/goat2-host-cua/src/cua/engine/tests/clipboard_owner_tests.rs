@@ -236,18 +236,27 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
     assert_eq!(board.write_on_read.load(Ordering::SeqCst), 0, "admission and dispatch both read");
     assert_eq!(pastes_sent(&log), 2);
 
-    // 7a. A multi-representation copy advancing by +2..+4 within the guarded span owns the clipboard.
+    // 7a. A copy advancing by +2 within the guarded span: a Windows/Linux multi-representation copy
+    // owns the clipboard; on macOS one copy moves changeCount exactly once, so +2 is another writer.
     board.write_delta.store(1, Ordering::SeqCst);
     board.write_on_read.store(3, Ordering::SeqCst);
     engine
         .call(cell(), AppMethod::PressKey, press("cmd+c"))
         .await
         .expect("multi-representation copy");
-    engine
-        .call(cell(), AppMethod::PressKey, press("cmd+v"))
-        .await
-        .expect("paste after multi-representation +2 copy");
-    assert_eq!(pastes_sent(&log), 3);
+    let multi = usize::from(crate::cua::desktop::clipboard_owner::MAX_COPY_CHANGE_DELTA >= 2);
+    if multi == 1 {
+        engine
+            .call(cell(), AppMethod::PressKey, press("cmd+v"))
+            .await
+            .expect("paste after multi-representation +2 copy");
+    } else {
+        assert_blocked(
+            engine.call(cell(), AppMethod::PressKey, press("cmd+v")).await,
+            "macOS copy that moved changeCount by +2",
+        );
+    }
+    assert_eq!(pastes_sent(&log), 2 + multi);
 
     // 7b. A copy racing heavy outside writes (counter moved by +5 > MAX_COPY_CHANGE_DELTA) owns nothing.
     board.write_delta.store(4, Ordering::SeqCst);
@@ -261,7 +270,7 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
         engine.call(cell(), AppMethod::PressKey, press("cmd+v")).await,
         "copy that exceeded MAX_COPY_CHANGE_DELTA (+5)",
     );
-    assert_eq!(pastes_sent(&log), 3);
+    assert_eq!(pastes_sent(&log), 2 + multi);
 
     // 8. A fresh copy in the other cell is that cell's own; the first cell's claim is gone.
     engine
@@ -276,7 +285,7 @@ async fn paste_is_admitted_only_on_the_cells_own_unchanged_copy() {
         engine.call(cell(), AppMethod::PressKey, press("cmd+v")).await,
         "first cell after the other cell copied",
     );
-    assert_eq!(pastes_sent(&log), 4);
+    assert_eq!(pastes_sent(&log), 3 + multi);
 }
 
 #[cfg(unix)]

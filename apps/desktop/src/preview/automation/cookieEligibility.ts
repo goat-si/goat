@@ -68,11 +68,73 @@ function shannonEntropy(value: string): number {
   return entropy;
 }
 
+/** Hostname labels this long or longer (hyphens dropped) are checked for token-like randomness. */
+const OPAQUE_HOST_LABEL_MIN_CHARS = 8;
+const OPAQUE_HOST_MIXED_MIN_DIGITS = 3;
+const OPAQUE_HOST_MIXED_MIN_BITS = 3;
+const OPAQUE_HOST_LONG_LABEL_CHARS = 16;
+const OPAQUE_HOST_LETTER_RUN_CHARS = 12;
+const OPAQUE_HOST_LETTER_RUN_MAX_VOWEL_SHARE = 0.2;
+const OPAQUE_HOST_LETTER_RUN_MIN_BITS = 3.2;
+/** Labels this long whose characters are nearly all distinct read as random, vowels or not. */
+const OPAQUE_HOST_DISTINCT_LABEL_MIN_BITS = 3.8;
+
+/**
+ * True when a hostname label reads like an opaque token: hex/base36 ids mixing several digits with
+ * letters, long high-entropy runs, or long letter runs with almost no vowels. Real host labels
+ * (`developer`, `s3-us-west-2`, `cdn77`, `internationalization`) stay below every bound.
+ */
+function isOpaqueHostLabel(label: string): boolean {
+  const compact = label.replace(/-/g, "");
+  if (compact.length < OPAQUE_HOST_LABEL_MIN_CHARS) return false;
+  let digits = 0;
+  let letters = 0;
+  let vowels = 0;
+  for (const ch of compact) {
+    if (ch >= "0" && ch <= "9") digits += 1;
+    else {
+      letters += 1;
+      if ("aeiouy".includes(ch)) vowels += 1;
+    }
+  }
+  const bits = shannonEntropy(compact);
+  if (digits >= OPAQUE_HOST_MIXED_MIN_DIGITS && letters >= 2 && bits >= OPAQUE_HOST_MIXED_MIN_BITS) return true;
+  if (compact.length >= OPAQUE_HOST_LONG_LABEL_CHARS && digits > 0 && bits >= HIGH_ENTROPY_SINGLE_CLASS_BITS) {
+    return true;
+  }
+  if (compact.length >= OPAQUE_HOST_LONG_LABEL_CHARS && bits >= OPAQUE_HOST_DISTINCT_LABEL_MIN_BITS) return true;
+  return (
+    letters >= OPAQUE_HOST_LETTER_RUN_CHARS &&
+    vowels / letters < OPAQUE_HOST_LETTER_RUN_MAX_VOWEL_SHARE &&
+    bits >= OPAQUE_HOST_LETTER_RUN_MIN_BITS
+  );
+}
+
+/**
+ * True when any label left of the TLD (a leading `www` aside) is opaque, or when short labels only
+ * look harmless because a token was split across them (`a8f3.k2j9.x7q1.com`).
+ */
+function hasOpaqueHostLabels(host: string): boolean {
+  const labels = host.split(".");
+  const body = labels.slice(0, -1).filter((label, index) => !(index === 0 && label === "www"));
+  if (body.some(isOpaqueHostLabel)) return true;
+  return body.length > 1 && isOpaqueHostLabel(body.join(""));
+}
+
 function isBareHostnameOrOrigin(trimmed: string): boolean {
-  if (ORIGIN_WITH_SCHEME_PATTERN.test(trimmed)) return true;
+  if (ORIGIN_WITH_SCHEME_PATTERN.test(trimmed)) {
+    let host: string;
+    try {
+      host = new URL(trimmed).hostname;
+    } catch {
+      return false;
+    }
+    return !hasOpaqueHostLabels(host);
+  }
   const match = LOWERCASE_HOSTNAME_PATTERN.exec(trimmed);
   const tld = match?.[1];
   if (!tld) return false;
+  if (hasOpaqueHostLabels(trimmed)) return false;
   if (COMMON_PUBLIC_TLDS.has(tld)) return true;
   const labels = trimmed.split(".");
   return tld.length === 2 && (labels[0] === "www" || labels.length >= 3);
