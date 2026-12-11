@@ -94,6 +94,7 @@ import { workspaceTabNavigationState } from "../workspace/workspace-tab-navigati
 import { workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { useAndroidContentStyles } from "./android-content-styles";
+import { auxiliaryPaneFocusAfterLayout, type AuxiliaryPaneFocus } from "./auxiliary-pane-focus";
 import {
   AndroidSplitKeyboardObserver,
   useWorkspacePaneAnimations,
@@ -175,8 +176,7 @@ function AdaptiveWorkspaceLayoutContent(
   );
   const [primarySidebarSearchQuery, setPrimarySidebarSearchQuery] = useState("");
   const [railOverlay, setRailOverlay] = useState(false);
-  const [focusedAuxiliaryPaneRole, setFocusedAuxiliaryPaneRole] =
-    useState<WorkspaceAuxiliaryPaneRole | null>(null);
+  const [auxiliaryPaneFocus, setAuxiliaryPaneFocus] = useState<AuxiliaryPaneFocus | null>(null);
   // The compiler can't memoize these derivations: they stay live across later hook calls. Fresh
   // objects here change the workspace context on every render, so every workspace screen
   // re-renders on any layout state change, and the inspector registration then loops: each
@@ -198,6 +198,18 @@ function AdaptiveWorkspaceLayoutContent(
       }),
     [androidRailWidth, height, viewportWidth, nativeMetrics, nativeWorkspace],
   );
+  const settledAuxiliaryPaneFocus = auxiliaryPaneFocusAfterLayout(
+    auxiliaryPaneFocus,
+    baseLayout.usesSplitView,
+  );
+  if (settledAuxiliaryPaneFocus !== auxiliaryPaneFocus) {
+    setAuxiliaryPaneFocus(settledAuxiliaryPaneFocus);
+  }
+  const focusedAuxiliaryPaneRole = settledAuxiliaryPaneFocus?.role ?? null;
+  const focusAuxiliaryPane = (role: WorkspaceAuxiliaryPaneRole | null, owned: boolean) =>
+    setAuxiliaryPaneFocus(
+      role === null ? null : { role, owned, usesSplitView: baseLayout.usesSplitView },
+    );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
   const [overlaySidebar, setOverlaySidebar] = useState({
@@ -361,14 +373,14 @@ function AdaptiveWorkspaceLayoutContent(
   const activateAuxiliaryPaneRole = (role: WorkspaceAuxiliaryPaneRole) => {
     const owner = Symbol(role);
     activeRoleOwner.current = owner;
-    setFocusedAuxiliaryPaneRole(role);
+    focusAuxiliaryPane(role, true);
 
     return () => {
       if (activeRoleOwner.current !== owner) {
         return;
       }
       activeRoleOwner.current = null;
-      setFocusedAuxiliaryPaneRole(null);
+      focusAuxiliaryPane(null, false);
     };
   };
   const setPrimarySidebarVisible = (visible: boolean) => {
@@ -410,11 +422,11 @@ function AdaptiveWorkspaceLayoutContent(
   useHardwareKeyboardCommand(sidebarCommands, handleToggleSidebarCommand);
   const showAuxiliaryPane = (role: WorkspaceAuxiliaryPaneRole) => {
     if (role === "inspector") {
-      setFocusedAuxiliaryPaneRole("inspector");
+      focusAuxiliaryPane("inspector", false);
       setFileInspectorPreferredVisible(true);
       return;
     }
-    setFocusedAuxiliaryPaneRole("supplementary");
+    focusAuxiliaryPane("supplementary", false);
     setSupplementaryPanePreferredVisible(true);
   };
   const handleOpenFilesCommand = () => {
