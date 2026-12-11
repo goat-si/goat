@@ -82,26 +82,26 @@ Surface role?
 | `--surface-bevel-outer` | L2 Segmented control track | `#F4F4F5` | `#161B22` |
 | `--surface-bevel-inner` | L2 Single-layer Composer & tactile keycaps | `#FFFFFF` | `#161B22` |
 | `--surface-user-bubble` | L2 User utterance bubble | `#F4F4F5` | `#161B22` |
-| `--surface-row-hover` | Resting row / control `:hover` tint | `rgba(0, 0, 0, 0.038)` | `rgba(255, 255, 255, 0.048)` |
-| `--surface-row-selected` | L2 Active selected row keycap fill | `#EFEFF0` | `rgba(255, 255, 255, 0.072)` |
+| `--surface-row-hover` | Resting row / control `:hover` tint | `rgba(0, 0, 0, 0.038)` | `rgba(255, 255, 255, 0.045)` |
+| `--surface-row-selected` | L2 Active selected row keycap fill | `#EFEFF0` | `rgba(255, 255, 255, 0.068)` |
 | `--surface-popover` | L3 Menu / Popover / Dialog | `#FFFFFF` | `#1C2128` |
-| `--well-rim` | L1 Floating `14px` rounded well `1px` 4-side hairline rim | `rgba(0, 0, 0, 0.065)` | `rgba(255, 255, 255, 0.068)` |
-| `--border-subtle` | `1px` hairline divider & table border | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.070)` |
-| `--border-bevel-outer` | L2 Segmented track rim | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.070)` |
-| `--border-bevel-inner` | L2 Composer / bubble / keycap uniform 4-side `1px` rim | `rgba(0, 0, 0, 0.092)` | `rgba(255, 255, 255, 0.105)` |
+| `--well-rim` | L1 Floating `14px` rounded well `1px` 4-side hairline rim | `rgba(0, 0, 0, 0.065)` | `rgba(255, 255, 255, 0.06)` |
+| `--border-subtle` | `1px` hairline divider & table border | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.072)` |
+| `--border-bevel-outer` | L2 Segmented track rim | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.072)` |
+| `--border-bevel-inner` | L2 Composer / bubble / keycap uniform 4-side `1px` rim | `rgba(0, 0, 0, 0.092)` | `rgba(255, 255, 255, 0.095)` |
 | `--border-strong` | Resize rail active indicator & strong rim | `#C4C4C8` | `#3D444D` |
 | `--bevel-highlight` | L2 Interior `1px` top catchlight (`inset 0 1px 0`) | `rgba(255, 255, 255, 0.92)` | `rgba(255, 255, 255, 0.085)` |
-| `--bevel-contact-shadow` | L2 Tight grounding contact shadow | `rgba(0, 0, 0, 0.035)` | `rgba(0, 0, 0, 0.45)` |
-| `--composer-float` | Subtle floating elevation for desktop composer card | `0 2px 6px rgba(0, 0, 0, 0.045), 0 10px 24px -12px rgba(0, 0, 0, 0.09)` | `0 3px 10px rgba(0, 0, 0, 0.58), 0 12px 28px -10px rgba(0, 0, 0, 0.82)` |
+| `--bevel-contact-shadow` | L2 Tight grounding contact shadow | `rgba(0, 0, 0, 0.035)` | `rgba(0, 0, 0, 0.36)` |
+| `--composer-float` | Subtle floating elevation for desktop composer card | `0 2px 6px rgba(0, 0, 0, 0.045), 0 10px 24px -12px rgba(0, 0, 0, 0.09)` | `0 4px 18px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.34)` |
 
 ### 2.2 Ink & Signal Tokens (WCAG 2.2 AA Verified)
 
 | Semantic Token | Light | Dark | Light Contrast (Well / Shell) | Dark Contrast (Well / Shell) | Rating |
 |---|---|---|---|---|---|
-| `--fg-primary` | `#0F0F10` | `#F3F3F4` | `19.16:1` / `17.57:1` | `17.07:1` / `17.66:1` | AAA |
-| `--fg-on-primary` | `#FFFFFF` | `#0C0C0D` | `19.16:1` | `17.63:1` | AAA |
-| `--fg-secondary` | `#343438` | `#D2D2D6` | `12.39:1` / `11.37:1` | `12.55:1` / `12.99:1` | AAA |
-| `--fg-muted` | `#5C5C62` | `#9C9CA3` | `6.64:1` / `6.09:1` | `6.94:1` / `7.18:1` | AA+ / AAA |
+| `--fg-primary` | `#0F0F10` | `#F1F2F4` | `19.16:1` / `17.57:1` | `16.89:1` / `17.48:1` | AAA |
+| `--fg-on-primary` | `#FFFFFF` | `#111215` | `19.16:1` | `16.72:1` | AAA |
+| `--fg-secondary` | `#343438` | `#CFD2DA` | `12.39:1` / `11.37:1` | `12.51:1` / `12.95:1` | AAA |
+| `--fg-muted` | `#5C5C62` | `#9EA3B0` | `6.64:1` / `6.09:1` | `7.50:1` / `7.76:1` | AA+ / AAA |
 | `--fg-faint` | `#6F6F76` | `#84848C` | `4.99:1` / `4.57:1` | `5.10:1` / `5.28:1` | AA |
 | `--signal-needs` | `#0169CC` | `#3B9EFF` | `5.39:1` / `4.95:1` | `6.78:1` / `7.01:1` | AA / AAA |
 | `--signal-danger` | `#D83A3A` | `#F05252` | `4.58:1` / `4.20:1` | `5.44:1` / `5.63:1` | AA / 3:1+ UI |
