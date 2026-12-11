@@ -214,15 +214,62 @@ desktop menu template and IPC tests; mobile mapping tests. Gates: `cargo test` o
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_feat-custom-design-mcp-layout-slots-safemode` | this lane | everything above | (pending) |
+| `goat2_feat-custom-design-mcp-layout-slots-safemode` | this lane | everything above | see the PR head |
+
+## Build notes (2026-12-11/12)
+
+- Contracts: `AppearanceLayoutSlots` (+5 enums), `AppearanceThemeSnapshot`, `AppearanceThemeReview` (with `applied`),
+  `AppearanceThemeAction`, `AppearanceThemeSaveAs`; top-level `layout`, `themeHistory`, `themeReview`,
+  `themeReviewGeneration` on `ClientAppearanceSettings` (lenient decode); `layout` on `AppearanceThemeSetInput`/
+  `Result`/`ReadResult`; `themeAction` on the closed `update_appearance` frame; `host_status.appearanceReview`.
+- Pure logic in `goat2-host-kit`: `appearance_layout.rs` (slot checks), `appearance_review.rs` (review state machine,
+  person patch, timer loop), `appearance_theme_set.rs` (theme_set planning). `goat2-host-core` keeps the policy gate,
+  run fence, store write, open-time sweep and timer spawn.
+- Phones: `read_appearance` with `orchestration:read`; `update_appearance` with only `themeAction` and `settings:write`;
+  every other appearance write stays local-UI only; the push checks the live grant before each frame.
+- Web: `appearanceLayout.ts` + slot CSS in `lift-entry.css` (the v1 CSS scope rewrites `:root[x]`, so the rules lead
+  with `[data-v1]:is([x] *)`); review/safe bar in a closed shadow root under `<html>` below the top bar (first placed at
+  the bottom, where it covered the composer's Stop: moved); `theme-boot.js` safe mode and crash strikes; Settings rows;
+  palette item; fake host review semantics.
+- Desktop: View > Reset Appearance to Default (`CmdOrCtrl+Alt+Shift+R`, registered accelerator), crashed page reload in
+  safe mode, `--safe-mode`.
+- Mobile: `HostAppearanceBridge` (mounted in navigation, so the startup provider imports no session state) feeds the
+  provider; host colors win while `themeId` names the environment theme; composer radius/shadow/docked and attach/voice
+  tokens; Keep/Undo banner; Reset in Settings > Appearance. Mapper started by a delegated child (partial, reviewed).
 
 ## Verification Proofs
 
-(pending)
+Observed on the branch (Linux lane machine):
+
+- `cargo test -p goat2-contracts` all suites ok (`appearance_frames` 8/8 incl. theme actions closed, strict layout
+  input, lenient persisted decode keeps unknown top-level keys); `--test generated` ok after bless.
+- `cargo test -p goat2-host-kit --lib appearance_` 23 passed (layout + review state machine: hard deadline, baseline
+  kept across writes, applied-state guard, stale generations, history cap 10, restore/reset undoable).
+- `cargo test -p goat2-host-mcp-dispatch --lib appearance` 6 passed, incl. host reverts with no window open and a review
+  left by a stopped host reverted at open with unknown keys kept. Mutation check: disabling the revert in
+  `settle_review` made exactly those two fail.
+- `cargo test -p goat2-host-core --lib appearance` 15 passed; `cargo test -p goat2-host-ws --lib` 336 passed (phone scope
+  test: read-only, no-scope and full pairings).
+- `cargo clippy -p goat2-host-kit -p goat2-host-core --lib`: no new warnings.
+- Web: `vitest --project unit src/appearance/` 11 passed; `--project browser src/appearance/` 1 passed (hostile
+  page-wide !important CSS cannot recolor, resize, cover or disable the review bar); Playwright
+  `e2e/appearance-prompt-design.spec.ts` light + dark passed with screenshots; `pnpm --filter @goat2/web typecheck` ok.
+- Desktop: `node --test` menu + safe mode + i18n 20 passed.
+- client-runtime: `appearanceMethods.test.ts` + unify + rpc tests 20 passed.
+- Mobile: `tsc --noEmit` ok; appearance, catalogs, startup graph, providers, composer tests 62 passed.
+- `pnpm check:i18n` 0 problems (9 locales); `pnpm check:ratchets` exit 0; `python3 scripts/check-layers.py --manifests`
+  0 violations; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+Not RED-first: the contract and kit tests were written with the types in the same step (the host-level tests and the
+mutation check above are the red/green proof).
+
+NOT RUN: iOS Simulator / Android emulator paired E2E (this Linux machine has none; see Open Gaps), cross-platform full CI.
 
 ## Open Gaps
 
-(pending)
-
-
-
+1. Mobile simulator evidence: a Mac in the mesh must boot `GOAT Dev iPhone` with the Hermes build of the PR head, pair
+   it with `scripts/mobile-paired-e2e.ts`, seed an agent theme + layout + open review, and upload the screenshot with
+   `scripts/pr-evidence-upload.sh`. Until then the PR Evidence check reports `missing_mobile_simulator_screenshot`.
+2. Agent theme colors recolor only the tokens `applyThemePaletteToDom` maps (pre-existing coverage): some shell surfaces
+   keep the default well color. Fix forward in the palette mapper.
+3. Remote machine Appearance page (D9): out of scope.

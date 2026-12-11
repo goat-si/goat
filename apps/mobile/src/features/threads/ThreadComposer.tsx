@@ -11,6 +11,9 @@ import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { resolveMobileLayoutTokens } from "../../lib/hostAppearance";
+
+const DEFAULT_LAYOUT_TOKENS = resolveMobileLayoutTokens(undefined);
 import { threadContextsOutsideEnvironment } from "@goat2/shared/composerContextReferences";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
@@ -131,7 +134,7 @@ export const THREAD_COMPOSER_BOTTOM_GUTTER = 6;
 export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps) {
   const project = useProject(scopeProjectRef(props.environmentId, props.selectedThread.projectId));
   // layoutTokens: agent layout slots; only the attach button and the voice control may be hidden.
-  const { themeVariables: materialTheme, layoutTokens } = useAppearancePreferences();
+  const { themeVariables: materialTheme, layoutTokens = DEFAULT_LAYOUT_TOKENS } = useAppearancePreferences();
   const composerPanel = materialTheme["--color-composer-panel"];
   const navigation = useNavigation();
   const foregroundColor = useUniwindTheme()["--color-foreground"];

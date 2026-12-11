@@ -21,7 +21,6 @@ import * as Dialog from "./components/ui/Dialog";
 import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
-import { HostAppearanceBridge } from "./features/settings/appearance/HostAppearanceBridge";
 import { AppProviders } from "./AppProviders";
 import { RootStack } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
@@ -153,6 +152,25 @@ function loadSubscriptionUsageCoordinator() {
   subscriptionUsageModule ??=
     require("./widgets/SubscriptionUsageCoordinator") as SubscriptionUsageCoordinatorModule;
   return subscriptionUsageModule.SubscriptionUsageCoordinator;
+}
+
+// The focused machine's appearance (agent theme, layout slots, review banner) loads after first paint, like the
+// widget coordinator: its session state stays out of the startup graph.
+type HostAppearanceBridgeModule = typeof import("./features/settings/appearance/HostAppearanceBridge");
+let hostAppearanceModule: HostAppearanceBridgeModule | undefined;
+function loadHostAppearanceBridge() {
+  hostAppearanceModule ??=
+    require("./features/settings/appearance/HostAppearanceBridge") as HostAppearanceBridgeModule;
+  return hostAppearanceModule.HostAppearanceBridge;
+}
+function DeferredHostAppearanceBridge() {
+  const [mounted, setMounted] = useState(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- mounts the host appearance bridge after first paint
+  useEffect(() => {
+    const timer = setTimeout(() => setMounted(true), SUBSCRIPTION_USAGE_DEFER_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return mounted ? createElement(loadHostAppearanceBridge()) : null;
 }
 
 function ActiveSplashScreenCoordinator({ onHidden }: { readonly onHidden: () => void }) {
@@ -292,7 +310,7 @@ function AppContent() {
                   <Dialog.Host />
                   <ThreadArrangementHost />
                   <ProjectChipIconRasterizer />
-                  <HostAppearanceBridge />
+                  <DeferredHostAppearanceBridge />
                 </NativeLayoutMetricsProvider>
               </GlobalVoiceInputControl>
               <OverlayPortalHost />

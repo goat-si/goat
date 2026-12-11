@@ -313,7 +313,7 @@ export function ThemeAppearanceSection() {
     themeIds,
     themeMode,
     systemColorsAvailable,
-    hostAppearance,
+    hostAppearance = null,
     hostAppearanceAction,
   } = useAppearancePreferences();
   // The focused machine shows an agent theme or layout: offer the host's Reset to default (it keeps the current look

@@ -71,9 +71,9 @@ export function HostAppearanceReviewBanner(props: {
           testID="host-appearance-keep"
           accessibilityRole="button"
           onPress={props.onKeep}
-          className="rounded-lg bg-foreground px-3 py-1.5"
+          className="rounded-lg bg-primary px-3 py-1.5"
         >
-          <Text className="text-xs font-semibold text-background">{gt("Keep")}</Text>
+          <Text className="text-xs font-semibold text-primary-foreground">{gt("Keep")}</Text>
         </Pressable>
       </View>
     </View>
