@@ -17,7 +17,16 @@ function getPreferredLocales(): string[] {
         (language): language is string => typeof language === "string" && language.length > 0,
       )
     : [];
-  return [...new Set([...preferred, Intl.DateTimeFormat().resolvedOptions().locale])];
+  const locales = [...preferred, Intl.DateTimeFormat().resolvedOptions().locale];
+  // iOS pairs each language with the device region (Korean on a US-region phone is ko-US), while models exist per
+  // language, so each locale is followed by its base before the next language is tried.
+  return [...new Set(locales.flatMap((locale) => [locale, baseLanguage(locale)]))];
+}
+
+/** The language with its script, if any: ko-US -> ko, zh-Hant-US -> zh-Hant (plain string parsing, no Intl.Locale). */
+function baseLanguage(locale: string): string {
+  const [language = "", script] = locale.split(/[-_]/);
+  return script !== undefined && /^[A-Za-z]{4}$/.test(script) ? `${language}-${script}` : language;
 }
 
 function wrapError(

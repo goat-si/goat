@@ -362,6 +362,57 @@ describe("workspace tab deep links (GMOB-08)", () => {
   });
 
   it.each([
+    "threads/env-1",
+    "threads/env-1/",
+    "threads/env-1?source=notification",
+    "threads//thread-1",
+    "THREADS/env-1",
+  ])("sends an incomplete thread link (%s) to the Threads tab instead of an empty thread", async (path) => {
+    const require = NodeModule.createRequire(import.meta.url);
+    const nativeRequire = NodeModule.createRequire(require.resolve("@react-navigation/native"));
+    const { getStateFromPath } = await import(
+      NodeURL.pathToFileURL(nativeRequire.resolve("@react-navigation/core")).href
+    );
+    const linking = {
+      initialRouteName: "Home",
+      screens: {
+        Home: { path: "", alias: ["bots", "threads", "inbox", "library"] },
+        Thread: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
+        Settings: "settings",
+        NotFound: "*",
+      },
+    };
+    expect(restoreWorkspaceTabLinkState(getStateFromPath(path, linking), path)).toEqual({
+      index: 0,
+      routes: [{ name: "Home", params: { tab: "threads" } }],
+    });
+  });
+
+  it("keeps a complete thread link and a thread link with a query on the thread", async () => {
+    const require = NodeModule.createRequire(import.meta.url);
+    const nativeRequire = NodeModule.createRequire(require.resolve("@react-navigation/native"));
+    const { getStateFromPath } = await import(
+      NodeURL.pathToFileURL(nativeRequire.resolve("@react-navigation/core")).href
+    );
+    const linking = {
+      initialRouteName: "Home",
+      screens: {
+        Home: { path: "", alias: ["bots", "threads", "inbox", "library"] },
+        Thread: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
+        NotFound: "*",
+      },
+    };
+    for (const path of ["threads/env-1/thread-1/", "threads/env-1/thread-1?turn=3"]) {
+      const state = restoreWorkspaceTabLinkState(getStateFromPath(path, linking), path);
+      expect(state?.routes.map((route) => route.name)).toEqual(["Home", "Thread"]);
+      expect(state?.routes.at(-1)?.params).toMatchObject({
+        environmentId: "env-1",
+        threadId: "thread-1",
+      });
+    }
+  });
+
+  it.each([
     ["Home", [{ name: "Home" }]],
     ["Settings", [{ name: "Home" }, { name: "Settings" }]],
     ["SettingsAppearance", [{ name: "Home" }, { name: "Settings" }, { name: "SettingsAppearance" }]],

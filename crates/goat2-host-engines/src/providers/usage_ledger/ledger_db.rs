@@ -41,6 +41,17 @@ const DB_SCHEMA_VERSION: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const META_GENERATION: &str = "generation";
 const META_CHECKPOINT: &str = "checkpoint_fingerprint";
+/// `meta` bookkeeping that lets a clean reopen skip `PRAGMA quick_check`: "1" after the last open
+/// connection closed, "0" while the database is in use or after a crash.
+const META_CLEAN_CLOSE: &str = "clean_close";
+/// Opens not yet matched by a clean close; a crashed connection never takes itself off.
+const META_OPEN_HOLDERS: &str = "open_holders";
+/// When `PRAGMA quick_check` last passed (Unix seconds).
+const META_QUICK_CHECK_AT: &str = "quick_check_at";
+/// A clean database is still checked once its last check is this old (slow disk damage).
+const QUICK_CHECK_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+/// How long an open waits for the shared lock while a close or a quarantine holds it exclusively.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// Fingerprint value meaning "no legacy file".
 pub(super) const FINGERPRINT_ABSENT: &str = "absent";
 
@@ -359,6 +370,9 @@ pub(crate) struct LedgerDb {
     /// A failed scan could not reload the committed state: the in-memory store may hold row ids and
     /// offsets of a rolled-back transaction and must be reloaded before the next scan.
     poisoned: bool,
+    /// Whether opening this connection ran `PRAGMA quick_check`.
+    #[cfg(test)]
+    checked_on_open: bool,
 }
 
 impl std::fmt::Debug for LedgerDb {
@@ -410,25 +424,30 @@ impl LedgerDb {
         }
         let lock = open_private(&sidecar(&db_path, ".lock"), false)
             .map_err(|e| format!("open lock file: {e}"))?;
-        lock.try_lock_shared()
-            .map_err(|e| format!("usage ledger database is locked: {e}"))?;
+        lock_shared_waiting(&lock).map_err(|e| format!("usage ledger database is locked: {e}"))?;
 
-        let conn = match open_checked(&db_path) {
-            Ok(conn) => conn,
+        let opened = match open_checked(&db_path) {
+            Ok(opened) => opened,
             Err(OpenFailure::Corrupt(reason)) => {
                 quarantine(&lock, &db_path, &reason)?;
                 open_checked(&db_path).map_err(|e| e.to_string())?
             }
             Err(other) => return Err(other.to_string()),
         };
+        tracing::debug!(
+            integrity_checked = opened.checked,
+            "usage ledger database opened"
+        );
         let mut db = Self {
-            conn,
+            conn: opened.conn,
             lock,
             db_path,
             legacy_path: legacy_path.to_path_buf(),
             generation: 0,
             known_ids: HashSet::new(),
             poisoned: false,
+            #[cfg(test)]
+            checked_on_open: opened.checked,
         };
         db.reconcile_legacy()
             .map_err(|e| format!("legacy import: {e}"))?;
@@ -540,8 +559,8 @@ impl LedgerDb {
         let fresh = match self.load_store() {
             Ok(fresh) => fresh,
             Err(_) => {
-                let conn = open_checked(&self.db_path).map_err(|e| e.to_string())?;
-                self.conn = conn;
+                let opened = open_checked(&self.db_path).map_err(|e| e.to_string())?;
+                self.conn = opened.conn;
                 self.load_store().map_err(|e| e.to_string())?
             }
         };
@@ -965,11 +984,46 @@ impl LedgerDb {
     pub(crate) fn connection(&self) -> &Connection {
         &self.conn
     }
+
+    /// Whether opening this connection ran `PRAGMA quick_check`.
+    #[cfg(test)]
+    pub(crate) fn integrity_checked_on_open(&self) -> bool {
+        self.checked_on_open
+    }
+
+    /// Ends this connection the way a crash would: the OS drops the file lock, nothing else runs.
+    #[cfg(test)]
+    pub(crate) fn simulate_crash(self) {
+        let _ = self.lock.unlock();
+        std::mem::forget(self);
+    }
 }
 
 impl Drop for LedgerDb {
     fn drop(&mut self) {
+        // A poisoned connection or one inside a transaction leaves like a crash: it stays counted.
+        let left_cleanly = !self.poisoned
+            && self.conn.is_autocommit()
+            && in_immediate(&self.conn, |conn| {
+                let holders = (read_holders(conn)? - 1).max(0);
+                meta_set(conn, META_OPEN_HOLDERS, &holders.to_string())
+            })
+            .is_ok();
         let _ = self.lock.unlock();
+        // The last connection out (the exclusive lock proves no other holder is alive; a crashed one
+        // lost its lock with its process) marks a clean close when every open since the last clean
+        // state also closed cleanly, so the next open can skip `PRAGMA quick_check`. Holders left by
+        // a crash keep it dirty and are reset. Opens meanwhile wait for their shared lock (`LOCK_WAIT`).
+        if left_cleanly && self.lock.try_lock().is_ok() {
+            let _ = in_immediate(&self.conn, |conn| {
+                if read_holders(conn)? == 0 {
+                    meta_set(conn, META_CLEAN_CLOSE, "1")
+                } else {
+                    meta_set(conn, META_OPEN_HOLDERS, "0")
+                }
+            });
+            let _ = self.lock.unlock();
+        }
     }
 }
 
@@ -1127,8 +1181,66 @@ fn classify(err: rusqlite::Error) -> OpenFailure {
     }
 }
 
-/// Opens the database, checks it, and creates or verifies the schema.
-fn open_checked(db_path: &Path) -> Result<Connection, OpenFailure> {
+/// A connection from [`open_checked`].
+struct Opened {
+    conn: Connection,
+    /// `PRAGMA quick_check` ran (the last close was not clean, or the last check is a week old).
+    checked: bool,
+}
+
+/// Takes the shared lock, waiting up to `LOCK_WAIT` while a closing connection or a quarantine holds
+/// it exclusively for a moment.
+fn lock_shared_waiting(lock: &File) -> Result<(), std::fs::TryLockError> {
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match lock.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Runs `f` in one `BEGIN IMMEDIATE` transaction, so a busy database waits for its busy timeout
+/// instead of failing a read-to-write upgrade.
+fn in_immediate<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match f(conn) {
+        Ok(value) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+fn read_holders(conn: &Connection) -> rusqlite::Result<i64> {
+    Ok(meta_get(conn, META_OPEN_HOLDERS)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
+}
+
+/// The last close was clean and the last `PRAGMA quick_check` passed less than a week ago.
+fn clean_and_recently_checked(conn: &Connection) -> rusqlite::Result<bool> {
+    if meta_get(conn, META_CLEAN_CLOSE)?.as_deref() != Some("1") {
+        return Ok(false);
+    }
+    let now = now_secs();
+    Ok(meta_get(conn, META_QUICK_CHECK_AT)?
+        .and_then(|at| at.parse::<u64>().ok())
+        .is_some_and(|at| at <= now && now - at < QUICK_CHECK_MAX_AGE_SECS))
+}
+
+/// Opens the database, checks it when the last close was not clean (or a week after the last
+/// check), and creates or verifies the schema.
+fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
     match open_private(db_path, true) {
         Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -1150,12 +1262,6 @@ fn open_checked(db_path: &Path) -> Result<Connection, OpenFailure> {
     }
     conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = FILE;")
         .map_err(classify)?;
-    let check: String = conn
-        .query_row("PRAGMA quick_check", [], |row| row.get(0))
-        .map_err(classify)?;
-    if check != "ok" {
-        return Err(OpenFailure::Corrupt(check));
-    }
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(classify)?;
@@ -1164,13 +1270,37 @@ fn open_checked(db_path: &Path) -> Result<Connection, OpenFailure> {
             "usage ledger database schema {version} is newer than {DB_SCHEMA_VERSION}"
         )));
     }
+    let skip_check =
+        version == DB_SCHEMA_VERSION && clean_and_recently_checked(&conn).map_err(classify)?;
+    if !skip_check {
+        let check: String = conn
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .map_err(classify)?;
+        if check != "ok" {
+            return Err(OpenFailure::Corrupt(check));
+        }
+    }
     if version < DB_SCHEMA_VERSION {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {SCHEMA} {SCHEMA_V2} PRAGMA user_version = {DB_SCHEMA_VERSION}; COMMIT;"
         ))
         .map_err(classify)?;
     }
-    Ok(conn)
+    // In use from here on: a crash before its clean close leaves it dirty for the next open.
+    in_immediate(&conn, |conn| {
+        let holders = read_holders(conn)?.saturating_add(1);
+        meta_set(conn, META_OPEN_HOLDERS, &holders.to_string())?;
+        meta_set(conn, META_CLEAN_CLOSE, "0")?;
+        if !skip_check {
+            meta_set(conn, META_QUICK_CHECK_AT, &now_secs().to_string())?;
+        }
+        Ok(())
+    })
+    .map_err(classify)?;
+    Ok(Opened {
+        conn,
+        checked: !skip_check,
+    })
 }
 
 /// Sets a corrupt database aside (kept, never deleted) under `<db>.corrupt-<secs>` with its sidecars,

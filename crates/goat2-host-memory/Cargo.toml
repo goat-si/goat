@@ -18,6 +18,12 @@ layer = 2
 # Watcher test hooks (reconcile now, tracked hash) that the memory service tests call; turned on only from
 # goat2-host's dev-dependencies.
 test-support = []
+# Pass-through to goat2-memory's ONNX Runtime backend; goat2-host turns it on by default.
+semantic-onnx = ["goat2-memory/semantic-onnx"]
+
+[[example]]
+name = "bekko_rss"
+required-features = ["semantic-onnx"]
 
 [dependencies]
 goat2-contracts.workspace = true

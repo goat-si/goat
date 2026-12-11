@@ -12,6 +12,18 @@ export type ModifiedTerminalInput =
 
 const UNSAFE_PASTE_BYTES = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
+/** Line and page navigation keys for the terminal key bar, as xterm sends them unmodified. */
+export const TERMINAL_NAVIGATION_KEYS = [
+  { key: "home", label: "home", data: "\u001b[H" },
+  { key: "end", label: "end", data: "\u001b[F" },
+  { key: "pgup", label: "pgup", data: "\u001b[5~" },
+  { key: "pgdn", label: "pgdn", data: "\u001b[6~" },
+] as const;
+
+// Arrows, Home and End in normal (CSI) or application (SS3) cursor mode; Page Up/Down.
+const CURSOR_KEY = /^\u001b[[O]([ABCDHF])$/;
+const TILDE_KEY = /^\u001b\[([56])~$/;
+
 export function applyCtrlModifier(input: string): string {
   const firstCharacter = input[0];
   if (!firstCharacter) {
@@ -45,13 +57,12 @@ export function resolveModifiedTerminalInput(input: {
     return { kind: "paste" };
   }
 
-  if (
-    input.data.length === 3 &&
-    input.data.startsWith("\u001b[") &&
-    /[ABCD]/.test(input.data.charAt(2))
-  ) {
-    return { kind: "write", data: `\u001b[1;${input.modifier === "ctrl" ? 5 : 3}${input.data[2]}` };
-  }
+  // xterm's modifier parameter: 3 for Alt, 5 for Ctrl. A modified key is always sent as CSI.
+  const parameter = input.modifier === "ctrl" ? 5 : 3;
+  const cursor = CURSOR_KEY.exec(input.data);
+  if (cursor) return { kind: "write", data: `\u001b[1;${parameter}${cursor[1]}` };
+  const tilde = TILDE_KEY.exec(input.data);
+  if (tilde) return { kind: "write", data: `\u001b[${tilde[1]};${parameter}~` };
 
   return {
     kind: "write",

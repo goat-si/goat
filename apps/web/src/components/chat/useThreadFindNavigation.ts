@@ -4,6 +4,12 @@ import type { ThreadFindMatch } from "./threadFind";
 import { useThreadFindHighlights } from "./threadFindHighlights";
 
 const FIND_MATCH_VIEW_MARGIN = 96;
+/** Jumps after the first when the match's row is still not on screen once one lands. */
+const FIND_JUMP_RETRIES = 2;
+/** Frames after a reveal in which rows that settle late (measured heights, code, images) cannot carry the match away. */
+const FIND_SETTLE_FRAMES = 30;
+/** Corrections in one settle window; a scroll clamped at the end of the list cannot spend the window retrying. */
+const FIND_SETTLE_CORRECTIONS = 5;
 const FIND_SCROLL_VIEWPORT_SELECTOR =
   'pre, .chat-markdown-table-container [data-slot="scroll-area-viewport"]';
 
@@ -11,23 +17,51 @@ type FindEntries = readonly { readonly id: string }[];
 
 interface RevealInputs {
   readonly matchKey: string | null;
+  /** The search the match belongs to (navigation and query): a step or a new query starts a new one. */
+  readonly searchKey: string;
   readonly rowIndex: number;
   readonly entries: FindEntries;
   readonly listReady: boolean;
-  readonly historyLoading: boolean;
-  readonly historyError: string | null;
   readonly contentInsetEndAdjustment: number;
   readonly container: HTMLElement | null;
 }
 
-/** Positioning bookkeeping that outlives a render: pending jumps and the pinned match during paging. */
+/**
+ * Positioning bookkeeping that outlives a render: the pending jump and the
+ * match already brought into view. Older pages that load while find is open
+ * keep the reader's place through the list's visible-content anchoring, as
+ * they do outside find, so this keeps no paging pin of its own: a second
+ * correction on top of the list's moved the view by the page's height again.
+ */
 interface RevealState {
   positioning: { key: string; rowIndex: number; entries: FindEntries } | null;
+  /** Jumps issued for the match in `positioning`, to bound retries. */
+  jumps: number;
   settledMatch: string | null;
   activeRange: Range | null;
-  pagingPosition: { key: string; entries: FindEntries; top: number } | null;
   revealedMatch: string | null;
-  positionedEntries: FindEntries | null;
+  /** The revealed match kept in view while rows settle; reader input ends it. */
+  settling: { key: string; framesLeft: number; correctionsLeft: number } | null;
+  /** The search the reader took over by scrolling or clicking in the timeline: its matches stay where they are. */
+  yieldedSearch: string | null;
+}
+
+/** How far the match is outside the band the reveal keeps it in, or null when it cannot be measured. */
+function matchOffset(
+  range: Range,
+  container: HTMLElement | null,
+  contentInsetEndAdjustment: number,
+): { readonly rect: DOMRect; readonly delta: number } | null {
+  const rect = range.getBoundingClientRect();
+  const viewport = container?.getBoundingClientRect();
+  if (!viewport || rect.height === 0) return null;
+  const margin = Math.min(
+    FIND_MATCH_VIEW_MARGIN,
+    Math.max(0, (viewport.height - contentInsetEndAdjustment - rect.height) / 2),
+  );
+  const top = viewport.top + margin;
+  const bottom = viewport.bottom - margin - contentInsetEndAdjustment;
+  return { rect, delta: rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0 };
 }
 
 /**
@@ -44,56 +78,20 @@ function revealThreadFindMatch(
   },
 ): void {
   const { state, listRef, readInputs } = context;
-  const {
-    matchKey,
-    rowIndex,
-    entries,
-    listReady,
-    historyLoading,
-    historyError,
-    contentInsetEndAdjustment,
-    container,
-  } = inputs;
+  const { matchKey, rowIndex, entries, listReady, contentInsetEndAdjustment, container } = inputs;
   state.activeRange = range;
   if (!matchKey) {
     state.positioning = null;
     state.settledMatch = null;
     state.revealedMatch = null;
-    state.pagingPosition = null;
+    state.settling = null;
     return;
   }
+  if (state.yieldedSearch === inputs.searchKey) return;
   const list = listRef.current;
   const stillCurrent = () =>
     list !== null && listRef.current === list && readInputs().matchKey === matchKey;
   const revealAgain = () => revealThreadFindMatch(state.activeRange, readInputs(), context);
-  const pagingPosition = state.pagingPosition;
-  if (pagingPosition && pagingPosition.key !== matchKey) state.pagingPosition = null;
-  if (
-    range?.startContainer.isConnected &&
-    pagingPosition?.key === matchKey &&
-    pagingPosition.entries !== entries
-  ) {
-    const restore = () => {
-      const pinned = state.pagingPosition;
-      const currentRange = state.activeRange;
-      if (!stillCurrent() || !pinned || !currentRange?.startContainer.isConnected) return;
-      const delta = currentRange.getBoundingClientRect().top - pinned.top;
-      const scroll = listRef.current?.getState?.().scroll;
-      if (Math.abs(delta) >= 1 && typeof scroll === "number")
-        listRef.current?.scrollToOffset({ offset: scroll + delta, animated: false });
-    };
-    pagingPosition.entries = entries;
-    restore();
-    // The list measures newly inserted activity after the first layout pass.
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        restore();
-        if (!readInputs().historyLoading && state.pagingPosition === pagingPosition)
-          state.pagingPosition = null;
-      }),
-    );
-  }
-  if (historyError) state.pagingPosition = null;
   if (state.revealedMatch === matchKey) return;
   if (!listReady || rowIndex < 0) return;
   const materialize = () => {
@@ -105,6 +103,7 @@ function revealThreadFindMatch(
       return;
     // Activity can insert rows during LegendList layout; retarget pending jumps.
     const request = { key: matchKey, rowIndex, entries };
+    state.jumps = previous?.key === matchKey ? state.jumps + 1 : 1;
     state.positioning = request;
 
     void list
@@ -115,9 +114,16 @@ function revealThreadFindMatch(
       })
       .then(() => {
         if (state.positioning !== request || !stillCurrent()) return;
-
-        state.positionedEntries = entries;
         state.settledMatch = matchKey;
+        // A page that lands during the jump moves LegendList's anchor with the
+        // jump's stale index, so the jump can end far from the row. Jump again
+        // to where the row is now while its text is still off the DOM.
+        if (!state.activeRange?.startContainer.isConnected && state.jumps <= FIND_JUMP_RETRIES) {
+          state.positioning = { ...request, entries: [] };
+          state.settledMatch = null;
+          revealThreadFindMatch(null, readInputs(), context);
+          return;
+        }
         revealAgain();
       });
   };
@@ -141,43 +147,47 @@ function revealThreadFindMatch(
     else if (rect.right > viewport.right)
       horizontalViewport.scrollLeft += rect.right - viewport.right + 16;
   }
-  const rect = range.getBoundingClientRect();
-  const viewport = container?.getBoundingClientRect();
-  if (!viewport || rect.height === 0) return;
-  const margin = Math.min(
-    FIND_MATCH_VIEW_MARGIN,
-    Math.max(0, (viewport.height - contentInsetEndAdjustment - rect.height) / 2),
-  );
-  const top = viewport.top + margin;
-  const bottom = viewport.bottom - margin - contentInsetEndAdjustment;
-  const delta = rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0;
-  // DOM text can precede settled row sizes; wait before measuring offscreen matches.
-  if (
-    Math.abs(delta) >= 1 &&
-    state.positionedEntries !== entries &&
-    state.settledMatch !== matchKey
-  ) {
-    materialize();
-    return;
-  }
-  const scroll = list?.getState?.().scroll;
-  state.positionedEntries = entries;
-
+  const offset = matchOffset(range, container, contentInsetEndAdjustment);
+  if (!offset) return;
+  // A jump still in flight measures again once it lands; finishing here would
+  // skip the pass that corrects where the jump really ended.
+  if (state.positioning?.key === matchKey && state.settledMatch !== matchKey) return;
   state.revealedMatch = matchKey;
-  if (historyLoading) state.pagingPosition = { key: matchKey, entries, top: rect.top - delta };
-  if (Math.abs(delta) >= 1 && typeof scroll === "number") {
-    list?.scrollToOffset({ offset: scroll + delta, animated: false });
-    requestAnimationFrame(() => {
-      if (!stillCurrent()) return;
-      if (
-        listRef.current?.getState?.().scroll === scroll &&
-        range.getBoundingClientRect().top === rect.top
-      )
+  if (state.settling?.key !== matchKey) {
+    const settling = {
+      key: matchKey,
+      framesLeft: FIND_SETTLE_FRAMES,
+      correctionsLeft: FIND_SETTLE_CORRECTIONS,
+    };
+    state.settling = settling;
+    // Rows that measure after the reveal can move the match out of view, and
+    // nothing else re-reads it: place it again whenever it left the band (an
+    // older page landing in the same frame can undo a correction), until the
+    // rows settle or the reader takes over.
+    const watch = () => {
+      if (state.settling !== settling || !stillCurrent() || settling.framesLeft-- <= 0) {
+        if (state.settling === settling) state.settling = null;
         return;
-      state.revealedMatch = null;
-      revealAgain();
-    });
+      }
+      const current = state.activeRange;
+      const now = current?.startContainer.isConnected
+        ? matchOffset(current, readInputs().container, readInputs().contentInsetEndAdjustment)
+        : null;
+      if (now && Math.abs(now.delta) >= 1 && settling.correctionsLeft-- > 0) {
+        state.revealedMatch = null;
+        revealAgain();
+      }
+      requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
   }
+  const scrollNode = list?.getScrollableNode();
+  if (Math.abs(offset.delta) < 1 || !scrollNode) return;
+  // The match's text is rendered, so its distance is measured: scroll the node
+  // by it. A LegendList scrollTo would leave a pending target that its
+  // visible-content anchoring re-resolves when an older page lands before the
+  // scroll finishes, moving the view by the page's height a second time.
+  scrollNode.scrollTop += offset.delta;
 }
 
 export function useThreadFindNavigation({
@@ -210,50 +220,42 @@ export function useThreadFindNavigation({
       }
     | undefined;
 }) {
-  const matchKey = match ? `${navigationId}:${query}:${match.entryId}:${match.occurrence}` : null;
-  const historyLoading = historyControls?.loading ?? false;
-  const historyError = historyControls?.error ?? null;
+  const searchKey = `${navigationId}:${query}`;
+  const matchKey = match ? `${searchKey}:${match.entryId}:${match.occurrence}` : null;
   const stateRef = useRef<RevealState>({
     positioning: null,
+    jumps: 0,
     settledMatch: null,
     activeRange: null,
-    pagingPosition: null,
     revealedMatch: null,
-    positionedEntries: null,
+    settling: null,
+    yieldedSearch: null,
   });
   const readInputs = useEffectEvent((): RevealInputs => ({
     matchKey,
+    searchKey,
     rowIndex,
     entries,
     listReady,
-    historyLoading,
-    historyError,
     contentInsetEndAdjustment,
     container,
   }));
-  // H/Z: stays an effect. The listener compares against the entries rendered at
-  // scroll time; the viewport ref callback in MessagesTimeline cannot read
-  // them without a latest-ref mirror, and capturing them would re-attach the
-  // viewport (observers, citation dismissal) on every streamed entry.
+  // oxlint-disable-next-line goat/react-effect-budget -- reader input in the timeline hands the current search's positioning to the reader, so a reveal never pulls against the reader's own scroll
   useEffect(() => {
     if (!container) return;
-    const onScroll = () => {
+    const readerTookOver = (event: Event) => {
+      // Typing and clicking in the find bar drive find; they are not the reader scrolling.
+      if (event.target instanceof Element && event.target.closest("[data-thread-find-bar]")) return;
+      // Pending jumps, retries and the settle window of this search stop; the next step or query reveals again.
       const state = stateRef.current;
-      const position = state.pagingPosition;
-      const range = state.activeRange;
-      if (
-        !position ||
-        position.entries !== readInputs().entries ||
-        !range?.startContainer.isConnected
-      )
-        return;
-      const rect = range.getBoundingClientRect();
-      const viewport = container.getBoundingClientRect();
-      if (rect.bottom < viewport.top || rect.top > viewport.bottom) state.pagingPosition = null;
-      else position.top = rect.top;
+      state.settling = null;
+      state.yieldedSearch = readInputs().searchKey;
     };
-    container.addEventListener("scroll", onScroll, { passive: true });
-    return () => container.removeEventListener("scroll", onScroll);
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const type of events) container.addEventListener(type, readerTookOver, { passive: true, capture: true });
+    return () => {
+      for (const type of events) container.removeEventListener(type, readerTookOver, { capture: true });
+    };
   }, [container]);
   const requestedPagesRef = useRef<{ key: string | null; pages: Set<string> }>({
     key: null,
@@ -294,22 +296,12 @@ export function useThreadFindNavigation({
   useEffect(() => {
     reveal(stateRef.current.activeRange, {
       matchKey,
+      searchKey,
       rowIndex,
       entries,
       listReady,
-      historyLoading,
-      historyError,
       contentInsetEndAdjustment,
       container,
     });
-  }, [
-    container,
-    matchKey,
-    rowIndex,
-    entries,
-    listReady,
-    historyLoading,
-    historyError,
-    contentInsetEndAdjustment,
-  ]);
+  }, [container, matchKey, searchKey, rowIndex, entries, listReady, contentInsetEndAdjustment]);
 }

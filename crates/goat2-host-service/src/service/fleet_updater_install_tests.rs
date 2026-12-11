@@ -322,6 +322,7 @@ async fn backend(m: &Machine) -> LiveFleetBackend {
         .with_data_dir(Some(m.data.clone()))
         .with_runtime_home(m.home.clone())
         .with_runtime_app_dirs(vec![m.root.join("Applications")])
+        .without_updater_fence()
 }
 
 #[cfg(unix)]
@@ -436,7 +437,8 @@ async fn this_windows_machine_checks_and_updates_npm_and_native_runtimes_without
         .with_ssh_config_path(None)
         .with_npm_registry_base_url(format!("http://{addr}/npm"))
         .with_data_dir(Some(data))
-        .with_windows_runtimes(path, Some(".COM;.EXE;.BAT;.CMD".into()));
+        .with_windows_runtimes(path, Some(".COM;.EXE;.BAT;.CMD".into()))
+        .without_updater_fence();
     let target = local();
     let rows: Vec<_> = live
         .probe_runtimes(&target)
@@ -1658,4 +1660,25 @@ async fn a_slow_update_is_reported_inside_the_apply_limit() {
         // discipline-allow: test-fixed-sleep bounded poll for the installer's own end
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+/// The install fixtures run beside tests that claim this process's server updater (one at a time,
+/// `CLAIM_TEST_LOCK`): a claim held by an unrelated test never refuses a fixture's update.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_updater_claimed_by_another_test_does_not_refuse_fixture_updates() {
+    let _serial = crate::service::auto_update::CLAIM_TEST_LOCK.lock().await;
+    let claim = crate::service::auto_update::claim_server_updater().unwrap();
+    let m = Machine::new();
+    let npm_bin = m.npm_ocx("2.100.12", OnUpdate::Bump("2.100.14"), "2.100.14");
+    m.role(
+        &npm_bin.join("../lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs"),
+        Some("{}"),
+    );
+    m.record(&[&npm_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let cli = entry(&rows, OPENCODEX_RUNTIME);
+    let applied = live.apply_runtime_update(&local(), cli).await;
+    drop(claim);
+    applied.unwrap();
 }

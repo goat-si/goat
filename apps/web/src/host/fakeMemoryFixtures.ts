@@ -54,6 +54,7 @@ const LABEL_SUMMARY_MAX_CHARS = 120;
 
 /** The `memory_list_files` entry the fake host serves for `file`. */
 export function fakeMemoryFileEntry(file: FakeMemoryFile, hasConflict: boolean): MemoryFileEntry {
+  const entityKind = file.kind === "entity" ? /^---\nkind:\s*(\w+)/.exec(file.content)?.[1] : undefined;
   return {
     path: file.path,
     kind: file.kind,
@@ -64,6 +65,7 @@ export function fakeMemoryFileEntry(file: FakeMemoryFile, hasConflict: boolean):
     virtualMerged: file.virtualMerged,
     hasConflict,
     ...(file.provenance !== undefined ? { provenance: file.provenance } : {}),
+    ...(entityKind ? { entityKind } : {}),
     ...deriveFakeMemoryLabels(file.content),
   };
 }
@@ -109,6 +111,11 @@ export function deriveFakeMemoryLabels(content: string): {
 
 export function classifyMemoryFileKind(path: string): MemoryFileKind {
   if (L1_SET.has(path)) return "l1";
+  const taxonomyPath = path.replace(/^bots\/[^/]+\//, "");
+  if (taxonomyPath.startsWith("entities/")) return "entity";
+  if (taxonomyPath.startsWith("work/")) return "work";
+  if (taxonomyPath.startsWith("playbooks/")) return "playbook";
+  if (taxonomyPath.startsWith("tasks/")) return "task";
   if (path.startsWith("machines/")) return "machine";
   if (path.startsWith("companies/")) return "company";
   if (path.startsWith("bots/") && path.includes("/routines/")) return "routine";
@@ -209,6 +216,12 @@ export function makeFakePeer(
 
 export function buildBaseMemoryFiles(): FakeMemoryFile[] {
   return [
+    makeFakeMemoryFile("entities/dana.md", 1, "2026-12-01T00:00:00Z", "---\nkind: person\nname: Dana Kim\n---\n# Dana Kim\n\n## Current\n- Advisor.\n", []),
+    makeFakeMemoryFile("entities/atlas.md", 1, "2026-12-01T00:00:00Z", "---\nkind: org\nname: Atlas Lab\n---\n# Atlas Lab\n\n## Current\n- Research group.\n", []),
+    makeFakeMemoryFile("work/research.md", 1, "2026-12-01T00:00:00Z", "# Research\n\n## Current\n- Prepare the report.\n", []),
+    makeFakeMemoryFile("playbooks/review.md", 1, "2026-12-01T00:00:00Z", "# Review\n\n## Current\n- Check the evidence.\n", []),
+    makeFakeMemoryFile("tasks/open.md", 1, "2026-12-01T00:00:00Z", "# Tasks\n\n## Current\n- [ ] Submit report (due 2026-12-20)\n\n## History\n- [x] Prepare outline\n", []),
+    makeFakeMemoryFile("bots/main/tasks/open.md", 1, "2026-12-01T00:00:00Z", "# Tasks\n\n## Current\n- [ ] Review notes\n", []),
     seedFakeMemoryFile(
       "USER.md",
       "2026-12-01T14:00:00Z",

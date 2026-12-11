@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "Nombre del proyecto nuevo",
   "settings.projects.add.nameOptionalLabel": "Nombre del proyecto (opcional)",
   "settings.projects.add.nameOptionalPlaceholder": "Se toma del nombre de la carpeta",
+  "settings.projects.add.newFolder": "Nueva carpeta",
   "settings.projects.add.suggestionsAria": "Sugerencias de carpetas",
   "settings.projects.add.title": "Añadir proyecto",
   "settings.projects.add.titleAria": "Título del proyecto nuevo",

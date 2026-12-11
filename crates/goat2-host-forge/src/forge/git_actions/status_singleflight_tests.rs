@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_same_worktree_status_shares_porcelain_child() {
     let dir = tempfile::tempdir().unwrap();
+    // These tests use each root lookup as the sign that a reader started.
+    super::status::UNCACHED_PATHS
+        .lock()
+        .unwrap()
+        .push(dir.path().to_path_buf());
     let work = dir.path().join("work");
     std::fs::create_dir(&work).unwrap();
     super::upstream_tests::run(&work, &["init", "--initial-branch=main"]);
@@ -74,6 +79,11 @@ async fn mixed_options_alias_and_subdirectory_share_porcelain() {
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().unwrap();
+    // These tests use each root lookup as the sign that a reader started.
+    super::status::UNCACHED_PATHS
+        .lock()
+        .unwrap()
+        .push(dir.path().to_path_buf());
     let work = dir.path().join("work");
     std::fs::create_dir(&work).unwrap();
     super::upstream_tests::run(&work, &["init", "--initial-branch=main"]);
@@ -153,6 +163,11 @@ exec git "$@"
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn linked_worktrees_have_independent_status_and_reads_are_fresh() {
     let dir = tempfile::tempdir().unwrap();
+    // These tests use each root lookup as the sign that a reader started.
+    super::status::UNCACHED_PATHS
+        .lock()
+        .unwrap()
+        .push(dir.path().to_path_buf());
     let work = dir.path().join("work");
     let linked = dir.path().join("linked");
     std::fs::create_dir(&work).unwrap();
@@ -205,6 +220,11 @@ async fn linked_worktrees_have_independent_status_and_reads_are_fresh() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_passive_reader_does_not_overlap_porcelain_children() {
     let dir = tempfile::tempdir().unwrap();
+    // These tests use each root lookup as the sign that a reader started.
+    super::status::UNCACHED_PATHS
+        .lock()
+        .unwrap()
+        .push(dir.path().to_path_buf());
     let work = dir.path().join("work");
     std::fs::create_dir(&work).unwrap();
     super::upstream_tests::run(&work, &["init", "--initial-branch=main"]);

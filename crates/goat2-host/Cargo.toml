@@ -15,8 +15,10 @@ workspace = true
 layer = 8
 
 [features]
-default = []
-semantic-onnx-dynamic = ["goat2-memory/semantic-onnx-dynamic"]
+# goat2-memory leaves semantic-onnx off; the packaged host keeps ONNX semantic search on.
+default = ["semantic-onnx"]
+semantic-onnx = ["goat2-host-memory/semantic-onnx"]
+semantic-onnx-dynamic = ["semantic-onnx", "goat2-memory/semantic-onnx-dynamic"]
 
 [lib]
 name = "goat2_host"

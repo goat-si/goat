@@ -5,7 +5,7 @@ import type { EnvironmentId } from "@goat2/contracts";
 import type { TimestampFormat } from "@goat2/contracts/settings";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
 
-import { requestCustomSnooze } from "../CustomSnoozeDialog";
+import { prefetchCustomSnoozeDialog, requestCustomSnooze } from "../CustomSnoozeDialogHost";
 import { ClockIcon } from "../solar";
 import {
   Menu,
@@ -88,6 +88,7 @@ export function SnoozeMenuButton(props: {
         ))}
         {presets.length > 0 ? <MenuSeparator /> : null}
         <MenuItem
+          onPointerEnter={() => void prefetchCustomSnoozeDialog()}
           onClick={async (event) => {
             event.stopPropagation();
             const choice = await requestCustomSnooze();

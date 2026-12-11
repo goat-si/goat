@@ -71,29 +71,45 @@ export const clientCacheSummaryAtom = clientCacheRuntime
   )
   .pipe(Atom.withLabel("mobile:client-cache:summary"));
 
+/** Clears one environment's caches or all of them, then gives the freed space back to the phone. */
+export const clearClientCaches = (scope: ClientCacheClearScope) =>
+  Effect.promise(() =>
+    scope.type === "all"
+      ? projectFaviconDatabaseCache.clearAll()
+      : projectFaviconDatabaseCache.clearEnvironment(scope.environmentId),
+  ).pipe(
+    Effect.andThen(MobileDatabase.MobileDatabase),
+    Effect.flatMap((database) =>
+      (scope.type === "all"
+        ? database.clearAllCaches
+        : database.clearEnvironmentCache(scope.environmentId)
+      ).pipe(
+        // Deleted rows only free pages inside the file. The clear already succeeded, so a VACUUM
+        // that cannot run now (another write holds the database) leaves the file its old size.
+        Effect.andThen(
+          (database.reclaimSpace ?? Effect.void).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not reclaim the space of cleared caches.", { cause }),
+            ),
+          ),
+        ),
+      ),
+    ),
+    // Clearing everything also drops the direct addresses paired nodes told this phone (they are a cache too).
+    Effect.andThen(() =>
+      scope.type === "all"
+        ? Effect.tryPromise(() => clearPenDirectAddrs()).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not clear the Pen direct addresses.", { cause }),
+            ),
+          )
+        : Effect.void,
+    ),
+  );
+
 export const clearClientCacheAtom = clientCacheRuntime
   .fn((scope: ClientCacheClearScope, get) =>
-    Effect.promise(() =>
-      scope.type === "all"
-        ? projectFaviconDatabaseCache.clearAll()
-        : projectFaviconDatabaseCache.clearEnvironment(scope.environmentId),
-    ).pipe(
-      Effect.andThen(MobileDatabase.MobileDatabase),
-      Effect.flatMap((database) =>
-        scope.type === "all"
-          ? database.clearAllCaches
-          : database.clearEnvironmentCache(scope.environmentId),
-      ),
-      // Clearing everything also drops the direct addresses paired nodes told this phone (they are a cache too).
-      Effect.andThen(() =>
-        scope.type === "all"
-          ? Effect.tryPromise(() => clearPenDirectAddrs()).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("Could not clear the Pen direct addresses.", { cause }),
-              ),
-            )
-          : Effect.void,
-      ),
+    clearClientCaches(scope).pipe(
       Effect.tap(() =>
         Effect.sync(() => {
           get.refresh(clientCacheSummaryAtom);

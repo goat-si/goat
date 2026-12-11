@@ -86,8 +86,18 @@ fn holder_alive(dir: &Path, holder: &str) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(format!("{} could not be opened: {e}", file.display())),
     };
+    probe_holder(probe, &file)
+}
+
+/// Tries the holder's lock through `probe`: free means its server is gone.
+fn probe_holder(probe: File, file: &Path) -> Result<bool, String> {
     match probe.try_lock() {
-        Ok(()) => Ok(false),
+        Ok(()) => {
+            // Released explicitly: flock belongs to the open file, so a sibling spawn forked while
+            // the probe was open would otherwise keep the lock and make the dead holder look alive.
+            let _ = probe.unlock();
+            Ok(false)
+        }
         Err(std::fs::TryLockError::WouldBlock) => Ok(true),
         Err(std::fs::TryLockError::Error(e)) => {
             Err(format!("{} could not be checked: {e}", file.display()))
@@ -435,5 +445,26 @@ mod tests {
         drop(sibling);
         assert!(freed, "the dead server's lock was not released within 10 s");
         assert!(claimed, "the dead server's claim was not dropped");
+    }
+
+    /// CI flake on goat2 (ci:full 48848671933, lease_registry.rs:348): the liveness probe itself takes the
+    /// dead holder's lock; a sibling spawn forked while the probe was open kept a copy of it, so the
+    /// lock outlived the probe and the dead server read as alive again. A dup of the probe stands in
+    /// for the forked copy: once the probe returns, the holder must still read as dead.
+    #[test]
+    fn a_probe_copied_into_a_forked_sibling_does_not_revive_a_dead_holder() {
+        let (_dir, reg, _wt, _inside) = folders();
+        let dead = Registry::join(&reg).unwrap();
+        let holder = dead.holder.clone();
+        dead.crash();
+        let probe = File::open(holder_file(&reg, &holder)).unwrap();
+        let forked_copy = probe.try_clone().unwrap();
+        assert_eq!(probe_holder(probe, &holder_file(&reg, &holder)), Ok(false));
+        assert_eq!(
+            holder_alive(&reg, &holder),
+            Ok(false),
+            "the probe's lock outlived the probe in its copy"
+        );
+        drop(forked_copy);
     }
 }

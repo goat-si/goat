@@ -34,6 +34,7 @@ describe("settings access", () => {
       [
         ...Object.keys(ServerSettingsPatch.fields),
         "memoryOwnerSourceReadPolicy",
+        "memoryExternalSources",
         "defaultTheme",
         "defaultThemeSetAt",
         "defaultAppearance",
@@ -46,6 +47,7 @@ describe("settings access", () => {
     const secretKeys = keys.filter(
       (key) =>
         key !== "memoryOwnerSourceReadPolicy" &&
+        key !== "memoryExternalSources" &&
         key !== "defaultTheme" &&
         key !== "defaultThemeSetAt" &&
         key !== "defaultAppearance" &&
@@ -112,5 +114,10 @@ describe("settings access", () => {
         capability: "none",
       });
     }
+  });
+
+  it("keeps external memory folders person-only and out of every settings patch", () => {
+    expect(SETTINGS_ACCESS.memoryExternalSources.access).toBe("person");
+    expect(Object.keys(ServerSettingsPatch.fields)).not.toContain("memoryExternalSources");
   });
 });

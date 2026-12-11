@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "Название нового проекта",
   "settings.projects.add.nameOptionalLabel": "Название проекта (необязательно)",
   "settings.projects.add.nameOptionalPlaceholder": "Берётся из имени папки",
+  "settings.projects.add.newFolder": "Новая папка",
   "settings.projects.add.suggestionsAria": "Подсказки папок",
   "settings.projects.add.title": "Добавить проект",
   "settings.projects.add.titleAria": "Название нового проекта",

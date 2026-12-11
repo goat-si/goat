@@ -256,6 +256,39 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     mounted.unmount();
   });
 
+  it("RestartProgressOverlay offers Force quit during a swap only once the app marked it stalled", async () => {
+    const swapping = (seq: number, stalled: boolean) =>
+      makeState({
+        seq,
+        status: "restarting_swapping",
+        restart: { attemptId: "a3", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "swapping", preStaged: true, ...(stalled ? { stalled: true } : {}) },
+      });
+    let pushState: ((s: DesktopUpdateState) => void) | null = null;
+    const bridge: Partial<Goat2DesktopBridge> = {
+      getUpdateState: async () => swapping(1, false),
+      onUpdateState: (listener) => {
+        pushState = listener;
+        return () => { pushState = null; };
+      },
+      forceQuitAndRelaunchUpdate: vi.fn(async () => ({ accepted: true, completed: true, state: makeState({ status: "relaunching" }) })),
+      openUpdateLog: vi.fn(async () => true),
+    };
+    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    await store.refresh();
+    const mounted = mount(<RestartProgressOverlay store={store} nowMs={() => 30_000} />);
+    // 20 s into a swap an installer helper may own the relaunch (Windows): the app would refuse a force quit.
+    expect(document.querySelector("[data-restart-escape-hatch]")).not.toBeNull();
+    expect(document.querySelector("[data-restart-force-quit]")).toBeNull();
+    expect(document.querySelector("[data-restart-open-log]")).not.toBeNull();
+    expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).toContain("The installer reopens GOAT when it finishes");
+    expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).not.toContain("force quit");
+    act(() => { pushState?.(swapping(2, true)); });
+    mounted.rerender(<RestartProgressOverlay store={store} nowMs={() => 30_000} />);
+    expect(document.querySelector("[data-restart-force-quit]")).not.toBeNull();
+    expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).toContain("You can force quit and reopen");
+    mounted.unmount();
+  });
+
   it("ConfirmUpdateWorkspace emits one-time 'Updated to vX.Y.Z' toast with What's changed action", async () => {
     const notifyApplied = vi.fn();
     const onOpenAbout = vi.fn();

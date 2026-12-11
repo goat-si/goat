@@ -56,6 +56,14 @@ fn key(target: &ProviderTarget) -> String {
     target.instance_id.to_string()
 }
 
+/// Asks a flow's task to stop its sign-in process and waits until it has.
+async fn stop_flow(flow: Flow) {
+    let (tx, rx) = oneshot::channel();
+    if flow.stop.send(tx).is_ok() {
+        let _ = rx.await;
+    }
+}
+
 impl CursorAuth {
     pub fn new() -> Self {
         Self::default()
@@ -80,10 +88,7 @@ impl CursorAuth {
         let instance = key(target);
         let mut active = self.active.lock().await;
         if let Some(old) = active.remove(&instance) {
-            let (tx, rx) = oneshot::channel();
-            if old.stop.send(tx).is_ok() {
-                let _ = rx.await;
-            }
+            stop_flow(old).await;
         }
         let mut launch =
             crate::args::instance_command(target, "login").map_err(EngineError::StartFailed)?;
@@ -154,6 +159,10 @@ impl CursorAuth {
                 result = child.wait() => Some(result),
                 stop = &mut stopped => { child.kill_group(); let _ = child.wait().await; let _ = updates.send(state(&target, ProviderAuthPhase::Cancelled, Some(id.clone()), "Cursor sign-in was cancelled.")); if let Ok(ack) = stop { let _ = ack.send(()); } None }
             };
+            // Close the stop channel before waiting for the flow table: a cancel, replacement or
+            // sign-out that holds the table and stops this flow now returns at once instead of
+            // waiting for an answer this task can only give after it gets the table.
+            drop(stopped);
             drain.abort();
             if let Some(result) = result {
                 let mut flows = active_flows.lock().await;
@@ -194,10 +203,7 @@ impl CursorAuth {
             ));
         }
         if let Some(flow) = active.remove(&instance) {
-            let (tx, rx) = oneshot::channel();
-            if flow.stop.send(tx).is_ok() {
-                let _ = rx.await;
-            }
+            stop_flow(flow).await;
         }
         Ok(state(
             target,
@@ -223,10 +229,7 @@ impl CursorAuth {
         }
         let mut active = self.active.lock().await;
         if let Some(flow) = active.remove(&key(target)) {
-            let (tx, rx) = oneshot::channel();
-            if flow.stop.send(tx).is_ok() {
-                let _ = rx.await;
-            }
+            stop_flow(flow).await;
         }
         drop(active);
         if let Some(path) = crate::stored_sign_in::path(data_dir, target) {

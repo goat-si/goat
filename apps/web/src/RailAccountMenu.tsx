@@ -12,6 +12,7 @@ import type { ConnectionState } from "./host/transport";
 import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 import { avatarInitial, useMachineIdentity } from "./identity/machineIdentity.ts";
 import { openIdentityEditor } from "./onboarding/identityEditorStore.ts";
+import { prefetchFirstRunIdentityViews } from "./onboarding/FirstRunIdentityGate.tsx";
 import {
   BookOpenIcon,
   BugIcon,
@@ -339,7 +340,11 @@ export function RailAccountMenu({
 
   return (
     <V1Boundary data-rail-account="" style={{ display: "contents" }}>
-      <Menu open={menuOpen} onOpenChange={(open) => setMenuOpen(open)}>
+      <Menu open={menuOpen} onOpenChange={(open) => {
+        // The menu offers the identity editor and the welcome replay: fetch their chunks while it is open.
+        if (open) void prefetchFirstRunIdentityViews();
+        setMenuOpen(open);
+      }}>
         <Tooltip>
           <TooltipTrigger
             render={

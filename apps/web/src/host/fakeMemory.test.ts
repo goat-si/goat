@@ -108,6 +108,21 @@ function createHarness(kind: MemorySceneKind) {
 }
 
 describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
+  it("serves taxonomy fixtures and manages external source demo state", () => {
+    const { fake } = createHarness("memory");
+    const list = fake.handleCommand({ type: "memory_list_files", reqId: "1", clientRequestId: "1" });
+    expect(list.ok).toBe(true);
+    if (!list.ok) throw new Error("list failed");
+    const files = list.value?.memoryFiles ?? [];
+    expect(files.find((file) => file.path === "entities/dana.md")?.entityKind).toBe("person");
+    expect(files.find((file) => file.path === "bots/main/tasks/open.md")?.kind).toBe("task");
+    const external = fake.handleCommand({ type: "memory_external_sources", reqId: "2", clientRequestId: "2" });
+    expect(external.ok && external.value?.memoryExternalSources?.sources.map((source) => source.state)).toEqual(["ready", "missing"]);
+    const rejected = fake.handleCommand({ type: "memory_external_source_add", reqId: "3", clientRequestId: "3", path: "relative" });
+    expect(!rejected.ok && rejected.error?.reason).toBe("external_source_not_absolute");
+    const removed = fake.handleCommand({ type: "memory_external_source_remove", reqId: "4", clientRequestId: "4", sourceId: "notes" });
+    expect(removed.ok && removed.value?.memoryExternalSources?.sources.map((source) => source.id)).toEqual(["missing"]);
+  });
   it("serves exact MemoryStatusSnapshot, list/read frames, and settings updates in the memory scene", async () => {
     const { fake, client, frames } = createHarness("memory");
     fake.subscribe("sub-1");

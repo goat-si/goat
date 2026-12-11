@@ -636,6 +636,13 @@ internal data class DiffRow(
 ) {
   val resolvedFileId: String get() = fileId.ifEmpty { id }
   val isPlainAscii: Boolean = content.all { it in ' '..'~' }
+
+  /** The section title JS sends, as the JS comment card shows it; English only when JS sent none. */
+  val commentTitle: String get() {
+    val sectionTitle = commentSectionTitle.trim()
+    if (sectionTitle.isEmpty()) return "Comment on ${commentRangeLabel.ifEmpty { "line" }}"
+    return if (commentRangeLabel.isEmpty()) sectionTitle else "$sectionTitle · $commentRangeLabel"
+  }
 }
 
 internal data class DiffWordDiffRange(
@@ -1459,9 +1466,8 @@ private class DiffCanvasView(context: Context) : View(context) {
       size = style.fileHeaderSubtextFontSizePx,
       weight = style.fileHeaderSubtextFontWeight,
     )
-    val title = "Comment on ${row.commentRangeLabel.ifEmpty { "line" }}"
     canvas.drawText(
-      ellipsize(title, textPaint, cardRect.right - chevronRect.right - 20f * density),
+      ellipsize(row.commentTitle, textPaint, cardRect.right - chevronRect.right - 20f * density),
       chevronRect.right + 10f * density,
       centeredBaseline(cardRect.top.toInt(), (cardRect.top + headerRowHeight).toInt(), textPaint),
       textPaint,

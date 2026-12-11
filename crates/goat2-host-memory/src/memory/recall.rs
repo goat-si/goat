@@ -113,6 +113,8 @@ pub struct TurnRecallRequest {
 pub enum RecallScopeTag {
     Shared,
     Bot,
+    /// A registered external read-only markdown folder (Memory v3).
+    External,
 }
 
 /// One candidate recalled memory chunk.
@@ -138,6 +140,10 @@ pub struct RecalledChunk {
     /// retrieval, allowing pure semantic hits (`>= 4_200`, i.e. `>= 0.42`) to clear the relevance
     /// gate without requiring lexical token overlap.
     pub semantic_cosine_bps: Option<u32>,
+    /// Label of the external folder for `RecallScopeTag::External` chunks.
+    pub source_label: Option<String>,
+    /// Frontmatter `kind` of an `entities/` page.
+    pub entity_kind: Option<String>,
 }
 
 /// Wire `MemorySearchHit` paired with optional Bekko cosine similarity in basis points (`0..=10_000`).
@@ -214,6 +220,15 @@ pub trait TurnRecallBackend: Send + Sync {
         _limit: usize,
     ) -> Pin<Box<dyn Future<Output = Option<MemorySearchResult>> + Send + 'a>> {
         Box::pin(async { None })
+    }
+
+    /// Hits from registered external read-only folders (Memory v3). Default: none.
+    fn search_external<'a>(
+        &'a self,
+        _query: &'a str,
+        _limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Vec<MemorySearchHit>> + Send + 'a>> {
+        Box::pin(async { Vec::new() })
     }
 
     /// Memory store root used inside `spawn_blocking` to inspect matched topic pages for
@@ -320,17 +335,18 @@ pub async fn recall_for_turn_with_backend(
 
     // Entire fetch + blocking file enrichment runs inside the single hard 120ms deadline!
     let pipeline_fut = async {
-        let (shared_hits, bot_chunks, timed_out, degraded_to_fts) = fetch_candidates_with_fallback(
-            backend,
-            &query,
-            project_hint.as_deref(),
-            &req.thread_id,
-            bot_id,
-            allow_shared,
-            !req.brief_included_bot_notes,
-            deadline,
-        )
-        .await;
+        let (shared_hits, bot_chunks, external_hits, timed_out, degraded_to_fts) =
+            fetch_candidates_with_fallback(
+                backend,
+                &query,
+                project_hint.as_deref(),
+                &req.thread_id,
+                bot_id,
+                allow_shared,
+                !req.brief_included_bot_notes,
+                deadline,
+            )
+            .await;
 
         let filtered_shared: Vec<RecallSearchHit> = shared_hits
             .into_iter()
@@ -362,10 +378,16 @@ pub async fn recall_for_turn_with_backend(
             .unwrap_or_default()
         };
 
-        (enriched_shared, bot_chunks, timed_out, degraded_to_fts)
+        (
+            enriched_shared,
+            bot_chunks,
+            external_hits,
+            timed_out,
+            degraded_to_fts,
+        )
     };
 
-    let (enriched_shared, bot_chunks, timed_out, degraded_to_fts) =
+    let (enriched_shared, bot_chunks, external_hits, timed_out, degraded_to_fts) =
         match tokio::time::timeout(deadline, pipeline_fut).await {
             Ok(res) => res,
             Err(_) => {
@@ -397,8 +419,29 @@ pub async fn recall_for_turn_with_backend(
         }
     }
 
+    // Memory v3: external read-only folder hits pass the same relevance gate, at most
+    // MAX_EXTERNAL_RECALL per turn.
+    let mut external_kept = 0usize;
+    for hit in external_hits {
+        if external_kept >= proactive::MAX_EXTERNAL_RECALL {
+            break;
+        }
+        let chunk = proactive::external_chunk(hit);
+        if passes_absolute_relevance_gate(&chunk, &substantive_terms, &query) {
+            candidates.push(chunk);
+            external_kept += 1;
+        }
+    }
+
     if candidates.is_empty() {
         return None;
+    }
+
+    // Memory v3 proactive ranking: entities and work named in the message, playbooks on action
+    // requests, open tasks (due soon first). Applied after the gate, so nothing irrelevant enters.
+    let boost_day = now_utc.date_naive();
+    for chunk in &mut candidates {
+        chunk.score += proactive::proactive_boost(chunk, &req.current_user_message, boost_day);
     }
 
     // Collapse History chunks whenever the same page already has a matching Current chunk (§2 #7).
@@ -488,7 +531,12 @@ pub async fn recall_for_turn_with_backend(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+// discipline-allow: suppression-reason the per-turn fetch keeps every probe input and result explicit
+#[allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "the per-turn fetch keeps every probe input and result explicit"
+)]
 async fn fetch_candidates_with_fallback(
     backend: &dyn TurnRecallBackend,
     query: &str,
@@ -498,7 +546,13 @@ async fn fetch_candidates_with_fallback(
     allow_shared: bool,
     include_legacy_bot_notes: bool,
     deadline: Duration,
-) -> (Vec<RecallSearchHit>, Vec<RecalledChunk>, bool, bool) {
+) -> (
+    Vec<RecallSearchHit>,
+    Vec<RecalledChunk>,
+    Vec<MemorySearchHit>,
+    bool,
+    bool,
+) {
     let primary_budget = Duration::from_millis(
         ((deadline.as_millis() as u64).saturating_mul(PRIMARY_SEARCH_BUDGET_NUM)
             / PRIMARY_SEARCH_BUDGET_DEN)
@@ -579,8 +633,22 @@ async fn fetch_candidates_with_fallback(
         }
     };
 
-    let ((shared_hits, timed_out, degraded), bot_chunks) = tokio::join!(shared_fut, bot_fut);
-    (shared_hits, bot_chunks, timed_out, degraded)
+    // External read-only folders join only where shared memory is allowed (never an isolated bot).
+    let external_fut = async {
+        if !allow_shared {
+            return Vec::new();
+        }
+        tokio::time::timeout(
+            primary_budget,
+            backend.search_external(query, MEMORY_RECALL_MAX_HITS),
+        )
+        .await
+        .unwrap_or_default()
+    };
+
+    let ((shared_hits, timed_out, degraded), bot_chunks, external_hits) =
+        tokio::join!(shared_fut, bot_fut, external_fut);
+    (shared_hits, bot_chunks, external_hits, timed_out, degraded)
 }
 
 // ---------------------------------------------------------------------------
@@ -589,6 +657,7 @@ async fn fetch_candidates_with_fallback(
 
 mod backend;
 mod enrich;
+mod proactive;
 mod render;
 mod terms;
 

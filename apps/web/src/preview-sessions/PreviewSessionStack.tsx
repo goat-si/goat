@@ -32,7 +32,7 @@ import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { deriveThread } from "../host/store.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
-import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
+import { useGoat2HostedBrowserTab } from "../browser/hostedBrowserTabs.ts";
 import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import {

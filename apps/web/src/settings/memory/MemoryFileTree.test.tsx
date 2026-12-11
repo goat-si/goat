@@ -103,3 +103,26 @@ describe("MemoryFileTree labels", () => {
     expect(plain?.querySelector("[data-memory-file-secondary]")).toBeNull();
   });
 });
+
+describe("Memory v3 folders", () => {
+  it("filters people by kinds present and keeps private pages under bots", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(<MemoryFileTree files={[
+      entry("entities/one.md", { kind: "entity", entityKind: "person" }),
+      entry("entities/two.md", { kind: "entity", entityKind: "org" }),
+      entry("bots/one/entities/private.md", { kind: "entity", entityKind: "person" }),
+    ]} selectedPath={null} loading={false} expandedFolders={new Set(["entities/", "bots/", "bots/one/"])} onToggleFolder={() => undefined} onSelectFile={() => undefined} />));
+    cleanups.push(() => { act(() => root.unmount()); container.remove(); });
+    const people = container.querySelector('[data-memory-tree-group="people"]')!;
+    const bot = container.querySelector('[data-memory-tree-group="bots"]')!;
+    expect(bot.querySelector('[data-memory-file-item="bots/one/entities/private.md"]')).not.toBeNull();
+    const person = Array.from(people.querySelectorAll("button")).find((button) => button.textContent === "Person");
+    expect(person).toBeDefined();
+    expect(people.textContent).not.toContain("School");
+    act(() => person!.click());
+    expect(people.querySelector('[data-memory-file-item="entities/one.md"]')).not.toBeNull();
+    expect(people.querySelector('[data-memory-file-item="entities/two.md"]')).toBeNull();
+  });
+});

@@ -1,4 +1,7 @@
 {
+  "newThread.addProject.newFolder": "新建文件夹“{name}”",
+  "newThread.addProject.newFolderFailed": "无法创建文件夹",
+  "newThread.addProject.newFolderIn": "在 {parent} 中创建并打开",
   "newThread.addProject.remoteOutdated": "{name} 上的 GOAT 2 版本较旧，无法从其他机器添加项目。请在设备集群中更新它，或在 {name} 上打开 GOAT 在那里添加项目。",
   "newThread.addProject.remoteUnknown": "{name} 尚未响应，因此无法从这里在其上添加项目。请等待它连接后再试。",
   "newThread.addProject.sourcesOn": "在 {name} 上添加项目",
