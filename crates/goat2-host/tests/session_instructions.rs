@@ -154,9 +154,9 @@ async fn live_caller(host: &Host, fake: &FakeEngine, id: &ThreadId) -> Caller {
 
 /// Wait until the host has persisted `count` `run.finished` events for a thread. The fake's
 /// `finish_turn` only queues `TurnFinished` for the thread's actor: an agent send that reaches the
-/// actor first still finds the turn running and is steered into it (the fake accepts it, where a
-/// real engine declines a steer into a turn it ended), so the run ends with that steer unread
-/// behind a Resend request and no next turn starts.
+/// actor first still finds the turn running and is steered into it (the fake accepts it; Codex and
+/// Claude decline a steer into a turn they ended), so the run ends with that steer unread behind a
+/// Resend request and no next turn starts.
 async fn wait_runs_finished(store: &LaneAStore, thread_id: &ThreadId, count: usize) {
     let start = Instant::now();
     loop {
@@ -173,6 +173,7 @@ async fn wait_runs_finished(store: &LaneAStore, thread_id: &ThreadId, count: usi
             start.elapsed() < Duration::from_secs(30),
             "expected {count} run.finished for {thread_id}, got {finished}"
         );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait (30 s) for run.finished
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
