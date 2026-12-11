@@ -47,7 +47,11 @@ describe("device stream resilience (AND-11a, SIM-12a, SIM-12b)", () => {
     }
 
     class FakeChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
 
     class FakeDecoder {
@@ -133,7 +137,11 @@ describe("device stream resilience (AND-11a, SIM-12a, SIM-12b)", () => {
     const decoders: FakeDecoder[] = [];
 
     class FakeChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
@@ -209,7 +217,11 @@ describe("device stream resilience (AND-11a, SIM-12a, SIM-12b)", () => {
     let emitOutput = true;
 
     class FakeChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));

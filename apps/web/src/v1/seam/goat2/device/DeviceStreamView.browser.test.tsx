@@ -442,13 +442,15 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
     }
 
     class FakeDecoder {
+      public init: VideoDecoderInit;
       static async isConfigSupported(config: VideoDecoderConfig) {
         return { supported: true, config };
       }
       state = "unconfigured";
       decodeQueueSize = 0;
       private idx = 0;
-      constructor(public init: VideoDecoderInit) {
+      constructor(init: VideoDecoderInit) {
+        this.init = init;
         currentDecoder = this;
       }
       configure() {
@@ -474,7 +476,11 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
     }
 
     class FakeChunk {
-      constructor(public init: EncodedVideoChunkInit) {}
+      public init: EncodedVideoChunkInit;
+
+      constructor(init: EncodedVideoChunkInit) {
+        this.init = init;
+      }
     }
 
     const onReconnecting = vi.fn();

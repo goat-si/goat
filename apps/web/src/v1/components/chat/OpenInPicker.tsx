@@ -42,7 +42,7 @@ import {
   CursorIcon,
   FileExplorerIcon,
   FinderIcon,
-  Icon,
+  type Icon,
   KiroIcon,
   TraeIcon,
   VisualStudioCode,

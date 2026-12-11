@@ -32,8 +32,15 @@ function smallPatch(path: string) {
 }
 
 class VcsHost implements Transport {
+  private readonly files: DiffFileStat[];
+  private readonly patch: (path: string) => string;
+  private readonly card: ThreadCard;
   state: ConnectionState = 'open'
-  constructor(private readonly files: DiffFileStat[], private readonly patch: (path: string) => string, private readonly card: ThreadCard) {}
+  constructor(files: DiffFileStat[], patch: (path: string) => string, card: ThreadCard) {
+    this.files = files;
+    this.patch = patch;
+    this.card = card;
+  }
   private cbs = new Set<(frame: HostFrame) => void>()
   send(frame: ClientFrame) {
     queueMicrotask(() => {

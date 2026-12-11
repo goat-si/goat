@@ -176,7 +176,10 @@ describe("GhosttyTerminalSurface visibility", () => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        constructor(private readonly callback: (entries: { target: Element }[]) => void) {
+        private readonly callback: (entries: { target: Element }[]) => void;
+
+        constructor(callback: (entries: { target: Element }[]) => void) {
+          this.callback = callback;
           resizeTargets.set(callback, new Set());
         }
         observe(target: Element) {

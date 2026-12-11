@@ -164,12 +164,13 @@ function setup(support: (config: VideoDecoderConfig) => boolean = () => true) {
     send(data: ArrayBuffer | Blob | string) { this.onmessage?.({ data }); }
   }
   class FakeDecoder {
+    public init: VideoDecoderInit;
     static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: support(config), config }));
     state = 'unconfigured'; decodeQueueSize = 0; configure = vi.fn((config: VideoDecoderConfig) => { void config; this.state = 'configured'; });
     decode = vi.fn(); close = vi.fn(() => { this.state = 'closed'; });
-    constructor(public init: VideoDecoderInit) { decoder = this; }
+    constructor(init: VideoDecoderInit) { this.init = init; decoder = this; }
   }
-  class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+  class FakeChunk { public init: EncodedVideoChunkInit; constructor(init: EncodedVideoChunkInit) { this.init = init; } }
   const client = createHevcStreamClient({url: 'ws://test', sink: {present}, onFallback: fallback, onStreamError,
     WebSocket: FakeSocket as unknown as typeof WebSocket, VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
     EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
@@ -307,7 +308,7 @@ describe('HEVC stream client', () => {
       state = 'unconfigured'; decodeQueueSize = 0; configure = vi.fn(() => { this.state = 'configured'; }); decode = vi.fn(); close = vi.fn(() => { this.state = 'closed'; });
       constructor() { decoder = this; }
     }
-    class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+    class FakeChunk { public init: EncodedVideoChunkInit; constructor(init: EncodedVideoChunkInit) { this.init = init; } }
     const make = () => createHevcStreamClient({
       url: 'ws://test', sink: { present: () => true }, onFallback: fallback, maxDecodeQueueSize: 2,
       WebSocket: FakeSocket as unknown as typeof WebSocket, VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
@@ -371,12 +372,13 @@ describe('HEVC stream client', () => {
       send(data: ArrayBuffer | Blob) { this.onmessage?.({ data }); }
     }
     class FakeDecoder {
+      public init: VideoDecoderInit;
       static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: true, config }));
       state = 'unconfigured'; decodeQueueSize = 0; configure = vi.fn(() => { this.state = 'configured'; });
       decode = vi.fn(); close = vi.fn(() => { this.state = 'closed'; });
-      constructor(public init: VideoDecoderInit) { decoders.push(this); }
+      constructor(init: VideoDecoderInit) { this.init = init; decoders.push(this); }
     }
-    class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+    class FakeChunk { public init: EncodedVideoChunkInit; constructor(init: EncodedVideoChunkInit) { this.init = init; } }
 
     try {
       const client = createHevcStreamClient({
@@ -535,7 +537,7 @@ describe('HEVC stream client', () => {
       close = vi.fn(() => { this.state = 'closed'; });
       constructor() { decoder = this; }
     }
-    class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+    class FakeChunk { public init: EncodedVideoChunkInit; constructor(init: EncodedVideoChunkInit) { this.init = init; } }
     const client = createHevcStreamClient({
       url: 'ws://test', sink: { present: () => true }, onFallback: vi.fn(), maxDecodeQueueSize: 2,
       WebSocket: FakeSocket as unknown as typeof WebSocket, VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
@@ -580,6 +582,7 @@ describe('HEVC stream client', () => {
         send(data: ArrayBuffer) { this.onmessage?.({ data }); }
       }
       class FakeDecoder {
+        public init: VideoDecoderInit;
         static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: true, config }));
         state = 'unconfigured';
         decodeQueueSize = 0;
@@ -597,9 +600,9 @@ describe('HEVC stream client', () => {
           this.init.output(frame);
         });
         close = vi.fn(() => { this.state = 'closed'; });
-        constructor(public init: VideoDecoderInit) { latestDecoder = this; }
+        constructor(init: VideoDecoderInit) { this.init = init; latestDecoder = this; }
       }
-      class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+      class FakeChunk { public init: EncodedVideoChunkInit; constructor(init: EncodedVideoChunkInit) { this.init = init; } }
 
       const client = createHevcStreamClient({
         url: 'ws://test/stream.hevc',
@@ -747,7 +750,7 @@ describe('HEVC stream client', () => {
         decode = vi.fn();
         close = vi.fn(() => { this.state = 'closed'; });
       }
-      class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+      class FakeChunk { public init: EncodedVideoChunkInit; constructor(init: EncodedVideoChunkInit) { this.init = init; } }
 
       const client = createHevcStreamClient({
         url: 'ws://test/stream.hevc',
@@ -822,7 +825,7 @@ describe('HEVC stream client', () => {
         });
         close = vi.fn(() => { this.state = 'closed'; });
       }
-      class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+      class FakeChunk { public init: EncodedVideoChunkInit; constructor(init: EncodedVideoChunkInit) { this.init = init; } }
 
       const client = createHevcStreamClient({
         url: 'ws://test/stream.hevc',
