@@ -69,11 +69,20 @@ On the branch tip (2026-12-11):
 - `vitest --project unit` on the new tests: red on the baseline (16 failures: 13/9 DOM calls per key, 8 `closest()`,
   11 `clientWidth` reads, missing helper), green after.
 - `vitest --project browser src/shell/overlayScrollbars.browser.test.ts`: 13 passed.
+- `pnpm test` (web unit + unit-compiled): 1043 files, 7304 passed, 1 skipped.
+- `pnpm test:browser`: 164 of 165 files, 859 of 860 tests passed. The one failure,
+  `src/v1/seam/goat2/perf/threadsScreenSurfaces.browser.test.tsx` "measures compositor work on the threads screen while
+  the open thread streams" (64 `goat-word-reveal@span` animations, expected none), fails the same way with this
+  slice's 8 source files reset to `ef7957215c`: pre-existing on the base, outside this lane's files.
 - `NODE_OPTIONS=--max-old-space-size=6144 pnpm -r --workspace-concurrency=1 typecheck`: exit 0.
 - `pnpm check:ratchets`, `pnpm check:parity`, `pnpm check:i18n`, `python3 scripts/v1-lift.py --check`,
   `node scripts/check-discipline.ts`: exit 0, 0 findings.
+- Independent review, Codex gpt-6.1-terra (reasoning high), round 1 on `b377aa8cb4`: APPROVE, 0 P0/P1, one P2 (below).
 
 ## Open Gaps
 
-- The reading anchor's same-frame guard (width changed, observer not yet delivered, programmatic scroll) is gone; no
-  failing case is known. Next step if one shows up: capture only after the frame's observer delivery.
+- P2 (review round 1, fix forward): `preserveReadingPosition` no longer has GOAT 1's synchronous guards. A width change
+  before the observer's first delivery is taken as the starting width, and a scroll or input event after a width
+  change but before the observer delivers it replaces the anchor before restore. Wheel and touch scrolling still go
+  through `interrupt`; no failing case is known in the app. Next step if one shows up: capture only after the frame's
+  observer delivery.
