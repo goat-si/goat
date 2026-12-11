@@ -42,8 +42,16 @@ fn update_refuses_a_locked_prefix_before_recovery() {
     let path = p.prefix.join("versions").join(JOURNAL);
     let bytes = serde_json::to_vec(&journal).unwrap();
     fs::write(&path, &bytes).unwrap();
-    let lock = fs::File::create(p.prefix.join("update.lock")).unwrap();
-    lock.try_lock().unwrap();
+    let lock_path = p.prefix.join("update.lock");
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let lock = fs::File::create(lock_path).unwrap();
+        lock.try_lock().unwrap();
+        ready_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    ready_rx.recv().unwrap();
     let options = crate::update::Options {
         archive: Some(p.prefix.join("missing")),
         sha256: None,
@@ -66,8 +74,11 @@ fn update_refuses_a_locked_prefix_before_recovery() {
         interrupt_running: false,
     };
     let err = crate::update::run(&options).unwrap_err();
+    let journal_after = fs::read(path).unwrap();
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
     assert!(err.contains("another update"), "{err}");
-    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(journal_after, bytes);
 }
 
 #[test]
