@@ -623,6 +623,7 @@ fn ok_value(res: SurfaceResult, label: &str) -> Value {
     }
 }
 
+#[cfg(unix)]
 fn search_args(query: &str, scope: Option<MemoryScope>) -> MemorySearchArgs {
     MemorySearchArgs {
         query: query.into(),
