@@ -71,11 +71,14 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - A new document may save to iCloud as soon as it exists. Close a scratch document you opened with `await app.press("cmd+w")`, click the save sheet Delete button (`{ id: "DontSaveButton" }`), and verify the folder state.
 - The document's `AXTextArea` can lose its `[n]` number after an edit. Address it by the id its observation lists, such as `{ id: "First Text View" }`, and do the same for any editable control whose row shows `id=`.
 - With several windows open, `setValue` can report `confirmed` while the intended window's text is unchanged. Bind and observe that window and read its value back before claiming the edit.
+- When `await app.observe({ query: { role: "AXTextArea" } })` comes back empty, take a full `observe()` and address the text area by its `{ id }`.
+- Formatting changes (font, typeface, size, bold or italic) are not proven by the input's verdict: read the formatting back (observe or a screenshot) before claiming it.
+- Close the document window in a cell of its own, after the edit is verified: until a full `observe()` shows it gone, later inputs in that cell come back `not_run`.
 
 ### Preview (`com.apple.preview`, macOS)
 
 - Zoom shortcuts work in the background: `cmd+=`, `cmd+-`, and `await app.press("cmd+9")` to fit.
-- PDF text is drawn rather than exposed in the accessibility tree; use `await app.screenshot()` to read it.
+- PDF text is exposed in the accessibility tree on current macOS (seen on 27.2), so `observe()` can read it; when a page shows no text rows (a scanned page, an older macOS), use `await app.screenshot()`.
 <!-- os:macos:end -->
 <!-- os:windows:start -->
 
